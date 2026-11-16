@@ -331,11 +331,14 @@ async fn a_connection_that_goes_away_does_not_cut_the_establishment() {
     let deadline = Some(door.accepted().deadline);
     let task = tokio::spawn({
         let controller = Arc::clone(&controller);
-        let caller = Caller::local(door.actor_id().clone());
         let connection_id = door.connection_id();
+        let caller = Caller::local(door.actor_id().clone()).landed(controller.pairing_landing(
+            connection_id,
+            revision,
+            deadline,
+        ));
         let mutation = original.clone();
         async move {
-            let admission = controller.pairing_admission(connection_id, revision, deadline);
             let guard = controller.pairing_guard(connection_id, revision, deadline);
             let life = controller.pairing_life(deadline);
             let retained = controller.pairing_standing(connection_id, revision);
@@ -344,7 +347,6 @@ async fn a_connection_that_goes_away_does_not_cut_the_establishment() {
                     caller,
                     Method::HostClockEstablish,
                     &mutation,
-                    admission,
                     retained,
                     guard,
                     life,
@@ -393,18 +395,18 @@ async fn two_copies_of_one_action_establish_the_clock_once() {
     door.answer(&second.request).await.expect("answered");
 
     let owner = Arc::clone(controller.owner_authority());
-    let caller = Caller::local(door.actor_id().clone());
     let revision = controller.admitted_revision(door.connection_id()).ok();
+    let caller = Caller::local(door.actor_id().clone()).landed(controller.pairing_landing(
+        door.connection_id(),
+        revision,
+        Some(door.accepted().deadline),
+    ));
     let guard = controller.pairing_guard(
         door.connection_id(),
         revision,
         Some(door.accepted().deadline),
     );
-    let admission = controller.pairing_admission(
-        door.connection_id(),
-        revision,
-        Some(door.accepted().deadline),
-    );
+    let admission = caller.admission();
     let action_id = ActionId::new(kr_ipc::new_uuid());
     let digest = |ttl_ms: u64| {
         kr_protocol::digest::mutation_digest(
@@ -514,10 +516,14 @@ fn a_deadline_that_passes_after_the_guard_asked_stops_the_establishment_at_the_c
     });
 
     let owner = Arc::clone(controller.owner_authority());
-    let caller = Caller::local(door.actor_id().clone());
     let revision = controller.admitted_revision(door.connection_id()).ok();
     let deadline = Some(door.accepted().deadline);
-    let admission = controller.pairing_admission(door.connection_id(), revision, deadline);
+    let caller = Caller::local(door.actor_id().clone()).landed(controller.pairing_landing(
+        door.connection_id(),
+        revision,
+        deadline,
+    ));
+    let admission = caller.admission();
     let supplied = controller.pairing_guard(door.connection_id(), revision, deadline);
     let (asked, asked_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go) = std::sync::mpsc::channel::<()>();

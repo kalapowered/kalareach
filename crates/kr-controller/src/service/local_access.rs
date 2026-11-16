@@ -264,6 +264,25 @@ impl Controller {
         self.local_access.draw(bound, || self.protocol_bound(bound))
     }
 
+    /// Where the host's local owner stands now, read with no lock: whether the host is exclusively
+    /// organisation-managed and the local owner has no live lease, which limits a local caller to
+    /// the recovery set ([`Self::local_owner_is_closed`]), and the lease a mutation is held to,
+    /// which is the one the door found, `door`, with its end and the lineage of its bound. A local
+    /// owner with no live lease holds none.
+    pub(crate) fn local_owner_scope(&self, door: &LeaseHeld) -> super::net::owner::LocalScope {
+        let closed = self.local_owner_is_closed();
+        let held = if closed {
+            LeaseHeld::default()
+        } else {
+            door.clone()
+        };
+        super::net::owner::LocalScope {
+            closed,
+            held: held.bound,
+            end: held.end,
+        }
+    }
+
     /// Whether the host is exclusively organisation-managed and its local owner has no live
     /// lease: what a local caller may then ask for is the recovery set and nothing else.
     ///
@@ -382,22 +401,29 @@ impl Controller {
     ///
     /// The caller carries the questions again, so that the places that record or answer what it asks
     /// decide it at that moment and not only at the door: whether the local owner has no live lease
-    /// now, which waits for the policy's lock, and whether the lease the door found still stands,
-    /// which takes no lock. The scope and the lease are read together, under one hold of the
-    /// policy's lock.
+    /// now ([`Self::local_owner_scope`]), and whether the lease the door found still stands,
+    /// neither of which takes a lock. The scope and the lease are first read together, under one
+    /// hold of the policy's lock, and the lease stays the caller's: its end and its bound are the
+    /// ones the door found.
     pub(crate) fn local_caller(
         self: &Arc<Self>,
         actor_id: &kr_protocol::ids::ActorId,
     ) -> super::net::owner::Caller {
         let (bound, lease) = self.read_local_lease();
+        let found = lease.clone();
         let for_the_scope = Arc::downgrade(self);
         let for_the_lease = Arc::downgrade(self);
         super::net::owner::Caller::local(actor_id.clone())
             .confirming_recovery_only(bound == LocalOwnerBound::Closed)
-            .asking_again_whether_closed(move || {
-                for_the_scope
-                    .upgrade()
-                    .is_none_or(|controller| controller.local_owner_is_closed())
+            .asking_again_where_it_stands(move || {
+                for_the_scope.upgrade().map_or_else(
+                    || super::net::owner::LocalScope {
+                        closed: true,
+                        held: None,
+                        end: None,
+                    },
+                    |controller| controller.local_owner_scope(&found),
+                )
             })
             .asking_again_whether_the_lease_stands(move || {
                 for_the_lease

@@ -18,7 +18,7 @@ use kr_protocol::ids::RequestId;
 use kr_protocol::method::Method;
 
 use crate::given::local_door::WrittenUnder;
-use crate::service::{Ask, Controller, Lapse, LeasedLapse};
+use crate::service::{Ask, Controller, Footing, Lapse, LeasedFooting, LeasedLapse};
 
 /// The request the answer in these tests is to.
 const REQUEST: RequestId = RequestId::new(7);
@@ -572,32 +572,45 @@ async fn a_reply_read_from_a_record_is_not_written_when_the_lease_ends_after_it_
     }
 }
 
+/// The footing of a mutation a local caller made while its lease stood, as an owner's record asks
+/// it: the lease's held bound, and the end the door found the lease to have. It names no
+/// registration, so only the fence, the end and the bound are asked of it.
+fn footing_under_the_lease_the_door_found(
+    controller: &Arc<Controller>,
+) -> (LeasedFooting, crate::service::local_access::LeaseHeld) {
+    let held = controller
+        .local_hold(Method::SessionRead)
+        .expect("the lease is live at the door");
+    let footing = Footing::untargeted(Arc::clone(&controller.copies))
+        .holding(held.bound.clone().expect("a lease has a bound"))
+        .ending(held.end);
+    (footing, held)
+}
+
 /// KR-REQ-17.54: the question a record asks again of the lease its caller was found under copies the
 /// bound's published snapshot before it reads a clock, so the clocks it decides on are newer than
 /// the copy, which can wait. A lease that ends right after the copy is read as ended. The control:
-/// where the lease still stands after the copy, it serves the confirmation.
+/// where the lease still stands after the copy, the question lets the record through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lease_asked_again_in_a_record_reads_its_clocks_after_the_bound_is_copied() {
-    use kr_protocol::confirmation::ConfirmationDisplay;
-
     for ends in [false, true] {
         let (_temp, controller, continuous, _writer, _reader) = connected_under_a_lease().await;
-        let actor = kr_protocol::ids::ActorId::new("local:501").expect("an actor");
-        let caller = controller.local_caller(&actor);
-        let outside_the_recovery_set = ConfirmationDisplay::ExclusiveManagement {
-            exclusive: true,
-            organisation_ids: Vec::new(),
-        };
+        let (footing, _held) = footing_under_the_lease_the_door_found(&controller);
         if ends {
             crate::grants::policy::publishing::stop_after_a_copy(move || {
                 continuous.advance(std::time::Duration::from_secs(16 * 60));
             });
         }
-        let served = caller.lease_serves(&outside_the_recovery_set);
+        let copied = footing.copy(Ask::SIGN_IN);
+        let asked = footing.ask_copied(Ask::SIGN_IN, &copied);
+        let expected = if ends {
+            Err(LeasedLapse::Lapse(Lapse::LeaseEnded))
+        } else {
+            Ok(())
+        };
         assert_eq!(
-            served.is_err(),
-            ends,
-            "a lease that ended right after the copy: {ends}: {served:?}"
+            asked, expected,
+            "a lease that ended right after the copy: {ends}"
         );
     }
 }
@@ -606,22 +619,16 @@ async fn a_lease_asked_again_in_a_record_reads_its_clocks_after_the_bound_is_cop
 /// clock after the bound's published snapshot is copied. The same rights presented again after the
 /// caller found the lease move the bound's end on, so where the end the caller found comes right
 /// after the copy, only that comparison can refuse, and the question refuses. The control: where
-/// no clock moves after the copy, it serves.
+/// no clock moves after the copy, it lets the record through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lease_end_a_caller_found_is_compared_with_a_clock_read_after_the_bound_is_copied() {
-    use kr_protocol::confirmation::ConfirmationDisplay;
     use std::sync::atomic::Ordering::SeqCst;
 
     for ends in [false, true] {
         let (_temp, controller, continuous, presenter, _writer, _reader) =
             connected_under_a_lease_that_can_be_presented_again().await;
-        let actor = kr_protocol::ids::ActorId::new("local:501").expect("an actor");
-        let outside_the_recovery_set = ConfirmationDisplay::ExclusiveManagement {
-            exclusive: true,
-            organisation_ids: Vec::new(),
-        };
         // Found under the lease as it is now: its end is fifteen minutes away.
-        let caller = controller.local_caller(&actor);
+        let (footing, found) = footing_under_the_lease_the_door_found(&controller);
         continuous.advance(std::time::Duration::from_secs(5 * 60));
         presenter.wall.fetch_add(5 * 60 * 1000, SeqCst);
         // The same rights again keep the bound's run and move its end to about twenty minutes.
@@ -632,18 +639,33 @@ async fn a_lease_end_a_caller_found_is_compared_with_a_clock_read_after_the_boun
                 later.advance(std::time::Duration::from_secs(11 * 60));
             });
         }
-        let served = caller.lease_serves(&outside_the_recovery_set);
+        let copied = footing.copy(Ask::SIGN_IN);
+        let asked = footing.ask_copied(Ask::SIGN_IN, &copied);
+        let expected = if ends {
+            Err(LeasedLapse::Lapse(Lapse::LeaseEnded))
+        } else {
+            Ok(())
+        };
         assert_eq!(
-            served.is_err(),
-            ends,
-            "the end the caller found came right after the copy: {ends}: {served:?}"
+            asked, expected,
+            "the end the caller found came right after the copy: {ends}"
         );
         if ends {
-            // Only the end the caller found had passed: the lease as presented again still serves.
-            controller
-                .local_caller(&actor)
-                .lease_serves(&outside_the_recovery_set)
-                .expect("a caller that finds the lease presented again is served");
+            // Only the end the caller found had passed: the bound as presented again still holds,
+            // and so does the lease a caller finds now.
+            let bound_alone = Footing::untargeted(Arc::clone(&controller.copies))
+                .holding(found.bound.expect("a lease has a bound"));
+            assert_eq!(
+                bound_alone.ask(Ask::SIGN_IN),
+                Ok(()),
+                "the bound without the end the caller found still holds"
+            );
+            let (now, _) = footing_under_the_lease_the_door_found(&controller);
+            assert_eq!(
+                now.ask(Ask::SIGN_IN),
+                Ok(()),
+                "a caller that finds the lease presented again is served"
+            );
         }
     }
 }
@@ -651,44 +673,33 @@ async fn a_lease_end_a_caller_found_is_compared_with_a_clock_read_after_the_boun
 /// KR-REQ-17.54: the wall clock is read after the bound's published snapshot is copied. A lease
 /// whose UTC end comes right after the copy, with the continuous clock still inside the end the
 /// caller found, is read as ended at the host's reading of UTC, and the question refuses. The
-/// control: where the wall clock does not move after the copy, it serves.
+/// control: where the wall clock does not move after the copy, it lets the record through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lease_asked_again_in_a_record_reads_the_wall_clock_after_the_bound_is_copied() {
     use crate::grants::policy::Stands;
-    use kr_protocol::confirmation::ConfirmationDisplay;
     use std::sync::atomic::Ordering::SeqCst;
 
     for ends in [false, true] {
         let (_temp, controller, _continuous, presenter, _writer, _reader) =
             connected_under_a_lease_that_can_be_presented_again().await;
-        let actor = kr_protocol::ids::ActorId::new("local:501").expect("an actor");
-        let outside_the_recovery_set = ConfirmationDisplay::ExclusiveManagement {
-            exclusive: true,
-            organisation_ids: Vec::new(),
-        };
-        let caller = controller.local_caller(&actor);
-        let held = controller
-            .policy
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .local_owner_hold(
-                controller.local_owner_device(),
-                controller.clock.now(),
-                controller.settled_utc_now(),
-            )
-            .1
-            .expect("the lease's held bound");
+        let (footing, found) = footing_under_the_lease_the_door_found(&controller);
+        let held = found.bound.expect("the lease's held bound");
         if ends {
             let wall = Arc::clone(&presenter.wall);
             crate::grants::policy::publishing::stop_after_a_copy(move || {
                 wall.fetch_add(16 * 60 * 1000, SeqCst);
             });
         }
-        let served = caller.lease_serves(&outside_the_recovery_set);
+        let copied = footing.copy(Ask::SIGN_IN);
+        let asked = footing.ask_copied(Ask::SIGN_IN, &copied);
+        let expected = if ends {
+            Err(LeasedLapse::Lapse(Lapse::LeaseEnded))
+        } else {
+            Ok(())
+        };
         assert_eq!(
-            served.is_err(),
-            ends,
-            "the lease's UTC end came right after the copy: {ends}: {served:?}"
+            asked, expected,
+            "the lease's UTC end came right after the copy: {ends}"
         );
         // Only the wall reading can have ended it: the continuous clock did not move.
         let read = held.stands_at(controller.clock.now(), controller.settled_utc_now());

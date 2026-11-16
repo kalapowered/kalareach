@@ -38,7 +38,7 @@ use kr_transport::clock::{ContinuousClock, ContinuousInstant};
 use super::WallClock;
 use crate::authority::AdmissionLapse;
 use crate::error::ControllerError;
-use crate::grants::policy::{HeldBound, Stands, UtcFloor};
+use crate::grants::policy::{BoundSnapshot, HeldBound, Stands, UtcFloor};
 
 /// The copies of this daemon's authority that every [`Footing`] reads: whether a fence is owed,
 /// the authority revision in force, and the clocks.
@@ -81,6 +81,18 @@ impl Copies {
             wall,
             floor,
         }
+    }
+
+    /// Copies that stand for ever: no fence owed, revision zero, the system's clocks. For a case of
+    /// the pairing records that runs no daemon.
+    #[cfg(feature = "testing")]
+    pub(crate) fn standing_for_ever() -> Self {
+        Self::new(
+            AuthorityRevision::new(0),
+            Arc::new(kr_transport::clock::SystemContinuousClock::default()),
+            WallClock::system(),
+            Arc::new(UtcFloor::at(0)),
+        )
     }
 
     /// Whether a fence is owed. Takes no lock.
@@ -140,13 +152,17 @@ pub(crate) struct Footing {
 }
 
 /// A [`Footing`] that also holds the held bound of the local owner's lease that the request's
-/// method is held to. Its question is [`Self::ask`] alone: a bound whose cell moved to another
-/// lineage is neither a lease that holds nor one that ended, so it reaches the caller as
-/// [`LeasedLapse::BoundMoved`] and is never turned into a refusal or a pass.
+/// method is held to, and the end that lease was found to have. Its question is [`Self::ask`]
+/// alone: a bound whose cell moved to another lineage is neither a lease that holds nor one that
+/// ended, so it reaches the caller as [`LeasedLapse::BoundMoved`] and is never turned into a
+/// refusal or a pass.
 #[derive(Clone)]
 pub(crate) struct LeasedFooting {
     footing: Footing,
     bound: HeldBound,
+    /// The continuous end the lease had when its request was admitted, which a renewal that the
+    /// bound publishes later does not lengthen. None where the caller holds no such end.
+    end: Option<ContinuousInstant>,
 }
 
 impl std::fmt::Debug for Footing {
@@ -390,6 +406,7 @@ impl Footing {
         LeasedFooting {
             footing: self,
             bound,
+            end: None,
         }
     }
 
@@ -470,7 +487,25 @@ impl Footing {
     }
 }
 
+/// The snapshot a [`LeasedFooting`]'s bound published when it was copied out, or none where the
+/// question reads no bound.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CopiedBound(Option<BoundSnapshot>);
+
+impl CopiedBound {
+    /// The copy of a landing that holds no bound.
+    pub(crate) const NONE: Self = Self(None);
+}
+
 impl LeasedFooting {
+    /// This footing, held also to `end`, the continuous end the lease was found to have where the
+    /// request was admitted.
+    #[must_use]
+    pub(crate) const fn ending(mut self, end: Option<ContinuousInstant>) -> Self {
+        self.end = end;
+        self
+    }
+
     /// The question: [`Footing::ask`] and then the bound, for the members `ask` reads.
     ///
     /// **Before the first read:** the bound's cell is loaded once and its snapshot copied out
@@ -482,19 +517,41 @@ impl LeasedFooting {
     /// `HeldBound::stands_in` (comparisons of the copy). Nothing is written but the floor's own
     /// raise.
     ///
-    /// The order is the flag, the revision, the latch, the deadline and the bound.
+    /// The order is the flag, the revision, the latch, the deadline, the end the lease was found
+    /// to have and the bound.
     ///
     /// # Errors
     ///
     /// Returns the first member that refuses, and the bound that moved as itself.
     pub(crate) fn ask(&self, ask: Ask) -> Result<(), LeasedLapse> {
-        // Everything the bound's comparison needs is taken before the first read below.
-        let published = ask.bound.then(|| self.bound.published());
+        self.ask_copied(ask, &self.copy(ask))
+    }
+
+    /// The copy of the bound's cell that [`Self::ask_copied`] compares, for the members `ask`
+    /// reads. A landing that asks the feed's refusal where it takes its locks takes this after
+    /// that ask and asks the question with it, so that the copy, which can allocate, is the last
+    /// thing before the question.
+    #[must_use]
+    pub(crate) fn copy(&self, ask: Ask) -> CopiedBound {
+        CopiedBound(ask.bound.then(|| self.bound.published()))
+    }
+
+    /// [`Self::ask`], with the copy of the bound's cell taken earlier by [`Self::copy`] for the
+    /// same `ask`. After the copy nothing allocates, frees, takes a lock or waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first member that refuses, and the bound that moved as itself.
+    pub(crate) fn ask_copied(&self, ask: Ask, copied: &CopiedBound) -> Result<(), LeasedLapse> {
+        let published = &copied.0;
         self.footing.ask(ask)?;
-        if let Some(published) = &published {
+        if let Some(published) = published {
             // The continuous clock first and the wall clock after it, as every reader of a bound
             // reads them.
             let now = self.footing.copies.now();
+            if self.end.is_some_and(|end| now >= end) {
+                return Err(LeasedLapse::Lapse(Lapse::LeaseEnded));
+            }
             let utc_ms = self.footing.copies.settled_utc_now();
             match self.bound.stands_in(published, now, utc_ms) {
                 Stands::Holds => {}
