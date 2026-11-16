@@ -63,7 +63,7 @@ pub use remote_refusal::RemoteRefusal;
 pub use store::{
     ActionClaim, ActionRecord, ClaimHold, ExclusiveEnding, ForwardHold, GrantDirectory,
     GrantRecord, GrantRevocation, MAX_GRANTS_PER_TREE, OfferRecord, Probe, Scope, ShareSubject,
-    an_owner_device_can_recover, can_recover,
+    an_owner_device_can_recover, can_recover, the_host_is_exclusive,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use vocabulary::{rights_for, unconditional_rights_for};
