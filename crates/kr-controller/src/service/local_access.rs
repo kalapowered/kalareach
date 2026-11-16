@@ -373,46 +373,21 @@ impl Controller {
         ))
     }
 
-    /// Whether the lease that [`Self::local_hold`] found, which `lease` says, still stands on the
-    /// clock now and as its cell publishes it: the end it was found to have has not come, and no
-    /// renewal that started another run of the bound and no restrictive change has ended it. Takes
-    /// no lock, so it may be asked inside a record's transaction.
-    ///
-    /// The cell's snapshot is copied out before either clock is read
-    /// ([`crate::grants::policy::HeldBound::published`]): loading a cell can allocate and lets go
-    /// of a reference, and a clock read before that would be older than the answer it decides.
-    /// After the copy it reads the two clocks, raises the floor with the wall reading, and compares.
-    pub(crate) fn lease_stands(&self, lease: &LeaseHeld) -> bool {
-        let published = lease.bound.as_ref().map(|bound| (bound, bound.published()));
-        if lease.end.is_some_and(|end| self.clock.now() >= end) {
-            return false;
-        }
-        published.is_none_or(|(bound, published)| {
-            // The continuous clock first and the wall clock after it, as every reader of a bound
-            // reads them.
-            let now = self.clock.now();
-            let utc_ms = self.settled_utc_now();
-            bound.stands_in(&published, now, utc_ms) == crate::grants::policy::Stands::Holds
-        })
-    }
-
     /// The caller a local request is decided as for pairing and owner confirmation: the host's own
     /// account, limited to the recovery set while the local owner has no live lease.
     ///
-    /// The caller carries the questions again, so that the places that record or answer what it asks
+    /// The caller carries the question again, so that the places that record or answer what it asks
     /// decide it at that moment and not only at the door: whether the local owner has no live lease
-    /// now ([`Self::local_owner_scope`]), and whether the lease the door found still stands,
-    /// neither of which takes a lock. The scope and the lease are first read together, under one
-    /// hold of the policy's lock, and the lease stays the caller's: its end and its bound are the
-    /// ones the door found.
+    /// now ([`Self::local_owner_scope`]), which takes no lock. The scope and the lease are first
+    /// read together, under one hold of the policy's lock, and the lease stays the caller's: its
+    /// end and its bound are the ones the door found, and the landing's footing holds the
+    /// mutation to them.
     pub(crate) fn local_caller(
         self: &Arc<Self>,
         actor_id: &kr_protocol::ids::ActorId,
     ) -> super::net::owner::Caller {
-        let (bound, lease) = self.read_local_lease();
-        let found = lease.clone();
+        let (bound, found) = self.read_local_lease();
         let for_the_scope = Arc::downgrade(self);
-        let for_the_lease = Arc::downgrade(self);
         super::net::owner::Caller::local(actor_id.clone())
             .confirming_recovery_only(bound == LocalOwnerBound::Closed)
             .asking_again_where_it_stands(move || {
@@ -424,11 +399,6 @@ impl Controller {
                     },
                     |controller| controller.local_owner_scope(&found),
                 )
-            })
-            .asking_again_whether_the_lease_stands(move || {
-                for_the_lease
-                    .upgrade()
-                    .is_some_and(|controller| controller.lease_stands(&lease))
             })
     }
 

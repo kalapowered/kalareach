@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kr_controller::error::ControllerError;
 use kr_controller::service::net::devices::DeviceDirectory;
 use kr_controller::service::net::invitations::{
     ActionSubject, HostOwner, InvitationRows, IssueTerms, PairingAction, TerminalStanding,
@@ -552,6 +553,19 @@ fn approve_as(
     answered: Answered,
     identities: &GrantIdentities,
 ) -> Result<PairingCommitment, PairingError> {
+    approve_after(harness, host, answered, identities, || {})
+}
+
+/// As [`approve_as`], with `lapse` run between the owner's answer and the pairing's commit: what
+/// the owner's authority loses there is judged again by the commit, which the record of the answer
+/// cannot have refused.
+fn approve_after(
+    harness: &Harness,
+    host: &mut Host<'_>,
+    answered: Answered,
+    identities: &GrantIdentities,
+    lapse: impl FnOnce(),
+) -> Result<PairingCommitment, PairingError> {
     let approved = host
         .locked_candidate()
         .expect("digests")
@@ -581,10 +595,14 @@ fn approve_as(
                 },
                 TimestampMs::new(10),
                 answered_by,
+                &Caller::local(harness.owner.actor_id.clone()).landed_for_ever(),
+                &ConfirmationDisplay::EstablishClock,
+                TerminalStanding::Bootstrap,
                 &|| Ok(()),
             )
             .expect("the answer is recorded");
     }
+    lapse();
     host.confirm(
         &harness.by(
             &approval,
@@ -1047,13 +1065,16 @@ fn a_spent_confirmation_cannot_be_spent_again() {
         .record_answered(
             &approval.proof,
             &PairingAction {
-                actor: owner,
+                actor: owner.clone(),
                 action_id: ActionId::new(kr_ipc::new_uuid()),
                 digest: Digest256::from_bytes([4; 32]),
                 subject: ActionSubject::Completed(approval.request.confirmation_id),
             },
             TimestampMs::new(10),
             None,
+            &Caller::local(owner).landed_for_ever(),
+            &ConfirmationDisplay::EstablishClock,
+            TerminalStanding::Bootstrap,
             &|| Ok(()),
         )
         .expect("answered");
@@ -1156,6 +1177,9 @@ fn an_action_identifier_is_spent_on_one_payload_across_the_pairing_methods() {
         &completed,
         TimestampMs::new(10),
         None,
+        &Caller::local(actor.clone()).landed_for_ever(),
+        &ConfirmationDisplay::EstablishClock,
+        TerminalStanding::Bootstrap,
         &|| Ok(()),
     )
     .expect("answered");
@@ -1537,14 +1561,21 @@ fn an_answer_whose_owner_device_was_revoked_commits_nothing() {
         .load(invitation_id)
         .expect("readable")
         .expect("a record");
-    directory
-        .revoke(
-            harness.owner_device_id.expect("the owner's device"),
-            TimestampMs::new(harness.clock_wall()),
-        )
-        .expect("revoked");
-
-    let refused = approve(&harness, &mut host);
+    // The owner's device is revoked after its answer is recorded and before the commit.
+    let refused = approve_after(
+        &harness,
+        &mut host,
+        Answered::ByTheOwnerDevice,
+        &harness.identities(),
+        || {
+            directory
+                .revoke(
+                    harness.owner_device_id.expect("the owner's device"),
+                    TimestampMs::new(harness.clock_wall()),
+                )
+                .expect("revoked");
+        },
+    );
     assert!(
         matches!(refused, Err(PairingError::OwnerConfirmationRequired)),
         "{refused:?}"
@@ -1585,14 +1616,21 @@ fn a_candidate_holding_the_signers_key_does_not_vouch_for_it() {
         .load(invitation_id)
         .expect("readable")
         .expect("a record");
-    directory
-        .revoke(
-            harness.owner_device_id.expect("the owner's device"),
-            TimestampMs::new(harness.clock_wall()),
-        )
-        .expect("revoked");
-
-    let refused = approve(&harness, &mut host);
+    // The owner's device is revoked after its answer is recorded and before the commit.
+    let refused = approve_after(
+        &harness,
+        &mut host,
+        Answered::ByTheOwnerDevice,
+        &harness.identities(),
+        || {
+            directory
+                .revoke(
+                    harness.owner_device_id.expect("the owner's device"),
+                    TimestampMs::new(harness.clock_wall()),
+                )
+                .expect("revoked");
+        },
+    );
     assert!(
         matches!(refused, Err(PairingError::OwnerConfirmationRequired)),
         "{refused:?}"
@@ -1671,6 +1709,9 @@ fn a_second_commitment_that_repeats_a_device_is_refused(same_device: bool) {
             },
             TimestampMs::new(10),
             harness.owner_device_id,
+            &Caller::local(harness.owner.actor_id.clone()).landed_for_ever(),
+            &ConfirmationDisplay::EstablishClock,
+            TerminalStanding::Bootstrap,
             &|| Ok(()),
         )
         .expect("the answer is recorded");
@@ -1790,9 +1831,14 @@ fn an_owner_grant_that_runs_out_before_the_commit_commits_nothing() {
         .load(invitation_id)
         .expect("readable")
         .expect("a record");
-    clock.advance(Duration::from_secs(61));
-
-    let refused = approve(&harness, &mut host);
+    // The grant runs out after the answer is recorded and before the commit.
+    let refused = approve_after(
+        &harness,
+        &mut host,
+        Answered::ByTheOwnerDevice,
+        &harness.identities(),
+        || clock.advance(Duration::from_secs(61)),
+    );
     assert!(
         matches!(refused, Err(PairingError::OwnerConfirmationRequired)),
         "{refused:?}"
@@ -1869,10 +1915,15 @@ fn an_owner_grant_that_runs_out_by_utc_first_commits_nothing() {
         .load(invitation_id)
         .expect("readable")
         .expect("a record");
-    // UTC runs past the grant's expiry; the continuous clock does not move.
-    wall.store(now + 61_000, Ordering::SeqCst);
-
-    let refused = approve(&harness, &mut host);
+    // UTC runs past the grant's expiry after the answer is recorded; the continuous clock does not
+    // move.
+    let refused = approve_after(
+        &harness,
+        &mut host,
+        Answered::ByTheOwnerDevice,
+        &harness.identities(),
+        || wall.store(now + 61_000, Ordering::SeqCst),
+    );
     assert!(
         matches!(refused, Err(PairingError::OwnerConfirmationRequired)),
         "{refused:?}"
@@ -1963,6 +2014,9 @@ fn a_confirmation_is_spent_only_while_the_record_that_answered_it_stands() {
             },
             TimestampMs::new(10),
             Some(answering),
+            &Caller::local(harness.owner.actor_id.clone()).landed_for_ever(),
+            &ConfirmationDisplay::EstablishClock,
+            TerminalStanding::Bootstrap,
             &|| Ok(()),
         )
         .expect("answered");
@@ -2312,4 +2366,59 @@ fn a_record_whose_end_the_host_cannot_prove_counts_as_live_until_it_is_revoked()
     )
     .expect("a new invitation commits once the record is revoked");
     assert_eq!(live_rows_of(&path, &harness), 1);
+}
+/// KR-REQ-10.05: the record of an answer verifies the confirmation again inside its transaction,
+/// after the lookup and before anything is written: a confirmation that no longer verifies is
+/// refused in the words the verification gives, and nothing is recorded.
+#[test]
+fn an_answer_whose_confirmation_no_longer_verifies_is_refused_and_records_nothing() {
+    let temp = tempfile::TempDir::new().expect("a directory on the internal disk");
+    let path = temp.path().join("registry.sqlite3");
+    let (_, rows) = open(&path);
+    let harness = Harness::new(rows.clone());
+    let approval = harness.approval(
+        SensitiveAction::ChangeHostAuthority,
+        Digest256::from_bytes([2; 32]),
+        None,
+    );
+    let owner = ActorId::new("local:501").expect("a principal");
+    let verified = std::sync::atomic::AtomicUsize::new(0);
+    let refused = rows
+        .record_answered(
+            &approval.proof,
+            &PairingAction {
+                actor: owner.clone(),
+                action_id: ActionId::new(kr_ipc::new_uuid()),
+                digest: Digest256::from_bytes([4; 32]),
+                subject: ActionSubject::Completed(approval.request.confirmation_id),
+            },
+            TimestampMs::new(10),
+            None,
+            &Caller::local(owner).landed_for_ever(),
+            &ConfirmationDisplay::EstablishClock,
+            TerminalStanding::Bootstrap,
+            &|| {
+                verified.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(ControllerError::Refused {
+                    code: ErrorCode::OwnerConfirmationRequired,
+                    detail: "the confirmation has expired".to_owned(),
+                })
+            },
+        )
+        .expect_err("the answer is refused");
+    assert_eq!(
+        refused.to_string(),
+        ControllerError::Refused {
+            code: ErrorCode::OwnerConfirmationRequired,
+            detail: "the confirmation has expired".to_owned(),
+        }
+        .to_string()
+    );
+    assert_eq!(verified.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        rows.acceptance(approval.request.confirmation_id)
+            .expect("readable")
+            .is_none(),
+        "nothing is recorded"
+    );
 }

@@ -82,9 +82,6 @@ pub struct Caller {
     /// Asks whether the host's local owner has no live lease now, for a local caller the door
     /// decided as one that is served ([`Self::decided_now`]); none for any other caller.
     scope_now: Option<ScopeNow>,
-    /// Asks whether the lease the door found for a local caller still stands, with no lock
-    /// ([`Self::lease_serves`]); none for any other caller.
-    lease_stands: Option<LeaseStands>,
     /// What the door that decided this caller handed its mutation to land with: the authority
     /// feed's ask, the footing made once at the door and the held bound of the local owner's lease
     /// ([`Landing`]). A caller no door landed has none, and the records of an owner's request and
@@ -171,16 +168,6 @@ impl std::fmt::Debug for ScopeNow {
     }
 }
 
-/// Whether the lease the door found for a local caller still stands. It takes no lock.
-#[derive(Clone)]
-struct LeaseStands(std::sync::Arc<dyn Fn() -> bool + Send + Sync>);
-
-impl std::fmt::Debug for LeaseStands {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("LeaseStands")
-    }
-}
-
 impl Caller {
     /// Describes a local caller authenticated by its operating-system identity.
     #[must_use]
@@ -192,7 +179,6 @@ impl Caller {
             confirms_the_clock_only: false,
             confirms_recovery_only: false,
             scope_now: None,
-            lease_stands: None,
             landing: None,
         }
     }
@@ -207,7 +193,6 @@ impl Caller {
             confirms_the_clock_only: false,
             confirms_recovery_only: false,
             scope_now: None,
-            lease_stands: None,
             landing: None,
         }
     }
@@ -241,18 +226,6 @@ impl Caller {
         self
     }
 
-    /// Marks a local caller as one whose lease is asked again inside the transaction that records
-    /// its request or answer: `stands` says whether the lease the door found for it still stands.
-    /// It takes no lock ([`Self::lease_serves`]).
-    #[must_use]
-    pub fn asking_again_whether_the_lease_stands(
-        mut self,
-        stands: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Self {
-        self.lease_stands = Some(LeaseStands(std::sync::Arc::new(stands)));
-        self
-    }
-
     /// This caller as the door decides it at this moment, with the lease that it was decided under.
     /// A local caller the door decided as one that is served is limited to the recovery set from
     /// the moment the host's local owner has no live lease on an exclusively organisation-managed
@@ -281,29 +254,6 @@ impl Caller {
         Scope {
             clock_only: self.confirms_the_clock_only,
             recovery_only: self.confirms_recovery_only,
-        }
-    }
-
-    /// Whether the lease the door found for this caller still serves the confirmation `display`
-    /// describes: a confirmation outside the recovery set needs it, and the recovery set does not.
-    /// It takes no lock, and it is the last question a record asks before it writes.
-    ///
-    /// # Errors
-    ///
-    /// Returns what the door tells a caller that no lease serves, when the lease has ended and
-    /// `display` is outside the recovery set.
-    pub fn lease_serves(&self, display: &ConfirmationDisplay) -> Result<()> {
-        let Some(stands) = &self.lease_stands else {
-            return Ok(());
-        };
-        if (stands.0)() {
-            return Ok(());
-        }
-        let unserved = self.clone().confirming_recovery_only(true);
-        if unserved.may_confirm_display(display) {
-            Ok(())
-        } else {
-            Err(unserved.refusal_to_confirm())
         }
     }
 
@@ -456,12 +406,6 @@ pub struct OwnerAuthority {
     /// confirmation it spends and before it takes the clock, and inside its commit.
     #[cfg(test)]
     pub(crate) pauses: EstablishPauses,
-    /// Where this host's own tests stop a request or an answer for an owner confirmation inside the
-    /// transaction that records it, which holds the record's lock, before it asks anything there,
-    /// so that a lease can end or a policy commit can take its lock in that wait. Compiled away in
-    /// every shipped build.
-    #[cfg(feature = "testing")]
-    inside_the_record: crate::service::ThreadPause,
     /// Where this host's own tests stop a request for an owner confirmation after every lookup of
     /// its action and before it takes the challenges' lock, so that a copy of the action can be
     /// recorded in that wait. Compiled away in every shipped build.
@@ -600,16 +544,6 @@ impl OwnerAuthority {
         self.clock.pass(by);
     }
 
-    /// Arms the pause the next request or answer for an owner confirmation stops at inside the
-    /// transaction that records it, which holds the record's lock, before it asks anything there.
-    /// Returns the end that says it has arrived, and the end that lets it go. The pause fires once.
-    #[cfg(feature = "testing")]
-    pub(crate) fn pause_inside_the_record(
-        &self,
-    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-        self.inside_the_record.arm()
-    }
-
     /// Arms the pause the next request for an owner confirmation stops at after every lookup of its
     /// action, before it takes the challenges' lock. Returns the end that says it has arrived, and
     /// the end that lets it go. The pause fires once.
@@ -641,8 +575,6 @@ impl OwnerAuthority {
             recovery: None,
             #[cfg(test)]
             pauses: EstablishPauses::default(),
-            #[cfg(feature = "testing")]
-            inside_the_record: crate::service::ThreadPause::default(),
             #[cfg(feature = "testing")]
             before_the_challenges: crate::service::ThreadPause::default(),
         }
@@ -1364,7 +1296,6 @@ impl OwnerAuthority {
         caller: &Caller,
         params: &OwnerConfirmationCompleteParams,
         action: (ActionId, Digest256),
-        admission: &dyn Fn() -> Result<()>,
         copied: &AtomicBool,
     ) -> Result<OwnerConfirmationCompleteResult> {
         let proof = &params.proof;
@@ -1402,6 +1333,7 @@ impl OwnerAuthority {
         if !caller.may_confirm_display(&entry.display) {
             return Err(caller.refusal_to_confirm());
         }
+        let display = entry.display.clone();
         let (signer, signer_device) = self.signer_for(caller, proof, entry, enrolment, params)?;
         verify_confirmation(&self.clock, &entry.request, proof, &signer, enrolment)
             .map_err(refusal)?;
@@ -1411,24 +1343,20 @@ impl OwnerAuthority {
                 "that challenge has already been answered with another proof",
             ));
         }
-        // The caller's scope is read again here, after the waits for the challenges' lock: the
-        // lease the door found can end in them, and the refusal is the door's own. It is read
-        // before the transaction that records the answer, for the reason it is read before a
-        // request's.
+        // The caller's scope as the door decides it now, with the bound of the lease the door
+        // found: that lease can end while the challenges' lock and the record's lock are waited
+        // for. The scope is read here, outside the transaction that records the answer, and takes
+        // no lock. The refusal is the door's own.
         let now = caller.decided_now();
-        if !now.may_confirm_display(&entry.display) {
+        if !now.may_confirm_display(&display) {
             return Err(now.refusal_to_confirm());
         }
-        // The admission is asked inside the transaction that records the answer, after every wait
-        // before it. It waits for the connection table, so the lease the door found is asked again
-        // after it, last, with no lock: it can end in the wait for the record's lock and in the
-        // wait for the table.
-        let display = &entry.display;
-        let in_the_record = || {
-            #[cfg(feature = "testing")]
-            self.inside_the_record.wait();
-            admission()?;
-            caller.lease_serves(display)
+        let terminal = self.terminal_standing(enrolment);
+        // The signer's standing is read inside the transaction that records the answer, and the
+        // confirmation is verified again there, after every wait before it.
+        let verified = || {
+            verify_confirmation(&self.clock, &entry.request, proof, &signer, enrolment)
+                .map_err(refusal)
         };
         let answered_at_ms = self.rows.record_answered(
             proof,
@@ -1440,7 +1368,10 @@ impl OwnerAuthority {
             },
             kr_ipc::now_ms(),
             signer_device,
-            &in_the_record,
+            &now,
+            &display,
+            terminal,
+            &verified,
         )?;
         // The first completion of a proof binds its answer to the record that signed it. A later
         // completion of the same proof, under another action, is a copy of that answer: the record
