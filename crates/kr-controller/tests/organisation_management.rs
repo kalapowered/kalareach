@@ -2691,30 +2691,26 @@ fn has_an_acceptance_on_record(fixture: &Fixture, id: kr_protocol::ids::Confirma
 }
 
 /// KR-REQ-17.54: the owner at the host asks for the confirmation of an invitation under a live
-/// lease, and the lease ends after the host read the request's scope and while the request is
-/// inside the transaction that records it, which holds the record's lock. The host refuses it with
-/// the words the door uses for that subject on a host whose local owner holds no lease, and
+/// lease, and the lease ends after the host read the request's scope and before the transaction
+/// that records it begins. The host refuses it with the words the door uses for that subject on a host whose local owner holds no lease, and
 /// records no challenge. The control: where the lease stands, the challenge is recorded and
 /// listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_confirmation_request_whose_owner_lease_ends_after_the_door_decided_it_records_no_challenge()
  {
-    let finished = ending_the_run_where_it_stops("the request stops inside the record");
+    let finished = ending_the_run_where_it_stops("the request stops before its record");
     for ends in [false, true] {
         let fixture = Fixture::start().await;
         let environment = fixture.host.environment_id;
         let owner = OwnerDevice::of(&fixture).await;
         let raw = a_host_whose_local_owner_holds_a_lease_of_ten_seconds(&fixture, &owner).await;
         let mut client = fixture.host.client().await;
-        let (arrived, release) = fixture
-            .host
-            .controller()
-            .pause_inside_the_record_of_a_confirmation();
+        let (arrived, release) = fixture.host.controller().pause_before_the_record_begins();
         let asking =
             tokio::spawn(
                 async move { calls::request(environment, &mut client, an_invitation()).await },
             );
-        arrives(arrived, "the request reaches the record").await;
+        arrives(arrived, "the request reaches its record").await;
         if ends {
             fixture.pass(Duration::from_secs(11));
         }
@@ -2807,10 +2803,10 @@ async fn a_confirmation_answer_whose_owner_lease_ends_after_the_door_decided_it_
 }
 
 /// KR-REQ-17.54: the owner at the host asks for the confirmation of an invitation under a live
-/// lease, and the lease ends while the request's admission waits for the connection table inside
-/// the transaction that records it: the lease is asked after the admission, so the refusal is the
-/// door's own and no challenge is recorded. The control: where the lease stands, the challenge is
-/// recorded and listed.
+/// lease, and the lease ends in the last wait of the transaction that records it, once the
+/// authority feed's refusal has been asked where it takes the connection table's lock: the lease is
+/// asked after that wait, so the refusal is the door's own and no challenge is recorded. The
+/// control: where the lease stands, the challenge is recorded and listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_confirmation_request_whose_owner_lease_ends_in_its_admission_records_no_challenge() {
     let finished = ending_the_run_where_it_stops("the request stops inside the record");
@@ -2823,26 +2819,20 @@ async fn a_confirmation_request_whose_owner_lease_ends_in_its_admission_records_
         let (arrived, release) = fixture
             .host
             .controller()
-            .pause_inside_the_record_of_a_confirmation();
+            .pause_after_the_record_asks_the_feed();
         let asking =
             tokio::spawn(
                 async move { calls::request(environment, &mut client, an_invitation()).await },
             );
-        arrives(arrived, "the request reaches the record").await;
-        let (in_the_admission, release_the_admission) =
-            fixture.host.controller().pause_before_the_last_fence_read();
-        release.send(()).expect("the request goes on");
-        arrives(in_the_admission, "the request reaches its admission").await;
+        arrives(arrived, "the request reaches the end of the feed's ask").await;
         if ends {
             fixture.pass(Duration::from_secs(11));
         }
-        release_the_admission
-            .send(())
-            .expect("the admission goes on");
+        release.send(()).expect("the request goes on");
         let asked = asking.await.expect("the request is answered");
         let listed = pending_on(&raw).await.pending;
         if ends {
-            let refused = asked.expect_err("a request whose lease ended in its admission");
+            let refused = asked.expect_err("a request whose lease ended in its last wait");
             let at_the_door = the_door_refusal_after_the_lease_ended(&fixture).await;
             assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
             assert_eq!(
@@ -2949,9 +2939,9 @@ async fn a_policy_commit_that_takes_its_lock_while_a_confirmation_request_is_in_
          wait for each other",
     );
 
-    // The request stops inside the record, which it holds.
-    let (in_the_record, let_the_request_go) =
-        controller.pause_inside_the_record_of_a_confirmation();
+    // The request stops inside the record, which it holds, once the feed's refusal has been asked
+    // where it takes its locks.
+    let (in_the_record, let_the_request_go) = controller.pause_after_the_record_asks_the_feed();
     let mut client = fixture.host.client().await;
     let asking =
         tokio::spawn(

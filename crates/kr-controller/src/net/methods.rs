@@ -360,7 +360,7 @@ impl Controller {
                                     .to_owned(),
                             }));
                         }
-                        owner.request_clock(&caller, action, admission.as_ref(), &copied)
+                        owner.request_clock(&caller, action, &copied)
                     })
                     .await;
                 }
@@ -380,7 +380,7 @@ impl Controller {
                             return noted_as_a_copy(requested, &copied);
                         }
                         let resolved = controller.organisation_exclusive_resolved(exclusive)?;
-                        owner.request(&caller, resolved, action, admission.as_ref(), &copied)
+                        owner.request(&caller, resolved, action, &copied)
                     })
                     .await;
                 }
@@ -409,13 +409,7 @@ impl Controller {
                         bootstrap: false,
                     };
                     return blocking(move || {
-                        pairing.request_resolved(
-                            &caller,
-                            resolved,
-                            action,
-                            admission.as_ref(),
-                            &copied,
-                        )
+                        pairing.request_resolved(&caller, resolved, action, &copied)
                     })
                     .await;
                 }
@@ -430,13 +424,7 @@ impl Controller {
                     return blocking(move || {
                         pairing.require_owner(&caller)?;
                         controller.check_organisation_proposal(&proposed_grant)?;
-                        pairing.request_confirmation(
-                            &caller,
-                            &params,
-                            action,
-                            admission.as_ref(),
-                            &copied,
-                        )
+                        pairing.request_confirmation(&caller, &params, action, &copied)
                     })
                     .await;
                 }
@@ -448,13 +436,7 @@ impl Controller {
                     return blocking(move || {
                         pairing.require_owner(&caller)?;
                         let resolved = controller.organisation_enrol_resolved(&enrol)?;
-                        pairing.request_resolved(
-                            &caller,
-                            resolved,
-                            action,
-                            admission.as_ref(),
-                            &copied,
-                        )
+                        pairing.request_resolved(&caller, resolved, action, &copied)
                     })
                     .await;
                 }
@@ -486,26 +468,12 @@ impl Controller {
                             detail: error.message,
                         })?;
                     return blocking(move || {
-                        pairing.request_resolved(
-                            &caller,
-                            resolved,
-                            action,
-                            admission.as_ref(),
-                            &copied,
-                        )
+                        pairing.request_resolved(&caller, resolved, action, &copied)
                     })
                     .await;
                 }
-                blocking(move || {
-                    pairing.request_confirmation(
-                        &caller,
-                        &params,
-                        action,
-                        admission.as_ref(),
-                        &copied,
-                    )
-                })
-                .await
+                blocking(move || pairing.request_confirmation(&caller, &params, action, &copied))
+                    .await
             }
             Method::PairInvite => {
                 let pairing = self.pairing_service()?;

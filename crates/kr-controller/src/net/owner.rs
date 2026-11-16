@@ -882,7 +882,6 @@ impl OwnerAuthority {
         caller: &Caller,
         resolved: Resolved,
         action: (ActionId, Digest256),
-        admission: &dyn Fn() -> Result<()>,
         copied: &AtomicBool,
     ) -> Result<OwnerConfirmationRequestResult> {
         self.require_owner(caller)?;
@@ -918,27 +917,15 @@ impl OwnerAuthority {
             self.endpoint(),
         )
         .map_err(refusal)?;
-        // The caller's scope is read again here, after the wait for the lock every challenge is
-        // issued under: the lease the door found can end in the waits before it, and the refusal is
-        // the door's own. The read waits for the policy's lock, so it is made before the
-        // transaction that records the request and never inside it: a policy commit holds the
-        // policy's lock while it writes to that record, so a request that held the record while it
-        // waited for the policy would wait for a commit that waits for the record.
+        // The caller's scope as the door decides it now, with the lease it was decided under: the
+        // lease the door found can end in the waits before this, and the refusal is the door's own.
+        // The read takes no lock.
         let now = caller.decided_now();
         if !now.may_confirm_display(&resolved.display) {
             return Err(now.refusal_to_confirm());
         }
-        // The admission is asked inside the transaction that records the request, after every wait
-        // before it; nothing is issued unless that record is written. It waits for the connection
-        // table, so the lease the door found is asked again after it, last, with no lock: it can
-        // end in the wait for the record's lock and in the wait for the table.
-        let display = &resolved.display;
-        let in_the_record = || {
-            #[cfg(feature = "testing")]
-            self.inside_the_record.wait();
-            admission()?;
-            caller.lease_serves(display)
-        };
+        // The standing is asked inside the transaction that records the request, after every wait
+        // before it; nothing is issued unless that record is written.
         let recorded = self.rows.record_requested(
             &PairingAction {
                 actor: caller.actor_id.clone(),
@@ -946,7 +933,8 @@ impl OwnerAuthority {
                 digest: action.1,
                 subject: ActionSubject::Requested(Box::new(request.clone())),
             },
-            &in_the_record,
+            &now,
+            &resolved.display,
         )?;
         if let Some(request) = recorded {
             copied.store(true, Ordering::Release);
@@ -1572,7 +1560,6 @@ impl OwnerAuthority {
         &self,
         caller: &Caller,
         action: (ActionId, Digest256),
-        admission: &dyn Fn() -> Result<()>,
         copied: &AtomicBool,
     ) -> Result<OwnerConfirmationRequestResult> {
         self.request(
@@ -1586,7 +1573,6 @@ impl OwnerAuthority {
                 bootstrap: true,
             },
             action,
-            admission,
             copied,
         )
     }
