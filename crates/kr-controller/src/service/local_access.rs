@@ -26,7 +26,7 @@ use crate::grants::policy::LocalOwnerBound;
 
 /// The refusal of a method the local owner's membership lease holds, when no lease is live.
 ///
-/// Only [`Controller::local_hold`] and [`Controller::lease_is_live_until`] make one: it names no record and no effect, and a held method
+/// Only [`Controller::local_hold`] makes one: it names no record and no effect, and a held method
 /// is refused before anything is looked for. There is no conversion into it from an error.
 #[derive(Debug)]
 pub(crate) struct LeaseNotLive {
@@ -280,23 +280,6 @@ impl Controller {
         standing.bound(now, now_ms) == LocalOwnerBound::Closed
     }
 
-    /// Whether a lease that [`Self::local_hold`] found live until `end` still is, on the clock now:
-    /// asked again after the locks that a check takes between the reading and the change, so that
-    /// a lease that ends in their wait is not read against a time taken before it. Takes no lock.
-    ///
-    /// # Errors
-    ///
-    /// Returns the refusal of a held method when the lease's end has come.
-    pub(crate) fn lease_is_live_until(
-        &self,
-        end: Option<kr_transport::clock::ContinuousInstant>,
-    ) -> std::result::Result<(), LeaseNotLive> {
-        if end.is_some_and(|end| self.clock.now() >= end) {
-            return Err(lease_not_live());
-        }
-        Ok(())
-    }
-
     /// Holds a local caller's use of `method` to the local owner's membership lease, at the
     /// daemon's door.
     ///
@@ -381,7 +364,7 @@ impl Controller {
     /// After the copy it reads the two clocks, raises the floor with the wall reading, and compares.
     pub(crate) fn lease_stands(&self, lease: &LeaseHeld) -> bool {
         let published = lease.bound.as_ref().map(|bound| (bound, bound.published()));
-        if self.lease_is_live_until(lease.end).is_err() {
+        if lease.end.is_some_and(|end| self.clock.now() >= end) {
             return false;
         }
         published.is_none_or(|(bound, published)| {
