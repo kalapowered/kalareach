@@ -1039,7 +1039,7 @@ impl ServiceHttp for StoppedByTheLogin {
         &'a self,
         _url: &'a str,
         _body: &'a [u8],
-        _headers: &'a [(&'a str, &'a str)],
+        _headers: &'a [kr_client::services::ServiceHeader<'a>],
     ) -> kr_client::services::ServiceFuture<'a, kr_client::services::ServiceHttpAnswer> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async {

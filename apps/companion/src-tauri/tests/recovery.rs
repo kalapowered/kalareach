@@ -948,7 +948,7 @@ impl ServiceHttp for Misreads {
         &'a self,
         url: &'a str,
         body: &'a [u8],
-        headers: &'a [(&'a str, &'a str)],
+        headers: &'a [kr_client::services::ServiceHeader<'a>],
     ) -> ServiceFuture<'a, kr_client::services::ServiceHttpAnswer> {
         Box::pin(async move {
             let answer = self.http.post_json(url, body, headers).await?;
@@ -960,7 +960,7 @@ impl ServiceHttp for Misreads {
         &'a self,
         url: &'a str,
         body: &'a [u8],
-        headers: &'a [(&'a str, &'a str)],
+        headers: &'a [kr_client::services::ServiceHeader<'a>],
         gate: &'a kr_client::services::SendGate,
     ) -> ServiceFuture<'a, Option<kr_client::services::ServiceHttpAnswer>> {
         Box::pin(async move {
