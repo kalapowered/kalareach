@@ -100,6 +100,7 @@ url.workspace = true
 # follow one rule for a service manager. It compiles to nothing without this feature, and no
 # shipped build enables it.
 testing = [
+    "kr-client/testing",
     "kr-describe/testing",
     "kr-ipc/testing",
     "kr-transport/testing",
