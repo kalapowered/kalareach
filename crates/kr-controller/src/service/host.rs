@@ -1041,6 +1041,7 @@ impl Controller {
         });
         checks.push(self.managed_services_check());
         checks.push(self.grants_check());
+        checks.push(self.voice_credentials.doctor_check());
         checks.extend(self.storage_account_check());
         checks.push(match &self.release_matrix {
             Some(runtime) => runtime.doctor_check(self).await,
