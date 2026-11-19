@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use kr_client::services::ServiceFuture;
 use kr_client::services::voice::{
-    ManagedVoiceService, VoiceClosure, VoiceHold, VoiceMetadata, VoiceRateQuote, VoiceRefusal,
+    VoiceClosure, VoiceHold, VoiceMetadata, VoiceProviderService, VoiceRateQuote, VoiceRefusal,
     VoiceRefusalReason, VoiceSession, VoiceSessionRequest, VoiceStart, VoiceStartLatency,
 };
 use kr_protocol::error::ErrorCode;
@@ -123,7 +123,7 @@ fn session_of(call: &str, replayed: bool) -> VoiceSession {
     }
 }
 
-impl ManagedVoiceService for ServiceScript {
+impl VoiceProviderService for ServiceScript {
     fn metadata(&self) -> ServiceFuture<'_, Option<VoiceMetadata>> {
         Box::pin(async move { Ok(None) })
     }
@@ -136,7 +136,22 @@ impl ManagedVoiceService for ServiceScript {
         "the scripted service".to_owned()
     }
 
-    fn start<'a>(&'a self, _request: &'a VoiceSessionRequest) -> ServiceFuture<'a, VoiceStart> {
+    fn begin<'a>(
+        &'a self,
+        _request: &'a VoiceSessionRequest,
+    ) -> ServiceFuture<'a, kr_client::services::StartAttempt> {
+        Box::pin(async { Ok(kr_client::services::StartAttempt::none()) })
+    }
+
+    fn abandon<'a>(&'a self, _attempt: kr_client::services::StartAttempt) -> ServiceFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn dispatch<'a>(
+        &'a self,
+        _attempt: kr_client::services::StartAttempt,
+        _request: &'a VoiceSessionRequest,
+    ) -> ServiceFuture<'a, VoiceStart> {
         Box::pin(async move {
             let answer = self
                 .answers
@@ -347,7 +362,7 @@ async fn with_service(
     world
         .controller
         .voice()
-        .attach_provider(Some(Arc::clone(&service) as Arc<dyn ManagedVoiceService>));
+        .attach_provider(Some(Arc::clone(&service) as Arc<dyn VoiceProviderService>));
     let device = paired(&world.controller, seed, None);
     let params = ready(&world.controller, device.device_id, world.session_id).await;
     (world, service, device.device_id, device.principal(), params)
@@ -413,7 +428,7 @@ async fn a_start_whose_answer_could_not_be_kept_leaves_its_hold_standing() {
     let service = ServiceScript::new(vec![Answer::Refuses { gate: Some(gate) }], true);
     controller
         .voice()
-        .attach_provider(Some(Arc::clone(&service) as Arc<dyn ManagedVoiceService>));
+        .attach_provider(Some(Arc::clone(&service) as Arc<dyn VoiceProviderService>));
     let device = paired(&controller, 61, None);
     let actor_id = device.principal();
     let params = ready(&controller, device.device_id, world.session_id).await;
@@ -526,7 +541,7 @@ async fn a_start_that_defers_a_call_keeps_its_hold_until_the_call_is_resolved() 
         );
         controller
             .voice()
-            .attach_provider(Some(Arc::clone(&service) as Arc<dyn ManagedVoiceService>));
+            .attach_provider(Some(Arc::clone(&service) as Arc<dyn VoiceProviderService>));
         let first = paired(&controller, 71, None);
         let second = paired(&controller, 72, None);
         let first_params = ready(&controller, first.device_id, world.session_id).await;
@@ -606,7 +621,7 @@ async fn a_start_that_comes_late_after_another_start_passed_leaves_its_hold_stan
     );
     controller
         .voice()
-        .attach_provider(Some(Arc::clone(&service) as Arc<dyn ManagedVoiceService>));
+        .attach_provider(Some(Arc::clone(&service) as Arc<dyn VoiceProviderService>));
     let device = paired(&controller, 62, None);
     let actor_id = device.principal();
     let params = ready(&controller, device.device_id, world.session_id).await;
@@ -701,7 +716,7 @@ async fn a_start_the_hold_refused_is_told_the_same_refusal_when_it_is_sent_again
     );
     controller
         .voice()
-        .attach_provider(Some(Arc::clone(&service) as Arc<dyn ManagedVoiceService>));
+        .attach_provider(Some(Arc::clone(&service) as Arc<dyn VoiceProviderService>));
     let device = paired(&controller, 63, None);
     let actor_id = device.principal();
     let params = ready(&controller, device.device_id, world.session_id).await;
@@ -893,7 +908,7 @@ async fn a_restart_keeps_a_hold_written_before_the_answer() {
     );
     controller
         .voice()
-        .attach_provider(Some(Arc::clone(&after) as Arc<dyn ManagedVoiceService>));
+        .attach_provider(Some(Arc::clone(&after) as Arc<dyn VoiceProviderService>));
     let params = ready(&controller, device_id, world.session_id).await;
     assert_eq!(
         hold_of(&controller, &actor_id).map(|row| row.action),
@@ -960,7 +975,7 @@ async fn a_restart_keeps_the_hold_of_an_unknown_outcome_and_not_the_refusal_of_a
         );
         controller
             .voice()
-            .attach_provider(Some(Arc::clone(&after) as Arc<dyn ManagedVoiceService>));
+            .attach_provider(Some(Arc::clone(&after) as Arc<dyn VoiceProviderService>));
         let params = ready(&controller, device_id, world.session_id).await;
         assert_eq!(
             hold_of(&controller, &actor_id).map(|row| row.action),

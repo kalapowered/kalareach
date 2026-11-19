@@ -2682,6 +2682,7 @@ async fn a_voice_call_over(
     let started = coordinator
         .start(
             device_id,
+            ActionId::new(Uuid::from_bytes([9; 16])),
             &VoiceStartParams {
                 session_ids: [session_id].into_iter().collect(),
                 offer_sdp: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n".to_owned(),
