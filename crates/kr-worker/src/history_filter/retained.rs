@@ -197,6 +197,8 @@ pub const fn result_content(method: Method) -> ResultContent {
         | Method::DeliveryDestinationSecretSet
         | Method::NetworkProxyLoginSet
         | Method::NetworkProxyLoginClear
+        | Method::VoiceCredentialSet
+        | Method::VoiceCredentialRemove
         | Method::PrivacySet
         | Method::PrivacyRetainedDelete
         | Method::HostPolicyConfirm

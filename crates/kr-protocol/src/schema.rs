@@ -280,6 +280,10 @@ use crate::voice::{
     VoicePrepareParams, VoicePrepareResult, VoiceRate, VoiceSessionDescriptor, VoiceStartParams,
     VoiceStartResult, VoiceStopParams, VoiceStopResult,
 };
+use crate::voice_credential::{
+    VoiceCredentialKind, VoiceCredentialRemoveParams, VoiceCredentialRemoveResult,
+    VoiceCredentialSetParams, VoiceCredentialSetResult,
+};
 use crate::worker::{
     AuthorityRevisionAck, AuthorityRevisionNotice, ControllerGenerationToken, GenerationAccepted,
     GenerationChallenge, WorkerDescriptor, WorkerLaunchSpec, WorkerReady, WorkerRendezvous,
@@ -894,6 +898,11 @@ pub fn protocol_schema() -> Value {
         "network_proxy_login_set_params" => NetworkProxyLoginSetParams,
         "network_proxy_login_clear_params" => NetworkProxyLoginClearParams,
         "network_proxy_login_result" => NetworkProxyLoginResult,
+        "voice_credential_set_params" => VoiceCredentialSetParams,
+        "voice_credential_set_result" => VoiceCredentialSetResult,
+        "voice_credential_remove_params" => VoiceCredentialRemoveParams,
+        "voice_credential_remove_result" => VoiceCredentialRemoveResult,
+        "voice_credential_kind" => VoiceCredentialKind,
         "destination_secret" => DestinationSecret,
         "destination_secret_kind" => DestinationSecretKind,
         "mail_account" => MailAccount,
