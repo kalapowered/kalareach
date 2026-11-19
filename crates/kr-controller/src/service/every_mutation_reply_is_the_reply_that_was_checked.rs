@@ -377,6 +377,7 @@ const WITHOUT_A_FIXTURE: &[Method] = &[
     Method::NetworkProxyLoginClear,
     Method::VoiceCredentialSet,
     Method::VoiceCredentialRemove,
+    Method::VoiceCredentialForgetCalls,
     Method::AccountSignIn,
     Method::AccountStorageSignIn,
     Method::AccountStorageSignOut,
