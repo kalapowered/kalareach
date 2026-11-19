@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 use kr_client::services::ServiceFuture;
 use kr_client::services::voice::{
-    VoiceClosure, VoiceHold, VoiceMetadata, VoiceProviderService, VoiceRateQuote, VoiceRefusal,
-    VoiceRefusalReason, VoiceSession, VoiceSessionRequest, VoiceStart, VoiceStartLatency,
+    VoiceClosure, VoiceHold, VoiceProviderService, VoiceProviderTerms, VoiceRateQuote,
+    VoiceRefusal, VoiceRefusalReason, VoiceSession, VoiceSessionRequest, VoiceStart,
+    VoiceStartLatency,
 };
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{ActionId, ActorId, DeviceId, SessionId};
@@ -124,8 +125,12 @@ fn session_of(call: &str, replayed: bool) -> VoiceSession {
 }
 
 impl VoiceProviderService for ServiceScript {
-    fn metadata(&self) -> ServiceFuture<'_, Option<VoiceMetadata>> {
-        Box::pin(async move { Ok(None) })
+    fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
+        Box::pin(async move { Ok(VoiceProviderTerms::Unquoted) })
+    }
+
+    fn account_bound(&self) -> bool {
+        true
     }
 
     fn call_is_open<'a>(&'a self, _call_id: &'a str) -> ServiceFuture<'a, bool> {
