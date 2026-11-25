@@ -11,8 +11,8 @@
 //! the editor is doing, nor who holds the input: both are what that screen shows.
 //!
 //! The answer is built in two steps, so that the input domain and a connection's list of
-//! attachments are never held together. [`take_seen`] reads all that the domain gives in one hold
-//! and lets it go. [`Seen::with_owner`] then asks the one thing the domain does not know, whether
+//! attachments are never held together. `take_seen` reads all that the domain gives in one hold
+//! and lets it go. `Seen::with_owner` then asks the one thing the domain does not know, whether
 //! the holder of the input is one of the asking connection's attachments.
 
 use kr_protocol::ids::{AttachmentId, SessionId};
