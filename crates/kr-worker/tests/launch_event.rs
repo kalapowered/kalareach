@@ -610,7 +610,25 @@ struct Device {
 
 /// One of the control daemon's connections to the worker, in `role`, for generation 1.
 async fn daemon_link(hosted: &Hosted, role: ControllerConnectionRole) -> BoundLink {
-    let mut link = BoundLink::connect(&hosted.endpoint, build())
+    daemon_link_of(
+        hosted.endpoint.clone(),
+        Arc::clone(&hosted.controller),
+        hosted.boot.clone(),
+        role,
+        1,
+    )
+    .await
+}
+
+/// A connection of the control daemon to the worker at `endpoint`, in `role`, for `generation`.
+async fn daemon_link_of(
+    endpoint: kr_ipc::paths::Endpoint,
+    controller: Arc<ControllerIdentity>,
+    boot: BootIdentity,
+    role: ControllerConnectionRole,
+    generation: u64,
+) -> BoundLink {
+    let mut link = BoundLink::connect(&endpoint, build())
         .await
         .expect("connects as the daemon");
     link.send(&ControlFrame::ControllerRole(role))
@@ -620,11 +638,9 @@ async fn daemon_link(hosted: &Hosted, role: ControllerConnectionRole) -> BoundLi
         ControlFrame::ControllerRole(declared) => assert_eq!(declared, role),
         other => panic!("the worker answered {other:?}"),
     }
-    let identity = Arc::clone(&hosted.controller);
-    let boot = hosted.boot.clone();
     link.present_generation(move |nonce| {
-        identity
-            .generation_token(ControllerGeneration::new(1), &boot, nonce)
+        controller
+            .generation_token(ControllerGeneration::new(generation), &boot, nonce)
             .map_err(kr_ipc::IpcError::from)
     })
     .await
@@ -790,6 +806,17 @@ impl Device {
     /// Returns the launch events the device was sent before the last answer it was given.
     fn take_sent(&mut self) -> Vec<LaunchSurfaceChanged> {
         self.sent.drain(..).collect()
+    }
+
+    /// Reads the device's link until a second passes with nothing on it, or the link ends, and
+    /// returns the launch events that came.
+    async fn events_until_quiet(&mut self) -> Vec<LaunchSurfaceChanged> {
+        while let Ok(Ok(frame)) =
+            tokio::time::timeout(Duration::from_secs(1), self.link.recv()).await
+        {
+            self.sent.extend(launch_event_of(frame));
+        }
+        self.take_sent()
     }
 
     /// Reads the device's link until a launch event that `wanted` accepts arrives, and returns it.
@@ -1709,4 +1736,64 @@ async fn a_detach_between_the_domain_read_and_the_list_read_sends_the_corrected_
         "the release that the detach made sent no corrected launch event",
     )
     .await;
+}
+
+/// An event that the task built while its connection was being withdrawn by a newer generation is
+/// not written. The connection is a device's, not the local owner's, so no lease ends with it and
+/// the latch is the one thing that refuses the write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_built_across_a_replaced_generation_is_not_written_to_the_replaced_connection() {
+    let hosted = managed().await;
+    let mut device = Device::connect(&hosted, common::a_scope_with_the_live_screen()).await;
+    let watching = device.attach(&hosted).await;
+    device
+        .subscribe(&hosted, watching)
+        .await
+        .expect("subscribes");
+    device
+        .next_event_where(
+            |event| event.input == LaunchInput::Free,
+            "the device's stream was sent no launch event after its first frame",
+        )
+        .await;
+    let (mut typist, typing) = attached_without_a_stream(&hosted, true).await;
+    let (at_the_wake, go_view) = hosted.service.stall_a_launch_view_before_its_build();
+    let (at_the_latch, go_withdrawal) = hosted.service.stall_next_withdrawal_after_the_latch();
+    let builds = hosted.service.view_builds();
+    // The lease is the change that the task is woken for. The stop holds it before it builds.
+    acquire(&hosted, &mut typist, typing).await;
+    arrived(
+        at_the_wake,
+        "the task did not take the change that the lease made",
+    )
+    .await;
+    // A newer generation presents itself, which withdraws the connections of the one before it.
+    let newer = tokio::spawn(daemon_link_of(
+        hosted.endpoint.clone(),
+        Arc::clone(&hosted.controller),
+        hosted.boot.clone(),
+        ControllerConnectionRole::Proxy,
+        2,
+    ));
+    arrived(
+        at_the_latch,
+        "the withdrawal did not reach the end of its latch",
+    )
+    .await;
+    go_view.send(()).expect("the task waits");
+    let started = std::time::Instant::now();
+    while hosted.service.view_builds() == builds {
+        assert!(
+            started.elapsed() < BOUND,
+            "the task did not build after the stop was let go"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    go_withdrawal.send(()).expect("the withdrawal waits");
+    let _newer = newer.await.expect("the newer generation was accepted");
+    let sent = device.events_until_quiet().await;
+    assert!(
+        sent.is_empty(),
+        "a launch event was written to a connection after its latch was set: {sent:?}"
+    );
 }
