@@ -706,6 +706,21 @@ pub struct WorkerService {
     /// or a lease that has ended since. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]
     delivery_frame_stall: Arc<crate::testing::Stall>,
+    /// A stop in a stream's delivery task, right after it has taken a change of the launch surface
+    /// and before it reads the input domain, which this host's own tests arm to have further
+    /// changes land in between. It is compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    delivery_view_stall: Arc<crate::testing::Stall>,
+    /// A stop in the same task after it has read the input domain and before it asks the
+    /// connection's attachment list, which this host's own tests arm to have an attachment leave
+    /// that list in between. It is compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    delivery_owner_stall: Arc<crate::testing::Stall>,
+    /// A stop in the same task once the event is built and before it is written, which this host's
+    /// own tests arm to see what stays free while an event waits to be written. It is compiled
+    /// away in every shipped build.
+    #[cfg(feature = "testing")]
+    delivery_event_stall: Arc<crate::testing::Stall>,
     /// How many times a stream's delivery task has built the launch surface, which this host's own
     /// tests read to tell a change that was built for from one that was not. It is compiled away in
     /// every shipped build.
@@ -1618,6 +1633,12 @@ impl WorkerService {
             attachments_taken_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             delivery_frame_stall: Arc::new(crate::testing::Stall::default()),
+            #[cfg(feature = "testing")]
+            delivery_view_stall: Arc::new(crate::testing::Stall::default()),
+            #[cfg(feature = "testing")]
+            delivery_owner_stall: Arc::new(crate::testing::Stall::default()),
+            #[cfg(feature = "testing")]
+            delivery_event_stall: Arc::new(crate::testing::Stall::default()),
             #[cfg(feature = "testing")]
             view_builds: Arc::default(),
             #[cfg(feature = "testing")]
@@ -2951,6 +2972,62 @@ impl WorkerService {
     #[must_use]
     pub fn view_builds(&self) -> usize {
         self.view_builds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns how many times a read of the launch view has found the input domain held and
+    /// waited for it, for this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn view_domain_waits(&self) -> usize {
+        self.runtime.input().view_waits()
+    }
+
+    /// Stops the next stream's delivery task right after it has taken a change of the launch
+    /// surface and before it reads the input domain, for this host's own tests.
+    ///
+    /// Returns the end that says the task has arrived, and the end that lets it go. The stop
+    /// fires once. Another stream's task can take it, so a test arms it with one stream open.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_a_launch_view_before_its_build(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.delivery_view_stall.arm()
+    }
+
+    /// Stops the next stream's delivery task after it has read the input domain and before it asks
+    /// its connection's attachment list, for this host's own tests.
+    ///
+    /// Returns the end that says the task has arrived, and the end that lets it go. The stop
+    /// fires once. Another stream's task can take it, so a test arms it with one stream open.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_a_launch_view_before_its_owner(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.delivery_owner_stall.arm()
+    }
+
+    /// Stops the next stream's delivery task once its launch event is built and before it writes
+    /// the event, for this host's own tests.
+    ///
+    /// Returns the end that says the task has arrived, and the end that lets it go. The stop
+    /// fires once. Another stream's task can take it, so a test arms it with one stream open.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_a_launch_event_before_its_write(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.delivery_event_stall.arm()
     }
 
     /// How many withdrawals are about to wait, or are waiting, for the attention fence's own lock,
@@ -4749,6 +4826,12 @@ impl WorkerService {
                 let frame_stall = Arc::clone(&self.delivery_frame_stall);
                 #[cfg(feature = "testing")]
                 let view_builds = Arc::clone(&self.view_builds);
+                #[cfg(feature = "testing")]
+                let view_stall = Arc::clone(&self.delivery_view_stall);
+                #[cfg(feature = "testing")]
+                let owner_stall = Arc::clone(&self.delivery_owner_stall);
+                #[cfg(feature = "testing")]
+                let event_stall = Arc::clone(&self.delivery_event_stall);
                 // The task reads the launch surface from the input domain, which it holds by this
                 // `Arc` for as long as it runs, and asks this connection's own list of attachments
                 // who the holder is. It never takes the session.
@@ -4806,8 +4889,12 @@ impl WorkerService {
                             // cleared first, so a change that lands during the build builds again.
                             if shown && view_due && opened {
                                 view_due = false;
+                                #[cfg(feature = "testing")]
+                                view_stall.stand();
                                 let (seen, epoch) =
                                     crate::launch_surface::take_seen(&input, &launch, shown);
+                                #[cfg(feature = "testing")]
+                                owner_stall.stand();
                                 let view = seen.with_owner(|id| connection.holds_attachment(id));
                                 #[cfg(feature = "testing")]
                                 view_builds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -4826,6 +4913,8 @@ impl WorkerService {
                                     )
                                 {
                                     sequence += 1;
+                                    #[cfg(feature = "testing")]
+                                    event_stall.stand();
                                     if !outlet.write(&frame).await {
                                         break;
                                     }

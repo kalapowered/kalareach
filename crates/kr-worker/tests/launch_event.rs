@@ -43,11 +43,13 @@ use kr_protocol::root::{
 };
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
+use kr_protocol::worker::{LocalAccess, LocalBound};
 use kr_shell_integration::contract::events::{BridgeEvent, HooksActivated};
 use kr_shell_integration::contract::fence::LeaseView;
 use kr_shell_integration::contract::qualification::ShellKind;
 use kr_shell_integration::contract::requests::{BridgeAnswer, WorkerRequest};
 use kr_worker::fence::{FenceDriver, Outbound, Step};
+use kr_worker::persistence::retention::OutputRetention;
 use kr_worker::pty::ShellCommand;
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
@@ -199,11 +201,21 @@ async fn managed() -> Hosted {
     }
 }
 
-/// Attaches a terminal and subscribes its stream. It may type when `input` is set.
-async fn attached(hosted: &Hosted, input: bool) -> (LocalClient, AttachmentId) {
-    let mut client = LocalClient::connect(&hosted.endpoint, LocalClientKind::Cli, build())
+/// Connects a terminal client.
+async fn connected(hosted: &Hosted) -> LocalClient {
+    LocalClient::connect(&hosted.endpoint, LocalClientKind::Cli, build())
         .await
-        .expect("connects");
+        .expect("connects")
+}
+
+/// Attaches a terminal of `dimensions` over `client`, and returns its identifier. It may type when
+/// `input` is set.
+async fn attach_over(
+    hosted: &Hosted,
+    client: &mut LocalClient,
+    input: bool,
+    dimensions: Dimensions,
+) -> AttachmentId {
     let mut requested = CanonicalSet::new();
     requested.insert(AttachmentCapability::ObserveTerminal);
     if input {
@@ -218,7 +230,7 @@ async fn attached(hosted: &Hosted, input: bool) -> (LocalClient, AttachmentId) {
                 session_id: hosted.session_id,
                 mode: AttachMode::Terminal,
                 claim_geometry: false,
-                dimensions: Nullable::some(Dimensions::new(80, 24)),
+                dimensions: Nullable::some(dimensions),
                 terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
                 requested,
             },
@@ -228,7 +240,16 @@ async fn attached(hosted: &Hosted, input: bool) -> (LocalClient, AttachmentId) {
         .expect("attaches")
         .to_typed()
         .expect("decodes");
-    let attachment_id = attached.attachment.attachment_id;
+    attached.attachment.attachment_id
+}
+
+/// Subscribes the output stream of an attachment over `client`, from `from_cursor`.
+async fn subscribe_over(
+    hosted: &Hosted,
+    client: &mut LocalClient,
+    attachment_id: AttachmentId,
+    from_cursor: Option<u64>,
+) {
     let mut streams = CanonicalSet::new();
     streams.insert(EventStream::Output);
     client
@@ -238,12 +259,26 @@ async fn attached(hosted: &Hosted, input: bool) -> (LocalClient, AttachmentId) {
                 session_id: hosted.session_id,
                 attachment_id,
                 streams,
-                from_cursor: Nullable::null(),
+                from_cursor: Nullable(from_cursor.map(U64::new)),
             },
         )
         .await
         .expect("reaches the worker")
         .expect("subscribes");
+}
+
+/// Attaches a terminal and subscribes its stream. It may type when `input` is set.
+async fn attached(hosted: &Hosted, input: bool) -> (LocalClient, AttachmentId) {
+    let mut client = connected(hosted).await;
+    let attachment_id = attach_over(hosted, &mut client, input, Dimensions::new(80, 24)).await;
+    subscribe_over(hosted, &mut client, attachment_id, None).await;
+    (client, attachment_id)
+}
+
+/// Attaches a terminal that has no stream. It may type when `input` is set.
+async fn attached_without_a_stream(hosted: &Hosted, input: bool) -> (LocalClient, AttachmentId) {
+    let mut client = connected(hosted).await;
+    let attachment_id = attach_over(hosted, &mut client, input, Dimensions::new(80, 24)).await;
     (client, attachment_id)
 }
 
@@ -573,29 +608,41 @@ struct Device {
     sent: VecDeque<LaunchSurfaceChanged>,
 }
 
-impl Device {
-    async fn connect(hosted: &Hosted, scope: HistoryScope) -> Self {
-        let mut link = BoundLink::connect(&hosted.endpoint, build())
-            .await
-            .expect("connects as the daemon");
-        link.send(&ControlFrame::ControllerRole(
-            ControllerConnectionRole::Proxy,
-        ))
+/// One of the control daemon's connections to the worker, in `role`, for generation 1.
+async fn daemon_link(hosted: &Hosted, role: ControllerConnectionRole) -> BoundLink {
+    let mut link = BoundLink::connect(&hosted.endpoint, build())
+        .await
+        .expect("connects as the daemon");
+    link.send(&ControlFrame::ControllerRole(role))
         .await
         .expect("declares the role");
-        match link.recv().await.expect("the worker answers") {
-            ControlFrame::ControllerRole(ControllerConnectionRole::Proxy) => {}
-            other => panic!("the worker answered {other:?}"),
-        }
-        let identity = Arc::clone(&hosted.controller);
-        let boot = hosted.boot.clone();
-        link.present_generation(move |nonce| {
-            identity
-                .generation_token(ControllerGeneration::new(1), &boot, nonce)
-                .map_err(kr_ipc::IpcError::from)
-        })
-        .await
-        .expect("the worker accepts the generation");
+    match link.recv().await.expect("the worker answers") {
+        ControlFrame::ControllerRole(declared) => assert_eq!(declared, role),
+        other => panic!("the worker answered {other:?}"),
+    }
+    let identity = Arc::clone(&hosted.controller);
+    let boot = hosted.boot.clone();
+    link.present_generation(move |nonce| {
+        identity
+            .generation_token(ControllerGeneration::new(1), &boot, nonce)
+            .map_err(kr_ipc::IpcError::from)
+    })
+    .await
+    .expect("the worker accepts the generation");
+    link
+}
+
+/// What the daemon's authority connection says to take local windows away: the host is closed.
+fn closed(sequence: u64) -> LocalAccess {
+    LocalAccess {
+        sequence: U64::new(sequence),
+        bound: LocalBound::Closed,
+    }
+}
+
+impl Device {
+    async fn connect(hosted: &Hosted, scope: HistoryScope) -> Self {
+        let link = daemon_link(hosted, ControllerConnectionRole::Proxy).await;
         // What the daemon does before it forwards a device's mutation: the worker acknowledges the
         // revision the grant was validated at.
         common::announced_over_a_link_of_its_own(
@@ -743,6 +790,28 @@ impl Device {
     /// Returns the launch events the device was sent before the last answer it was given.
     fn take_sent(&mut self) -> Vec<LaunchSurfaceChanged> {
         self.sent.drain(..).collect()
+    }
+
+    /// Reads the device's link until a launch event that `wanted` accepts arrives, and returns it.
+    /// `what` is what the case says when none arrives.
+    async fn next_event_where(
+        &mut self,
+        wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
+        what: &str,
+    ) -> LaunchSurfaceChanged {
+        let deadline = tokio::time::Instant::now() + BOUND;
+        loop {
+            while let Some(event) = self.sent.pop_front() {
+                if wanted(&event) {
+                    return event;
+                }
+            }
+            let frame = tokio::time::timeout_at(deadline, self.link.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{what}"))
+                .expect("the link is open");
+            self.sent.extend(launch_event_of(frame));
+        }
     }
 }
 
@@ -1219,4 +1288,425 @@ async fn a_keystroke_is_accepted_while_a_launch_surface_read_waits_for_the_attac
         LaunchInput::HeldElsewhere,
         "the connection that does not own the holder is told it is held elsewhere"
     );
+}
+
+/// Waits until a stop that the case armed says its step has been reached. `what` is what the case
+/// says when it is not.
+async fn arrived(at: tokio::sync::oneshot::Receiver<()>, what: &str) {
+    tokio::time::timeout(BOUND, at)
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+        .expect("the stop was armed and not dropped");
+}
+
+/// Whether the editor changed since the fence.
+fn is_changed_since_the_fence(event: &LaunchSurfaceChanged) -> bool {
+    event.editor
+        == LaunchEditor::Unverified {
+            reason: LaunchUnverified::ChangedSinceFence,
+        }
+}
+
+/// A projected stream is told nothing of the launch surface before its first frame: the gap notice
+/// that opens the stream does not count as its first frame, and the event follows the first frame
+/// that does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_notification_that_is_not_a_gap_is_never_the_event() {
+    let hosted = managed().await;
+    // Output the session no longer retains, so that a stream opened at its start is told of a gap.
+    {
+        let mut session = hosted.runtime.session();
+        // More than the session keeps in memory (1 MiB), so that what its spool gives up is gone.
+        for _ in 0..160 {
+            session.ingest_output(&[b'x'; 8192]);
+        }
+        let retained = session.retained_output_bytes();
+        let evicted = session.apply_output_retention(
+            OutputRetention::new(Duration::from_secs(7 * 24 * 60 * 60), 1 << 30, 1024),
+            retained,
+            kr_ipc::now_ms(),
+            true,
+        );
+        assert!(!evicted.is_empty(), "the session cap took nothing");
+        assert!(session.oldest_retained_cursor() > 0);
+    }
+    // The stream is the only one, so the stop meets its first projection frame.
+    let (at_the_frame, go) = hosted.service.stall_a_delivery_before_its_next_frame();
+    let mut client = connected(&hosted).await;
+    let attachment_id = attach_over(&hosted, &mut client, true, Dimensions::new(40, 12)).await;
+    subscribe_over(&hosted, &mut client, attachment_id, Some(0)).await;
+    arrived(
+        at_the_frame,
+        "the projected stream did not reach its first projection frame",
+    )
+    .await;
+    // The view moves while that frame is held.
+    let epoch = acquire(&hosted, &mut client, attachment_id).await;
+    let mut seen = Vec::new();
+    while let Ok(frame) = tokio::time::timeout(Duration::from_millis(500), client.recv()).await {
+        seen.push(frame.expect("the stream is open"));
+    }
+    assert!(
+        !seen.is_empty(),
+        "the stream was told of no gap before its first frame"
+    );
+    assert!(
+        seen.into_iter()
+            .all(|frame| launch_event_of(frame).is_none()),
+        "a launch event was sent before the first frame that is not a gap"
+    );
+    go.send(()).expect("the delivery waits");
+    let (told, before) = launch_event_where(
+        &mut client,
+        |event| event.input == LaunchInput::HeldHere,
+        "no launch event followed the first projection frame",
+    )
+    .await;
+    assert!(
+        before > 0,
+        "the launch event came before the first projection frame: {told:?} {epoch:?}"
+    );
+}
+
+/// A burst of changes that lands while the task waits to build is sent as one event, and that event
+/// shows the last of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_of_changes_sends_an_event_that_shows_the_last() {
+    let hosted = managed().await;
+    let session_id = hosted.session_id;
+    let (mut typist, typing) = attached_without_a_stream(&hosted, true).await;
+    let (mut watcher, _) = attached(&hosted, false).await;
+    next_launch_event(
+        &mut watcher,
+        "the stream was sent no launch event after its first frame",
+    )
+    .await;
+    let (at_the_wake, go) = hosted.service.stall_a_launch_view_before_its_build();
+    let epoch = acquire(&hosted, &mut typist, typing).await;
+    arrived(
+        at_the_wake,
+        "the task did not take the change that the lease made",
+    )
+    .await;
+    // The change that woke the task is the lease. Two more land before it builds.
+    stand_a_prompt(&hosted, 1);
+    write(session_id, &mut typist, typing, epoch, 0, b"a")
+        .await
+        .expect("the key is accepted");
+    go.send(()).expect("the task waits");
+    let (told, _) = next_launch_event(&mut watcher, "the burst sent no launch event").await;
+    assert!(
+        is_changed_since_the_fence(&told) && told.input == LaunchInput::HeldElsewhere,
+        "the event that followed the burst does not show its last change: {told:?}"
+    );
+    quiet_builds(&hosted).await;
+    let (surface, later) = surface_and_events_before_it(&mut watcher, session_id).await;
+    assert!(
+        later.is_empty(),
+        "the burst sent more than one event: {later:?}"
+    );
+    assert!(
+        says(&surface, &told),
+        "the event says {told:?} and a read taken after it says {surface:?}"
+    );
+}
+
+/// A burst that ends on what the stream was last told is still sent, because a read in between may
+/// have seen another answer: two changes passed, and the second undid the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_whose_final_view_equals_the_last_sent_still_sends_an_event() {
+    let hosted = managed().await;
+    let session_id = hosted.session_id;
+    let (mut typist, typing) = attached_without_a_stream(&hosted, true).await;
+    let (mut watcher, _) = attached(&hosted, false).await;
+    next_launch_event(
+        &mut watcher,
+        "the stream was sent no launch event after its first frame",
+    )
+    .await;
+    let epoch = acquire(&hosted, &mut typist, typing).await;
+    launch_event_where(
+        &mut watcher,
+        |event| event.input == LaunchInput::HeldElsewhere,
+        "taking the lease sent no launch event to the other stream",
+    )
+    .await;
+    // A barrier and a quiet count, so that the stop meets the change below and no other.
+    let (_, owed) = surface_and_events_before_it(&mut watcher, session_id).await;
+    quiet_builds(&hosted).await;
+    assert!(
+        owed.is_empty(),
+        "taking the lease sent a second launch event: {owed:?}"
+    );
+    let (at_the_wake, go) = hosted.service.stall_a_launch_view_before_its_build();
+    // The first change lets the lease go, and the task takes it. The second takes the lease again.
+    release(&hosted, &mut typist, typing, epoch).await;
+    arrived(
+        at_the_wake,
+        "the task did not take the change that the release made",
+    )
+    .await;
+    let read = surface_over(&mut typist, session_id).await;
+    assert_eq!(
+        read.input,
+        LaunchInput::Free,
+        "a read while the task waited did not see the lease let go"
+    );
+    acquire(&hosted, &mut typist, typing).await;
+    go.send(()).expect("the task waits");
+    let (told, _) = next_launch_event(
+        &mut watcher,
+        "a burst that ended on what the stream was last told sent no launch event",
+    )
+    .await;
+    assert_eq!(
+        told.input,
+        LaunchInput::HeldElsewhere,
+        "the event after the burst does not show its last change: {told:?}"
+    );
+}
+
+/// The end of a connection that holds the lease is told to the other stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connections_cleanup_sends_the_holder_change_to_the_other_streams() {
+    let hosted = managed().await;
+    let (mut watcher, _) = attached(&hosted, false).await;
+    let (typist, _, _) = controlling(&hosted).await;
+    launch_event_where(
+        &mut watcher,
+        |event| event.input == LaunchInput::HeldElsewhere,
+        "taking the lease sent no launch event to the other stream",
+    )
+    .await;
+    drop(typist);
+    launch_event_where(
+        &mut watcher,
+        |event| event.input == LaunchInput::Free,
+        "the end of the connection that held the lease sent no launch event to the other stream",
+    )
+    .await;
+}
+
+/// The withdrawal of a connection by a restriction of local access is told to a stream that the
+/// restriction leaves open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restriction_withdrawal_sends_the_holder_change_to_the_other_streams() {
+    let hosted = managed().await;
+    let mut device = Device::connect(&hosted, common::a_scope_with_the_live_screen()).await;
+    let watching = device.attach(&hosted).await;
+    device
+        .subscribe(&hosted, watching)
+        .await
+        .expect("subscribes");
+    device
+        .next_event_where(
+            |event| event.input == LaunchInput::Free,
+            "the device's stream was sent no launch event after its first frame",
+        )
+        .await;
+    let (_typist, _, _) = controlling(&hosted).await;
+    device
+        .next_event_where(
+            |event| event.input == LaunchInput::HeldElsewhere,
+            "taking the lease sent no launch event to the device's stream",
+        )
+        .await;
+    let mut authority = daemon_link(&hosted, ControllerConnectionRole::Authority).await;
+    authority
+        .announce_local_access(closed(1))
+        .await
+        .expect("the worker takes the statement");
+    device
+        .next_event_where(
+            |event| event.input == LaunchInput::Free,
+            "the withdrawal of the connection that held the lease sent no launch event to the device's stream",
+        )
+        .await;
+}
+
+/// An event that the task built while its connection was being withdrawn is not written: the
+/// withdrawal had set the latch before the task went on, and the task's abort takes effect only
+/// where it yields.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_built_across_a_withdrawal_is_not_written_to_the_withdrawn_connection() {
+    let hosted = managed().await;
+    let (mut window, watching) = attached(&hosted, true).await;
+    next_launch_event(
+        &mut window,
+        "the stream was sent no launch event after its first frame",
+    )
+    .await;
+    let (at_the_wake, go_view) = hosted.service.stall_a_launch_view_before_its_build();
+    let (at_the_latch, go_withdrawal) = hosted.service.stall_next_withdrawal_after_the_latch();
+    let builds = hosted.service.view_builds();
+    // The lease is the change that the task is woken for. The stop holds it before it builds.
+    acquire(&hosted, &mut window, watching).await;
+    arrived(
+        at_the_wake,
+        "the task did not take the change that the lease made",
+    )
+    .await;
+    let mut authority = daemon_link(&hosted, ControllerConnectionRole::Authority).await;
+    let statement = tokio::spawn(async move {
+        let _ = authority.announce_local_access(closed(1)).await;
+        authority
+    });
+    arrived(
+        at_the_latch,
+        "the withdrawal did not reach the end of its latch",
+    )
+    .await;
+    // The latch is set and the task's abort is pending. The task goes on, builds and meets the latch
+    // at its write.
+    go_view.send(()).expect("the task waits");
+    let started = std::time::Instant::now();
+    while hosted.service.view_builds() == builds {
+        assert!(
+            started.elapsed() < BOUND,
+            "the task did not build after the stop was let go"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    go_withdrawal.send(()).expect("the withdrawal waits");
+    let _authority = statement.await.expect("the statement ended");
+    // What the connection was sent is in its socket by now. The connection may stay open after its
+    // withdrawal, so the read ends at the first second with nothing in it.
+    while let Ok(Ok(frame)) = tokio::time::timeout(Duration::from_secs(1), window.recv()).await {
+        assert!(
+            launch_event_of(frame).is_none(),
+            "a launch event was written to a connection after its latch was set"
+        );
+    }
+}
+
+/// A keystroke is accepted, and the connection's attachments are taken when it ends, while an event
+/// waits to be written: the task holds neither the input domain nor the list across the write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 16)]
+async fn the_domain_and_the_list_are_free_while_the_event_waits_to_be_written() {
+    let hosted = managed().await;
+    let session_id = hosted.session_id;
+    let (mut typist, typing) = attached_without_a_stream(&hosted, true).await;
+    let (mut watcher, _) = attached(&hosted, false).await;
+    next_launch_event(
+        &mut watcher,
+        "the stream was sent no launch event after its first frame",
+    )
+    .await;
+    let (at_the_write, go) = hosted.service.stall_a_launch_event_before_its_write();
+    let epoch = acquire(&hosted, &mut typist, typing).await;
+    arrived(
+        at_the_write,
+        "the task did not reach the write of its event",
+    )
+    .await;
+    let (sent, accepted) = std::sync::mpsc::channel();
+    // The task keeps the client, so that the end of its connection is not the one the stop below
+    // waits for.
+    let typing_task = tokio::spawn(async move {
+        let written = write(session_id, &mut typist, typing, epoch, 0, b"a").await;
+        let _ = sent.send(written.is_ok());
+        typist
+    });
+    assert_eq!(
+        accepted.recv_timeout(BOUND),
+        Ok(true),
+        "the keystroke was not accepted while the event waited to be written"
+    );
+    let (taken, go_taken) = hosted
+        .service
+        .stall_a_connection_after_its_attachments_are_taken();
+    drop(watcher);
+    arrived(
+        taken,
+        "the connection's attachments were not taken while the event waited to be written",
+    )
+    .await;
+    go_taken.send(()).expect("the connection waits");
+    go.send(()).expect("the task waits");
+    let _typist = typing_task.await.expect("the keystroke task ended");
+}
+
+/// An attach takes no lease and moves nothing the launch view reads. The lease taken after it tells
+/// the connection that took it `held_here` and another connection `held_elsewhere`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_takes_no_lease_and_sends_no_event_and_the_lease_taken_after_it_sends_held_here()
+{
+    let hosted = managed().await;
+    let session_id = hosted.session_id;
+    let (mut holder, _) = attached(&hosted, true).await;
+    let (mut other, _) = attached(&hosted, false).await;
+    for client in [&mut holder, &mut other] {
+        next_launch_event(
+            client,
+            "the stream was sent no launch event after its first frame",
+        )
+        .await;
+    }
+    let builds = quiet_builds(&hosted).await;
+    let second = attach_over(&hosted, &mut holder, true, Dimensions::new(80, 24)).await;
+    for client in [&mut holder, &mut other] {
+        let (_, owed) = surface_and_events_before_it(client, session_id).await;
+        assert!(owed.is_empty(), "an attach sent a launch event: {owed:?}");
+    }
+    assert_eq!(
+        quiet_builds(&hosted).await,
+        builds,
+        "an attach made a stream build the launch surface"
+    );
+    acquire(&hosted, &mut holder, second).await;
+    launch_event_where(
+        &mut holder,
+        |event| event.input == LaunchInput::HeldHere,
+        "the lease taken on a second attachment did not tell its connection it holds it",
+    )
+    .await;
+    launch_event_where(
+        &mut other,
+        |event| event.input == LaunchInput::HeldElsewhere,
+        "the lease taken on a second attachment did not tell another connection it is held elsewhere",
+    )
+    .await;
+}
+
+/// A detach that lands between the task's read of the domain and its question to the list makes an
+/// answer that was never true at one instant, and the release that the detach made sends the
+/// corrected one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_detach_between_the_domain_read_and_the_list_read_sends_the_corrected_answer() {
+    let hosted = managed().await;
+    let (mut parent, _) = attached(&hosted, false).await;
+    let held = attach_over(&hosted, &mut parent, true, Dimensions::new(80, 24)).await;
+    next_launch_event(
+        &mut parent,
+        "the stream was sent no launch event after its first frame",
+    )
+    .await;
+    quiet_builds(&hosted).await;
+    // The lease is the change that the task is woken for. It reads the holder and stops there.
+    let (at_the_owner, go) = hosted.service.stall_a_launch_view_before_its_owner();
+    acquire(&hosted, &mut parent, held).await;
+    arrived(
+        at_the_owner,
+        "the task did not reach its question to the list",
+    )
+    .await;
+    detach(&hosted, &mut parent, held).await;
+    go.send(()).expect("the task waits");
+    let (crossed, _) = launch_event_where(
+        &mut parent,
+        |event| event.input == LaunchInput::HeldElsewhere,
+        "the answer that the detach made between the two reads was not sent",
+    )
+    .await;
+    assert_eq!(
+        crossed.input,
+        LaunchInput::HeldElsewhere,
+        "the holder was read before the detach and the list after it"
+    );
+    launch_event_where(
+        &mut parent,
+        |event| event.input == LaunchInput::Free,
+        "the release that the detach made sent no corrected launch event",
+    )
+    .await;
 }
