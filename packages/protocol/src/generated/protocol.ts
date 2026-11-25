@@ -3919,6 +3919,7 @@ export interface KalaReachProtocol {
   root_editor_leave_result?: RootEditorLeaveResult
   root_eof_detach_params?: RootEofDetachParams
   root_eof_detach_result?: RootEofDetachResult
+  root_launch_surface_changed?: LaunchSurfaceChanged
   run_tests_params?: RunTestsParams
   sealed_envelope?: SealedEnvelope
   sealed_recovery_bundle?: SealedRecoveryBundle
@@ -29713,6 +29714,67 @@ export interface RootEofDetachResult {
    * The state after the detach. The fence is invalidated before this answer is sent.
    */
   state: 'outside' | 'unfenced' | 'fenced' | 'launch_reserved' | 'closing'
+}
+/**
+ * The `shell.launch.surface.changed` attachment event: what `shell.launch.surface` would have
+ * answered to the connection the event goes to, without the shell and the offers.
+ *
+ * It is advice, as the read is. The worker reads the prompt and the input lease first and the
+ * connection's own attachments a moment later, so a payload can lag the state and can combine
+ * two states that never held together; the next event corrects it. A client waits for a read
+ * that began after the event before it lights a launch, and the worker checks the input lease
+ * and the fence when a launch arrives.
+ */
+export interface LaunchSurfaceChanged {
+  /**
+   * Whether the root editor is at an empty prompt a launch can be installed in.
+   */
+  editor:
+    | {
+        /**
+         * The buffer revision the reader acknowledged as empty, which a launch quotes.
+         */
+        buffer_revision: string
+        /**
+         * The shell's working-directory revision. It shows where the shell is; a launch does not
+         * quote it.
+         */
+        cwd_revision: string
+        /**
+         * The prompt the fence was proved at, which a launch quotes.
+         */
+        prompt_generation: string
+        state: 'verified'
+      }
+    | {
+        /**
+         * The first reason that holds.
+         */
+        reason:
+          | 'closing'
+          | 'not_a_shell'
+          | 'stock_shell'
+          | 'profile_forbids'
+          | 'not_shown'
+          | 'starting'
+          | 'integration_lost'
+          | 'not_at_prompt'
+          | 'not_primary_prompt'
+          | 'launch_in_progress'
+          | 'no_fence'
+          | 'buffer_not_empty'
+          | 'reader_pending'
+          | 'changed_since_fence'
+        state: 'unverified'
+      }
+  /**
+   * How the connection the event goes to stands to the session's input.
+   */
+  input: 'held_here' | 'held_elsewhere' | 'free' | 'withheld'
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
 }
 /**
  * Parameters of a `run_tests` node.

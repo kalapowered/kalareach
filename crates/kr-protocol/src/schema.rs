@@ -226,12 +226,12 @@ use crate::relay::{
     SignedRelayConsumptionReceipt, SignedRelayInstanceRegistration,
 };
 use crate::root::{
-    EditorBusyEvent, EditorFence, FencePublication, RootCommandAcceptedParams,
-    RootCommandAcceptedResult, RootCommandBlockParams, RootCommandBlockResult,
-    RootCommandResolveParams, RootCommandResolveResult, RootEditorEnterParams,
-    RootEditorEnterResult, RootEditorFenceParams, RootEditorFenceResult, RootEditorLeaveParams,
-    RootEditorLeaveResult, RootEofDetachParams, RootEofDetachResult, ShellLaunchParams,
-    ShellLaunchResult, ShellLaunchSurfaceParams, ShellLaunchSurfaceResult,
+    EditorBusyEvent, EditorFence, FencePublication, LaunchSurfaceChanged,
+    RootCommandAcceptedParams, RootCommandAcceptedResult, RootCommandBlockParams,
+    RootCommandBlockResult, RootCommandResolveParams, RootCommandResolveResult,
+    RootEditorEnterParams, RootEditorEnterResult, RootEditorFenceParams, RootEditorFenceResult,
+    RootEditorLeaveParams, RootEditorLeaveResult, RootEofDetachParams, RootEofDetachResult,
+    ShellLaunchParams, ShellLaunchResult, ShellLaunchSurfaceParams, ShellLaunchSurfaceResult,
 };
 use crate::semantic::SemanticContinuation;
 use crate::service::ServiceRequestSignature;
@@ -632,6 +632,7 @@ pub fn protocol_schema() -> Value {
         "root_editor_leave_result" => RootEditorLeaveResult,
         "root_eof_detach_params" => RootEofDetachParams,
         "root_eof_detach_result" => RootEofDetachResult,
+        "root_launch_surface_changed" => LaunchSurfaceChanged,
         "sealed_envelope" => SealedEnvelope,
         "sealed_recovery_bundle" => SealedRecoveryBundle,
         "semantic_continuation" => SemanticContinuation,

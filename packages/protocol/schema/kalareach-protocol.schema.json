@@ -21936,6 +21936,30 @@
         }
       ]
     },
+    "LaunchSurfaceChanged": {
+      "additionalProperties": false,
+      "description": "The `shell.launch.surface.changed` attachment event: what `shell.launch.surface` would have\nanswered to the connection the event goes to, without the shell and the offers.\n\nIt is advice, as the read is. The worker reads the prompt and the input lease first and the\nconnection's own attachments a moment later, so a payload can lag the state and can combine\ntwo states that never held together; the next event corrects it. A client waits for a read\nthat began after the event before it lights a launch, and the worker checks the input lease\nand the fence when a launch arrives.",
+      "properties": {
+        "editor": {
+          "$ref": "#/$defs/LaunchEditor",
+          "description": "Whether the root editor is at an empty prompt a launch can be installed in."
+        },
+        "input": {
+          "$ref": "#/$defs/LaunchInput",
+          "description": "How the connection the event goes to stands to the session's input."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session_id",
+        "editor",
+        "input"
+      ],
+      "type": "object"
+    },
     "LaunchUnverified": {
       "description": "Why the worker cannot vouch for the prompt, in the order it tests them.",
       "oneOf": [
@@ -48386,6 +48410,9 @@
     },
     "root_eof_detach_result": {
       "$ref": "#/$defs/RootEofDetachResult"
+    },
+    "root_launch_surface_changed": {
+      "$ref": "#/$defs/LaunchSurfaceChanged"
     },
     "run_tests_params": {
       "$ref": "#/$defs/RunTestsParams"

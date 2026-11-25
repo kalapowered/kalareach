@@ -47,6 +47,10 @@
     {
       "name": "session.resync",
       "payload": "ResyncRequired"
+    },
+    {
+      "name": "shell.launch.surface.changed",
+      "payload": "LaunchSurfaceChanged"
     }
   ],
   "methods": [
@@ -289,6 +293,7 @@
     "InputReleaseParams",
     "InputWriteParams",
     "InputWriteResult",
+    "LaunchSurfaceChanged",
     "OutputEvent",
     "PluginActionInvokeParams",
     "PluginActionInvokeResult",

@@ -65,8 +65,8 @@ use crate::recovery::{
     OutputEvent, ResyncRequired,
 };
 use crate::root::{
-    EDITOR_BUSY_EVENT, EditorBusyEvent, ShellLaunchParams, ShellLaunchResult,
-    ShellLaunchSurfaceParams, ShellLaunchSurfaceResult,
+    EDITOR_BUSY_EVENT, EditorBusyEvent, LAUNCH_SURFACE_CHANGED_EVENT, LaunchSurfaceChanged,
+    ShellLaunchParams, ShellLaunchResult, ShellLaunchSurfaceParams, ShellLaunchSurfaceResult,
 };
 use crate::session::{
     ClosureRecord, SESSION_CLOSED_EVENT, SessionCloseParams, SessionCloseResult, SessionReadParams,
@@ -136,6 +136,8 @@ worker_events! {
     SESSION_AGENT_INSTANCE: AgentInstanceEvent = AGENT_INSTANCE_EVENT;
     /// The root shell's editor is busy.
     EDITOR_BUSY: EditorBusyEvent = EDITOR_BUSY_EVENT;
+    /// The launch surface moved: the `editor` or the `input` that `shell.launch.surface` would answer.
+    SESSION_LAUNCH_SURFACE: LaunchSurfaceChanged = LAUNCH_SURFACE_CHANGED_EVENT;
     /// The subscription cannot go on from where it was and has to read again.
     SESSION_RESYNC: ResyncRequired = "session.resync";
     /// The attachment has ended.
@@ -340,5 +342,32 @@ mod tests {
         let roots = peer_roots();
         let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
         crate::retained::Surface::cut(&schema, &roots).expect("every root is a definition");
+    }
+
+    /// The launch surface event has its row, and its payload carries the `editor` and `input` types
+    /// that `shell.launch.surface` answers with, so a client reads one meaning in both.
+    #[test]
+    fn the_launch_surface_event_has_its_row_and_its_payload_is_the_type_the_read_answers_with() {
+        let rows = sent_events();
+        let row = rows
+            .iter()
+            .find(|row| row.name == "shell.launch.surface.changed");
+        assert!(
+            row.is_some(),
+            "the worker surface has no event named shell.launch.surface.changed"
+        );
+        let row = row.expect("checked above");
+        assert_eq!(
+            row.payload, "LaunchSurfaceChanged",
+            "shell.launch.surface.changed does not carry LaunchSurfaceChanged"
+        );
+        let schema = crate::schema::protocol_schema();
+        let event = &schema["$defs"]["LaunchSurfaceChanged"]["properties"];
+        let read = &schema["$defs"]["ShellLaunchSurfaceResult"]["properties"];
+        for member in ["editor", "input"] {
+            let message = format!("the event's {member} is not the type the read answers with");
+            assert!(event[member]["$ref"].is_string(), "{message}");
+            assert_eq!(event[member]["$ref"], read[member]["$ref"], "{message}");
+        }
     }
 }

@@ -58,6 +58,9 @@ pub const DETACH_HINT: &str = "Use kr detach --attachment <id> to detach.";
 /// The event type an `EDITOR_BUSY` notice carries on the attachments stream.
 pub const EDITOR_BUSY_EVENT: &str = "editor_busy";
 
+/// The event type a `LaunchSurfaceChanged` notice carries on the attachments stream.
+pub const LAUNCH_SURFACE_CHANGED_EVENT: &str = "shell.launch.surface.changed";
+
 /// One published fence.
 ///
 /// The identity is allocated by the worker when it starts a fence exchange and becomes meaningful
@@ -1196,6 +1199,25 @@ pub struct ShellLaunchSurfaceResult {
     pub shell: Nullable<LaunchShell>,
     /// What the host has an agent package for, by command.
     pub offers: Vec<LaunchOffer>,
+}
+
+/// The `shell.launch.surface.changed` attachment event: what `shell.launch.surface` would have
+/// answered to the connection the event goes to, without the shell and the offers.
+///
+/// It is advice, as the read is. The worker reads the prompt and the input lease first and the
+/// connection's own attachments a moment later, so a payload can lag the state and can combine
+/// two states that never held together; the next event corrects it. A client waits for a read
+/// that began after the event before it lights a launch, and the worker checks the input lease
+/// and the fence when a launch arrives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchSurfaceChanged {
+    /// The session.
+    pub session_id: SessionId,
+    /// Whether the root editor is at an empty prompt a launch can be installed in.
+    pub editor: LaunchEditor,
+    /// How the connection the event goes to stands to the session's input.
+    pub input: LaunchInput,
 }
 
 /// Whether the root editor is at a prompt a launch can be installed in.
