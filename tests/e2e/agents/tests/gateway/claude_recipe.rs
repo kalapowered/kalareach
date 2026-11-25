@@ -404,16 +404,14 @@ pub(super) fn state_file_keeps_its_keys(
         .map_err(|why| format!("the state file {}: {why}", relative.display()))
 }
 
-/// Fails the case unless the three files of the recipe are in the run's configuration directory,
-/// where the host's daemon wrote them before any program ran.
-pub(super) fn assert_the_recipe_files_are_in_place(ctx: &Context) {
+/// The files of the recipe that are not in the run's configuration directory, where the host's
+/// daemon wrote them before any program ran: none where all three are.
+pub(super) fn recipe_files_missing(ctx: &Context) -> Vec<&'static str> {
     let configuration = ctx.run.home().join(CLAUDE_CONFIGURATION);
-    for file in RECIPE_FILES {
-        assert!(
-            configuration.join(file).is_file(),
-            "the recipe's file {file} is in place before the program is probed"
-        );
-    }
+    RECIPE_FILES
+        .into_iter()
+        .filter(|file| !configuration.join(file).is_file())
+        .collect()
 }
 
 /// A host whose daemon applies the claude-code recipe over the run's home, prepared as `variant`

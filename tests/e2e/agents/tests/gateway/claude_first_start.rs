@@ -384,17 +384,20 @@ fn probe(
 }
 
 /// The two probes of the agent's servers, run once each by the program as the run placed it, with
-/// the session's variables and in the run's working directory.
+/// the session's variables and in the run's working directory. `before_each` is called right
+/// before each probe: a probe may replace a file the run placed, and the next must not run on it.
 pub(super) fn probes_of_the_servers(
     ctx: &Context,
     variables: &[(String, String)],
     bound: Duration,
     person_home: &Path,
+    before_each: &dyn Fn(),
 ) -> Vec<serde_json::Value> {
     let redactions = Redactions::of(ctx, person_home);
     PROBES
         .iter()
         .map(|arguments| {
+            before_each();
             probe(
                 &ctx.executable,
                 arguments,
@@ -791,6 +794,21 @@ fn on_the_stand_in(
     );
 }
 
+/// What each key typed was, in order, as the result of a start tells it: from its record, or from
+/// the record of its stop.
+fn typed_of(result: &Result<serde_json::Value, Stop>) -> Vec<String> {
+    let record = match result {
+        Ok(record) => record,
+        Err(stop) => &stop.record,
+    };
+    record["typed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|key| key["what"].as_str().unwrap_or("?").to_owned())
+        .collect()
+}
+
 /// The rows of the screen the start ended on.
 fn stable_rows(record: &serde_json::Value) -> Vec<String> {
     record["stable_screen"]["rows"]
@@ -807,26 +825,25 @@ fn stable_rows(record: &serde_json::Value) -> Vec<String> {
 #[test]
 fn gateway_claude_first_start_types_the_line_and_the_confirming_key_and_nothing_at_the_warning() {
     on_the_stand_in("claude-first-start-types", "", |ctx, result| {
-        let record = result.unwrap_or_else(|stop| panic!("{}", stop.text()));
         assert_eq!(
             received(ctx),
             "0d",
             "the program was sent the key that confirms and no other byte"
         );
-        let typed: Vec<&str> = record["typed"]
-            .as_array()
-            .expect("the typed keys")
-            .iter()
-            .map(|key| key["what"].as_str().expect("what a key was"))
-            .collect();
         assert_eq!(
-            typed,
+            typed_of(&result),
             [
                 "the line that starts the program",
                 "the key that confirms the answer"
             ],
             "the leg typed the line and the key that confirms"
         );
+        assert!(
+            result.is_ok(),
+            "the start reached a stable screen after the answer: {:?}",
+            result.as_ref().err().map(Stop::text)
+        );
+        let record = result.unwrap_or_default();
         let rows = stable_rows(&record);
         assert!(
             screen_shows(&rows, "development-channel warning"),
@@ -864,13 +881,18 @@ fn gateway_claude_first_start_types_no_confirming_key_where_the_marker_does_not_
         "claude-first-start-stuck",
         "exit-first,stuck",
         |ctx, result| {
-            let stop = result.expect_err("the marker never reaches the answer");
-            assert_eq!(stop.class, "marker_not_on_the_answer", "{}", stop.text());
             assert_eq!(
                 received(ctx),
                 "1b5b42",
                 "the program was sent the key that moves the marker down and no key that confirms"
             );
+            assert!(
+                result.is_err(),
+                "the marker never reaches the answer, so the start is a stop: {:?}",
+                result.as_ref().ok()
+            );
+            let stop = result.unwrap_err();
+            assert_eq!(stop.class, "marker_not_on_the_answer", "{}", stop.text());
             serde_json::json!({ "stopped": stop.class })
         },
     );
@@ -976,13 +998,18 @@ fn gateway_claude_first_start_stops_at_a_screen_that_says_the_agent_is_not_signe
         "claude-first-start-signed-out",
         "signed-out",
         |ctx, result| {
-            let stop = result.expect_err("a start with no sign-in is a stop");
-            assert_eq!(stop.class, "signed_out", "{}", stop.text());
             assert_eq!(
                 received(ctx),
                 "0d",
                 "the program was sent the key that confirms and no other byte"
             );
+            assert!(
+                result.is_err(),
+                "a start with no sign-in is a stop: {:?}",
+                result.as_ref().ok()
+            );
+            let stop = result.unwrap_err();
+            assert_eq!(stop.class, "signed_out", "{}", stop.text());
             serde_json::json!({ "stopped": stop.class })
         },
     );
@@ -1228,6 +1255,7 @@ fn probes_on_the_stand_in(
                 &ctx.variables(&session.host),
                 Bounds::STAND_IN.probe,
                 &home,
+                &|| ctx.checks_the_placed_files(),
             );
             for line in probe_lines(&probes) {
                 eprintln!("{line}");
@@ -1267,6 +1295,62 @@ fn gateway_claude_first_start_runs_the_two_probes_once_each_and_keeps_what_each_
         }
         serde_json::json!(probes)
     });
+}
+
+/// A probe may replace a file the run placed, such as the program the shell finds by name. The
+/// files are checked right before each probe: the first probe runs on the files as they were
+/// placed, and the second does not run where the first replaced one.
+#[test]
+fn gateway_claude_first_start_checks_the_placed_files_before_each_probe() {
+    if std::env::var_os(BUILD_VARIABLE).is_some_and(|value| !value.is_empty()) {
+        return;
+    }
+    let shell = match shells::managed_zsh() {
+        Ok(shell) => shell,
+        Err(why) if shells::required() => panic!("the managed shell: {why}"),
+        Err(why) => {
+            eprintln!("skipping: {why}");
+            return;
+        }
+    };
+    let mut ctx = Context::new(
+        shell,
+        Route::StandIn,
+        Run::start("claude-first-start-probes-placed"),
+        runtime(),
+    );
+    ctx.claude_code = Some(claude_recipe::Program::Built(PROGRAM));
+    ctx.place();
+    let placed = ctx.run.root().join(claude_recipe::CLAUDE_PLACE);
+    let elsewhere = ctx.run.root().join("elsewhere");
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let checked = std::cell::Cell::new(0_u32);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        probes_of_the_servers(&ctx, &[], Bounds::STAND_IN.probe, &home, &|| {
+            checked.set(checked.get() + 1);
+            if checked.get() == 2 {
+                std::fs::write(&elsewhere, b"another program").expect("another file");
+                std::fs::remove_file(&placed).expect("the program removed");
+                std::os::unix::fs::symlink(&elsewhere, &placed).expect("a link in its place");
+            }
+            ctx.checks_the_placed_files();
+        })
+    }));
+    ctx.run.closing_check().expect("nothing runs");
+    assert_eq!(
+        checked.get(),
+        2,
+        "the files were checked before the first probe, which passed, and before the second, \
+         which was refused"
+    );
+    let said = refused
+        .err()
+        .map(|panic| panic_text(&*panic))
+        .unwrap_or_default();
+    assert!(
+        said.contains(ISOLATION_UNPROVEN) && said.contains("symbolic link"),
+        "the second probe was refused for the program the first replaced: {said}"
+    );
 }
 
 /// A probe gets the variables it is given and no other, and starts in the folder it is given.
@@ -1496,17 +1580,29 @@ fn gateway_claude_first_start_reads_the_trust_question_from_the_entrys_steps() {
 #[test]
 fn gateway_claude_first_start_refuses_an_entry_with_no_question_or_fewer_than_two_steps() {
     let steps = entry_steps();
-    let no_question = Trust::of("", &steps, &[]).expect_err("no question");
+    let no_question = Trust::of("", &steps, &[]);
+    assert!(
+        no_question.is_err(),
+        "an entry with no question is refused: {no_question:?}"
+    );
+    let no_question = no_question.err().unwrap_or_default();
     assert!(
         no_question.contains("names no text"),
         "the refusal says the question is missing: {no_question}"
     );
-    let one_step = Trust::of("Quick safety check", &steps[..1], &[]).expect_err("one step");
+    let one_step = Trust::of("Quick safety check", &steps[..1], &[]);
+    assert!(
+        one_step.is_err(),
+        "an entry with one step is refused: {one_step:?}"
+    );
+    let one_step = one_step.err().unwrap_or_default();
     assert!(
         one_step.contains("gives 1 step(s)"),
         "the refusal says how many steps the entry gives: {one_step}"
     );
-    let none = Trust::of("Quick safety check", &[], &[]).expect_err("no step");
+    let none = Trust::of("Quick safety check", &[], &[]);
+    assert!(none.is_err(), "an entry with no step is refused: {none:?}");
+    let none = none.err().unwrap_or_default();
     assert!(
         none.contains("gives 0 step(s)"),
         "the refusal says how many steps the entry gives: {none}"
@@ -1519,7 +1615,12 @@ fn gateway_claude_first_start_refuses_an_entry_with_no_question_or_fewer_than_tw
 fn gateway_claude_first_start_refuses_an_entry_whose_answer_row_has_no_marker() {
     let mut steps = entry_steps();
     steps[0].shows = "Yes, I trust this folder".to_owned();
-    let refused = Trust::of("Quick safety check", &steps, &[]).expect_err("no marker");
+    let refused = Trust::of("Quick safety check", &steps, &[]);
+    assert!(
+        refused.is_err(),
+        "an entry whose answer row has no marker is refused: {refused:?}"
+    );
+    let refused = refused.err().unwrap_or_default();
     assert!(
         refused.contains("does not start with the marker"),
         "the refusal says the row has no marker: {refused}"
@@ -1595,13 +1696,13 @@ fn gateway_claude_first_start_refuses_any_second_key_but_one_return() {
 /// The first start of Claude Code through the host, on the route the run was given: the shell's
 /// environment read at its prompt, the files that would load the person's own settings shown absent
 /// where the route is a real one, the two probes of the agent's servers, then the one start, and
-/// the record of both.
+/// the record of both, or the stop that ended the start. Where a file of the recipe is not in
+/// place, it returns before the probes with that file named and no record.
 ///
 /// # Panics
 ///
-/// Panics with the stop's text where the start stops, and where a file the run placed or the
-/// shell's environment is not as it was written.
-fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> serde_json::Value {
+/// Panics where a file the run placed or the shell's environment is not as it was written.
+fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> FirstStart {
     let (trust, bounds, line, home, real) = match &ctx.route {
         Route::StandIn => (
             Trust::stand_in(),
@@ -1639,12 +1740,20 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> serde_json::Va
         real.checks_absent(&ctx.run, &absent);
         absent
     });
-    claude_recipe::assert_the_recipe_files_are_in_place(ctx);
+    let missing_recipe_files = claude_recipe::recipe_files_missing(ctx);
+    if !missing_recipe_files.is_empty() {
+        return FirstStart {
+            record: Ok(serde_json::Value::Null),
+            missing_recipe_files,
+            received_before_the_start: None,
+        };
+    }
     let probes = probes_of_the_servers(
         ctx,
         &ctx.without_login(&ctx.variables(&session.host)),
         bounds.probe,
         &home,
+        &|| ctx.checks_the_placed_files(),
     );
     if let (Some(real), Some(absent)) = (real, &absent) {
         real.checks_absent(&ctx.run, absent);
@@ -1652,30 +1761,39 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> serde_json::Va
     for shown in probe_lines(&probes) {
         eprintln!("{shown}");
     }
-    if real.is_none() {
-        assert_eq!(
-            received(ctx),
-            "",
-            "the probes typed nothing at the program, and nothing was typed before them"
-        );
-    }
+    let received_before_the_start = real.is_none().then(|| received(ctx));
     let started = first_start(ctx, session, &trust, bounds, &line, &home);
     for shown in report_lines(&started) {
         eprintln!("{shown}");
     }
-    let mut record = match started {
-        Ok(record) => record,
+    let record = match started {
+        Ok(mut record) => {
+            record["probes"] = serde_json::Value::Array(probes);
+            Ok(record)
+        }
         Err(stop) => {
             let stop = kept_with_probes(stop, probes);
             eprintln!("f1: partial record {}", stop.record);
-            panic!("{}", stop.text());
+            Err(stop)
         }
     };
-    record["probes"] = serde_json::Value::Array(probes);
-    record
+    FirstStart {
+        record,
+        missing_recipe_files,
+        received_before_the_start,
+    }
 }
 
-/// F1: the first start of Claude Code through the host, once, in the run's new folder, with the two
+/// What a first start showed: its record or the stop that ended it, the files of the recipe that
+/// were not in place before the probes, and, on the stand-in route, the bytes the program had
+/// received after the probes and before the start.
+struct FirstStart {
+    record: Result<serde_json::Value, Stop>,
+    missing_recipe_files: Vec<&'static str>,
+    received_before_the_start: Option<String>,
+}
+
+/// The first start of Claude Code through the host, once, in the run's new folder, with the two
 /// probes of its servers before it and nothing typed at the screen after the answer. On the
 /// stand-in route it is a case; on a real route, which `KR_AGENTS_GATEWAY_BUILD` names, it is the
 /// live step, and no case runs it.
@@ -1695,7 +1813,22 @@ fn gateway_claude_code_first_start() {
         "claude_first_start::gateway_claude_code_first_start",
         "",
         |ctx, session| {
-            let record = records_a_first_start(ctx, session);
+            let started = records_a_first_start(ctx, session);
+            assert!(
+                started.missing_recipe_files.is_empty(),
+                "the recipe's files {:?} are in place before the program is probed",
+                started.missing_recipe_files
+            );
+            if matches!(ctx.route, Route::StandIn) {
+                assert_eq!(
+                    started.received_before_the_start.as_deref(),
+                    Some(""),
+                    "the probes typed nothing at the program, and nothing was typed before them"
+                );
+            }
+            let record = started
+                .record
+                .unwrap_or_else(|stop| panic!("{}", stop.text()));
             assert_eq!(
                 record["probes"].as_array().map(Vec::len),
                 Some(2),
