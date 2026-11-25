@@ -1280,7 +1280,7 @@ fn a_subject_made_from_a_release_is_refused_a_generation_when_the_route_is_acqui
     };
     let refused = refusal_of(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
         || {
-            let _ = super::Route::acquire(chosen, "package", false, false);
+            let _ = super::Route::acquire(chosen, "package", false, false, false);
         },
     )));
     assert!(

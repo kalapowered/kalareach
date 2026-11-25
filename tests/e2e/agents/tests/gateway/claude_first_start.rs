@@ -56,6 +56,46 @@ pub(super) struct Trust {
 }
 
 impl Trust {
+    /// The words of the entry in the build list: the text its first screen shows, the key of its
+    /// first step and the row that step shows once the marker is on the answer that trusts the
+    /// folder, the key of its second step, and the texts of a start with no sign-in.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the entry cannot be read as the trust question: it names no text for the
+    /// question, it gives fewer than two steps, or the row its first step shows does not start with
+    /// the marker.
+    pub(super) fn of(
+        ready: &str,
+        prepare: &[build::Keys],
+        signed_out: &[String],
+    ) -> Result<Self, String> {
+        if ready.is_empty() {
+            return Err("the entry names no text that the trust question shows".to_owned());
+        }
+        let [down, confirm, ..] = prepare else {
+            return Err(format!(
+                "the entry gives {} step(s) before the composer, and the trust question needs two: \
+                 the key that moves the marker down and the key that confirms",
+                prepare.len()
+            ));
+        };
+        if !down.shows.starts_with(MARKER) {
+            return Err(format!(
+                "the row the entry's first step shows is {:?}, which does not start with the \
+                 marker {MARKER}, so the leg cannot tell where the marker stands",
+                down.shows
+            ));
+        }
+        Ok(Self {
+            question: ready.to_owned(),
+            down: down.input.clone(),
+            answer: down.shows.clone(),
+            confirm: confirm.input.clone(),
+            signed_out: signed_out.to_vec(),
+        })
+    }
+
     /// The words of the entry in the build list, which the stand-in's trust question carries too.
     fn stand_in() -> Self {
         Self {
@@ -1122,5 +1162,84 @@ fn gateway_claude_first_start_reports_each_probe_and_its_rows_in_lines() {
             "f1: probe --strict-mcp-config mcp list timed out",
         ],
         "each line the runner reads is as the runner reads it"
+    );
+}
+
+/// The steps and texts of an entry that the leg reads the trust question from.
+fn entry_steps() -> Vec<build::Keys> {
+    vec![
+        build::Keys {
+            input: "\u{1b}[B".to_owned(),
+            shows: format!("{MARKER} Yes, I trust this folder"),
+        },
+        build::Keys {
+            input: "\r".to_owned(),
+            shows: "development".to_owned(),
+        },
+    ]
+}
+
+/// The entry's question, its two keys, the row of the answer that trusts the folder and its
+/// sign-out texts are the leg's: the first key moves the marker down, the second confirms.
+#[test]
+fn gateway_claude_first_start_reads_the_trust_question_from_the_entrys_steps() {
+    let trust = Trust::of(
+        "Quick safety check",
+        &entry_steps(),
+        &["Select login method".to_owned()],
+    )
+    .expect("an entry with the trust question");
+    assert_eq!(
+        trust.question, "Quick safety check",
+        "the question the screen shows"
+    );
+    assert_eq!(
+        trust.down, "\u{1b}[B",
+        "the key of the first step moves the marker down"
+    );
+    assert_eq!(trust.confirm, "\r", "the key of the second step confirms");
+    assert_eq!(
+        trust.answer,
+        format!("{MARKER} Yes, I trust this folder"),
+        "the row the first step shows is the row of the answer that trusts the folder"
+    );
+    assert_eq!(
+        trust.signed_out,
+        ["Select login method"],
+        "the texts of a start with no sign-in"
+    );
+}
+
+/// An entry with no question or fewer than two steps is refused, with what it lacks.
+#[test]
+fn gateway_claude_first_start_refuses_an_entry_with_no_question_or_fewer_than_two_steps() {
+    let steps = entry_steps();
+    let no_question = Trust::of("", &steps, &[]).expect_err("no question");
+    assert!(
+        no_question.contains("names no text"),
+        "the refusal says the question is missing: {no_question}"
+    );
+    let one_step = Trust::of("Quick safety check", &steps[..1], &[]).expect_err("one step");
+    assert!(
+        one_step.contains("gives 1 step(s)"),
+        "the refusal says how many steps the entry gives: {one_step}"
+    );
+    let none = Trust::of("Quick safety check", &[], &[]).expect_err("no step");
+    assert!(
+        none.contains("gives 0 step(s)"),
+        "the refusal says how many steps the entry gives: {none}"
+    );
+}
+
+/// An entry whose first step shows a row that does not start with the marker is refused: the leg
+/// could not tell from it where the marker stands.
+#[test]
+fn gateway_claude_first_start_refuses_an_entry_whose_answer_row_has_no_marker() {
+    let mut steps = entry_steps();
+    steps[0].shows = "Yes, I trust this folder".to_owned();
+    let refused = Trust::of("Quick safety check", &steps, &[]).expect_err("no marker");
+    assert!(
+        refused.contains("does not start with the marker"),
+        "the refusal says the row has no marker: {refused}"
     );
 }

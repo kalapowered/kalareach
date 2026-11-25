@@ -472,6 +472,55 @@ fn release_with_generation(subject: &Subject, generation: Option<&Path>) -> Opti
     })
 }
 
+/// Whether a leg asks the entry how the agent runs with the package's native bridge in place. Every
+/// leg does but the one that records a first start, whose record is where that text comes from.
+///
+/// # Panics
+///
+/// Panics where a record start has a login or is a probe-only run: it has neither.
+fn integration_checked(record: bool, login: bool, probe_only: bool) -> bool {
+    assert!(
+        !record || (!login && !probe_only),
+        "a start that records what the agent does with the bridge in place has no login and is no \
+         probe-only run"
+    );
+    !record
+}
+
+/// A start that records what the agent does with the bridge in place does not ask the entry how it
+/// runs with it, and no other start skips that question.
+#[test]
+fn a_record_start_skips_the_entrys_text_of_the_bridge_and_no_other_start_does() {
+    assert!(
+        !integration_checked(true, false, false),
+        "a record start skips the question"
+    );
+    assert!(
+        integration_checked(false, false, false),
+        "a start with no login that records nothing asks it"
+    );
+    assert!(
+        integration_checked(false, true, false),
+        "a start with a login asks it"
+    );
+    assert!(
+        integration_checked(false, false, true),
+        "a probe-only run asks it"
+    );
+}
+
+/// A record start with a login, or in a probe-only run, is refused before anything starts.
+#[test]
+fn a_record_start_with_a_login_or_in_a_probe_only_run_is_refused() {
+    for (login, probe_only) in [(true, false), (false, true), (true, true)] {
+        let refused = std::panic::catch_unwind(|| integration_checked(true, login, probe_only));
+        assert!(
+            refused.is_err(),
+            "a record start with login {login} and probe-only {probe_only} is refused"
+        );
+    }
+}
+
 impl Route {
     /// The route this run was given, from the agent `chosen` names.
     ///
@@ -479,6 +528,9 @@ impl Route {
     /// the descriptor of the login's value is not read, no ledger is asked for and none can be
     /// charged, while the file guards and the searches for the other keys are kept. The mode is
     /// the case's own and is chosen here, before any key is acquired.
+    ///
+    /// With `record` true the case records a first start, and the entry is not asked how the agent
+    /// runs with the package's native bridge in place ([`integration_checked`]).
     ///
     /// # Panics
     ///
@@ -489,7 +541,7 @@ impl Route {
     /// shared file is a symbolic link, a shared file is one that the end read refuses by its kind,
     /// names, size or identity, or the person's files cannot be looked at: nothing has started, and
     /// no turn is spent.
-    fn acquire(chosen: Chosen, case: &str, login: bool, probe_only: bool) -> Self {
+    fn acquire(chosen: Chosen, case: &str, login: bool, probe_only: bool, record: bool) -> Self {
         let Chosen {
             subject,
             generation,
@@ -503,9 +555,11 @@ impl Route {
         // A package that installs a native bridge needs the entry to say how the agent runs with
         // one in place: every leg is asked here, once, for the package its entry names, before any
         // host is started.
-        build
-            .integrated_for(generation_entry(&generation, &subject.plugin()).installs_a_bridge)
-            .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+        if integration_checked(record, login, probe_only) {
+            build
+                .integrated_for(generation_entry(&generation, &subject.plugin()).installs_a_bridge)
+                .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+        }
         let account = build.account.clone().unwrap_or_else(|| {
             panic!("{BUILD_VARIABLE} names an entry with no login, which no case may start")
         });
@@ -4906,6 +4960,9 @@ struct Setup {
     /// integration, for a case on the stand-in route; none for every other case. A copy of the
     /// shell serves no gateway (14.35a), and a real route has no arm of that part.
     claude_code: Option<claude_recipe::Program>,
+    /// The case records a first start of the agent: it has no login, and the entry is not asked how
+    /// the agent runs with the package's native bridge in place ([`integration_checked`]).
+    record: bool,
 }
 
 /// The stand-in's variants in a case's second session's shell: none where the second session
@@ -5181,6 +5238,7 @@ fn run_case_with(
             case,
             starts_with_a_login(setup, probe_only),
             probe_only,
+            setup.record,
         )
     })) {
         Ok(route) => route,
