@@ -49,6 +49,13 @@ impl Bounds {
     };
 }
 
+/// The key that moves the marker down, and the only bytes the leg types for it.
+const DOWN_KEY: &str = "\u{1b}[B";
+
+/// The key that confirms the answer under the marker: one return, and the only bytes the leg
+/// types for it.
+const CONFIRM_KEY: &str = "\r";
+
 /// What the entry gives the leg to read and to type at the trust question.
 #[derive(Clone, Debug)]
 pub(super) struct Trust {
@@ -72,8 +79,9 @@ impl Trust {
     /// # Errors
     ///
     /// Returns why the entry cannot be read as the trust question: it names no text for the
-    /// question, it gives fewer than two steps, or the row its first step shows does not start with
-    /// the marker.
+    /// question, it gives fewer than two steps, the key of its first step is not [`DOWN_KEY`], the
+    /// key of its second step is not [`CONFIRM_KEY`], or the row its first step shows does not
+    /// start with the marker.
     pub(super) fn of(
         ready: &str,
         prepare: &[build::Keys],
@@ -89,6 +97,20 @@ impl Trust {
                 prepare.len()
             ));
         };
+        if down.input != DOWN_KEY {
+            return Err(format!(
+                "the key of the entry's first step is {:?}, and the leg types only {DOWN_KEY:?} to \
+                 move the marker down",
+                down.input
+            ));
+        }
+        if confirm.input != CONFIRM_KEY {
+            return Err(format!(
+                "the key of the entry's second step is {:?}, and the leg types only {CONFIRM_KEY:?} \
+                 to confirm the answer",
+                confirm.input
+            ));
+        }
         if !down.shows.starts_with(MARKER) {
             return Err(format!(
                 "the row the entry's first step shows is {:?}, which does not start with the \
@@ -109,9 +131,9 @@ impl Trust {
     fn stand_in() -> Self {
         Self {
             question: "Quick safety check".to_owned(),
-            down: "\u{1b}[B".to_owned(),
+            down: DOWN_KEY.to_owned(),
             answer: format!("{MARKER} Yes, I trust this folder"),
-            confirm: "\r".to_owned(),
+            confirm: CONFIRM_KEY.to_owned(),
             signed_out: vec!["Select login method".to_owned()],
         }
     }
@@ -1251,6 +1273,72 @@ fn gateway_claude_first_start_refuses_an_entry_whose_answer_row_has_no_marker() 
         refused.contains("does not start with the marker"),
         "the refusal says the row has no marker: {refused}"
     );
+}
+
+/// An entry whose key that moves the marker down also confirms is refused: the leg would type a key
+/// beyond the one answer it may give.
+#[test]
+fn gateway_claude_first_start_refuses_a_down_key_that_also_confirms() {
+    let mut steps = entry_steps();
+    steps[0].input = "\u{1b}[B\r".to_owned();
+    let refused = Trust::of("Quick safety check", &steps, &[]);
+    assert!(
+        refused.is_err(),
+        "the entry's first key is the down key and a return, and it is refused: {refused:?}"
+    );
+    let why = refused.err().unwrap_or_default();
+    assert!(
+        why.contains("first step"),
+        "the refusal names the first step: {why}"
+    );
+}
+
+/// An entry whose key that confirms is two returns is refused: the leg would type a second key
+/// after the answer.
+#[test]
+fn gateway_claude_first_start_refuses_a_confirming_key_of_two_returns() {
+    let mut steps = entry_steps();
+    steps[1].input = "\r\r".to_owned();
+    let refused = Trust::of("Quick safety check", &steps, &[]);
+    assert!(
+        refused.is_err(),
+        "the entry's second key is two returns, and it is refused: {refused:?}"
+    );
+    let why = refused.err().unwrap_or_default();
+    assert!(
+        why.contains("second step"),
+        "the refusal names the second step: {why}"
+    );
+}
+
+/// An entry whose first key is not the one that moves the marker down is refused, whatever it is:
+/// the up key, a letter, no bytes, and two down keys.
+#[test]
+fn gateway_claude_first_start_refuses_any_first_key_but_the_one_that_moves_the_marker_down() {
+    for key in ["\u{1b}[A", "j", "", "\u{1b}[B\u{1b}[B"] {
+        let mut steps = entry_steps();
+        steps[0].input = key.to_owned();
+        let refused = Trust::of("Quick safety check", &steps, &[]);
+        assert!(
+            refused.is_err(),
+            "the entry's first key {key:?} is refused: {refused:?}"
+        );
+    }
+}
+
+/// An entry whose second key is not one return is refused, whatever it is: a letter, a line feed,
+/// no bytes, and a return with a line feed.
+#[test]
+fn gateway_claude_first_start_refuses_any_second_key_but_one_return() {
+    for key in ["y", "\n", "", "\r\n"] {
+        let mut steps = entry_steps();
+        steps[1].input = key.to_owned();
+        let refused = Trust::of("Quick safety check", &steps, &[]);
+        assert!(
+            refused.is_err(),
+            "the entry's second key {key:?} is refused: {refused:?}"
+        );
+    }
 }
 
 /// The first start of Claude Code through the host, on the route the run was given: the shell's
