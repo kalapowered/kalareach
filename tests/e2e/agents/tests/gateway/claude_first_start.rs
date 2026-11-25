@@ -112,26 +112,130 @@ fn trimmed(mut rows: Vec<String>) -> Vec<String> {
     rows
 }
 
+/// The names of the run that the record does not keep, each with the word that stands for it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Redactions(Vec<(String, &'static str)>);
+
+impl Redactions {
+    /// The run's directories, the home the agent runs with, the person's home and the run's mark.
+    pub(super) fn of(ctx: &Context, person_home: &Path) -> Self {
+        let mut names: Vec<(String, &'static str)> = Vec::new();
+        let mut add = |path: &Path, stands: &'static str| {
+            let shown = path.display().to_string();
+            let resolved = std::fs::canonicalize(path)
+                .map_or_else(|_| shown.clone(), |found| found.display().to_string());
+            for name in [shown, resolved] {
+                if name.len() > 1 && !names.iter().any(|(held, _)| *held == name) {
+                    names.push((name, stands));
+                }
+            }
+        };
+        add(&ctx.run.work(), "<work>");
+        add(&ctx.run.home(), "<run home>");
+        add(ctx.run.root(), "<run>");
+        add(person_home, "<home>");
+        let mark = ctx.run.mark().1.to_string();
+        if !mark.is_empty() {
+            names.push((mark, "<mark>"));
+        }
+        names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        Self(names)
+    }
+
+    /// `text` with each name of the run replaced by its word, the longest name first.
+    fn applied(&self, text: &str) -> String {
+        self.0.iter().fold(text.to_owned(), |text, (name, stands)| {
+            text.replace(name.as_str(), stands)
+        })
+    }
+}
+
+/// The word that the agent is started with to load a development channel.
+const DEVELOPMENT_FLAG: &str = "--dangerously-load-development-channels";
+
+/// The name of the program a command line starts: the last part of its first word.
+fn program_name(command: &str) -> String {
+    command
+        .split_whitespace()
+        .next()
+        .and_then(|word| Path::new(word).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The processes of the run, one entry each: those whose command line names the run's directory
+/// and each process below one of them, by the name of its program, its parent's place in the list,
+/// and whether the development flag was among its arguments. No other argument is kept.
+fn processes_of_the_run(ctx: &Context) -> Vec<serde_json::Value> {
+    let table = match kr_e2e_m1b::run::process_table() {
+        Ok(table) => table,
+        Err(why) => return vec![serde_json::json!({ "unread": why })],
+    };
+    let root = ctx.run.root().display().to_string();
+    let resolved = std::fs::canonicalize(ctx.run.root())
+        .map_or_else(|_| root.clone(), |found| found.display().to_string());
+    let mut members: Vec<usize> = (0..table.len())
+        .filter(|at| table[*at].command.contains(&root) || table[*at].command.contains(&resolved))
+        .collect();
+    loop {
+        let more: Vec<usize> = (0..table.len())
+            .filter(|at| {
+                !members.contains(at)
+                    && members
+                        .iter()
+                        .any(|own| table[*own].pid == table[*at].parent)
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        members.extend(more);
+    }
+    members.sort_by_key(|at| table[*at].pid);
+    members
+        .iter()
+        .map(|at| {
+            let entry = &table[*at];
+            serde_json::json!({
+                "name": program_name(&entry.command),
+                "parent": members.iter().position(|own| table[*own].pid == entry.parent),
+                "development_flag": entry.command.contains(DEVELOPMENT_FLAG),
+            })
+        })
+        .collect()
+}
+
 /// One start of the program at a terminal, and what it typed.
 pub(super) struct Leg<'a> {
     person: &'a Person,
     trust: &'a Trust,
     bounds: Bounds,
+    redactions: Redactions,
     typed: Vec<serde_json::Value>,
 }
 
 impl<'a> Leg<'a> {
-    pub(super) fn new(person: &'a Person, trust: &'a Trust, bounds: Bounds) -> Self {
+    pub(super) fn new(
+        person: &'a Person,
+        trust: &'a Trust,
+        bounds: Bounds,
+        redactions: Redactions,
+    ) -> Self {
         Self {
             person,
             trust,
             bounds,
+            redactions,
             typed: Vec::new(),
         }
     }
 
+    /// The screen's rows as the record keeps them: the names of the run replaced by their words.
     fn rows(&self) -> Vec<String> {
         trimmed(self.person.window.screen())
+            .iter()
+            .map(|row| self.redactions.applied(row))
+            .collect()
     }
 
     fn stops(&self, class: &'static str, why: impl Into<String>) -> Stop {
@@ -303,12 +407,54 @@ pub(super) fn first_start(
     trust: &Trust,
     bounds: Bounds,
     line: &str,
+    person_home: &Path,
 ) -> Result<serde_json::Value, Stop> {
-    let mut leg = Leg::new(&session.person, trust, bounds);
+    let redactions = Redactions::of(ctx, person_home);
+    let mut leg = Leg::new(&session.person, trust, bounds, redactions);
     leg.types_the_command(line, &|| ctx.checks_before_a_typing());
     leg.answers_the_trust_question()?;
     let stable = leg.waits_for_the_stable_screen()?;
-    Ok(leg.record(&stable))
+    let mut record = leg.record(&stable);
+    record["processes"] = serde_json::Value::Array(processes_of_the_run(ctx));
+    Ok(record)
+}
+
+/// The lines that tell what a start did, as the live runner reads them from the log: each key
+/// typed, the screen the leg ended on, and the processes of the run, or the stop and its screen.
+pub(super) fn report_lines(result: &Result<serde_json::Value, Stop>) -> Vec<String> {
+    let mut lines = Vec::new();
+    match result {
+        Ok(record) => {
+            for key in record["typed"].as_array().into_iter().flatten() {
+                lines.push(format!(
+                    "f1: typed {} bytes {}",
+                    key["what"].as_str().unwrap_or("?"),
+                    key["bytes"].as_str().unwrap_or("?")
+                ));
+            }
+            let stable = &record["stable_screen"];
+            lines.push(format!(
+                "f1: stable screen after {} reads in {:.1} s",
+                stable["reads"],
+                stable["seconds"].as_f64().unwrap_or(0.0)
+            ));
+            for row in stable["rows"].as_array().into_iter().flatten() {
+                lines.push(format!("f1:   | {}", row.as_str().unwrap_or("?")));
+            }
+            for process in record["processes"].as_array().into_iter().flatten() {
+                lines.push(format!(
+                    "f1: process {} development_flag {}",
+                    process["name"].as_str().unwrap_or("?"),
+                    process["development_flag"]
+                ));
+            }
+        }
+        Err(stop) => {
+            lines.push(format!("f1: stop {}: {}", stop.class, stop.why));
+            lines.extend(stop.rows.iter().map(|row| format!("f1:   | {row}")));
+        }
+    }
+    lines
 }
 
 /// The bytes the stand-in received, in order, as hexadecimal text.
@@ -334,7 +480,18 @@ fn on_the_stand_in(
         "claude_first_start",
         variants,
         |ctx, session| {
-            let result = first_start(ctx, session, &Trust::stand_in(), Bounds::STAND_IN, "claude");
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+            let result = first_start(
+                ctx,
+                session,
+                &Trust::stand_in(),
+                Bounds::STAND_IN,
+                "claude",
+                &home,
+            );
+            for line in report_lines(&result) {
+                eprintln!("{line}");
+            }
             body(ctx, result)
         },
     );
@@ -442,4 +599,145 @@ fn gateway_claude_first_start_ends_on_the_screen_that_stays_and_not_on_the_first
         );
         record
     });
+}
+
+/// The start shows that the agent is not signed in after the answer: the leg stops there and
+/// types nothing after the key that confirms.
+#[test]
+fn gateway_claude_first_start_stops_at_a_screen_that_says_the_agent_is_not_signed_in() {
+    on_the_stand_in(
+        "claude-first-start-signed-out",
+        "signed-out",
+        |ctx, result| {
+            let stop = result.expect_err("a start with no sign-in is a stop");
+            assert_eq!(stop.class, "signed_out", "{}", stop.text());
+            assert_eq!(
+                received(ctx),
+                "0d",
+                "the program was sent the key that confirms and no other byte"
+            );
+            serde_json::json!({ "stopped": stop.class })
+        },
+    );
+}
+
+/// The trust question does not show: the leg stops after its bound and nothing is typed at the
+/// program.
+#[test]
+fn gateway_claude_first_start_stops_where_the_trust_question_does_not_show() {
+    on_the_stand_in(
+        "claude-first-start-no-question",
+        "no-trust",
+        |ctx, result| {
+            let stop = result.expect_err("a start that asks no trust question is a stop");
+            assert_eq!(stop.class, "trust_question_not_shown", "{}", stop.text());
+            assert_eq!(
+                received(ctx),
+                "",
+                "the program was sent no byte, since the question never showed"
+            );
+            serde_json::json!({ "stopped": stop.class })
+        },
+    );
+}
+
+/// The screen names the run's directories, the home and the mark: the record keeps a word for
+/// each, and none of the names.
+#[test]
+fn gateway_claude_first_start_keeps_no_name_of_the_run_in_its_record() {
+    on_the_stand_in("claude-first-start-leak", "leak", |ctx, result| {
+        let record = result.unwrap_or_else(|stop| panic!("{}", stop.text()));
+        let kept = record.to_string();
+        let names = [
+            ctx.run.work().display().to_string(),
+            ctx.run.home().display().to_string(),
+            ctx.run.root().display().to_string(),
+            ctx.run.mark().1.to_string(),
+        ];
+        for name in names {
+            assert!(
+                !kept.contains(&name),
+                "the record holds the name {name:?} of the run: {kept}"
+            );
+        }
+        let rows = stable_rows(&record);
+        for word in ["<work>", "<run home>", "<mark>"] {
+            assert!(
+                screen_shows(&rows, word),
+                "the record shows {word} where the screen named the run: {rows:?}"
+            );
+        }
+        record
+    });
+}
+
+/// The record names the processes of the run: one program named `claude`, started with the
+/// development flag, and no argument beyond that flag.
+#[test]
+fn gateway_claude_first_start_records_the_processes_of_the_run_by_name_and_the_flag_alone() {
+    on_the_stand_in("claude-first-start-processes", "", |_, result| {
+        let record = result.unwrap_or_else(|stop| panic!("{}", stop.text()));
+        let programs: Vec<&serde_json::Value> = record["processes"]
+            .as_array()
+            .expect("the record holds the processes")
+            .iter()
+            .filter(|process| process["name"] == "claude")
+            .collect();
+        assert_eq!(
+            programs.len(),
+            1,
+            "one process of the run is named claude: {}",
+            record["processes"]
+        );
+        assert_eq!(
+            programs[0]["development_flag"],
+            serde_json::json!(true),
+            "the program was started with the development flag: {}",
+            record["processes"]
+        );
+        assert!(
+            !record["processes"].to_string().contains("plugin:"),
+            "no argument but the flag is kept: {}",
+            record["processes"]
+        );
+        record
+    });
+}
+
+/// The lines the live runner reads: each key typed with its bytes, the stable screen with its
+/// rows, and the processes; and, for a stop, its class and its screen.
+#[test]
+fn gateway_claude_first_start_reports_each_key_the_screen_and_the_processes_in_lines() {
+    let record = serde_json::json!({
+        "typed": [
+            { "what": "the line that starts the program", "bytes": "636c617564650d" },
+            { "what": "the key that confirms the answer", "bytes": "0d" },
+        ],
+        "stable_screen": { "rows": ["a row"], "reads": 3, "seconds": 1.25 },
+        "processes": [{ "name": "claude", "parent": null, "development_flag": true }],
+    });
+    assert_eq!(
+        report_lines(&Ok(record)),
+        [
+            "f1: typed the line that starts the program bytes 636c617564650d",
+            "f1: typed the key that confirms the answer bytes 0d",
+            "f1: stable screen after 3 reads in 1.2 s",
+            "f1:   | a row",
+            "f1: process claude development_flag true",
+        ],
+        "each line the runner reads is as the runner reads it"
+    );
+    let stop = Stop {
+        class: "signed_out",
+        why: "the screen shows \"x\"".to_owned(),
+        rows: vec!["a row".to_owned()],
+    };
+    assert_eq!(
+        report_lines(&Err(stop)),
+        [
+            "f1: stop signed_out: the screen shows \"x\"",
+            "f1:   | a row"
+        ],
+        "a stop is told by its class and its screen"
+    );
 }
