@@ -372,12 +372,17 @@ struct Released {
 }
 
 fn released(name: &str, head_tree: &Tree, first_two: &Tree) -> Released {
+    released_to(name, head_tree, first_two, &Tree::the_level())
+}
+
+/// A level whose first two releases have `first_two` and whose last has `last_tree`.
+fn released_to(name: &str, head_tree: &Tree, first_two: &Tree, last_tree: &Tree) -> Released {
     let repo = Repo::new(name);
     let first_commit = repo.commit(first_two, "first of the level");
     let first = (repo.release("0.76.0", &first_commit), first_commit);
     let next = repo.commit(first_two, "second of the level");
     let second = (repo.release("0.76.0", &next), next);
-    let last_commit = repo.commit(&Tree::the_level(), "the level with the lease");
+    let last_commit = repo.commit(last_tree, "the level with the lease");
     let last = (repo.release("0.76.0", &last_commit), last_commit);
     let head = repo.commit(head_tree, "after");
     Released {
@@ -940,6 +945,42 @@ fn a_renamed_event_and_a_method_no_longer_served_are_differences() {
     let error = run(&level, &unserved).expect_err("a method went");
     assert!(error.contains("session.read was served there"), "{error}");
     assert!(error.contains("session.close is served here"), "{error}");
+}
+
+/// A head that sends an event its level's last release did not send fails the level check, and
+/// the run names the event.
+#[test]
+fn a_worker_event_the_level_did_not_send_is_a_difference_and_the_run_names_it() {
+    const EVENT: &str = "shell.launch.surface.changed";
+    let table = |without: Option<&str>| {
+        let mut table = worker("session.read", "session.output");
+        let events: Vec<Value> = kr_protocol::worker_surface::sent_events()
+            .iter()
+            .filter(|row| Some(row.name) != without)
+            .map(|row| json!({ "name": row.name, "payload": "PeerResult" }))
+            .collect();
+        table["events"] = Value::Array(events);
+        table
+    };
+    let level_tree = Tree {
+        worker: Some(table(Some(EVENT))),
+        ..Tree::the_level()
+    };
+    let head_tree = Tree {
+        worker: Some(table(None)),
+        ..Tree::the_level()
+    };
+    let level = released_to("new-event", &head_tree, &level_tree, &level_tree);
+    let result = run(&level, &head_tree);
+    assert!(
+        result.is_err(),
+        "the head sends an event its level did not, and the run passed"
+    );
+    let error = result.expect_err("checked above");
+    assert!(
+        error.contains(&format!("{EVENT} is sent here and was not there")),
+        "the run does not name shell.launch.surface.changed: {error}"
+    );
 }
 
 /// A release before the tables is compared by schema alone, and the run says what it left out.

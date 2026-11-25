@@ -834,6 +834,20 @@ That event is an editor event, not a failed `input.acquire` response, which is w
 attachment it goes to, the epoch that now holds input and the number of bytes that were released. A
 fence acknowledgement that arrives after its hold expired publishes nothing.
 
+The worker sends `shell.launch.surface.changed` on the attachments stream. Its payload is the
+session and the `editor` and `input` that `shell.launch.surface` would have answered to that
+connection at the moment the worker built the event. It leaves out `shell` and `offers`. The worker
+reads the prompt and the input lease first and the connection's own attachments a moment later, so
+a payload can lag the state, and for a moment it can combine two states that never held together;
+the next event corrects it. The worker writes none before the first frame of the stream that is not
+the gap notice. The first event follows that frame, and each later one follows a change in the
+`editor` or the `input` that the read would answer. Changes that arrive together may share one
+event, and an event may repeat the payload of the one before it. A connection whose grant does not
+reach the live screen is sent none, and the read gives it `not_shown` for `editor` and `withheld`
+for `input`. The event is advice, as the read is. A client keeps its launch buttons disabled until
+a read that began after the event has answered, and the worker checks the input lease and the fence
+again when a launch arrives.
+
 `LAUNCH_READER_BUDGET` is 200 milliseconds: the reader's own budget for a launch, shorter than the
 worker's hold because the two measure on their own clocks. The decision between installing and
 cancelling belongs to the reader, in the step where it reads its mailbox: the frames on the bridge

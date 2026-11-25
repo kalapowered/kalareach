@@ -431,6 +431,29 @@ fn the_entries_of_the_narrower_table_hold() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// The launch surface event adds no retained entry and no narrower entry: a notification payload
+/// is cut from no retained root, and no refusal changed.
+#[test]
+fn the_launch_surface_event_adds_no_retained_or_narrower_entry() {
+    if let Err(findings) = kr_protocol::retained::check() {
+        let finding = findings.join("\n");
+        panic!("the retained check reports a finding for the launch surface event: {finding}");
+    }
+    for entry in narrower_table::NARROWER {
+        let texts = [
+            entry.root,
+            entry.refuses,
+            entry.rest,
+            entry.registry,
+            entry.unreached,
+        ];
+        let named = texts.iter().chain(entry.searched.iter()).any(|text| {
+            text.contains("LaunchSurfaceChanged") || text.contains("launch.surface.changed")
+        });
+        assert!(!named, "NARROWER names the launch surface event");
+    }
+}
+
 /// The root and the helpers of each entry are, in every release at the entry's level, what the
 /// entry names. Run by `scripts/check-narrower-entries.sh`, which lists the releases in the file
 /// `KR_LEVEL_RELEASES` names: it extracts the crates the rules are made of from each of them.
