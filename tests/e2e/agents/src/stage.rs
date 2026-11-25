@@ -446,26 +446,41 @@ pub fn installation_links(runtime: &[PathBuf]) -> Vec<String> {
 }
 
 /// The rules for the scan of `run`'s directory: the directory the run made, the links the harness
-/// makes ([`installation_links`]) and the links the pinned build makes in its own home, which say
-/// the pinned executable `pinned` in the run's installation of the build, by the path the run starts
-/// it by and by its resolved path `resolved`, which is the system's answer from before the agent
-/// started, and nothing else.
+/// makes ([`installation_links`]) and the links each build makes in its own home.
+/// The links of a build say its executable in the run's installation, by the path the run starts it
+/// by and by its resolved path, which is the system's answer from before the agent started, and
+/// nothing else. The pinned build is the entry's `build`, and its resolved path is `resolved`. Where
+/// the entry names a newer build, its home is the newer build's own and its resolved path is
+/// `newer_resolved`.
 #[must_use]
 pub fn scan_rules(
     run: &Run,
-    pinned: &str,
+    build: &crate::build::Build,
     resolved: Option<&Path>,
-    runtime: &[PathBuf],
+    newer_resolved: Option<&Path>,
 ) -> crate::account::RunRules {
-    let mut executables = vec![
-        run.root()
-            .join(INSTALLATION_DIRECTORY)
-            .join(CURRENT_LINK)
-            .join(pinned),
-    ];
-    executables.extend(resolved.map(Path::to_path_buf));
-    crate::account::RunRules::new(run.pin(), installation_links(runtime))
-        .with_agent_links(crate::held::CONFIG_DIRECTORY, executables)
+    let executables = |executable: &str, resolved: Option<&Path>| {
+        let mut executables = vec![
+            run.root()
+                .join(INSTALLATION_DIRECTORY)
+                .join(CURRENT_LINK)
+                .join(executable),
+        ];
+        executables.extend(resolved.map(Path::to_path_buf));
+        executables
+    };
+    let rules = crate::account::RunRules::new(run.pin(), installation_links(&build.runtime))
+        .with_agent_links(
+            crate::held::CONFIG_DIRECTORY,
+            executables(&build.pinned, resolved),
+        );
+    match &build.newer {
+        Some(newer) => rules.with_agent_links(
+            crate::held::NEWER_CONFIG_DIRECTORY,
+            executables(&newer.pinned, newer_resolved),
+        ),
+        None => rules,
+    }
 }
 
 /// The directories a session searches, in order: the run's link to the installed build, the run's

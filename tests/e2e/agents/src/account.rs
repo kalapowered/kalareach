@@ -705,19 +705,19 @@ pub fn run_files_holding_any_sharing(
 pub struct RunRules {
     pin: kr_e2e_m1b::run::RootPin,
     links: Vec<String>,
-    agent: Option<AgentLinks>,
+    agents: Vec<AgentLinks>,
 }
 
-/// The names of the links the pinned build makes in its own home when it starts, each to its own
-/// executable (the helpers of its patch tool and of its command wrapper).
+/// The names of the links a build makes in its own home when it starts, each to its own executable
+/// (the helpers of its patch tool and of its command wrapper).
 const AGENT_HELPERS: [&str; 3] = ["apply_patch", "applypatch", "codex-execve-wrapper"];
 
-/// Where the agent makes links in its own home, and what they may name.
+/// Where an agent build makes links in its own home, and what they may name.
 #[derive(Clone, Debug)]
 struct AgentLinks {
-    /// The agent's home, relative to the run's directory.
+    /// The build's home, relative to the run's directory.
     home: String,
-    /// What a link may say: the pinned executable in the run's own installation, by the path the
+    /// What a link may say: the build's executable in the run's own installation, by the path the
     /// run starts it by and by its resolved path.
     executables: Vec<PathBuf>,
 }
@@ -730,18 +730,20 @@ impl RunRules {
         Self {
             pin: pin.clone(),
             links,
-            agent: None,
+            agents: Vec::new(),
         }
     }
 
-    /// Adds the links the pinned build makes in its own home, `home` relative to the run's
-    /// directory: `home/tmp/arg0/codex-arg0<random>/<helper>` for the helpers it is known to make
-    /// (`AGENT_HELPERS`), when the link's own text is one of `executables`, the pinned executable
-    /// in the run's own installation, and nothing else. A link of any other name, in any other
-    /// place, or saying anything else is counted.
+    /// Adds the links a build makes in its own home, `home` relative to the run's directory:
+    /// `home/tmp/arg0/codex-arg0<random>/<helper>` for the helpers it is known to make
+    /// (`AGENT_HELPERS`), when the link's own text is one of `executables`, that build's executable
+    /// in the run's own installation, and nothing else. The pinned build and the newer build each
+    /// have a home and executables of their own: a link in one build's home may not say the other
+    /// build's executable. A link of any other name, in any other place, or saying anything else is
+    /// counted.
     #[must_use]
     pub fn with_agent_links(mut self, home: &str, executables: Vec<PathBuf>) -> Self {
-        self.agent = Some(AgentLinks {
+        self.agents.push(AgentLinks {
             home: home.to_owned(),
             executables,
         });
@@ -755,25 +757,22 @@ impl RunRules {
     }
 
     /// Whether the link `name` in `directory`, at `place` below the run's directory, is one the
-    /// harness made, or one the pinned build makes in its home and that says nothing but the
-    /// pinned executable: its text is read and never followed.
+    /// harness made, or one a build makes in its own home and that says nothing but that build's
+    /// executable: its text is read and never followed.
     fn allows(&self, directory: &std::os::fd::OwnedFd, name: &std::ffi::CStr, place: &str) -> bool {
         if self.links.iter().any(|link| link == place) {
             return true;
         }
-        let Some(agent) = &self.agent else {
-            return false;
-        };
         let names: Vec<&str> = place.split('/').collect();
         let [home, "tmp", "arg0", helper_directory, helper] = names.as_slice() else {
             return false;
         };
-        if *home != agent.home
-            || !helper_directory.starts_with("codex-arg0")
-            || !AGENT_HELPERS.contains(helper)
-        {
+        if !helper_directory.starts_with("codex-arg0") || !AGENT_HELPERS.contains(helper) {
             return false;
         }
+        let Some(agent) = self.agents.iter().find(|agent| agent.home == *home) else {
+            return false;
+        };
         rustix::fs::readlinkat(directory, name, Vec::new()).is_ok_and(|text| {
             use std::os::unix::ffi::OsStrExt as _;
             agent
@@ -2908,6 +2907,96 @@ mod tests {
                 &pinned,
             ),
             ("other-home/tmp/arg0/codex-arg0abc123/apply_patch", &pinned),
+        ] {
+            link(target, place);
+            let scan = run_files_holding(&run, &rules(&run), key);
+            assert_eq!(
+                scan.unread
+                    .iter()
+                    .filter(|entry| entry.contains("not scanned: a link the harness did not make"))
+                    .count(),
+                1,
+                "{place}: {:?}",
+                scan.unread
+            );
+            std::fs::remove_file(run.join(place)).expect("removed");
+        }
+    }
+
+    /// The helper links the newer build makes in its own home are skipped as the pinned build's
+    /// are, and by the same rules: the place, the names and the text, which is the newer
+    /// executable in the run's own installation or its own resolved path. A link in the newer
+    /// build's home that says the pinned build's resolved path is counted, and so is a link in the
+    /// pinned build's home that says the newer build's.
+    #[test]
+    fn a_run_s_scan_skips_the_helper_links_the_newer_build_makes_in_its_own_home_to_itself() {
+        let scratch = Scratch::new("scan-newer-agent-links");
+        let run = scratch.0.join("run");
+        let pinned = scratch.0.join("pinned-codex");
+        let newer = scratch.0.join("newer-codex");
+        let other = scratch.0.join("other-file");
+        for (file, text) in [
+            (&pinned, "the pinned executable"),
+            (&newer, "the newer executable"),
+            (&other, "another file"),
+        ] {
+            std::fs::write(file, text).expect("a file");
+        }
+        let current = run.join("agent/current/bin/codex");
+        let key = b"the-key-value-0123456789";
+        let rules = |run: &Path| {
+            rules_for(run, &[])
+                .with_agent_links("agent-config", vec![current.clone(), pinned.clone()])
+                .with_agent_links("agent-config-newer", vec![current.clone(), newer.clone()])
+        };
+        let link = |target: &Path, place: &str| {
+            let path = run.join(place);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+            std::os::unix::fs::symlink(target, path).expect("a link");
+        };
+        std::fs::create_dir_all(&run).expect("a run");
+        // What each build makes in its own home: the helpers, naming the build by the path the run
+        // starts it by and by its own.
+        for (home, own) in [("agent-config", &pinned), ("agent-config-newer", &newer)] {
+            for (name, target) in [
+                ("apply_patch", own),
+                ("applypatch", &current),
+                ("codex-execve-wrapper", own),
+            ] {
+                link(target, &format!("{home}/tmp/arg0/codex-arg0abc123/{name}"));
+            }
+        }
+        let scan = run_files_holding(&run, &rules(&run), key);
+        assert!(scan.complete(), "{:?}", scan.unread);
+        // Anything else is counted: another name, another text, the other build's text, another
+        // place, another folder name, another depth, another home.
+        for (place, target) in [
+            (
+                "agent-config-newer/tmp/arg0/codex-arg0abc123/other-helper",
+                &newer,
+            ),
+            (
+                "agent-config-newer/tmp/arg0/codex-arg0def456/apply_patch",
+                &other,
+            ),
+            (
+                "agent-config-newer/tmp/arg0/codex-arg0def456/apply_patch",
+                &pinned,
+            ),
+            ("agent-config/tmp/arg0/codex-arg0def456/apply_patch", &newer),
+            (
+                "agent-config-newer/tmp/other/codex-arg0abc123/apply_patch",
+                &newer,
+            ),
+            ("agent-config-newer/tmp/arg0/not-arg0/apply_patch", &newer),
+            (
+                "agent-config-newer/tmp/arg0/codex-arg0abc123/inner/apply_patch",
+                &newer,
+            ),
+            (
+                "agent-config-newer-two/tmp/arg0/codex-arg0abc123/apply_patch",
+                &newer,
+            ),
         ] {
             link(target, place);
             let scan = run_files_holding(&run, &rules(&run), key);

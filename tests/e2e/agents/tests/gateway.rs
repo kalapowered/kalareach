@@ -96,7 +96,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kr_e2e_agents::account::{KEY_SCAN_VARIABLE, Ledger};
+use kr_e2e_agents::account::{KEY_SCAN_VARIABLE, Ledger, run_files_holding};
 use kr_e2e_agents::build::{self, Account, Build, InstallSwitch, Probe};
 use kr_e2e_agents::entry;
 use kr_e2e_agents::held::{
@@ -322,6 +322,9 @@ struct Real {
     person: PersonGuard,
     /// The agent's program as the run placed it, recorded once before the agent first starts.
     placed: std::sync::OnceLock<PlacedProgram>,
+    /// The file the entry pins for the newer build, as the system resolved it when the build was
+    /// recorded: the text its helper links may say besides its path in the run's installation.
+    newer_resolved: std::sync::OnceLock<PathBuf>,
     /// The agent's configuration files as the harness wrote them, by their place below the run's
     /// directory, each recorded with its stamp and digest when it was written, and with the text
     /// that was written, from which a failure names the keys that changed.
@@ -531,6 +534,7 @@ impl Route {
             home,
             person,
             placed: std::sync::OnceLock::new(),
+            newer_resolved: std::sync::OnceLock::new(),
             configured: std::sync::Mutex::new(Vec::new()),
             prepared: std::sync::Mutex::new(None),
             prepared_newer: std::sync::Mutex::new(None),
@@ -1825,16 +1829,18 @@ impl Context {
                         build_newer.sha256,
                         "the newer build is the file the entry's digest names"
                     );
-                    newer_placed = Some(
-                        PlacedProgram::record(
-                            &build_newer.prefix,
-                            &real.build.runtime,
-                            &real.build.command,
-                            &build_newer.pinned,
-                            work.clone(),
-                        )
-                        .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}")),
-                    );
+                    let recorded = PlacedProgram::record(
+                        &build_newer.prefix,
+                        &real.build.runtime,
+                        &real.build.command,
+                        &build_newer.pinned,
+                        work.clone(),
+                    )
+                    .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+                    if let Some(resolved) = recorded.pinned_resolved() {
+                        let _ = real.newer_resolved.set(resolved.to_path_buf());
+                    }
+                    newer_placed = Some(recorded);
                     newer = Some((file, build_newer.version.clone()));
                     newer_prefix = Some(build_newer.prefix.clone());
                     installation = Some(linked);
@@ -4590,9 +4596,9 @@ fn ends(
         if let (Some(run), Ok(())) = (&run, &readable) {
             let rules = scan_rules(
                 run,
-                &real.build.pinned,
+                &real.build,
                 real.placed.get().and_then(PlacedProgram::pinned_resolved),
-                &real.build.runtime,
+                real.newer_resolved.get().map(PathBuf::as_path),
             );
             scan = Some(RunScan::of(run.root(), &rules, &real.held));
         }
@@ -6058,6 +6064,75 @@ fn gateway_a_configuration_file_the_agent_rewrote_is_refused_with_its_key_names_
         !why.contains("true") && !why.contains("on-request"),
         "no value is shown: {why}"
     );
+    run.closing_check().expect("nothing runs");
+}
+
+/// The run's key scan skips the links that Codex's own start makes in each build's configuration
+/// directory to that build's executable, so the scan of a run that ended with the newer build's
+/// terminal program killed is complete; a link in the newer build's directory that says the pinned
+/// build's executable is counted.
+#[test]
+fn gateway_the_key_scan_of_a_run_skips_the_helper_links_each_build_makes_in_its_own_directory() {
+    let run = Run::start("gateway-scan-helper-links");
+    let (pinned, newer) = (
+        Path::new("/builds/0.155.1/bin/codex"),
+        Path::new("/builds/0.156.1/bin/codex"),
+    );
+    let link = |home: &str, target: &Path| {
+        let folder = run.root().join(home).join("tmp/arg0/codex-arg0abc123");
+        std::fs::create_dir_all(&folder).expect("a folder for the helpers");
+        for name in ["apply_patch", "applypatch", "codex-execve-wrapper"] {
+            std::os::unix::fs::symlink(target, folder.join(name)).expect("a helper link");
+        }
+    };
+    link(CONFIG_DIRECTORY, pinned);
+    link(NEWER_CONFIG_DIRECTORY, newer);
+    let key = b"the-key-value-0123456789";
+    let counted = |scan: &kr_e2e_agents::account::KeyScan| {
+        scan.unread
+            .iter()
+            .filter(|entry| entry.contains("not scanned: a link the harness did not make"))
+            .count()
+    };
+    // An entry that names a newer build, and the same entry without one.
+    let entry = |with_newer: bool| -> Build {
+        let mut entry = serde_json::json!({
+            "package": "p", "application": "a", "version": "1", "prefix": "/p",
+            "pinned": "bin/codex", "sha256": "00", "command": "codex", "launch": "native",
+            "ready": "r", "harmless": { "input": "h", "shows": "h" }, "transcript": "t",
+            "account": {
+                "login": "l", "stored": "s", "home": "run", "budget": "b", "turns": 3,
+                "conversations": "sessions/{date}", "prompt_line": "p", "ready": "r",
+                "composer": "c", "submit": "\r", "clear": "x", "reply_line": "x",
+                "decision_line": "y", "busy": "b", "slash": { "input": "/p", "shows": "p" },
+                "interrupt": { "input": "e", "shows": "i" },
+                "approval": { "shows": "a", "allow": "y", "deny": "n" },
+                "resume": ["resume", "{conversation}"], "image": "paste"
+            }
+        });
+        if with_newer {
+            entry["newer"] = serde_json::json!({
+                "version": "2", "prefix": "/n", "pinned": "bin/codex", "sha256": "00", "ready": "r"
+            });
+        }
+        serde_json::from_value(entry).expect("an entry")
+    };
+    let with_newer = scan_rules(&run, &entry(true), Some(pinned), Some(newer));
+    let scan = run_files_holding(run.root(), &with_newer, key);
+    assert!(scan.complete(), "{:?}", scan.unread);
+    // A run with no newer build has no links of its own in the newer build's directory.
+    let without_newer = scan_rules(&run, &entry(false), Some(pinned), None);
+    let scan = run_files_holding(run.root(), &without_newer, key);
+    assert_eq!(counted(&scan), 3, "{:?}", scan.unread);
+    // The pinned build's executable is no text for a link in the newer build's directory.
+    let stray = run
+        .root()
+        .join(NEWER_CONFIG_DIRECTORY)
+        .join("tmp/arg0/codex-arg0abc123/apply_patch");
+    std::fs::remove_file(&stray).expect("the helper link removed");
+    std::os::unix::fs::symlink(pinned, &stray).expect("a link that says the pinned build");
+    let scan = run_files_holding(run.root(), &with_newer, key);
+    assert_eq!(counted(&scan), 1, "{:?}", scan.unread);
     run.closing_check().expect("nothing runs");
 }
 
