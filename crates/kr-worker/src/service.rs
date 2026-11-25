@@ -706,6 +706,11 @@ pub struct WorkerService {
     /// or a lease that has ended since. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]
     delivery_frame_stall: Arc<crate::testing::Stall>,
+    /// How many times a stream's delivery task has built the launch surface, which this host's own
+    /// tests read to tell a change that was built for from one that was not. It is compiled away in
+    /// every shipped build.
+    #[cfg(feature = "testing")]
+    view_builds: Arc<std::sync::atomic::AtomicUsize>,
     /// A stop in the handler of a statement of what the local owner may do, right after the gate has
     /// changed and the authority lock is let go, which this host's own tests arm to have another
     /// statement arrive in between. It is compiled away in every shipped build.
@@ -1613,6 +1618,8 @@ impl WorkerService {
             attachments_taken_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             delivery_frame_stall: Arc::new(crate::testing::Stall::default()),
+            #[cfg(feature = "testing")]
+            view_builds: Arc::default(),
             #[cfg(feature = "testing")]
             after_the_gate_change_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
@@ -2936,6 +2943,14 @@ impl WorkerService {
         std::sync::mpsc::Sender<()>,
     ) {
         self.delivery_frame_stall.arm()
+    }
+
+    /// Returns how many times a stream's delivery task has built the launch surface, for this
+    /// host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn view_builds(&self) -> usize {
+        self.view_builds.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// How many withdrawals are about to wait, or are waiting, for the attention fence's own lock,
@@ -4681,7 +4696,13 @@ impl WorkerService {
             if state.subscribed.is_none() {
                 continue;
             }
-            if let Some((attachment_id, mut stream)) = state.subscribed.take() {
+            if let Some(Subscribed {
+                attachment_id,
+                mut stream,
+                shown,
+                facts: launch,
+            }) = state.subscribed.take()
+            {
                 // A connection has one delivery writing at a time. The one this subscription
                 // replaces stops between two frames: a frame it has begun is finished, because one
                 // cut part way would end the connection, and it begins no other, except the
@@ -4726,6 +4747,14 @@ impl WorkerService {
                 let runtime = Arc::clone(&self.runtime);
                 #[cfg(feature = "testing")]
                 let frame_stall = Arc::clone(&self.delivery_frame_stall);
+                #[cfg(feature = "testing")]
+                let view_builds = Arc::clone(&self.view_builds);
+                // The task reads the launch surface from the input domain, which it holds by this
+                // `Arc` for as long as it runs, and asks this connection's own list of attachments
+                // who the holder is. It never takes the session.
+                let input = Arc::clone(self.runtime.input());
+                let mut views = input.views();
+                let connection = state.facts.clone();
                 let task = tokio::spawn(async move {
                     // Nothing before this line touches the connection. A permit that never arrives
                     // means the registration was withdrawn while this task was being created.
@@ -4750,6 +4779,12 @@ impl WorkerService {
                     // not follow part of a restoration's bytes. The gap notice does not count, and a
                     // restoration that stopped part way leaves this false.
                     let mut opened = false;
+                    // What the stream last told of the launch surface, the number of changes of it
+                    // that the last build saw, and whether a change is waiting to be built. A
+                    // stream is told once at the start, so the first build is due.
+                    let mut last: Option<crate::launch_surface::LaunchView> = None;
+                    let mut built_epoch = 0_u64;
+                    let mut view_due = true;
                     // The effect being written when a write failed, which is owed like the rest.
                     let mut failed: Option<Arc<kr_term::sideeffect::SideEffect>> = None;
                     // Every way out of this block but the stream's own end (a detachment or the
@@ -4765,11 +4800,50 @@ impl WorkerService {
                             }
                         }
                         loop {
+                            // A stream that is shown the live screen is told what the launch
+                            // surface says once it has begun, and again each time that changes. It
+                            // is never told before its first frame that is not a gap. The wake is
+                            // cleared first, so a change that lands during the build builds again.
+                            if shown && view_due && opened {
+                                view_due = false;
+                                let (seen, epoch) =
+                                    crate::launch_surface::take_seen(&input, &launch, shown);
+                                let view = seen.with_owner(|id| connection.holds_attachment(id));
+                                #[cfg(feature = "testing")]
+                                view_builds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                // A build that follows exactly one change and says what was last
+                                // said has nothing new. After two or more changes, a state in
+                                // between may have been read but never sent as an event, so such
+                                // a build sends.
+                                let news = last.as_ref() != Some(&view)
+                                    || epoch.saturating_sub(built_epoch) > 1;
+                                if news
+                                    && let Some(frame) = notification(
+                                        &stream_id,
+                                        sequence,
+                                        &worker_surface::SESSION_LAUNCH_SURFACE,
+                                        &launch.surface_changed(view.clone()),
+                                    )
+                                {
+                                    sequence += 1;
+                                    if !outlet.write(&frame).await {
+                                        break;
+                                    }
+                                }
+                                last = Some(view);
+                                built_epoch = epoch;
+                            }
                             // Waiting for the next delivery is between two frames too, and a replaced
                             // delivery stops there rather than keeping its successor waiting.
                             let delivery = tokio::select! {
                                 biased;
                                 _ = &mut outlet.replaced => break,
+                                // A watch that has closed is not a change, and it cannot close
+                                // while this task holds `input`.
+                                Ok(()) = views.changed() => {
+                                    view_due = true;
+                                    continue;
+                                }
                                 delivery = stream.recv() => match delivery {
                                     Some(delivery) => delivery,
                                     None => break,
@@ -11891,6 +11965,11 @@ impl WorkerService {
             from_cursor: U64::new(from),
             to_cursor: U64::new(oldest),
         });
+        // What a launch surface event needs of the session is read here, with the session still
+        // held and the request's grant at hand: the delivery that starts from this subscription has
+        // neither.
+        let facts = crate::launch_surface::LaunchFacts::of(&session);
+        let shown = Self::reaches_the_live_screen(caller);
         drop(session);
         let cursor = joined.cursor;
         let answer = EventsSubscribeResult {
@@ -11905,7 +11984,12 @@ impl WorkerService {
         // reading what it was reading before it asked: a stream started for an answer that was
         // never sent would deliver events to a view that has no snapshot and no cursor for them.
         Self::within_the_frame(state, &answer)?;
-        state.subscribed = Some((params.attachment_id, stream));
+        state.subscribed = Some(Subscribed {
+            attachment_id: params.attachment_id,
+            stream,
+            shown,
+            facts,
+        });
         state.restoration = Some(JoinedScreen {
             cursor,
             bytes: joined.bytes,
@@ -13773,6 +13857,23 @@ impl ConnectionFacts {
     }
 }
 
+/// A subscription the connection has made and its delivery has not yet started.
+///
+/// `shown` and `facts` are read where the subscription is made, which is where the grant of the
+/// request is at hand. The delivery that starts from this has no request of its own, so it carries
+/// them for the launch surface events it sends.
+#[derive(Debug)]
+pub(crate) struct Subscribed {
+    /// The attachment whose output the stream carries.
+    pub(crate) attachment_id: AttachmentId,
+    /// The attachment's output, from the cursor the subscription began at.
+    pub(crate) stream: crate::output::OutputStream,
+    /// Whether the grant of the subscribing request reaches the live screen.
+    pub(crate) shown: bool,
+    /// What the session fixes for a launch surface.
+    pub(crate) facts: crate::launch_surface::LaunchFacts,
+}
+
 /// What one connection knows about itself.
 #[derive(Debug)]
 pub struct ConnectionState {
@@ -13805,7 +13906,7 @@ pub struct ConnectionState {
     /// sees the latch or is undone by the sweep.
     pub(crate) withdrawn: Arc<Withdrawal>,
     /// The output subscription waiting to be started.
-    pub subscribed: Option<(AttachmentId, crate::output::OutputStream)>,
+    pub(crate) subscribed: Option<Subscribed>,
     /// A close that has been admitted and whose acceptance has not yet been written.
     pub close_gate: Option<(kr_protocol::ids::ActionId, crate::runtime::CloseGate)>,
     /// Whether the request this connection is answering now is one the local owner's lease

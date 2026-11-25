@@ -17,7 +17,8 @@
 
 use kr_protocol::ids::{AttachmentId, SessionId};
 use kr_protocol::root::{
-    LaunchEditor, LaunchInput, LaunchOffer, LaunchShell, LaunchUnverified, ShellLaunchSurfaceResult,
+    LaunchEditor, LaunchInput, LaunchOffer, LaunchShell, LaunchSurfaceChanged, LaunchUnverified,
+    ShellLaunchSurfaceResult,
 };
 use kr_protocol::scalars::Nullable;
 use kr_protocol::session::{SessionRoot, SessionState, ShellMode};
@@ -45,6 +46,15 @@ impl LaunchFacts {
             root: summary.root,
             shell_mode: summary.shell_mode,
             fenced_launch: session.config().launch_profile.fenced_launch,
+        }
+    }
+
+    /// Returns the event that tells a stream of this session what `view` says.
+    pub(crate) fn surface_changed(&self, view: LaunchView) -> LaunchSurfaceChanged {
+        LaunchSurfaceChanged {
+            session_id: self.session_id,
+            editor: view.editor,
+            input: view.input,
         }
     }
 }
