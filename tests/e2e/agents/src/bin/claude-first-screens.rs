@@ -92,8 +92,10 @@ mod stand_in {
                 let mut enter = false;
                 for key in keys {
                     match key {
-                        Key::Down if !has("stuck") => marker = (marker + 1).min(1),
-                        Key::Up if !has("stuck") => marker = marker.saturating_sub(1),
+                        Key::Down if !has("stuck") => marker = (marker + 1) % ANSWERS.len(),
+                        Key::Up if !has("stuck") => {
+                            marker = (marker + ANSWERS.len() - 1) % ANSWERS.len();
+                        }
                         Key::Enter => enter = true,
                         _ => {}
                     }
