@@ -17,7 +17,7 @@ use kr_ipc::client::LocalClient;
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::WorkerIdentity;
 use kr_protocol::attachment::{AttachMode, AttachmentCapability, SessionAttachParams};
-use kr_protocol::envelope::ActionTarget;
+use kr_protocol::envelope::{ActionTarget, ControlFrame};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
@@ -27,12 +27,14 @@ use kr_protocol::ids::{
 };
 use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
+use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
 use kr_protocol::root::{
     AcceptedOrigin, CwdRevision, EditorBufferRevision, EditorBusyReason, EditorKeymap, EditorState,
-    FenceAcknowledgement, FenceState, KeyQueueSnapshot, LaunchCommand, PendingReaderInput,
-    PromptGeneration, QueueDrainReport, ReaderContext, ReaderRevision, RootCommandAcceptedParams,
-    RootEditorEnterParams, RootEditorFenceResult, RootEditorLeaveParams, RootEofDetachParams,
-    ShellLaunchParams, ShellLaunchResult,
+    FenceAcknowledgement, FenceState, KeyQueueSnapshot, LAUNCH_SURFACE_CHANGED_EVENT,
+    LaunchCommand, LaunchEditor, LaunchInput, LaunchSurfaceChanged, LaunchUnverified,
+    PendingReaderInput, PromptGeneration, QueueDrainReport, ReaderContext, ReaderRevision,
+    RootCommandAcceptedParams, RootEditorEnterParams, RootEditorFenceResult, RootEditorLeaveParams,
+    RootEofDetachParams, ShellLaunchParams, ShellLaunchResult,
 };
 use kr_protocol::scalars::{CanonicalSet, Nullable, U64};
 use kr_protocol::session::{ClosureReason, Dimensions, DisplayNumber, SessionState, ShellMode};
@@ -1286,6 +1288,185 @@ async fn a_fence_not_written_within_its_limit_ends_the_connection_and_lets_the_k
     wired.close().await;
 }
 
+/// Subscribes the output stream of an attachment over `client`.
+async fn subscribed_over(client: &mut LocalClient, wired: &Wired, attachment_id: AttachmentId) {
+    let mut streams = CanonicalSet::new();
+    streams.insert(EventStream::Output);
+    client
+        .request(
+            Method::EventsSubscribe,
+            &EventsSubscribeParams {
+                session_id: wired.session_id,
+                attachment_id,
+                streams,
+                from_cursor: Nullable::null(),
+            },
+        )
+        .await
+        .expect("reaches the worker")
+        .expect("subscribes");
+}
+
+/// Reads the stream until a launch event that `wanted` accepts, and returns it with how many frames
+/// of the terminal's output came before it. `what` is what the case says when none arrives.
+async fn launch_event_where(
+    client: &mut LocalClient,
+    wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
+    what: &str,
+) -> (LaunchSurfaceChanged, usize) {
+    let deadline = tokio::time::Instant::now() + SOON;
+    let mut output = 0;
+    loop {
+        let frame = tokio::time::timeout_at(deadline, client.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{what}"))
+            .expect("the stream is open");
+        let ControlFrame::Notification(notification) = frame else {
+            continue;
+        };
+        if notification.event_type.as_str() == kr_protocol::worker_surface::SESSION_OUTPUT.name() {
+            output += 1;
+        } else if notification.event_type.as_str() == LAUNCH_SURFACE_CHANGED_EVENT {
+            let event: LaunchSurfaceChanged = notification
+                .payload
+                .to_typed()
+                .expect("a launch event decodes");
+            if wanted(&event) {
+                return (event, output);
+            }
+        }
+    }
+}
+
+/// Whether the event says the root integration was lost.
+fn says_integration_lost(event: &LaunchSurfaceChanged) -> bool {
+    event.editor
+        == LaunchEditor::Unverified {
+            reason: LaunchUnverified::IntegrationLost,
+        }
+}
+
+/// Attaches a watcher to a session whose fence is published and unwritten, subscribes its stream and
+/// reads its first launch event.
+async fn watching_a_published_fence(wired: &Wired) -> LocalClient {
+    let mut watcher = LocalClient::connect(&wired.endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects");
+    let watching = attached_over(&mut watcher, wired).await;
+    subscribed_over(&mut watcher, wired, watching).await;
+    launch_event_where(
+        &mut watcher,
+        |_| true,
+        "the stream was sent no launch event after its first frame",
+    )
+    .await;
+    watcher
+}
+
+/// Detaches `holder`, which lets its lease go, and reads the launch event that says nobody holds the
+/// input: a change after the loss is sent as a further event.
+async fn a_later_change_sends_a_further_event(
+    runtime: &Arc<SessionRuntime>,
+    holder: AttachmentId,
+    watcher: &mut LocalClient,
+) {
+    {
+        let mut session = runtime.session();
+        let _ = session.detach(holder, None);
+    }
+    runtime.flush_input();
+    let (further, _) = launch_event_where(
+        watcher,
+        |_| true,
+        "a change after the loss sent no further launch event",
+    )
+    .await;
+    assert_eq!(
+        further.input,
+        LaunchInput::Free,
+        "the launch event after the loss was not the one that the change made: {further:?}"
+    );
+}
+
+/// KR-REQ-13.11: the loss of the root integration with its fence unwritten is told by one launch
+/// event, and nothing is written to the terminal between the loss and the event.
+///
+/// No keys wait behind the fence, so the loss has no input to release and the event is all that
+/// follows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integration_loss_sends_an_event_with_no_terminal_output() {
+    let clock = Arc::new(kr_transport::clock::ManualClock::new());
+    // Never opened, so the fence is never written.
+    let gate = FenceGate::closed();
+    let mut wired = wired_holding_fences(&clock, Some(&gate)).await;
+    let holder = wired.holder();
+    let _ = fenced_with(&mut wired, holder, None).await;
+    at_the_gate(&gate).await;
+    let mut watcher = watching_a_published_fence(&wired).await;
+
+    // The reader goes away with the fence still unwritten.
+    let Wired {
+        _temp,
+        _service,
+        _serving,
+        _bridge_task,
+        runtime,
+        bridge,
+        ..
+    } = wired;
+    drop(bridge);
+    let (lost, output) = launch_event_where(
+        &mut watcher,
+        says_integration_lost,
+        "the loss of the integration sent no launch event",
+    )
+    .await;
+    assert_eq!(
+        output, 0,
+        "the loss wrote to the terminal before it was told: {lost:?}"
+    );
+    a_later_change_sends_a_further_event(&runtime, holder, &mut watcher).await;
+
+    runtime.close(ClosureReason::CloseRequested).1.release();
+    let _ = tokio::time::timeout(Duration::from_secs(30), runtime.wait_closed()).await;
+    _bridge_task.abort();
+    _serving.abort();
+}
+
+/// KR-REQ-13.11: a fence that the writer has not written within its limit ends the connection, and
+/// the loss is told by one launch event with nothing written to the terminal before it.
+///
+/// This is the loss that a timer causes. The pump ends the connection and the serving loop records
+/// the loss, as it does when the reader goes away; the case waits past the limit on the machine's clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unwritten_fence_that_reaches_its_write_limit_sends_an_integration_loss_event_with_no_terminal_output()
+ {
+    let clock = Arc::new(kr_transport::clock::ManualClock::new());
+    let gate = FenceGate::closed();
+    let mut wired = wired_holding_fences(&clock, Some(&gate)).await;
+    let holder = wired.holder();
+    let _ = fenced_with(&mut wired, holder, None).await;
+    at_the_gate(&gate).await;
+    let mut watcher = watching_a_published_fence(&wired).await;
+
+    wired.pass(kr_worker::fence::FENCE_WRITE_LIMIT);
+    let (lost, output) = launch_event_where(
+        &mut watcher,
+        says_integration_lost,
+        "the fence that was not written within its limit sent no launch event",
+    )
+    .await;
+    assert_eq!(
+        output, 0,
+        "the end of the connection wrote to the terminal before it was told: {lost:?}"
+    );
+    a_later_change_sends_a_further_event(&wired.runtime, holder, &mut watcher).await;
+    // The bridge finds its connection over.
+    tokio::time::timeout(SOON, async { while wired.bridge.recv().await.is_ok() {} })
+        .await
+        .expect("the connection ended");
+    wired.close().await;
+}
 /// KR-REQ-07.79, KR-REQ-07.82: a takeover whose exchange times out lets the new holder's keys go at
 /// the timeout, while the fence the previous holder had is still unwritten.
 ///
