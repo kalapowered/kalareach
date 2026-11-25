@@ -76,6 +76,10 @@ site crates/kr-worker/src/session.rs journal_mut &mut 1
 # through `lock_authority` where this host's own tests are built in: an atomic that only those tests
 # read, and no check of the pass reads it.
 site crates/kr-worker/src/service.rs lock_authority fetch_add 1
+# The count of the waits for a connection's attachment list, which `holds_attachment` keeps in a
+# build with this host's own tests: an atomic that only those tests read, and no check of the pass
+# reads it.
+site crates/kr-worker/src/service.rs holds_attachment fetch_add 1
 
 # The functions that make the time contract's writes. The full check and the second raise stand
 # with the first admission's local owner check and the writer's; the kept reading stands with the
@@ -198,7 +202,7 @@ allow crates/kr-worker/src/service.rs check_dispatch_lease expect now refused
 allow crates/kr-worker/src/service.rs check_envelope contains validate
 allow crates/kr-worker/src/service.rs check_granted as_str contains
 allow crates/kr-worker/src/service.rs check_preconditions as_str get
-allow crates/kr-worker/src/service.rs holds_attachment contains expect lock
+allow crates/kr-worker/src/service.rs holds_attachment contains expect lock try_lock
 allow crates/kr-worker/src/service.rs lock_authority expect lock try_lock
 allow crates/kr-worker/src/service.rs params_application_target as_str
 allow crates/kr-worker/src/service.rs parse as_str default get
@@ -298,6 +302,7 @@ calls crates/kr-worker/src/service.rs check_validated_revision input crates/kr-w
 calls crates/kr-worker/src/service.rs check_validated_revision lock crates/kr-worker/src/input_domain.rs
 calls crates/kr-worker/src/service.rs detach_subject detach_for_token crates/kr-worker/src/session.rs
 calls crates/kr-worker/src/service.rs disclosure new crates/kr-worker/src/history_filter/mod.rs
+calls crates/kr-worker/src/service.rs holds_attachment assert_not_held crates/kr-worker/src/input_domain.rs
 calls crates/kr-worker/src/service.rs launching_attachment lease crates/kr-worker/src/session.rs
 calls crates/kr-worker/src/service.rs params_attachment parse crates/kr-worker/src/service.rs
 calls crates/kr-worker/src/service.rs uncertain_with_identity holds_back crates/kr-worker/src/action/dedup.rs
