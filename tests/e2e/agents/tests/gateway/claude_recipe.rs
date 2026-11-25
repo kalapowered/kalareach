@@ -195,6 +195,50 @@ async fn install_claude_code(
         },
     )
     .await;
+    enrol_and_install(
+        environment,
+        generations::directory_url(&fixture.metadata_dir()),
+        generations::directory_url(&fixture.targets_dir()),
+        fixture.root_bytes(),
+        &version,
+        grants,
+    )
+    .await;
+}
+
+/// Installs the claude-code package from the signed generation at `generation`, which the operator
+/// names, with the grant its entry asks for beyond the repository's ceiling, and enables it. The
+/// package installed is the one the generation's index names.
+async fn install_claude_code_from(environment: &EnvironmentPaths, generation: &Path) {
+    let entry = generation_entry(generation, &claude_code());
+    let version = kr_plugin_sdk::version::PackageVersion::parse(&entry.version).expect("a version");
+    let installed = enrol_and_install(
+        environment,
+        generations::directory_url(&generation.join("metadata")),
+        generations::directory_url(&generation.join("targets")),
+        std::fs::read(generation.join("root.json")).expect("the generation's root"),
+        &version,
+        entry.grant,
+    )
+    .await;
+    assert_eq!(
+        installed, entry.manifest_digest,
+        "the package installed is the digest the generation's index names"
+    );
+}
+
+/// Enrols the repository whose metadata and targets are at the two locations, with the root
+/// `root_bytes`, syncs it, installs the claude-code package at `version` with `grants` and enables
+/// it, as the owner's confirmation of that exact installation does. Returns the digest of the
+/// package's manifest as the index names it.
+async fn enrol_and_install(
+    environment: &EnvironmentPaths,
+    metadata_url: url::Url,
+    targets_url: url::Url,
+    root_bytes: Vec<u8>,
+    version: &kr_plugin_sdk::version::PackageVersion,
+    grants: Vec<PluginCapability>,
+) -> String {
     let mut catalogue = Catalogue::open(
         &environment.state_dir().join("catalogue"),
         Arc::new(RepositoryTransport::local_only(
@@ -208,9 +252,9 @@ async fn install_claude_code(
             Enrolment::new(
                 id.clone(),
                 RepositoryKind::Local,
-                generations::directory_url(&fixture.metadata_dir()),
-                generations::directory_url(&fixture.targets_dir()),
-                fixture.root_bytes(),
+                metadata_url,
+                targets_url,
+                root_bytes,
                 kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
                 CapabilityCeiling::default_ceiling(),
             )
@@ -222,7 +266,7 @@ async fn install_claude_code(
     let digest = catalogue
         .index(&id)
         .expect("activated")
-        .find(&claude_code(), &version)
+        .find(&claude_code(), version)
         .expect("the package")
         .manifest_digest;
     catalogue
@@ -230,7 +274,7 @@ async fn install_claude_code(
             &id,
             environment.environment_id(),
             &claude_code(),
-            &version,
+            version,
             digest,
             InstallationGrant::with(grants),
             None,
@@ -242,6 +286,7 @@ async fn install_claude_code(
         .set_enabled(environment.environment_id(), &claude_code(), true)
         .await
         .expect("enabled");
+    digest.to_string()
 }
 
 /// Replaces the grant of the claude-code installation with `grants`, as the owner's change of that
@@ -269,6 +314,28 @@ fn claude_application() -> Application {
     Application {
         program: PathBuf::from(CLAUDE_PLACE),
         configuration: PathBuf::from(CLAUDE_CONFIGURATION),
+    }
+}
+
+/// The directory below the run's directory where Claude Code keeps its configuration in the run:
+/// the recipe's directory below the run's home.
+pub(super) fn configuration_below(root: &Path, home: &Path) -> String {
+    home.strip_prefix(root)
+        .expect("the run's home is below the run's directory")
+        .join(CLAUDE_CONFIGURATION)
+        .display()
+        .to_string()
+}
+
+/// Fails the case unless the three files of the recipe are in the run's configuration directory,
+/// where the host's daemon wrote them before any program ran.
+pub(super) fn assert_the_recipe_files_are_in_place(ctx: &Context) {
+    let configuration = ctx.run.home().join(CLAUDE_CONFIGURATION);
+    for file in RECIPE_FILES {
+        assert!(
+            configuration.join(file).is_file(),
+            "the recipe's file {file} is in place before the program is probed"
+        );
     }
 }
 
@@ -312,6 +379,27 @@ pub(super) fn host<'a>(ctx: &'a Context, variant: &Variant) -> Host<'a> {
             if let Some(held) = &variant.after_install {
                 narrow_claude_code(environment, held.clone());
             }
+        },
+    )
+}
+
+/// A host whose daemon applies the claude-code recipe over the run's home for the program a real
+/// route placed ([`Context::place`]): the package is installed from the signed generation the
+/// operator names, and the host's configuration turns its command integration on.
+pub(super) fn host_real<'a>(ctx: &'a Context, real: &Real) -> Host<'a> {
+    Host::start_prepared(
+        &ctx.run,
+        &HostOptions {
+            shell_packages: Some(ctx.shell.prefix.clone()),
+        },
+        &Preparation {
+            application: Some(claude_application()),
+            command_integrations: vec![claude_code().to_string()],
+            ..Preparation::default()
+        },
+        |environment| {
+            ctx.runtime
+                .block_on(install_claude_code_from(environment, &real.generation));
         },
     )
 }

@@ -103,10 +103,10 @@ use kr_e2e_agents::entry;
 use kr_e2e_agents::forced_removal;
 use kr_e2e_agents::held::{
     Absent, Audit, CONFIG_DIRECTORY, CaseEnd, Counted, EndRead, HeldKeys, ISOLATION_UNPROVEN,
-    NEWER_CONFIG_DIRECTORY, PersonGuard, PersonPlan, Recorded, RunScan, Stop, absent_paths,
-    absent_paths_in, audit_end, conversations_relative, conversations_relative_in, folder_of,
-    grouped_output, kept_panic_text, new_turns, other_agents_refusal, panic_text, person_home,
-    read_record, turns_evidence, turns_recorded, unchanged_before_the_charge,
+    NEWER_CONFIG_DIRECTORY, PersonGuard, PersonPlan, Recorded, RunScan, Stop, absent_paths_in,
+    audit_end, conversations_relative, conversations_relative_in, folder_of, grouped_output,
+    kept_panic_text, new_turns, other_agents_refusal, panic_text, person_home, read_record,
+    turns_evidence, turns_recorded, unchanged_before_the_charge,
 };
 use kr_e2e_agents::launch_report::{Seen, launch_report};
 use kr_e2e_agents::outcome::{Failure, Outcome};
@@ -630,11 +630,33 @@ impl Real {
         run.root().join(CONFIG_DIRECTORY)
     }
 
-    /// Where the agent's conversations are, relative to the run's directory, as the subject gives it.
-    fn record_location(&self) -> PathBuf {
-        self.subject
-            .record_location()
-            .expect("the agent of a real route has an account")
+    /// Where the agent's conversations are, relative to the run's directory: as the subject gives
+    /// it, and for Claude Code in the recipe's directory below the run's home.
+    fn record_location(&self, run: &Run) -> PathBuf {
+        if self.is_claude_code() {
+            conversations_relative_in(&self.account, &self.config_below_the_run(run))
+        } else {
+            self.subject
+                .record_location()
+                .expect("the agent of a real route has an account")
+        }
+    }
+
+    /// Whether the entry is Claude Code's, which the host places and starts through the
+    /// claude-code package, with a copy of the pinned file, and not through an installation's link.
+    fn is_claude_code(&self) -> bool {
+        self.build.application == "claude-code"
+    }
+
+    /// The directory of the run, below its root, where the agent keeps its configuration and its
+    /// conversations: the run's own for Codex, and for Claude Code the recipe's, below the run's
+    /// home.
+    fn config_below_the_run(&self, run: &Run) -> String {
+        if self.is_claude_code() {
+            claude_recipe::configuration_below(run.root(), &run.home())
+        } else {
+            CONFIG_DIRECTORY.to_owned()
+        }
     }
 
     /// The line typed at the shell to start the agent: the command, and `extra` after it.
@@ -714,17 +736,92 @@ impl Real {
             host.run()
                 .note_placed(&place)
                 .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
-            let mut configured = self
-                .configured
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !configured.iter().any(|(kept, _)| kept == &place) {
-                configured.push((place, content.clone()));
-            }
+            self.notes_configured(place, content);
         }
         let variables =
             self.subject
                 .session_variables(harness, user, self.held.key.clone(), &directory);
+        self.keeps_prepared(variables)
+    }
+
+    /// [`Real::prepare_variables`] for Claude Code, whose configuration directory is the one the
+    /// host's daemon wrote the recipe in, below the run's home: the entry's files go there, the
+    /// entry's variable names it, and `bin`, the directory that holds the program as the run
+    /// placed it, comes first on the search path. The login is the person's login keychain, which
+    /// the run's home searches as the person's own home does, and no variable carries it.
+    ///
+    /// This is the one write of the configuration files: it runs once, before the agent's first
+    /// start, and keeps the list it returns ([`Real::variables`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics where the entry gives no configuration directory, a file of it is not below that
+    /// directory or cannot be written, or the run's home cannot be given the login keychain.
+    fn prepare_claude_variables(
+        &self,
+        host: &Host<'_>,
+        shell: &shells::ManagedShell,
+        bin: &Path,
+    ) -> Vec<(String, String)> {
+        let mut harness = session_variables(host, shell, &self.build.environment, closed_port());
+        harness.retain(|(name, _)| name != "PATH");
+        harness.push((
+            "PATH".to_owned(),
+            format!("{}:/usr/bin:/bin", bin.display()),
+        ));
+        let user: Vec<(String, String)> = ["USER", "LOGNAME"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
+            .collect();
+        let config = self.account.config_directory.as_ref().expect(
+            "the entry gives the agent no configuration directory of the run's own, and its \
+             files have nowhere to go",
+        );
+        let directory = host
+            .application_directory()
+            .expect("the host was prepared with the program");
+        let below = claude_recipe::configuration_below(host.run().root(), &host.run().home());
+        for (relative, content) in &config.files {
+            let path = directory.join(relative);
+            assert!(
+                path.starts_with(&directory) && !relative.contains(".."),
+                "a configuration file stays in its directory: {relative}"
+            );
+            std::fs::write(&path, content).expect("writes the configuration file");
+            let place = Path::new(&below).join(relative);
+            host.run()
+                .note_placed(&place)
+                .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+            self.notes_configured(place, content);
+        }
+        if self.account.login_keychain {
+            kr_e2e_agents::account::borrow_login_keychain(&host.run().home(), &self.home)
+                .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+        }
+        let variables = self
+            .subject
+            .session_variables(harness, user, None, &directory);
+        self.keeps_prepared(variables)
+    }
+
+    /// Records `place`, a configuration file the harness wrote with the text `content`, once.
+    fn notes_configured(&self, place: PathBuf, content: &str) {
+        let mut configured = self
+            .configured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !configured.iter().any(|(kept, _)| kept == &place) {
+            configured.push((place, content.to_owned()));
+        }
+    }
+
+    /// Keeps `variables`, the list the configuration was written with, and returns it: what every
+    /// later read of it returns ([`Real::variables`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics where a list was kept already: the configuration is written once.
+    fn keeps_prepared(&self, variables: Vec<(String, String)>) -> Vec<(String, String)> {
         let mut prepared = self
             .prepared
             .lock()
@@ -884,9 +981,10 @@ impl Real {
     /// starts, from the working directory as the system resolves it then, and kept: nothing is
     /// resolved again once the agent has run.
     fn absent_list(&self, run: &Run) -> Vec<PathBuf> {
-        absent_paths(
+        absent_paths_in(
             &self.account,
             run,
+            &self.config_below_the_run(run),
             &run.home(),
             &self.home,
             &folder_of(run),
@@ -1117,11 +1215,14 @@ impl Real {
     }
 
     /// Fails the case unless the route the agent's name is found by, right before it is typed, is
-    /// the one the run placed.
+    /// the one the run placed. Claude Code's program is a file the run placed, which
+    /// [`Context::checks_the_placed_files`] checks; only its configuration is checked here.
     fn checks_the_route(&self, run: &Run) {
-        self.placed()
-            .checked(run.root(), run.pin())
-            .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+        if !self.is_claude_code() {
+            self.placed()
+                .checked(run.root(), run.pin())
+                .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+        }
         self.configuration_as_placed(run)
             .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
     }
@@ -1852,6 +1953,43 @@ impl Context {
                 placed_files.extend(files);
                 (executable, tools)
             }
+            Route::Real(real) if real.is_claude_code() => {
+                // The host's daemon finds the program by its name on a search path of its own, as
+                // on the stand-in route: the run holds a copy of the pinned file there, and
+                // nothing else.
+                real.checks_installs_off(run);
+                assert!(
+                    real.build.launch == build::Launch::Native,
+                    "{ISOLATION_UNPROVEN} the entry launches Claude Code by a script, and a copy of the \
+                     pinned file alone would not be what it runs"
+                );
+                let pinned = real.build.pinned_file();
+                let bytes = std::fs::read(&pinned).unwrap_or_else(|error| {
+                    panic!("the pinned build {}: {error}", pinned.display())
+                });
+                assert_eq!(
+                    kr_cbor::sha256(&bytes)
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>(),
+                    real.build.sha256,
+                    "the pinned build is the file the entry's digest names"
+                );
+                let tools = run.root().join("t");
+                kr_ipc::paths::create_private_tree(run.root(), &tools)
+                    .expect("a directory for the programs");
+                let copy = tools.join("claude");
+                std::fs::write(&copy, &bytes).expect("a copy of the pinned build");
+                std::fs::set_permissions(
+                    &copy,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o700),
+                )
+                .expect("the copy of the pinned build runs");
+                run.note_placed(Path::new(claude_recipe::CLAUDE_PLACE))
+                    .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
+                placed_files.push(PathBuf::from(claude_recipe::CLAUDE_PLACE));
+                (copy, tools)
+            }
             Route::Real(real) => {
                 real.checks_installs_off(run);
                 let pinned = real.build.pinned_file();
@@ -1997,7 +2135,8 @@ impl Context {
     /// A host whose catalogue holds the package installed and whose configuration turns its
     /// integration on, with the address devices dial kept across a restart of its daemon. A case
     /// of the claude-code recipe gets its host from [`claude_recipe::host`] instead, which turns
-    /// the integration on only where the variant types the command, and keeps no address.
+    /// the integration on only where the variant types the command, and keeps no address; a real
+    /// route of Claude Code gets it from [`claude_recipe::host_real`].
     fn host(&self) -> Host<'_> {
         if self.claude_code.is_some() {
             assert!(
@@ -2005,6 +2144,11 @@ impl Context {
                 "the claude-code recipe cases run on the stand-in route only"
             );
             return claude_recipe::host(self, &claude_recipe::Variant::typed());
+        }
+        if let Route::Real(real) = &self.route
+            && real.is_claude_code()
+        {
+            return claude_recipe::host_real(self, real);
         }
         Host::start_prepared(
             &self.run,
@@ -2071,6 +2215,9 @@ impl Context {
                     ));
                 }
                 variables
+            }
+            Route::Real(real) if real.is_claude_code() => {
+                real.prepare_claude_variables(host, &self.shell, &self.bin)
             }
             Route::Real(real) => {
                 let variables = real.prepare_variables(host, &self.shell);
@@ -4684,7 +4831,7 @@ fn ends(
                 &real.account,
                 run.root(),
                 run.pin(),
-                &real.record_location(),
+                &real.record_location(run),
                 CaseEnd {
                     passed: result.is_ok(),
                     charged,
@@ -4960,8 +5107,9 @@ struct Setup {
     /// integration, for a case on the stand-in route; none for every other case. A copy of the
     /// shell serves no gateway (14.35a), and a real route has no arm of that part.
     claude_code: Option<claude_recipe::Program>,
-    /// The case records a first start of the agent: it has no login, and the entry is not asked how
-    /// the agent runs with the package's native bridge in place ([`integration_checked`]).
+    /// The case records a first start of the agent: it has no login, it drives no gateway (the
+    /// package may declare none), and the entry is not asked how the agent runs with the package's
+    /// native bridge in place ([`integration_checked`]).
     record: bool,
 }
 
@@ -5220,7 +5368,7 @@ fn run_case_with(
         nothing_to_run(
             &chosen.subject,
             case,
-            setup.manual || setup.claude_code.is_some(),
+            setup.manual || setup.claude_code.is_some() || setup.record,
             probe_only,
         )
     };

@@ -38,6 +38,15 @@ impl Bounds {
         between: Duration::from_secs(1),
         probe: Duration::from_secs(10),
     };
+
+    /// The bounds of a start of the real program, which loads its configuration and draws its
+    /// screens in its own time.
+    const REAL: Self = Self {
+        screen: Duration::from_secs(60),
+        stable: Duration::from_secs(90),
+        between: Duration::from_secs(1),
+        probe: Duration::from_secs(60),
+    };
 }
 
 /// What the entry gives the leg to read and to type at the trust question.
@@ -1241,5 +1250,123 @@ fn gateway_claude_first_start_refuses_an_entry_whose_answer_row_has_no_marker() 
     assert!(
         refused.contains("does not start with the marker"),
         "the refusal says the row has no marker: {refused}"
+    );
+}
+
+/// The first start of Claude Code through the host, on the route the run was given: the shell's
+/// environment read at its prompt, the files that would load the person's own settings shown absent
+/// where the route is a real one, the two probes of the agent's servers, then the one start, and
+/// the record of both.
+///
+/// # Panics
+///
+/// Panics with the stop's text where the start stops, and where a file the run placed or the
+/// shell's environment is not as it was written.
+fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> serde_json::Value {
+    let (trust, bounds, line, home, real) = match &ctx.route {
+        Route::StandIn => (
+            Trust::stand_in(),
+            Bounds::STAND_IN,
+            "claude".to_owned(),
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()),
+            None,
+        ),
+        Route::Real(real) => (
+            Trust::of(
+                &real.account.ready,
+                &real.account.prepare,
+                &real.account.signed_out,
+            )
+            .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}")),
+            Bounds::REAL,
+            real.typed(&[]),
+            real.home.clone(),
+            Some(real),
+        ),
+    };
+    match session
+        .person
+        .reads_the_environment(&session.person.expected)
+    {
+        Ok(compared) => eprintln!("{compared}"),
+        Err(why) => panic!("{why}"),
+    }
+    if real.is_none() {
+        session.host.agent_is_a_stand_in();
+    }
+    session.host.agent_starts();
+    let absent = real.map(|real| {
+        let absent = real.absent_list(&ctx.run);
+        real.checks_absent(&ctx.run, &absent);
+        absent
+    });
+    claude_recipe::assert_the_recipe_files_are_in_place(ctx);
+    let probes = probes_of_the_servers(
+        ctx,
+        &ctx.without_login(&ctx.variables(&session.host)),
+        bounds.probe,
+        &home,
+    );
+    if let (Some(real), Some(absent)) = (real, &absent) {
+        real.checks_absent(&ctx.run, absent);
+    }
+    for shown in probe_lines(&probes) {
+        eprintln!("{shown}");
+    }
+    if real.is_none() {
+        assert_eq!(
+            received(ctx),
+            "",
+            "the probes typed nothing at the program, and nothing was typed before them"
+        );
+    }
+    let started = first_start(ctx, session, &trust, bounds, &line, &home);
+    for shown in report_lines(&started) {
+        eprintln!("{shown}");
+    }
+    let mut record = started.unwrap_or_else(|stop| panic!("{}", stop.text()));
+    record["probes"] = serde_json::Value::Array(probes);
+    record
+}
+
+/// F1: the first start of Claude Code through the host, once, in the run's new folder, with the two
+/// probes of its servers before it and nothing typed at the screen after the answer. On the
+/// stand-in route it is a case; on a real route, which `KR_AGENTS_GATEWAY_BUILD` names, it is the
+/// live step, and no case runs it.
+#[test]
+fn gateway_claude_code_first_start() {
+    let real_asked = std::env::var_os(BUILD_VARIABLE).is_some_and(|value| !value.is_empty());
+    let setup = Setup {
+        claude_code: (!real_asked).then_some(claude_recipe::Program::Built(PROGRAM)),
+        no_login: true,
+        record: true,
+        ..Setup::default()
+    };
+    run_case_in(
+        setup,
+        "claude-first-start",
+        "claude-code-first-start",
+        "claude_first_start::gateway_claude_code_first_start",
+        "",
+        |ctx, session| {
+            let record = records_a_first_start(ctx, session);
+            assert_eq!(
+                record["probes"].as_array().map(Vec::len),
+                Some(2),
+                "the record holds the two probes: {record}"
+            );
+            record
+        },
+    );
+}
+
+/// Claude Code's configuration is the recipe's directory below the run's home, and not the one the
+/// other agent keeps its configuration in.
+#[test]
+fn gateway_claude_first_start_names_the_configuration_directory_below_the_runs_home() {
+    assert_eq!(
+        claude_recipe::configuration_below(Path::new("/run/x"), Path::new("/run/x/h")),
+        "h/.claude",
+        "the directory is the recipe's, below the run's home"
     );
 }
