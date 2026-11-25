@@ -21,7 +21,10 @@
 //! may be held while this is taken; this is never held while the session is taken. Nothing is done
 //! under this lock that waits: no disk call, no journal or ledger commit, no process call, no
 //! `await`, no waiting for another lock but the writer's gate, which is held for one non-blocking
-//! write.
+//! write. The end of a hold that changed what the launch view reads also wakes a `watch` sender:
+//! `send_replace` takes the sender's value lock for an instant under this lock, and a receiver's
+//! `changed()` takes the waiter list's lock for an instant when it registers or is dropped. Neither
+//! lock is held across a wait, and neither takes another lock.
 //!
 //! # What waits for the session
 //!
@@ -119,6 +122,8 @@ pub struct InputShared {
     pump: Arc<tokio::sync::Notify>,
     /// What the worker holds for the terminal, which the pump reads without the domain's lock.
     room: Arc<InputRoom>,
+    /// Woken at the end of each hold that changed what the launch view reads. It carries no value.
+    views: tokio::sync::watch::Sender<()>,
     /// Where the pump's timer says it has ended, and what lets the pump go on.
     #[cfg(feature = "testing")]
     pump_timer: Mutex<
@@ -135,6 +140,7 @@ impl InputShared {
         Arc::new(Self {
             pump: domain.writer.room.pump(),
             room: Arc::clone(&domain.writer.room),
+            views: tokio::sync::watch::channel(()).0,
             domain: Mutex::new(domain),
             #[cfg(feature = "testing")]
             pump_timer: Mutex::default(),
@@ -158,7 +164,17 @@ impl InputShared {
             self.domain
                 .lock()
                 .expect("the input domain is not poisoned"),
+            &self.views,
         )
+    }
+
+    /// A receiver that is woken after each hold that changed what the launch view reads.
+    ///
+    /// Nothing reads the value: the receiver learns that the view moved and takes the domain to
+    /// read what it moved to.
+    #[must_use]
+    pub fn views(&self) -> tokio::sync::watch::Receiver<()> {
+        self.views.subscribe()
     }
 
     /// Returns the lifecycle state when the domain is free to be looked at, for a `Debug` that
@@ -330,13 +346,21 @@ pub const fn assert_not_held(_what: &str) {}
 #[derive(Debug)]
 pub struct InputGuard<'a> {
     guard: MutexGuard<'a, InputDomain>,
+    /// Whether the hold took the domain mutably, which is the only way it can change what the
+    /// launch view reads.
+    mutated: bool,
+    views: &'a tokio::sync::watch::Sender<()>,
 }
 
 impl<'a> InputGuard<'a> {
-    fn new(guard: MutexGuard<'a, InputDomain>) -> Self {
+    fn new(guard: MutexGuard<'a, InputDomain>, views: &'a tokio::sync::watch::Sender<()>) -> Self {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get() + 1));
-        Self { guard }
+        Self {
+            guard,
+            mutated: false,
+            views,
+        }
     }
 }
 
@@ -351,6 +375,20 @@ impl Drop for InputGuard<'_> {
         self.guard.settle_ending_if_due();
         if self.guard.writer.room.topup().take() {
             self.guard.top_up_taken();
+        }
+        // A hold that took the domain mutably may have changed what the launch view reads. The
+        // notice does not wait, and nothing is told while the thread unwinds.
+        if self.mutated && !std::thread::panicking() {
+            let key = (
+                self.guard.state(),
+                self.guard.launch_standing(),
+                self.guard.holder(),
+            );
+            if self.guard.last_view.as_ref() != Some(&key) {
+                self.guard.last_view = Some(key);
+                self.guard.view_epoch += 1;
+                self.views.send_replace(());
+            }
         }
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get() - 1));
@@ -367,6 +405,7 @@ impl std::ops::Deref for InputGuard<'_> {
 
 impl std::ops::DerefMut for InputGuard<'_> {
     fn deref_mut(&mut self) -> &mut InputDomain {
+        self.mutated = true;
         &mut self.guard
     }
 }
@@ -661,7 +700,15 @@ pub struct InputDomain {
     >,
     /// Commands a reader installed after their transaction had been revoked.
     late_installations: Vec<kr_protocol::root::ShellLaunchResult>,
+    /// What the launch view read at the end of the last hold that changed it.
+    last_view: Option<ViewKey>,
+    /// How many times a hold has changed what the launch view reads.
+    view_epoch: u64,
 }
+
+/// What a launch surface read depends on in this domain: the lifecycle state, the launch standing
+/// and the holder of the input lease.
+type ViewKey = (SessionState, Option<LaunchStanding>, Option<AttachmentId>);
 
 /// An epoch whose window ended in a hold that has not yet said how much the end discarded.
 #[derive(Debug)]
@@ -736,7 +783,15 @@ impl InputDomain {
             takeover_receipt: None,
             launches: BTreeMap::new(),
             late_installations: Vec::new(),
+            last_view: None,
+            view_epoch: 0,
         }
+    }
+
+    /// Returns how many times a hold has changed what the launch view reads.
+    #[must_use]
+    pub const fn view_epoch(&self) -> u64 {
+        self.view_epoch
     }
 
     // -----------------------------------------------------------------------------------------
@@ -3002,6 +3057,90 @@ mod tests {
             input.capabilities(removed).is_none(),
             "and a keystroke from it is refused before the session removes it"
         );
+    }
+
+    fn shared() -> Arc<InputShared> {
+        InputShared::new(domain())
+    }
+
+    fn a_connection() -> ConnectionId {
+        ConnectionId::new(kr_ipc::new_uuid())
+    }
+
+    /// A hold that changes the holder adds one to the view epoch and wakes the watch, and so does
+    /// the release that follows it.
+    #[test]
+    fn a_hold_that_changes_the_holder_adds_one_to_the_view_epoch_and_wakes_the_watch() {
+        let shared = shared();
+        let mut views = shared.views();
+        let attachment = AttachmentId::new(kr_ipc::new_uuid());
+        shared.lock().acquire(attachment, a_connection());
+        assert_eq!(shared.lock().view_epoch(), 1, "the lease was taken");
+        assert!(
+            views.has_changed().expect("the sender is alive"),
+            "the watch was not woken by the lease"
+        );
+        views.mark_unchanged();
+        let epoch = shared.lock().epoch();
+        shared.lock().release(attachment, epoch);
+        assert_eq!(shared.lock().view_epoch(), 2, "the lease was released");
+        assert!(views.has_changed().expect("the sender is alive"));
+    }
+
+    /// A change of the lifecycle state is a change of the view.
+    #[test]
+    fn a_change_of_the_lifecycle_state_adds_one_to_the_view_epoch() {
+        let shared = shared();
+        shared.lock().set_state(SessionState::Closing);
+        assert_eq!(shared.lock().view_epoch(), 1);
+        shared.lock().set_state(SessionState::Closed);
+        assert_eq!(shared.lock().view_epoch(), 2);
+    }
+
+    /// A hold that only reads, and a hold that takes the domain mutably and leaves what the view
+    /// reads as it was, add nothing and wake nothing.
+    #[test]
+    fn a_hold_that_leaves_what_the_view_reads_as_it_was_adds_nothing_and_wakes_nothing() {
+        let shared = shared();
+        let mut views = shared.views();
+        let _ = shared.lock().state();
+        assert_eq!(
+            shared.lock().view_epoch(),
+            0,
+            "a hold that only read added to the epoch"
+        );
+        shared
+            .lock()
+            .acquire(AttachmentId::new(kr_ipc::new_uuid()), a_connection());
+        views.mark_unchanged();
+        let state = shared.lock().state();
+        let _ = shared.lock().holder();
+        shared.lock().set_state(state);
+        assert_eq!(shared.lock().view_epoch(), 1);
+        assert!(
+            !views.has_changed().expect("the sender is alive"),
+            "the watch was woken by a hold that changed nothing"
+        );
+    }
+
+    /// A hold that ends in a panic tells nobody, because what it left cannot be trusted.
+    #[test]
+    fn a_hold_that_ends_in_a_panic_adds_nothing_and_wakes_nothing() {
+        let shared = shared();
+        let views = shared.views();
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut input = shared.lock();
+            input.acquire(AttachmentId::new(kr_ipc::new_uuid()), a_connection());
+            panic!("a hold that ends in a panic");
+        }));
+        assert!(ended.is_err());
+        let epoch = shared
+            .domain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .view_epoch();
+        assert_eq!(epoch, 0, "a panicking hold added to the epoch");
+        assert!(!views.has_changed().expect("the sender is alive"));
     }
 }
 
