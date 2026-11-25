@@ -1053,6 +1053,19 @@ const fn one_press() -> u32 {
     1
 }
 
+/// The keys the newer build writes into its own configuration file when its terminal program first
+/// starts, with the values it writes. Where the key `tui.screen_reader_detection_done` is absent,
+/// `screen_reader::initialize` (`codex-rs/tui/src/screen_reader.rs` of Codex 0.156.1, called from
+/// `startup_orchestration.rs` before the first screen) looks for a screen reader on the host and
+/// writes the key, and `tui.animations = false` where it finds one; where the key is present, it
+/// does neither. Codex 0.155.1, the pinned build, has no such code. The harness places these keys
+/// with the file, so that the start writes nothing and the check that the file is as it was placed
+/// stays exact.
+///
+/// When the pin moves to a build that writes the key, the pinned build's file needs it too. The
+/// pinned 0.155.1 is not given a key it does not know.
+pub const NEWER_BUILD_WRITES: [(&str, &str); 1] = [("tui.screen_reader_detection_done", "true")];
+
 /// A newer build of the same application, installed beside the pinned one, for the upgrade case.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1070,7 +1083,7 @@ pub struct Newer {
     pub ready: String,
     /// The commands that say, with no model called and no login, that the newer build loads
     /// nothing of the person's own, as the account's own `isolated` say it of the pinned build;
-    /// each is run with the newer build's own configuration directory ([`Account::switch_keys_file`]).
+    /// each is run with the newer build's own configuration directory ([`Account::newer_configuration`]).
     /// A newer build with none has no real arm.
     #[serde(default)]
     pub isolated: Vec<Probe>,
@@ -1549,16 +1562,28 @@ impl Account {
         Ok(keys)
     }
 
-    /// The text of a configuration file that holds the entry's switches as keys and nothing else:
-    /// none of the text of the entry's own configuration directory, which names the provider the
-    /// pinned build is routed to, so a build given this file has no provider.
+    /// The text of the newer build's configuration file: the entry's switches as keys, then the keys
+    /// the newer build writes when its terminal program first starts ([`NEWER_BUILD_WRITES`]) with
+    /// the values it writes, so that the start changes no byte of the file; and none of the text of
+    /// the entry's own configuration directory, which names the provider the pinned build is routed
+    /// to, so a build given this file has no provider.
     ///
     /// # Errors
     ///
-    /// Returns why the switches are not keys of a file, or the text is not TOML.
-    pub fn switch_keys_file(&self, root: &str, work: &str) -> Result<String, String> {
+    /// Returns why the switches are not keys of a file, that the switches give a key the harness
+    /// places for the newer build, or that the text is not TOML.
+    pub fn newer_configuration(&self, root: &str, work: &str) -> Result<String, String> {
+        let keys = self.switches_as_keys(root, work)?;
         let mut text = String::new();
-        for (key, value) in self.switches_as_keys(root, work)? {
+        for (key, value) in &keys {
+            text.push_str(&format!("{key} = {value}\n"));
+        }
+        for (key, value) in NEWER_BUILD_WRITES {
+            if keys.iter().any(|(given, _)| given == key) {
+                return Err(format!(
+                    "the switches give {key}, which the harness places for the newer build"
+                ));
+            }
             text.push_str(&format!("{key} = {value}\n"));
         }
         text.parse::<toml_edit::DocumentMut>()
@@ -3103,6 +3128,91 @@ mod tests {
             "/w",
         );
         assert!(refused.expect_err("not TOML").contains("not TOML"));
+    }
+
+    /// What the newer build's terminal program does to its configuration file when it starts, for a
+    /// host with no screen reader: where `tui.screen_reader_detection_done` is absent it writes the
+    /// key as `true`, and where the key is present it writes nothing (the edit that
+    /// `initialize_file` in `codex-rs/tui/src/screen_reader.rs` of Codex 0.156.1 makes).
+    fn writes_at_the_first_start(text: &str) -> String {
+        let mut document: toml_edit::DocumentMut = text.parse().expect("TOML");
+        if document
+            .get("tui")
+            .and_then(|tui| tui.get("screen_reader_detection_done"))
+            .is_some()
+        {
+            return text.to_owned();
+        }
+        document
+            .entry("tui")
+            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+        document["tui"]["screen_reader_detection_done"] = toml_edit::value(true);
+        document.to_string()
+    }
+
+    /// The first start of the newer build's terminal program writes `tui.screen_reader_detection_done
+    /// = true` into its configuration file on a host with no screen reader, where the key is
+    /// absent, and nothing where it is there.
+    /// The file the harness places for the newer build holds the key, so the start changes no byte
+    /// and the check that the file is as it was placed stays exact; the pinned build's files do not
+    /// hold it.
+    #[test]
+    fn the_newer_builds_file_holds_what_its_first_start_writes_so_the_start_changes_no_byte() {
+        let account = |switches: &[&str]| -> Account {
+            serde_json::from_value(serde_json::json!({
+                "login": "l", "stored": "s", "home": "run", "budget": "b", "turns": 3,
+                "conversations": "sessions/{date}", "prompt_line": "p", "ready": "r",
+                "composer": "c", "submit": "\r", "clear": "x", "reply_line": "x",
+                "decision_line": "y", "busy": "b", "slash": { "input": "/p", "shows": "p" },
+                "interrupt": { "input": "e", "shows": "i" },
+                "approval": { "shows": "a", "allow": "y", "deny": "n" },
+                "resume": ["resume", "{conversation}"], "image": "paste",
+                "arguments": ["-a", "on-request"], "switches": switches,
+                "config_directory": { "variable": "HOME_DIRECTORY", "files": {
+                    "config.toml": "model_provider = \"local\"\n"
+                } }
+            }))
+            .expect("an account")
+        };
+        let account_for_the_run =
+            account(&["-c", "tui.show_tooltips=false", "-c", "tui.whimsy=false"]);
+        let placed = account_for_the_run
+            .newer_configuration("/run", "/work")
+            .expect("the newer build's file");
+        assert_eq!(
+            writes_at_the_first_start(&placed),
+            placed,
+            "the first start of the newer build changes the file that was placed"
+        );
+        // The key is placed as the build writes it, and the entry's own switches stay.
+        let document: toml_edit::DocumentMut = placed.parse().expect("TOML");
+        assert_eq!(
+            document["tui"]["screen_reader_detection_done"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(document["tui"]["show_tooltips"].as_bool(), Some(false));
+        // A switch that gives the key is refused, whatever its value: the harness places it.
+        let refused = account(&["-c", "tui.screen_reader_detection_done=false"])
+            .newer_configuration("/run", "/work");
+        assert_eq!(
+            refused.expect_err("the switches give the key"),
+            "the switches give tui.screen_reader_detection_done, which the harness places for the \
+             newer build"
+        );
+        // The same start on a file without the key writes it, so the case above is not vacuous.
+        let without = "approval_policy = \"on-request\"\ntui.show_tooltips = false\n";
+        assert_ne!(writes_at_the_first_start(without), without);
+        // The pinned build's own files are not given a key it does not know.
+        for files in [
+            account_for_the_run.configuration_with_switches("config.toml", "/run", "/work"),
+            account_for_the_run.configuration_without_provider("config.toml", "/run", "/work"),
+        ] {
+            let files = files.expect("a configuration");
+            assert!(
+                !files["config.toml"].contains("screen_reader_detection_done"),
+                "{files:?}"
+            );
+        }
     }
 
     /// A run with no login is given the switches as keys and none of the entry's own text, so the

@@ -674,7 +674,9 @@ impl Real {
 
     /// The newer build's own configuration directory of the run, written once with the list of
     /// the first shell, before the agent's first start: a `config.toml` of the entry's switches as
-    /// keys and none of the entry's own text, so it names no provider, and the list for the second
+    /// keys and the keys the build writes at its first start ([`build::NEWER_BUILD_WRITES`]), so
+    /// that the start writes nothing, and none of the entry's own text, so it names no provider,
+    /// and the list for the second
     /// person's shell, which holds this directory and no login. The directory and the file are
     /// recorded as placed, as the first directory's are, and what the probes of the newer build
     /// vouch for is this file as it is now.
@@ -697,7 +699,7 @@ impl Real {
         let (root, work) = Self::places(host.run());
         let text = self
             .account
-            .switch_keys_file(&root, &work)
+            .newer_configuration(&root, &work)
             .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
         // The file names no provider, whatever the entry's switches are: the newer build has no
         // login, and a file that names one is refused before it is written.
