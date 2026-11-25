@@ -106,7 +106,10 @@ site crates/kr-worker/src/input_domain.rs lock lock 1
 # lock for the pending resource that an answer names (`check_decision_reached`), and the
 # connection's attachment list for the attachment that the request names (`check_attachment`).
 site crates/kr-worker/src/broker/methods.rs check_reached state 1
+# A connection's attachment list: a `try_lock` first, and the take that waits for it off the
+# executor when another thread holds it.
 site crates/kr-worker/src/service.rs holds_attachment lock 1
+site crates/kr-worker/src/service.rs holds_attachment try_lock 1
 
 # The call sites, each in the one function that makes the call. A `caller` row reads only the file
 # that it names: a call from another function of that file, or one call more or less, fails. An
@@ -468,6 +471,7 @@ calls crates/kr-worker/src/service.rs check_validated_revision check_validated_r
 calls crates/kr-worker/src/service.rs check_validated_revision input crates/kr-worker/src/runtime.rs
 calls crates/kr-worker/src/service.rs detach_subject detach_for_token crates/kr-worker/src/session.rs
 calls crates/kr-worker/src/service.rs disclosure new crates/kr-worker/src/history_filter/mod.rs
+calls crates/kr-worker/src/service.rs holds_attachment assert_not_held crates/kr-worker/src/input_domain.rs
 calls crates/kr-worker/src/service.rs launching_attachment lease crates/kr-worker/src/session.rs
 calls crates/kr-worker/src/service.rs params_attachment parse crates/kr-worker/src/service.rs
 calls crates/kr-worker/src/service.rs sweep_questions sweep crates/kr-worker/src/questions/mod.rs

@@ -248,8 +248,8 @@ fn a_take_planted_in_a_helper_below_the_subject_check_is_reported() {
     // `validate` reaches `check_attachment`, which reaches `holds_attachment`.
     let found = planted(
         SERVICE,
-        "    fn holds_attachment(&self, attachment_id: AttachmentId) -> bool {\n        self.attachments",
-        "    fn holds_attachment(&self, attachment_id: AttachmentId) -> bool {\n        let _also = self.input.lock();\n        self.attachments",
+        "        let held = match self.attachments.try_lock() {",
+        "        let _also = self.input.lock();\n        let held = match self.attachments.try_lock() {",
     );
     only_finding(
         &found,

@@ -17,14 +17,24 @@
 //!
 //! # Lock order
 //!
-//! The dispatch barrier, then the session, then this, then the terminal writer's gate. The session
-//! may be held while this is taken; this is never held while the session is taken. Nothing is done
-//! under this lock that waits: no disk call, no journal or ledger commit, no process call, no
-//! `await`, no waiting for another lock but the writer's gate, which is held for one non-blocking
-//! write. The end of a hold that changed what the launch view reads also wakes a `watch` sender:
-//! `send_replace` takes the sender's value lock for an instant under this lock, and a receiver's
-//! `changed()` takes the waiter list's lock for an instant when it registers or is dropped. Neither
-//! lock is held across a wait, and neither takes another lock.
+//! The dispatch barrier, then the session, then the authority lock, then this, then the terminal
+//! writer's gate. The session may be held while this is taken; this is never held while the session
+//! is taken. Nothing is done under this lock that waits: no disk call, no journal or ledger commit,
+//! no process call, no `await`, and no wait for another lock except these, each held for an instant
+//! by a holder that takes nothing else: the writer's gate (one non-blocking write), the input
+//! lane's queue mutex, and the locks of the `watch` that announces a change of the launch view.
+//! The one exception is the input lane's bind (`service/input_lane.rs`): it holds the authority
+//! lock and then this and, inside its hold, waits for the connection registry and the parent's
+//! attachment list; those two come after this in the order, and nothing that holds either takes
+//! this, the session or the authority lock. The record of an owed revision (`owe_fence`) holds the
+//! authority lock and then takes this, as the bind does. The launch view never holds this and a
+//! connection's attachment list together: it builds what this gives in one hold, lets it go, and
+//! then asks the list. A connection's attachment list may be taken with this let go, as a
+//! keystroke does before it takes this. The notice that the view moved is a `watch` sender:
+//! `send_replace` takes the sender's value lock for an instant under this lock, no receiver
+//! borrows the value, and a receiver's `changed()` takes the waiter list's lock for an instant when
+//! it registers or is dropped; none of these locks is held across a wait, and none takes another
+//! lock.
 //!
 //! # What waits for the session
 //!
@@ -124,6 +134,9 @@ pub struct InputShared {
     room: Arc<InputRoom>,
     /// Woken at the end of each hold that changed what the launch view reads. It carries no value.
     views: tokio::sync::watch::Sender<()>,
+    /// How many times a read of the launch view found the domain held and waited for it.
+    #[cfg(feature = "testing")]
+    view_waits: AtomicUsize,
     /// Where the pump's timer says it has ended, and what lets the pump go on.
     #[cfg(feature = "testing")]
     pump_timer: Mutex<
@@ -140,8 +153,10 @@ impl InputShared {
         Arc::new(Self {
             pump: domain.writer.room.pump(),
             room: Arc::clone(&domain.writer.room),
-            views: tokio::sync::watch::channel(()).0,
+            views: tokio::sync::watch::Sender::new(()),
             domain: Mutex::new(domain),
+            #[cfg(feature = "testing")]
+            view_waits: AtomicUsize::new(0),
             #[cfg(feature = "testing")]
             pump_timer: Mutex::default(),
         })
@@ -166,6 +181,25 @@ impl InputShared {
                 .expect("the input domain is not poisoned"),
             &self.views,
         )
+    }
+
+    /// Takes the input domain to read the launch view. Where this host's own tests are built in,
+    /// it counts each time it found the domain held, which is how a test knows that a read is
+    /// about to wait for it.
+    pub(crate) fn lock_for_view(&self) -> InputGuard<'_> {
+        #[cfg(feature = "testing")]
+        if let Err(std::sync::TryLockError::WouldBlock) = self.domain.try_lock() {
+            self.view_waits.fetch_add(1, Ordering::SeqCst);
+        }
+        self.lock()
+    }
+
+    /// Returns how many times a read of the launch view found the domain held and waited for it,
+    /// for this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn view_waits(&self) -> usize {
+        self.view_waits.load(Ordering::SeqCst)
     }
 
     /// A receiver that is woken after each hold that changed what the launch view reads.
@@ -3141,6 +3175,35 @@ mod tests {
             .view_epoch();
         assert_eq!(epoch, 0, "a panicking hold added to the epoch");
         assert!(!views.has_changed().expect("the sender is alive"));
+    }
+
+    /// A read of the launch view that finds the domain held is counted, and goes on when the hold
+    /// ends.
+    #[test]
+    fn a_read_of_the_launch_view_that_finds_the_domain_held_is_counted() {
+        let shared = shared();
+        let held = shared.lock();
+        let reading = Arc::clone(&shared);
+        let reader = std::thread::spawn(move || {
+            let _ = reading.lock_for_view();
+        });
+        let started = Instant::now();
+        while shared.view_waits() == 0 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "the read that waited for the domain was not counted"
+            );
+            std::thread::yield_now();
+        }
+        drop(held);
+        reader.join().expect("the read went on");
+        assert_eq!(shared.view_waits(), 1);
+        let _ = shared.lock_for_view();
+        assert_eq!(
+            shared.view_waits(),
+            1,
+            "a read that did not wait was counted"
+        );
     }
 }
 

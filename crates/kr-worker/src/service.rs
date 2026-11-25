@@ -3521,6 +3521,47 @@ impl WorkerService {
         })
     }
 
+    /// Holds the attachment list of the connection that owns an attachment, until the returned
+    /// value is dropped, for this host's own tests.
+    ///
+    /// Returns `None` when no admitted connection owns the attachment. The list is held when this
+    /// returns, and `ListHold::waits` says how many checks of it have found it held since.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_attachment_list(&self, attachment_id: AttachmentId) -> Option<ListHold> {
+        let (list, waits) = self
+            .admitted
+            .lock()
+            .expect("the connection registry is not poisoned")
+            .values()
+            .find(|registration| {
+                registration
+                    .attachments
+                    .lock()
+                    .expect("the attachment list is not poisoned")
+                    .contains(&attachment_id)
+            })
+            .map(|registration| {
+                (
+                    Arc::clone(&registration.attachments),
+                    Arc::clone(&registration.list_waits),
+                )
+            })?;
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _held = list.lock().expect("the attachment list is not poisoned");
+            let _ = held_tx.send(());
+            let _ = released.recv();
+        });
+        held_rx.recv().expect("the thread took the attachment list");
+        Some(ListHold {
+            release: Some(release),
+            thread: Some(thread),
+            waits,
+        })
+    }
+
     /// Returns the generation this worker currently accepts.
     #[must_use]
     pub fn accepted_generation(&self) -> Option<ControllerGeneration> {
@@ -4149,6 +4190,10 @@ impl WorkerService {
         let registration = self.admit(connection_id, &writer, &writable);
         let withdrawn = Arc::clone(&registration.withdrawn);
         state.facts.attachments = Arc::clone(&registration.attachments);
+        #[cfg(feature = "testing")]
+        {
+            state.facts.list_waits = Arc::clone(&registration.list_waits);
+        }
         state.withdrawn = Arc::clone(&registration.withdrawn);
         // The first replacement is due a period from now, so a connection is not handed a window
         // before it has read the one in its acknowledgement. The clock is let go of when the
@@ -7328,6 +7373,8 @@ impl WorkerService {
             withdrawn: Arc::new(Withdrawal::default()),
             delivery: Arc::new(Mutex::new(None)),
             attachments: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(feature = "testing")]
+            list_waits: Arc::default(),
             writer: Arc::clone(writer),
             writable: writable.clone(),
         };
@@ -11390,22 +11437,27 @@ impl WorkerService {
         let params: kr_protocol::root::ShellLaunchSurfaceParams = parse(params)?;
         let session = self.runtime.session();
         Self::check_session(&session, params.session_id)?;
-        // The editor and the input lease are what the live screen shows. The control daemon
-        // refuses every read of that screen to a grant whose scope leaves it out, whatever history
-        // the grant reaches, and this read keeps the same rule.
-        let shown = caller
-            .history_filter(Method::ShellLaunchSurface.entry())
-            .is_some_and(|filter| {
-                filter.scope().sees_the_session() && filter.scope().includes_the_live_screen()
-            });
         let answer = crate::launch_surface::answer(
             &session,
-            shown,
-            |attachment_id| state.facts.holds_attachment(attachment_id),
+            Self::reaches_the_live_screen(caller),
             self.connector_sources.launch_offers(),
+            |attachment_id| state.facts.holds_attachment(attachment_id),
         );
         Self::within_the_frame(state, &answer)?;
         encode(&answer)
+    }
+
+    /// Returns whether the caller's grant reaches the live screen.
+    ///
+    /// The editor and the input lease are what the live screen shows. The control daemon refuses
+    /// every read of that screen to a grant whose scope leaves it out, whatever history the grant
+    /// reaches, and the launch surface keeps the same rule.
+    fn reaches_the_live_screen(caller: &Caller) -> bool {
+        caller
+            .history_filter(Method::ShellLaunchSurface.entry())
+            .is_some_and(|filter| {
+                filter.scope().sees_the_session() && filter.scope().includes_the_live_screen()
+            })
     }
 
     /// Serves `agent.instances`: the session's live agent instances and one page of the agent
@@ -13551,6 +13603,34 @@ struct Served {
     held: bool,
 }
 
+/// A connection's attachment list, held by a thread of a test until this is dropped.
+#[cfg(feature = "testing")]
+#[derive(Debug)]
+pub struct ListHold {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    waits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "testing")]
+impl ListHold {
+    /// Returns how many checks of the list have found it held and waited for it.
+    #[must_use]
+    pub fn waits(&self) -> usize {
+        self.waits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Drop for ListHold {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// What a request reads of the connection it arrived on.
 ///
 /// A keystroke is served from these and the input domain and from nothing else of the connection,
@@ -13581,6 +13661,10 @@ pub struct ConnectionFacts {
     /// waiting for this connection's own loop to come back round. An input lane's list stays
     /// empty: its binding is borrowed from its parent, so its clean-up detaches nothing.
     pub attachments: Arc<Mutex<Vec<AttachmentId>>>,
+    /// How many times a check of the list found it held and waited for it, for this host's own
+    /// tests. Shared with the connection's registration, as the list is.
+    #[cfg(feature = "testing")]
+    pub(crate) list_waits: Arc<std::sync::atomic::AtomicUsize>,
     /// The input lane this connection carries, once its first frame has bound it.
     pub(crate) lane: Option<crate::input_lane::LaneId>,
     /// The host-issued principal this connection acts under.
@@ -13644,11 +13728,35 @@ impl ConnectionFacts {
     }
 
     /// Returns whether this connection owns the attachment.
+    ///
+    /// The launch view asks this after it has read the input domain and let it go, and the answer
+    /// is one to build on because of three facts. An attach takes no lease. A lease is taken only
+    /// for an attachment in this list. A detach releases the lease before it removes the
+    /// attachment from the list. A change that breaks one of them breaks that answer.
+    ///
+    /// The input domain is never held when this is called: in a build that checks, a call with it
+    /// held is a panic that names the mistake. When another thread holds the list, the wait is made
+    /// off the executor.
     fn holds_attachment(&self, attachment_id: AttachmentId) -> bool {
-        self.attachments
-            .lock()
-            .expect("the attachment list is not poisoned")
-            .contains(&attachment_id)
+        #[cfg(debug_assertions)]
+        crate::input_domain::assert_not_held("a wait for an attachment list");
+        let held = match self.attachments.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                panic!("the attachment list is not poisoned")
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                #[cfg(feature = "testing")]
+                self.list_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                off_the_executor(|| {
+                    self.attachments
+                        .lock()
+                        .expect("the attachment list is not poisoned")
+                })
+            }
+        };
+        held.contains(&attachment_id)
     }
 
     /// Takes every attachment this connection still owns, each with a ticket that `tickets`
@@ -13792,6 +13900,8 @@ impl ConnectionState {
                 generation: None,
                 controller_role: ControllerConnectionRole::Authority,
                 attachments,
+                #[cfg(feature = "testing")]
+                list_waits: Arc::default(),
                 lane: None,
                 actor_id: ActorId::new(format!("local:{}", peer.uid))
                     .unwrap_or_else(|_| ActorId::new("local").expect("a valid principal")),
@@ -14155,6 +14265,9 @@ struct Registration {
     delivery: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     /// The attachments this connection owns, shared so a withdrawal can take them back itself.
     attachments: Arc<Mutex<Vec<AttachmentId>>>,
+    /// How many times a check of the list found it held, shared with the connection's facts.
+    #[cfg(feature = "testing")]
+    list_waits: Arc<std::sync::atomic::AtomicUsize>,
     /// The connection's writer, so a withdrawal is decided on the same lock the writes are.
     writer: Arc<Mutex<kr_ipc::framed::FrameWriter>>,
     /// Whose turn it is to write, and where a write waits when the peer has stopped reading.
