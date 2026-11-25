@@ -1308,18 +1308,17 @@ async fn subscribed_over(client: &mut LocalClient, wired: &Wired, attachment_id:
 }
 
 /// Reads the stream until a launch event that `wanted` accepts, and returns it with how many frames
-/// of the terminal's output came before it. `what` is what the case says when none arrives.
-async fn launch_event_where(
+/// of the terminal's output came before it, or `None` when the bound passes first.
+async fn launch_event_within(
     client: &mut LocalClient,
     wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
-    what: &str,
-) -> (LaunchSurfaceChanged, usize) {
+) -> Option<(LaunchSurfaceChanged, usize)> {
     let deadline = tokio::time::Instant::now() + SOON;
     let mut output = 0;
     loop {
         let frame = tokio::time::timeout_at(deadline, client.recv())
             .await
-            .unwrap_or_else(|_| panic!("{what}"))
+            .ok()?
             .expect("the stream is open");
         let ControlFrame::Notification(notification) = frame else {
             continue;
@@ -1332,10 +1331,22 @@ async fn launch_event_where(
                 .to_typed()
                 .expect("a launch event decodes");
             if wanted(&event) {
-                return (event, output);
+                return Some((event, output));
             }
         }
     }
+}
+
+/// As [`launch_event_within`], for a step whose event the case needs to go on. `what` is what the
+/// case says when none arrives.
+async fn launch_event_where(
+    client: &mut LocalClient,
+    wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
+    what: &str,
+) -> (LaunchSurfaceChanged, usize) {
+    launch_event_within(client, wanted)
+        .await
+        .unwrap_or_else(|| panic!("{what}"))
 }
 
 /// Whether the event says the root integration was lost.
@@ -1415,12 +1426,12 @@ async fn integration_loss_sends_an_event_with_no_terminal_output() {
         ..
     } = wired;
     drop(bridge);
-    let (lost, output) = launch_event_where(
-        &mut watcher,
-        says_integration_lost,
-        "the loss of the integration sent no launch event",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, says_integration_lost).await;
+    assert!(
+        heard.is_some(),
+        "the loss of the integration sent no launch event"
+    );
+    let (lost, output) = heard.expect("asserted above");
     assert_eq!(
         output, 0,
         "the loss wrote to the terminal before it was told: {lost:?}"
@@ -1450,12 +1461,12 @@ async fn an_unwritten_fence_that_reaches_its_write_limit_sends_an_integration_lo
     let mut watcher = watching_a_published_fence(&wired).await;
 
     wired.pass(kr_worker::fence::FENCE_WRITE_LIMIT);
-    let (lost, output) = launch_event_where(
-        &mut watcher,
-        says_integration_lost,
-        "the fence that was not written within its limit sent no launch event",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, says_integration_lost).await;
+    assert!(
+        heard.is_some(),
+        "the fence that was not written within its limit sent no launch event"
+    );
+    let (lost, output) = heard.expect("asserted above");
     assert_eq!(
         output, 0,
         "the end of the connection wrote to the terminal before it was told: {lost:?}"
