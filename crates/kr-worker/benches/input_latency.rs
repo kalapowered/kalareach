@@ -46,8 +46,18 @@ use kr_protocol::input::{InputAcquireParams, InputContent, InputWriteParams, Inp
 use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
 use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
+use kr_protocol::root::{
+    CwdRevision, EditorBufferRevision, EditorKeymap, EditorState, FenceAcknowledgement,
+    KeyQueueSnapshot, PendingReaderInput, PromptGeneration, QueueDrainReport, ReaderContext,
+    ReaderRevision, RootEditorEnterParams, RootEditorFenceResult,
+};
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable};
 use kr_protocol::session::{ClosureReason, Dimensions, DisplayNumber, ShellMode};
+use kr_shell_integration::contract::events::{BridgeEvent, HooksActivated};
+use kr_shell_integration::contract::fence::LeaseView;
+use kr_shell_integration::contract::qualification::ShellKind;
+use kr_shell_integration::contract::requests::{BridgeAnswer, WorkerRequest};
+use kr_worker::fence::{FenceDriver, Outbound, Step};
 use kr_worker::pty::ShellCommand;
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
@@ -172,6 +182,12 @@ impl Hosted {
 }
 
 async fn hosted(script: &str) -> Hosted {
+    hosted_as(script, ShellMode::NativeCompat, false).await
+}
+
+/// A session of `shell_mode`; a managed one has the root editor's fence machine, registered and
+/// qualified without a bridge.
+async fn hosted_as(script: &str, shell_mode: ShellMode, fenced: bool) -> Hosted {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -208,7 +224,7 @@ async fn hosted(script: &str) -> Hosted {
                 ("PS1".to_owned(), String::new()),
             ],
         },
-        shell_mode: ShellMode::NativeCompat,
+        shell_mode,
         worker_profile: WorkerProfile::HeadlessUser,
         desktop: DesktopBinding::none(),
         dimensions: Dimensions::new(80, 24),
@@ -222,6 +238,24 @@ async fn hosted(script: &str) -> Hosted {
     };
     let mut session = Session::open(config).expect("opens the session");
     session.launch().expect("launches the shell");
+    if fenced {
+        session.install_fence(FenceDriver::new(
+            session_id,
+            LeaseView::unheld(kr_protocol::ids::InputLeaseEpoch::new(0)),
+            Arc::new(kr_transport::clock::ManualClock::new()),
+        ));
+        let mut driver = session.fence_mut().expect("a driver");
+        assert!(driver.registered(ShellKind::Zsh, "zle-5.9"));
+        let _ = driver.bridge_event(
+            kr_protocol::ids::RequestId::new(1),
+            &BridgeEvent::HooksActivated(HooksActivated {
+                session_id,
+                prompt_generation: PromptGeneration::new(1),
+                modules: Vec::new(),
+            }),
+        );
+        assert!(driver.phase().reports_ready());
+    }
     let runtime = Arc::new(
         SessionRuntime::start(
             session,
@@ -285,16 +319,17 @@ fn why(hosted: &Hosted) -> String {
     }
 }
 
-/// Attaches a terminal that may type, and returns its client, identifier and lease epoch.
-async fn controlling(
-    hosted: &Hosted,
-) -> (LocalClient, AttachmentId, kr_protocol::ids::InputLeaseEpoch) {
+/// Attaches a terminal, subscribes its stream, and returns its client and identifier. It may type
+/// when `input` is set.
+async fn attached(hosted: &Hosted, input: bool) -> (LocalClient, AttachmentId) {
     let mut client = LocalClient::connect(&hosted.endpoint, LocalClientKind::Cli, build())
         .await
         .expect("connects");
     let mut requested = CanonicalSet::new();
     requested.insert(AttachmentCapability::ObserveTerminal);
-    requested.insert(AttachmentCapability::Input);
+    if input {
+        requested.insert(AttachmentCapability::Input);
+    }
     let attached: kr_protocol::attachment::SessionAttachResult = client
         .mutate(
             Method::SessionAttach,
@@ -330,6 +365,14 @@ async fn controlling(
         .await
         .expect("reaches the worker")
         .expect("subscribes");
+    (client, attachment_id)
+}
+
+/// Attaches a terminal that may type, and returns its client, identifier and lease epoch.
+async fn controlling(
+    hosted: &Hosted,
+) -> (LocalClient, AttachmentId, kr_protocol::ids::InputLeaseEpoch) {
+    let (mut client, attachment_id) = attached(hosted, true).await;
     let lease: kr_protocol::input::InputAcquireResult = client
         .mutate(
             Method::InputAcquire,
@@ -2580,6 +2623,501 @@ async fn write(
         .map_err(|error| format!("the answer did not decode: {error}"))
 }
 
+// What the input domain's lock costs a keystroke on a managed session, run before and after a
+// change and compared run by run.
+
+/// The two kinds of write at `Site::InputAcceptance`. A transition is the one that moves what the
+/// launch surface reads, in its own hold of the domain; a steady one leaves it as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Transition,
+    Steady,
+}
+
+/// The hold of the domain and the wait for it, one sample for each write.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Figures {
+    hold: Vec<Duration>,
+    wait: Vec<Duration>,
+}
+
+/// What one run measured at `Site::InputAcceptance`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Run {
+    transition: Figures,
+    steady: Figures,
+}
+
+/// The writes of one cycle: three keys and Enter.
+const CYCLE: [&[u8]; 4] = [b"a", b"b", b"c", b"\r"];
+/// Samples a run needs for each class before its 99th percentile rests on more than a few.
+const MINIMUM_TRANSITION: usize = 1_000;
+const MINIMUM_STEADY: usize = 3_000;
+/// Cycles in one recording, at most. The recorder holds 4,096 events and never wraps.
+const CYCLES_AT_MOST: usize = 100;
+/// Events one recording may hold before it is at risk of overflowing.
+const EVENTS_AT_MOST: usize = 3_000;
+/// The runs a comparison needs on each side.
+const RUNS_AT_LEAST: usize = 5;
+/// The smallest increase of the median of paired differences that fails a comparison.
+const FLOOR_P95: Duration = Duration::from_micros(5);
+const FLOOR_P99: Duration = Duration::from_micros(15);
+
+/// How a comparison ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Pass,
+    Fail,
+    /// The before runs spread too far to tell: neither a pass nor a fail.
+    Void,
+}
+
+/// One comparison: a class, a figure and a percentile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Comparison {
+    what: String,
+    verdict: Verdict,
+    /// The median of the paired differences, in nanoseconds.
+    difference: i128,
+    spread: Duration,
+}
+
+/// The largest value minus the smallest.
+fn spread(values: &[Duration]) -> Duration {
+    let largest = values.iter().max().copied().unwrap_or_default();
+    let smallest = values.iter().min().copied().unwrap_or_default();
+    largest - smallest
+}
+
+/// A duration in nanoseconds, signed so that a difference can be negative.
+fn nanoseconds(duration: Duration) -> i128 {
+    i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX)
+}
+
+/// The median over the pairs of the after value minus the before value, in nanoseconds.
+fn median_difference(before: &[Duration], after: &[Duration]) -> i128 {
+    let mut differences: Vec<i128> = before
+        .iter()
+        .zip(after)
+        .map(|(before, after)| nanoseconds(*after) - nanoseconds(*before))
+        .collect();
+    differences.sort_unstable();
+    match differences.len() {
+        0 => 0,
+        count if count % 2 == 1 => differences[count / 2],
+        count => (differences[count / 2 - 1] + differences[count / 2]) / 2,
+    }
+}
+
+/// Fails when the median difference is above the larger of the floor and twice the spread of the
+/// before values; void when that spread is above twice the floor.
+fn judge(before: &[Duration], after: &[Duration], floor: Duration) -> Verdict {
+    let spread = spread(before);
+    if spread > floor * 2 {
+        return Verdict::Void;
+    }
+    if median_difference(before, after) > nanoseconds(floor.max(spread * 2)) {
+        Verdict::Fail
+    } else {
+        Verdict::Pass
+    }
+}
+
+/// Every comparison of two sets of runs that were taken in pairs.
+fn compare(before: &[Run], after: &[Run]) -> Result<Vec<Comparison>, String> {
+    if before.len() != after.len() {
+        return Err(format!(
+            "{} runs before and {} after, and they are taken in pairs",
+            before.len(),
+            after.len()
+        ));
+    }
+    if before.len() < RUNS_AT_LEAST {
+        return Err(format!(
+            "{} pairs of runs, and at least {RUNS_AT_LEAST} are needed",
+            before.len()
+        ));
+    }
+    let mut found = Vec::new();
+    for (class, class_name) in [(Class::Transition, "transition"), (Class::Steady, "steady")] {
+        for (is_hold, figure_name) in [(true, "hold"), (false, "wait")] {
+            for (fraction, floor, label) in [(0.95, FLOOR_P95, "p95"), (0.99, FLOOR_P99, "p99")] {
+                let percentiles = |runs: &[Run]| -> Vec<Duration> {
+                    runs.iter()
+                        .map(|run| {
+                            let figures = match class {
+                                Class::Transition => &run.transition,
+                                Class::Steady => &run.steady,
+                            };
+                            let mut samples = if is_hold {
+                                figures.hold.clone()
+                            } else {
+                                figures.wait.clone()
+                            };
+                            samples.sort_unstable();
+                            percentile(&samples, fraction)
+                        })
+                        .collect()
+                };
+                let (earlier, later) = (percentiles(before), percentiles(after));
+                found.push(Comparison {
+                    what: format!("{class_name} {figure_name} {label}"),
+                    verdict: judge(&earlier, &later, floor),
+                    difference: median_difference(&earlier, &later),
+                    spread: spread(&earlier),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+impl Run {
+    /// Adds what another run measured.
+    fn pool(&mut self, other: Run) {
+        self.transition.hold.extend(other.transition.hold);
+        self.transition.wait.extend(other.transition.wait);
+        self.steady.hold.extend(other.steady.hold);
+        self.steady.wait.extend(other.steady.wait);
+    }
+
+    /// Whether each class has its minimum.
+    fn is_complete(&self) -> bool {
+        self.transition.hold.len() >= MINIMUM_TRANSITION && self.steady.hold.len() >= MINIMUM_STEADY
+    }
+
+    /// One line for each sample: the class, the figure and the nanoseconds.
+    fn text(&self) -> String {
+        let mut lines = Vec::new();
+        for (class, figures) in [("transition", &self.transition), ("steady", &self.steady)] {
+            for (figure, samples) in [("hold", &figures.hold), ("wait", &figures.wait)] {
+                for sample in samples {
+                    lines.push(format!("{class} {figure} {}", sample.as_nanos()));
+                }
+            }
+        }
+        lines.join("\n")
+    }
+
+    fn from_text(text: &str) -> Result<Run, String> {
+        let mut run = Run::default();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let [class, figure, nanoseconds] = words[..] else {
+                return Err(format!("a line of a run is not three words: {line}"));
+            };
+            let nanoseconds: u64 = nanoseconds
+                .parse()
+                .map_err(|_| format!("a sample is not a number of nanoseconds: {line}"))?;
+            let figures = match class {
+                "transition" => &mut run.transition,
+                "steady" => &mut run.steady,
+                _ => return Err(format!("a class is neither transition nor steady: {line}")),
+            };
+            let samples = match figure {
+                "hold" => &mut figures.hold,
+                "wait" => &mut figures.wait,
+                _ => return Err(format!("a figure is neither hold nor wait: {line}")),
+            };
+            samples.push(Duration::from_nanos(nanoseconds));
+        }
+        Ok(run)
+    }
+}
+
+/// The figures of one recording: the writes at `Site::InputAcceptance` in the order they finished,
+/// classed by where they stand in a cycle.
+fn figures_from(
+    recording: &kr_worker::trace::Recording,
+    classes: &[Class; 4],
+) -> Result<Run, String> {
+    if recording.overflowed {
+        return Err("the worker's recorder filled before the measurement ended".to_owned());
+    }
+    let writes: Vec<&kr_worker::trace::Event> = recording
+        .events
+        .iter()
+        .filter(|event| event.site == Site::InputAcceptance)
+        .collect();
+    if writes.is_empty() || !writes.len().is_multiple_of(classes.len()) {
+        return Err(format!(
+            "{} writes were recorded, and a cycle has {}",
+            writes.len(),
+            classes.len()
+        ));
+    }
+    let mut run = Run::default();
+    for (index, event) in writes.iter().enumerate() {
+        let figures = match classes[index % classes.len()] {
+            Class::Transition => &mut run.transition,
+            Class::Steady => &mut run.steady,
+        };
+        figures.hold.push(Duration::from_nanos(
+            event.released.saturating_sub(event.held),
+        ));
+        figures
+            .wait
+            .push(Duration::from_nanos(event.held.saturating_sub(event.begun)));
+    }
+    Ok(run)
+}
+
+fn an_empty_prompt() -> EditorState {
+    EditorState {
+        buffer_empty: true,
+        buffer_revision: EditorBufferRevision::new(1),
+        keymap: EditorKeymap::Emacs,
+        pending: PendingReaderInput::NONE,
+    }
+}
+
+/// Has the reader of the root editor enter prompt number `prompt` and acknowledge the fence the
+/// worker asks it for, so that a fence stands behind the prompt.
+fn stand_a_prompt(hosted: &Hosted, prompt: u64) -> Result<(), String> {
+    let session_id = hosted.session_id;
+    let mut asked = None;
+    hosted
+        .runtime
+        .session()
+        .stimulate_fence(|driver| {
+            let effects = driver.bridge_event(
+                kr_protocol::ids::RequestId::new(prompt + 1),
+                &BridgeEvent::EditorEnter(RootEditorEnterParams {
+                    session_id,
+                    root_process: kr_ipc::identity::current_process_start_identity()
+                        .expect("this process"),
+                    prompt_generation: PromptGeneration::new(prompt),
+                    reader_revision: ReaderRevision::new(prompt),
+                    reader_context: ReaderContext::Primary,
+                    editor: an_empty_prompt(),
+                    cwd_revision: CwdRevision::new(1),
+                }),
+            );
+            asked = effects.steps.iter().find_map(|step| match step {
+                Step::Send(Outbound::Request(request)) => match request.as_ref() {
+                    WorkerRequest::Fence(params) => Some(params.fence_id),
+                    _ => None,
+                },
+                _ => None,
+            });
+            effects
+        })
+        .expect("the session has a fence machine");
+    let fence_id = asked.ok_or_else(|| "the reader was not asked for a fence".to_owned())?;
+    hosted
+        .runtime
+        .session()
+        .stimulate_fence(|driver| {
+            driver.bridge_answer(&BridgeAnswer::Fence(RootEditorFenceResult::Acknowledged(
+                FenceAcknowledgement {
+                    fence_id,
+                    reader_context: ReaderContext::Primary,
+                    prompt_generation: PromptGeneration::new(prompt),
+                    reader_revision: ReaderRevision::new(prompt),
+                    queues: QueueDrainReport::CLEAR,
+                    snapshot: KeyQueueSnapshot::drained(),
+                    editor: an_empty_prompt(),
+                    cwd_revision: CwdRevision::new(1),
+                },
+            )))
+        })
+        .expect("the session has a fence machine");
+    Ok(())
+}
+
+/// Attaches a terminal that only watches, and reads what it is sent until the task is ended.
+async fn watching(hosted: &Hosted) -> tokio::task::JoinHandle<()> {
+    let (mut client, _) = attached(hosted, false).await;
+    tokio::spawn(async move { while client.recv().await.is_ok() {} })
+}
+
+/// Writes one cycle, which is not measured, and returns the class of each of its writes: a write
+/// is a transition when the launch standing after it is not the one before it.
+async fn classed(
+    hosted: &Hosted,
+    client: &mut LocalClient,
+    attachment_id: AttachmentId,
+    epoch: kr_protocol::ids::InputLeaseEpoch,
+    sequence: &mut u64,
+) -> Result<[Class; 4], String> {
+    let mut classes = [Class::Steady; 4];
+    let mut standing = hosted.runtime.session().launch_standing();
+    for (index, bytes) in CYCLE.iter().enumerate() {
+        write(hosted, client, attachment_id, epoch, sequence, bytes).await?;
+        let now = hosted.runtime.session().launch_standing();
+        if now != standing {
+            classes[index] = Class::Transition;
+        }
+        standing = now;
+    }
+    if classes[0] != Class::Transition {
+        return Err(
+            "the first key after a fence did not move what the launch surface reads".to_owned(),
+        );
+    }
+    Ok(classes)
+}
+
+/// One recording: a new managed session with four subscribed streams, all drained, and cycles of a
+/// prompt, three keys and Enter.
+async fn managed_recording() -> Result<Run, String> {
+    let hosted = hosted_as(ECHOES, ShellMode::Managed, true).await;
+    let outcome = managed_cycles(&hosted).await;
+    let closed = close(&hosted).await;
+    let run = outcome?;
+    closed?;
+    Ok(run)
+}
+
+async fn managed_cycles(hosted: &Hosted) -> Result<Run, String> {
+    if arrival(
+        &hosted.runtime,
+        b"kr-ready.",
+        Instant::now(),
+        Duration::from_secs(20),
+    )
+    .await
+    .is_none()
+    {
+        return Err("the root program never started reading".to_owned());
+    }
+    let (mut client, attachment_id, epoch) = controlling(hosted).await;
+    stand_a_prompt(hosted, 1)?;
+    let mut watchers = Vec::new();
+    for _ in 0..3 {
+        watchers.push(watching(hosted).await);
+    }
+    drain(
+        &mut client,
+        Duration::from_millis(500),
+        OPENING_OUTPUT_BOUND,
+    )
+    .await?;
+    let trace = hosted.runtime.trace();
+    let mut sequence = 0_u64;
+    // One cycle that is not measured: it says which writes move what the launch surface reads, and
+    // how many events a cycle records.
+    trace.arm();
+    let classes = classed(hosted, &mut client, attachment_id, epoch, &mut sequence).await?;
+    trace.disarm();
+    let events_in_a_cycle = trace.recording().events.len().max(1);
+    let cycles = CYCLES_AT_MOST.min(EVENTS_AT_MOST / events_in_a_cycle);
+    if cycles == 0 {
+        return Err(format!(
+            "one cycle records {events_in_a_cycle} events, which is more than a recording may hold"
+        ));
+    }
+    trace.arm();
+    for prompt in 2..2 + cycles as u64 {
+        stand_a_prompt(hosted, prompt)?;
+        for bytes in CYCLE {
+            write(
+                hosted,
+                &mut client,
+                attachment_id,
+                epoch,
+                &mut sequence,
+                bytes,
+            )
+            .await?;
+        }
+    }
+    trace.disarm();
+    let recording = trace.recording();
+    for watcher in watchers {
+        watcher.abort();
+    }
+    drop(client);
+    let run = figures_from(&recording, &classes)?;
+    let expected = cycles * CYCLE.len();
+    let measured = run.transition.hold.len() + run.steady.hold.len();
+    if measured != expected {
+        return Err(format!(
+            "{measured} writes were recorded and {expected} were made"
+        ));
+    }
+    Ok(run)
+}
+
+/// One run: recordings are pooled until each class has its minimum.
+async fn managed_run() -> Result<Run, String> {
+    let mut run = Run::default();
+    while !run.is_complete() {
+        run.pool(managed_recording().await?);
+    }
+    Ok(run)
+}
+
+/// The runs a directory holds, in the order of their names.
+fn runs_in(variable: &str) -> Vec<Run> {
+    let directory = std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} is not set"));
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", std::path::Path::new(&directory).display()))
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            Run::from_text(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        })
+        .collect()
+}
+
+/// One run of the managed-editor measurement, written to `KR_LATENCY_RUN_OUT` when that is set.
+#[test]
+#[ignore = "a measurement rather than a test; the latency gate runs it"]
+fn managed_editor_input_acceptance_run() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let run = runtime
+        .block_on(managed_run())
+        .unwrap_or_else(|failure| panic!("the measurement: {failure}"));
+    println!(
+        "{} transition writes and {} steady writes",
+        run.transition.hold.len(),
+        run.steady.hold.len()
+    );
+    if let Some(path) = std::env::var_os("KR_LATENCY_RUN_OUT") {
+        std::fs::write(&path, run.text())
+            .unwrap_or_else(|error| panic!("{}: {error}", std::path::Path::new(&path).display()));
+    }
+}
+
+/// The comparison of the runs in `KR_LATENCY_BEFORE` with those in `KR_LATENCY_AFTER`, in pairs.
+#[test]
+#[ignore = "a measurement rather than a test; the latency gate runs it"]
+fn managed_editor_input_acceptance_compare() {
+    let found = compare(&runs_in("KR_LATENCY_BEFORE"), &runs_in("KR_LATENCY_AFTER"))
+        .unwrap_or_else(|failure| panic!("the comparison: {failure}"));
+    for comparison in &found {
+        println!(
+            "{:<22} {:?}: median difference {} ns, spread of the before runs {:?}",
+            comparison.what, comparison.verdict, comparison.difference, comparison.spread
+        );
+    }
+    let failed: Vec<&str> = found
+        .iter()
+        .filter(|comparison| comparison.verdict == Verdict::Fail)
+        .map(|comparison| comparison.what.as_str())
+        .collect();
+    let void: Vec<&str> = found
+        .iter()
+        .filter(|comparison| comparison.verdict == Verdict::Void)
+        .map(|comparison| comparison.what.as_str())
+        .collect();
+    assert!(failed.is_empty(), "these comparisons failed: {failed:?}");
+    assert!(
+        void.is_empty(),
+        "these comparisons are void and the runs are to be taken again: {void:?}"
+    );
+}
+
 /// The percentile helper, checked against a set whose answers are known by hand.
 #[test]
 fn a_percentile_is_the_rank_it_claims_to_be() {
@@ -2976,4 +3514,198 @@ fn draining_a_connection_that_never_goes_quiet_ends_at_its_bound() {
         "the drain took {took:?}, past its bound of {within:?} and the {allowance:?} allowed \
          around it"
     );
+}
+
+fn micros(values: &[u64]) -> Vec<Duration> {
+    values.iter().copied().map(Duration::from_micros).collect()
+}
+
+/// The ranks the gate counts on: the 99th percentile of a thousand samples is the eleventh largest,
+/// and of five hundred the sixth.
+#[test]
+fn the_ninety_ninth_percentile_is_the_eleventh_largest_of_a_thousand_and_the_sixth_of_five_hundred()
+{
+    let thousand: Vec<Duration> = (1..=1_000).map(Duration::from_micros).collect();
+    assert_eq!(percentile(&thousand, 0.99), Duration::from_micros(990));
+    let five_hundred: Vec<Duration> = (1..=500).map(Duration::from_micros).collect();
+    assert_eq!(percentile(&five_hundred, 0.99), Duration::from_micros(495));
+}
+
+/// A median increase of exactly the floor passes; a nanosecond more fails.
+#[test]
+fn a_median_difference_equal_to_the_floor_passes_and_one_nanosecond_more_fails() {
+    let before = micros(&[100, 100, 100, 100, 100]);
+    let at_the_floor = micros(&[105, 105, 105, 105, 105]);
+    assert_eq!(judge(&before, &at_the_floor, FLOOR_P95), Verdict::Pass);
+    let above: Vec<Duration> = at_the_floor
+        .iter()
+        .map(|value| *value + Duration::from_nanos(1))
+        .collect();
+    assert_eq!(judge(&before, &above, FLOOR_P95), Verdict::Fail);
+    assert_eq!(median_difference(&before, &above), 5_001);
+}
+
+/// A spread above twice the floor is void and a spread of exactly that is not, and the most a
+/// comparison can pass is twice that spread.
+#[test]
+fn a_spread_above_twice_the_floor_is_void_and_no_increase_above_four_times_the_floor_passes() {
+    let at_the_cap = micros(&[100, 110, 100, 100, 100]);
+    assert_eq!(spread(&at_the_cap), Duration::from_micros(10));
+    let twenty_more: Vec<Duration> = at_the_cap
+        .iter()
+        .map(|value| *value + Duration::from_micros(20))
+        .collect();
+    assert_eq!(judge(&at_the_cap, &twenty_more, FLOOR_P95), Verdict::Pass);
+    let more: Vec<Duration> = twenty_more
+        .iter()
+        .map(|value| *value + Duration::from_nanos(1))
+        .collect();
+    assert_eq!(judge(&at_the_cap, &more, FLOOR_P95), Verdict::Fail);
+    let over_the_cap = micros(&[100, 111, 100, 100, 100]);
+    assert_eq!(judge(&over_the_cap, &twenty_more, FLOOR_P95), Verdict::Void);
+}
+
+/// The runs of a set of figures, one hundred microseconds each with a few microseconds of jitter.
+fn runs_of(hold: u64) -> Vec<Run> {
+    (0..5)
+        .map(|index: u64| {
+            let value = |extra: u64| vec![Duration::from_micros(hold + extra + index % 3); 4];
+            Run {
+                transition: Figures {
+                    hold: value(0),
+                    wait: value(1),
+                },
+                steady: Figures {
+                    hold: value(2),
+                    wait: value(3),
+                },
+            }
+        })
+        .collect()
+}
+
+/// A known added cost of forty microseconds on every write fails the steady hold at the 95th
+/// percentile, which is twice the largest threshold the rule can set, and unchanged runs fail
+/// nothing.
+#[test]
+fn a_cost_of_forty_microseconds_fails_the_steady_hold_and_unchanged_runs_fail_nothing() {
+    let before = runs_of(100);
+    let unchanged = compare(&before, &before).expect("equal sets");
+    assert_eq!(
+        unchanged.len(),
+        8,
+        "two classes, two figures, two percentiles"
+    );
+    assert!(
+        unchanged
+            .iter()
+            .all(|comparison| comparison.verdict == Verdict::Pass),
+        "{unchanged:?}"
+    );
+    let slower: Vec<Run> = runs_of(140);
+    let found = compare(&before, &slower).expect("equal sets");
+    let steady = found
+        .iter()
+        .find(|comparison| comparison.what == "steady hold p95")
+        .expect("the steady hold at the 95th percentile");
+    assert_eq!(steady.verdict, Verdict::Fail, "{found:?}");
+    assert_eq!(steady.difference, 40_000);
+}
+
+/// Fewer than five runs, or unequal sets, are not compared.
+#[test]
+fn fewer_than_five_runs_or_unequal_sets_are_refused() {
+    let runs = runs_of(100);
+    assert!(compare(&runs[..4], &runs[..4]).is_err());
+    assert!(compare(&runs, &runs[..4]).is_err());
+}
+
+fn event(begun: u64, held: u64, released: u64) -> kr_worker::trace::Event {
+    kr_worker::trace::Event {
+        site: Site::InputAcceptance,
+        begun,
+        held,
+        released,
+        value: 0,
+    }
+}
+
+/// The writes of a recording are classed by their place in the cycle, and a recording that
+/// overflowed or lost a write is refused.
+#[test]
+fn a_recording_is_classed_by_the_place_of_each_write_in_its_cycle_and_a_lost_write_is_refused() {
+    let classes = [
+        Class::Transition,
+        Class::Steady,
+        Class::Steady,
+        Class::Steady,
+    ];
+    let cycle = |at: u64| {
+        vec![
+            event(at, at + 2, at + 9),
+            event(at + 10, at + 10, at + 13),
+            event(at + 20, at + 21, at + 24),
+            event(at + 30, at + 30, at + 35),
+        ]
+    };
+    let mut events = cycle(0);
+    events.extend(cycle(100));
+    let recording = kr_worker::trace::Recording {
+        events: events.clone(),
+        overflowed: false,
+    };
+    let run = figures_from(&recording, &classes).expect("two whole cycles");
+    assert_eq!(
+        run.transition.hold,
+        vec![Duration::from_nanos(7), Duration::from_nanos(7)]
+    );
+    assert_eq!(
+        run.transition.wait,
+        vec![Duration::from_nanos(2), Duration::from_nanos(2)]
+    );
+    assert_eq!(run.steady.hold.len(), 6);
+    assert_eq!(run.steady.wait.len(), 6);
+    let overflowed = kr_worker::trace::Recording {
+        events: events.clone(),
+        overflowed: true,
+    };
+    assert!(figures_from(&overflowed, &classes).is_err());
+    events.pop();
+    let lost = kr_worker::trace::Recording {
+        events,
+        overflowed: false,
+    };
+    assert!(figures_from(&lost, &classes).is_err());
+}
+
+/// Recordings are pooled until the transition class has a thousand samples and the steady class
+/// three thousand, and a run is written and read back as it was.
+#[test]
+fn recordings_are_pooled_until_each_class_has_its_minimum_and_a_run_reads_back_as_written() {
+    let mut run = Run::default();
+    assert!(!run.is_complete());
+    let samples = |count: usize| vec![Duration::from_micros(7); count];
+    let recording = |transition: usize, steady: usize| Run {
+        transition: Figures {
+            hold: samples(transition),
+            wait: samples(transition),
+        },
+        steady: Figures {
+            hold: samples(steady),
+            wait: samples(steady),
+        },
+    };
+    run.pool(recording(999, 3_000));
+    assert!(!run.is_complete(), "a thousand transitions are needed");
+    run.pool(recording(1, 0));
+    assert_eq!(run.transition.hold.len(), 1_000);
+    assert!(run.is_complete());
+    let mut short = Run::default();
+    short.pool(recording(1_000, 2_999));
+    assert!(
+        !short.is_complete(),
+        "three thousand steady writes are needed"
+    );
+    let read = Run::from_text(&run.text()).expect("the text reads back");
+    assert_eq!(read, run);
 }
