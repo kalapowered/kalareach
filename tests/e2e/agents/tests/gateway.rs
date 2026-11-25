@@ -197,6 +197,11 @@ mod claude_recipe;
 #[path = "gateway/turn_end.rs"]
 mod turn_end;
 
+/// The first start of Claude Code through the host: the trust question answered for the run's new
+/// folder, and the screen after it read with nothing typed at it.
+#[path = "gateway/claude_first_start.rs"]
+mod claude_first_start;
+
 /// The variable naming the build list entry of a real agent; without it the agent is the stand-in.
 const BUILD_VARIABLE: &str = "KR_AGENTS_GATEWAY_BUILD";
 
@@ -1945,12 +1950,7 @@ impl Context {
                 matches!(self.route, Route::StandIn),
                 "the claude-code recipe cases run on the stand-in route only"
             );
-            let variant = if self.claude_code == Some(claude_recipe::Program::Shell) {
-                claude_recipe::Variant::typed()
-            } else {
-                claude_recipe::Variant::default()
-            };
-            return claude_recipe::host(self, &variant);
+            return claude_recipe::host(self, &claude_recipe::Variant::typed());
         }
         Host::start_prepared(
             &self.run,
@@ -4902,10 +4902,10 @@ struct Setup {
     /// What the case says of a restart of the control daemon after its agent started: the host
     /// records the run's tree when the agent starts for a case that declares one.
     restart: Restart,
-    /// The agent is a copy of the shell placed as `claude` and typed under the claude-code
-    /// package's command integration, which serves no gateway (14.35a). It runs on the stand-in
-    /// route alone: a real route has no arm of the part.
-    hooked: bool,
+    /// The program placed as `claude` and typed under the claude-code package's command
+    /// integration, for a case on the stand-in route; none for every other case. A copy of the
+    /// shell serves no gateway (14.35a), and a real route has no arm of that part.
+    claude_code: Option<claude_recipe::Program>,
 }
 
 /// The stand-in's variants in a case's second session's shell: none where the second session
@@ -5153,7 +5153,7 @@ fn run_case_with(
     body: impl FnOnce(&Context, &Session<'_>) -> serde_json::Value,
 ) {
     let real_route = chosen.generation.is_some();
-    let nothing = if setup.hooked && real_route {
+    let nothing = if setup.claude_code.is_some() && real_route {
         Some(
             "the part has no arm on a real route: its agent is a stand-in typed under the \
              claude-code integration"
@@ -5163,7 +5163,7 @@ fn run_case_with(
         nothing_to_run(
             &chosen.subject,
             case,
-            setup.manual || setup.hooked,
+            setup.manual || setup.claude_code.is_some(),
             probe_only,
         )
     };
@@ -5225,11 +5225,19 @@ fn run_case_on(
     ctx.upgrade = setup.upgrade;
     ctx.forge = setup.forge;
     ctx.manual = setup.manual;
-    ctx.claude_code = setup.hooked.then_some(claude_recipe::Program::Shell);
+    ctx.claude_code = setup.claude_code;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ctx.place();
         let session = if setup.upgrade || setup.second {
             Session::open_two(&ctx, variants, second_session_variants(setup, variants))
+        } else if matches!(ctx.claude_code, Some(claude_recipe::Program::Built(_))) {
+            // The stand-in's screen that shows a path shows the run's mark too, where its variant
+            // says so.
+            Session::open_with(
+                &ctx,
+                variants,
+                &[("STAND_IN_MARK", ctx.run.mark().1.to_owned())],
+            )
         } else if setup.forge {
             // The root every path the forging launcher reads must lie below, given in the
             // environment the session is created with (a name outside the host's reserved prefix).

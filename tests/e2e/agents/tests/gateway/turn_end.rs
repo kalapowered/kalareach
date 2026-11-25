@@ -257,7 +257,7 @@ fn gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_on
         "gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_one_change";
     run_case_in(
         Setup {
-            hooked: true,
+            claude_code: Some(claude_recipe::Program::Shell),
             no_login: true,
             ..Setup::default()
         },
