@@ -768,6 +768,11 @@ pub struct WorkerService {
     /// second, which this host's own tests arm. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]
     bind_stall: crate::testing::Stall,
+    /// A stop in an input lane's bind inside the hold of the input domain, at the head of the
+    /// parent's ownership check, which this host's own tests arm. It is compiled away in every
+    /// shipped build.
+    #[cfg(feature = "testing")]
+    bind_hold_stall: crate::testing::Stall,
     /// A stop in the record of a revision a held dispatch boundary refused, after the authority
     /// lock and before the input domain, which this host's own tests arm. It is compiled away in
     /// every shipped build.
@@ -1658,6 +1663,8 @@ impl WorkerService {
             withdrawal_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             bind_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            bind_hold_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             owe_fence_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
@@ -3084,6 +3091,22 @@ impl WorkerService {
         std::sync::mpsc::Sender<()>,
     ) {
         self.bind_stall.arm()
+    }
+
+    /// Stops the next input lane's bind inside its hold of the input domain, with the authority
+    /// lock held, for this host's own tests.
+    ///
+    /// Returns the end that says the bind has arrived, and the end that lets it go. The stop fires
+    /// once.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_next_lane_bind_in_its_hold(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.bind_hold_stall.arm()
     }
 
     /// Stops the next record of a revision that a held dispatch boundary refused between the two

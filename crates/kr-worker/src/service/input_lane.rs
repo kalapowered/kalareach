@@ -78,6 +78,9 @@ impl WorkerService {
                 "an input lane binds only under a live proxy connection of its generation",
             ));
         }
+        // A test stops the bind here, inside the hold of the input domain.
+        #[cfg(feature = "testing")]
+        self.bind_hold_stall.stand();
         let admitted = self
             .admitted
             .lock()

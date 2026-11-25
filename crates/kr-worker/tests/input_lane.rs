@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kr_ipc::client::BoundLink;
+use kr_ipc::client::{BoundLink, LocalClient};
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
 use kr_protocol::actor::{ActorEnvelope, ActorIngress};
@@ -25,6 +25,7 @@ use kr_protocol::envelope::{
     ActionTarget, ControlEvent, ControlFrame, Outcome, ParamsValue, Request,
 };
 use kr_protocol::error::{ErrorCode, ProtocolError};
+use kr_protocol::grant::HistoryScope;
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{
@@ -38,14 +39,16 @@ use kr_protocol::input::{
 };
 use kr_protocol::local::{
     ControllerConnectionRole, ForwardedRequest, InputLane, InputLaneReady, LaneCredit, LaneLaunch,
-    LaneWindow,
+    LaneWindow, LocalClientKind,
 };
 use kr_protocol::method::{Method, MethodVersion};
+use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
 use kr_protocol::root::{
     CwdRevision, EditorBufferRevision, EditorKeymap, EditorState, FenceAcknowledgement,
-    KeyQueueSnapshot, LaunchCommand, PendingReaderInput, PromptGeneration, QueueDrainReport,
+    KeyQueueSnapshot, LAUNCH_SURFACE_CHANGED_EVENT, LaunchCommand, LaunchEditor, LaunchInput,
+    LaunchSurfaceChanged, LaunchUnverified, PendingReaderInput, PromptGeneration, QueueDrainReport,
     ReaderContext, ReaderRevision, RootEditorEnterParams, RootEditorFenceResult,
-    RootEofDetachParams, ShellLaunchParams,
+    RootEofDetachParams, ShellLaunchParams, ShellLaunchSurfaceParams, ShellLaunchSurfaceResult,
 };
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable, U64};
 use kr_protocol::session::{ClosureReason, Dimensions, DisplayNumber, ShellMode};
@@ -1888,6 +1891,350 @@ fn a_lane_bind_and_a_deferred_revision_announcement_do_not_wait_for_each_other()
                 answered.is_err(),
                 "the held boundary refused the announcement"
             );
+            rig.finish().await;
+        },
+    );
+}
+
+/// The launch event in `frame`, if it is one.
+fn launch_event_of(frame: ControlFrame) -> Option<LaunchSurfaceChanged> {
+    match frame {
+        ControlFrame::Notification(notification)
+            if notification.event_type.as_str() == LAUNCH_SURFACE_CHANGED_EVENT =>
+        {
+            Some(
+                notification
+                    .payload
+                    .to_typed()
+                    .expect("a launch event decodes"),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Whether the editor changed since the fence.
+fn is_changed_since_the_fence(event: &LaunchSurfaceChanged) -> bool {
+    event.editor
+        == LaunchEditor::Unverified {
+            reason: LaunchUnverified::ChangedSinceFence,
+        }
+}
+
+/// A request of the rig's proxy connection, forwarded as the daemon forwards a device's read or
+/// write. The launch events that arrive before the answer are put in `heard`.
+async fn parent_asks<T: serde::Serialize>(
+    rig: &mut Rig,
+    method: Method,
+    params: &T,
+    history: Option<HistoryScope>,
+    heard: &mut Vec<LaunchSurfaceChanged>,
+) -> Outcome {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
+    let id = RequestId::new(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let actor = rig.actor(1);
+    let proxy = rig.proxy();
+    proxy
+        .send(&ControlFrame::ForwardedRead(Box::new(ForwardedRequest {
+            request: Request {
+                request_id: id,
+                method: method.into(),
+                method_version: MethodVersion::V1,
+                params: ParamsValue::from_typed(params).expect("encodes"),
+            },
+            actor,
+            authority_deadline_boot_ms: Nullable::some(U64::new(
+                kr_ipc::clock::boot_elapsed_ms() + 120_000,
+            )),
+            history,
+        })))
+        .await
+        .expect("the frame is written");
+    loop {
+        match tokio::time::timeout(WAIT, proxy.recv())
+            .await
+            .expect("the worker answers")
+            .expect("the proxy link stays open")
+        {
+            ControlFrame::Response(response) if response.request_id == id => {
+                return response.outcome;
+            }
+            other => heard.extend(launch_event_of(other)),
+        }
+    }
+}
+
+/// Subscribes the stream of the parent's attachment, with the live screen in the scope.
+async fn parent_subscribes(
+    rig: &mut Rig,
+    attachment: AttachmentId,
+    heard: &mut Vec<LaunchSurfaceChanged>,
+) {
+    let mut streams = CanonicalSet::new();
+    streams.insert(EventStream::Output);
+    let session_id = rig.session_id;
+    let outcome = parent_asks(
+        rig,
+        Method::EventsSubscribe,
+        &EventsSubscribeParams {
+            session_id,
+            attachment_id: attachment,
+            streams,
+            from_cursor: Nullable::null(),
+        },
+        Some(common::a_scope_with_the_live_screen()),
+        heard,
+    )
+    .await;
+    assert!(
+        matches!(outcome, Outcome::Ok(_)),
+        "the parent's stream was not subscribed: {outcome:?}"
+    );
+}
+
+/// Reads the proxy connection until a launch event that `wanted` accepts has come, and returns it.
+async fn parent_hears(
+    rig: &mut Rig,
+    heard: &mut Vec<LaunchSurfaceChanged>,
+    wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
+) -> LaunchSurfaceChanged {
+    loop {
+        if let Some(at) = heard.iter().position(&wanted) {
+            return heard.remove(at);
+        }
+        let frame = tokio::time::timeout(WAIT, rig.proxy().recv())
+            .await
+            .expect("the parent's stream was sent no launch event")
+            .expect("the proxy link stays open");
+        heard.extend(launch_event_of(frame));
+    }
+}
+
+/// Reads a local client's link until a launch event that `wanted` accepts has come, and returns
+/// it. `what` is what the case says when none does.
+async fn local_hears(
+    client: &mut LocalClient,
+    wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
+    what: &str,
+) -> LaunchSurfaceChanged {
+    loop {
+        let frame = tokio::time::timeout(WAIT, client.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{what}"))
+            .expect("the stream is open");
+        if let Some(event) = launch_event_of(frame)
+            && wanted(&event)
+        {
+            return event;
+        }
+    }
+}
+
+/// A lane's bind that holds the input domain while it waits for its parent's attachment list, and
+/// a build of the launch view that comes to the domain at that moment, do not wait for each other.
+/// The build takes the domain, lets it go, and only then asks for the list; the bind holds the
+/// domain and asks for the list. The case stops the bind inside its hold of the domain, lets the
+/// build find the domain held, and only then lets the bind go.
+#[test]
+fn a_lane_bind_that_holds_the_domain_does_not_deadlock_with_a_view_build() {
+    within(
+        Duration::from_secs(30),
+        "a lane bind that held the input domain and a build of the launch view waited for each other",
+        |stage| async move {
+            stage.at("the rig to start");
+            let mut rig = Rig::start_fenced().await;
+            let session_id = rig.session_id;
+            let attachment = rig.attach().await;
+            let epoch = rig.acquire(attachment).await;
+            rig.at_a_prompt();
+            let mut heard = Vec::new();
+            parent_subscribes(&mut rig, attachment, &mut heard).await;
+            stage.at("the parent's stream to be sent its first launch event");
+            parent_hears(&mut rig, &mut heard, |_| true).await;
+
+            let (at_the_wake, go_view) = rig.service.stall_a_launch_view_before_its_build();
+            let (at_the_bind, go_bind) = rig.service.stall_next_lane_bind_in_its_hold();
+            // A key of the parent's own: it takes the parent's list and then the domain, and ends
+            // before the build it wakes begins.
+            stage.at("the parent's key to be accepted");
+            let written = parent_asks(
+                &mut rig,
+                Method::InputWrite,
+                &InputWriteParams {
+                    session_id,
+                    attachment_id: attachment,
+                    epoch,
+                    sequence: InputSequence::new(0),
+                    input: InputContent::Bytes {
+                        bytes: Bytes::new(b"a".to_vec()),
+                    },
+                },
+                None,
+                &mut heard,
+            )
+            .await;
+            assert!(
+                matches!(written, Outcome::Ok(_)),
+                "the parent's key was refused: {written:?}"
+            );
+            stage.at("the build of the launch view to take the change of the key");
+            tokio::time::timeout(WAIT, at_the_wake)
+                .await
+                .expect("the task took the change of the key")
+                .expect("the stop was armed");
+
+            stage.at("the lane's bind to reach its stop inside the hold of the input domain");
+            let mut lane_link = rig
+                .ask_for_a_lane(1, rig.proxy_connection, attachment)
+                .await;
+            tokio::time::timeout(WAIT, at_the_bind)
+                .await
+                .expect("the bind reached its stop")
+                .expect("the stop was armed");
+
+            // The build comes to the domain while the bind holds it, and the case waits until the
+            // worker has counted that wait.
+            let before = rig.service.view_domain_waits();
+            go_view.send(()).expect("the task waits");
+            stage.at("the build of the launch view to find the input domain held");
+            until(
+                "the build of the launch view found the input domain held",
+                WAIT,
+                || rig.service.view_domain_waits() > before,
+            )
+            .await;
+            go_bind.send(()).expect("the bind waits");
+
+            stage.at("the lane's ready frame");
+            match lane_link.recv().await {
+                Ok(ControlFrame::InputLaneReady(_)) => {}
+                other => panic!("the lane was not bound: {other:?}"),
+            }
+            stage.at("the parent's stream to be sent the event of the key");
+            let event = parent_hears(&mut rig, &mut heard, is_changed_since_the_fence).await;
+            let read = parent_asks(
+                &mut rig,
+                Method::ShellLaunchSurface,
+                &ShellLaunchSurfaceParams { session_id },
+                Some(common::a_scope_with_the_live_screen()),
+                &mut heard,
+            )
+            .await;
+            let Outcome::Ok(read) = read else {
+                panic!("the parent's read of the launch surface was refused: {read:?}");
+            };
+            let surface: ShellLaunchSurfaceResult = read.to_typed().expect("decodes");
+            assert_eq!(
+                (surface.editor, surface.input),
+                (event.editor, event.input),
+                "the read after the bind says something other than the event did"
+            );
+            rig.finish().await;
+        },
+    );
+}
+
+/// A bind that comes after its parent's withdrawal began is refused, and the link of the lane is
+/// closed, while the stream of another connection is sent the change that the withdrawal makes.
+/// The case does not show the latch check of the bind: the parent is marked and out of the registry
+/// before the latch is set, so the bind is refused before it comes to the latch.
+#[test]
+fn a_bind_after_the_parents_withdrawal_began_is_refused_while_a_view_build_runs() {
+    within(
+        Duration::from_secs(30),
+        "a bind after its parent's withdrawal began, or the build beside it, did not finish",
+        |stage| async move {
+            stage.at("the rig to start");
+            let mut rig = Rig::start_fenced().await;
+            let attachment = rig.attach().await;
+            rig.acquire(attachment).await;
+            rig.at_a_prompt();
+            let session_id = rig.session_id;
+            let mut watcher = LocalClient::connect(&rig.endpoint, LocalClientKind::Cli, build())
+                .await
+                .expect("connects");
+            let watching: SessionAttachResult = watcher
+                .mutate(
+                    Method::SessionAttach,
+                    ActionId::new(kr_ipc::new_uuid()),
+                    rig.target(),
+                    &SessionAttachParams {
+                        session_id,
+                        mode: AttachMode::Terminal,
+                        claim_geometry: false,
+                        dimensions: Nullable::some(Dimensions::new(80, 24)),
+                        terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
+                        requested: [AttachmentCapability::ObserveTerminal]
+                            .into_iter()
+                            .collect(),
+                    },
+                )
+                .await
+                .expect("reaches the worker")
+                .expect("attaches")
+                .to_typed()
+                .expect("an attachment");
+            let mut streams = CanonicalSet::new();
+            streams.insert(EventStream::Output);
+            watcher
+                .request(
+                    Method::EventsSubscribe,
+                    &EventsSubscribeParams {
+                        session_id,
+                        attachment_id: watching.attachment.attachment_id,
+                        streams,
+                        from_cursor: Nullable::null(),
+                    },
+                )
+                .await
+                .expect("reaches the worker")
+                .expect("subscribes");
+            stage.at("the watcher's stream to be sent its first launch event");
+            local_hears(
+                &mut watcher,
+                |event| event.input == LaunchInput::HeldElsewhere,
+                "the watcher was sent no event that says the input is held elsewhere",
+            )
+            .await;
+
+            // The lane's link is declared and presented before the withdrawal begins, so that its
+            // handshake is not what waits for it.
+            let mut lane_link = rig
+                .connect(1, Some(ControllerConnectionRole::ProxyInput))
+                .await;
+            let (at_the_latch, go_withdrawal) = rig.service.stall_next_withdrawal_after_the_latch();
+            let steps = async {
+                stage.at("the parent's withdrawal to reach its latch");
+                tokio::time::timeout(WAIT, at_the_latch)
+                    .await
+                    .expect("the withdrawal reached its latch")
+                    .expect("the stop was armed");
+                stage.at("the lane's link to be closed");
+                lane_link
+                    .send(&ControlFrame::InputLane(InputLane {
+                        proxy_connection: rig.proxy_connection,
+                        attachment_id: attachment,
+                    }))
+                    .await
+                    .expect("asks for the lane");
+                let ended = tokio::time::timeout(WAIT, lane_link.recv())
+                    .await
+                    .expect("the lane's link was ended");
+                assert!(
+                    ended.is_err(),
+                    "a lane was bound under a parent whose withdrawal had begun: {ended:?}"
+                );
+                go_withdrawal.send(()).expect("lets the withdrawal go");
+            };
+            // The new generation's handshake waits for the withdrawals it makes.
+            let ((), _second) = tokio::join!(steps, rig.connect(2, None));
+            stage.at("the watcher's stream to be sent the change of the withdrawal");
+            local_hears(
+                &mut watcher,
+                |event| event.input == LaunchInput::Free,
+                "the watcher was sent no event after the parent's withdrawal",
+            )
+            .await;
             rig.finish().await;
         },
     );
