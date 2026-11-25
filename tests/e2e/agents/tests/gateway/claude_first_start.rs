@@ -138,13 +138,25 @@ impl Trust {
         }
     }
 
-    /// Whether the row that holds the marker is the row of the answer that trusts the folder.
+    /// Whether exactly one row starts with the marker and it is the row of the answer that trusts the
+    /// folder.
     fn marks_the_answer(&self, rows: &[String]) -> bool {
-        rows.iter()
-            .map(|row| row.trim_matches(|each: char| each.is_whitespace() || "│┃║".contains(each)))
-            .find(|row| row.starts_with(MARKER))
-            .is_some_and(|row| row == self.answer)
+        matches!(marker_rows(rows).as_slice(), [row] if *row == self.answer)
     }
+
+    /// Whether the screen shows the question and exactly one row that starts with the marker: the
+    /// only screen the leg decides a key from.
+    fn shows_the_choice(&self, rows: &[String]) -> bool {
+        screen_shows(rows, &self.question) && marker_rows(rows).len() == 1
+    }
+}
+
+/// The rows of `rows` that start with the marker, once the frame around a row is trimmed away.
+fn marker_rows(rows: &[String]) -> Vec<&str> {
+    rows.iter()
+        .map(|row| row.trim_matches(|each: char| each.is_whitespace() || "│┃║".contains(each)))
+        .filter(|row| row.starts_with(MARKER))
+        .collect()
 }
 
 /// Why the leg stopped, with the screen it stopped at.
@@ -154,6 +166,9 @@ pub(super) struct Stop {
     pub(super) class: &'static str,
     why: String,
     rows: Vec<String>,
+    /// What the leg had recorded when it stopped: the keys typed with their screens and the
+    /// processes of the run, and the probes where the case adds them.
+    record: serde_json::Value,
 }
 
 impl Stop {
@@ -464,6 +479,7 @@ impl<'a> Leg<'a> {
             class,
             why: why.into(),
             rows: self.rows(),
+            record: serde_json::Value::Null,
         }
     }
 
@@ -507,26 +523,49 @@ impl<'a> Leg<'a> {
         );
     }
 
-    /// Waits for the trust question and answers it for the folder: the key that moves the marker
-    /// down only where the marker is not on the answer that trusts the folder, and the key that
-    /// confirms only where it is.
+    /// Waits for the trust question with exactly one row that starts with the marker, and answers it for
+    /// the folder: the key that moves the marker down only where the marker is not on the answer
+    /// that trusts the folder, and the key that confirms only where it is.
     ///
     /// # Errors
     ///
-    /// Stops where the question does not show in time, where the agent is not signed in, or where
-    /// the marker is not on the answer that trusts the folder, after the key that moves it down: no
-    /// key that confirms has been typed.
+    /// Stops, with no key typed, where the question does not show in time, or where it shows with
+    /// no row that starts with the marker or with several. Stops where the marker is not on the answer
+    /// that trusts the folder, after the key that moves it down: no key that confirms has been
+    /// typed.
     pub(super) fn answers_the_trust_question(&mut self) -> Result<(), Stop> {
-        let Some(rows) = self.waits_for(self.bounds.screen, |rows| {
-            screen_shows(rows, &self.trust.question)
-        }) else {
-            return Err(self.stops(
-                "trust_question_not_shown",
-                format!(
-                    "the screen shows no {:?} within {:?}",
-                    self.trust.question, self.bounds.screen
-                ),
-            ));
+        let Some(rows) =
+            self.waits_for(self.bounds.screen, |rows| self.trust.shows_the_choice(rows))
+        else {
+            let rows = self.rows();
+            let (class, why) = if !screen_shows(&rows, &self.trust.question) {
+                (
+                    "trust_question_not_shown",
+                    format!(
+                        "the screen shows no {:?} within {:?}",
+                        self.trust.question, self.bounds.screen
+                    ),
+                )
+            } else if marker_rows(&rows).is_empty() {
+                (
+                    "no_marker_row",
+                    format!(
+                        "no row of the question starts with the marker within {:?}, so the \
+                         screen does not say which answer is chosen, and no key was typed",
+                        self.bounds.screen
+                    ),
+                )
+            } else {
+                (
+                    "several_marker_rows",
+                    format!(
+                        "several rows of the question start with the marker within {:?}, so \
+                         the screen does not say which answer is chosen, and no key was typed",
+                        self.bounds.screen
+                    ),
+                )
+            };
+            return Err(self.stops(class, why));
         };
         let down = self.trust.down.clone();
         let confirm = self.trust.confirm.clone();
@@ -574,6 +613,7 @@ impl<'a> Leg<'a> {
                     class: "signed_out",
                     why: format!("the screen shows {text:?}"),
                     rows,
+                    record: serde_json::Value::Null,
                 });
             }
             let usable = !rows.is_empty() && !screen_shows(&rows, &self.trust.question);
@@ -601,6 +641,15 @@ impl<'a> Leg<'a> {
             }
             std::thread::sleep(self.bounds.between);
         }
+    }
+
+    /// The record of a start that stopped: the keys typed with their screens, and the processes of
+    /// the run.
+    fn partial(&self, ctx: &Context) -> serde_json::Value {
+        serde_json::json!({
+            "typed": self.typed,
+            "processes": processes_of_the_run(ctx),
+        })
     }
 
     /// The record of the start.
@@ -633,11 +682,22 @@ pub(super) fn first_start(
     let redactions = Redactions::of(ctx, person_home);
     let mut leg = Leg::new(&session.person, trust, bounds, redactions);
     leg.types_the_command(line, &|| ctx.checks_before_a_typing());
-    leg.answers_the_trust_question()?;
-    let stable = leg.waits_for_the_stable_screen()?;
+    let stable = leg
+        .answers_the_trust_question()
+        .and_then(|()| leg.waits_for_the_stable_screen())
+        .map_err(|mut stop| {
+            stop.record = leg.partial(ctx);
+            stop
+        })?;
     let mut record = leg.record(&stable);
     record["processes"] = serde_json::Value::Array(processes_of_the_run(ctx));
     Ok(record)
+}
+
+/// `stop` with the probes the case ran kept in its record.
+pub(super) fn kept_with_probes(mut stop: Stop, probes: Vec<serde_json::Value>) -> Stop {
+    stop.record["probes"] = serde_json::Value::Array(probes);
+    stop
 }
 
 /// The lines that tell what a start did, as the live runner reads them from the log: each key
@@ -671,6 +731,13 @@ pub(super) fn report_lines(result: &Result<serde_json::Value, Stop>) -> Vec<Stri
             }
         }
         Err(stop) => {
+            for key in stop.record["typed"].as_array().into_iter().flatten() {
+                lines.push(format!(
+                    "f1: typed {} bytes {}",
+                    key["what"].as_str().unwrap_or("?"),
+                    key["bytes"].as_str().unwrap_or("?")
+                ));
+            }
             lines.push(format!("f1: stop {}: {}", stop.class, stop.why));
             lines.extend(stop.rows.iter().map(|row| format!("f1:   | {row}")));
         }
@@ -799,6 +866,79 @@ fn gateway_claude_first_start_types_no_confirming_key_where_the_marker_does_not_
                 "the program was sent the key that moves the marker down and no key that confirms"
             );
             serde_json::json!({ "stopped": stop.class })
+        },
+    );
+}
+
+/// The question is drawn first and its answers a moment later: the leg types nothing at the screen
+/// that has no answer, and the key that confirms alone once the answers show.
+#[test]
+fn gateway_claude_first_start_types_no_key_before_the_answers_of_the_question_show() {
+    on_the_stand_in(
+        "claude-first-start-late-answers",
+        "late-answers",
+        |ctx, result| {
+            assert_eq!(
+                received(ctx),
+                "0d",
+                "the program was sent the key that confirms and no key that moves the marker down"
+            );
+            assert!(
+                result.is_ok(),
+                "the start reached the screen after the answer: {:?}",
+                result.as_ref().err().map(Stop::text)
+            );
+            result.unwrap_or_default()
+        },
+    );
+}
+
+/// No row of the question starts with the marker: the leg stops and types no key.
+#[test]
+fn gateway_claude_first_start_types_no_key_where_no_row_of_the_question_has_the_marker() {
+    on_the_stand_in(
+        "claude-first-start-no-marker",
+        "no-marker",
+        |ctx, result| {
+            assert_eq!(
+                received(ctx),
+                "",
+                "the program was sent no byte, since no row showed the marker"
+            );
+            assert!(
+                result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|stop| stop.class == "no_marker_row"),
+                "the leg stopped with the class no_marker_row: {:?}",
+                result.as_ref().err().map(Stop::text)
+            );
+            serde_json::json!({ "stopped": "no_marker_row" })
+        },
+    );
+}
+
+/// Two rows of the question start with the marker: the leg stops and types no key.
+#[test]
+fn gateway_claude_first_start_types_no_key_where_two_rows_of_the_question_have_the_marker() {
+    on_the_stand_in(
+        "claude-first-start-two-markers",
+        "two-markers",
+        |ctx, result| {
+            assert_eq!(
+                received(ctx),
+                "",
+                "the program was sent no byte, since two rows showed the marker"
+            );
+            assert!(
+                result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|stop| stop.class == "several_marker_rows"),
+                "the leg stopped with the class several_marker_rows: {:?}",
+                result.as_ref().err().map(Stop::text)
+            );
+            serde_json::json!({ "stopped": "several_marker_rows" })
         },
     );
 }
@@ -952,6 +1092,7 @@ fn gateway_claude_first_start_reports_each_key_the_screen_and_the_processes_in_l
         class: "signed_out",
         why: "the screen shows \"x\"".to_owned(),
         rows: vec!["a row".to_owned()],
+        record: serde_json::Value::Null,
     };
     assert_eq!(
         report_lines(&Err(stop)),
@@ -960,6 +1101,100 @@ fn gateway_claude_first_start_reports_each_key_the_screen_and_the_processes_in_l
             "f1:   | a row"
         ],
         "a stop is told by its class and its screen"
+    );
+}
+
+/// The marker does not reach the answer: the stop keeps the line and the key that moved the marker
+/// down, each with the screen before and after it, and the processes of the run.
+#[test]
+fn gateway_claude_first_start_keeps_the_keys_and_the_processes_in_the_record_of_a_stop() {
+    on_the_stand_in(
+        "claude-first-start-partial",
+        "exit-first,stuck",
+        |_, result| {
+            let record = result
+                .as_ref()
+                .err()
+                .map(|stop| stop.record.clone())
+                .unwrap_or_default();
+            let typed: Vec<&str> = record["typed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|key| key["what"].as_str().unwrap_or("?"))
+                .collect();
+            assert_eq!(
+                typed,
+                [
+                    "the line that starts the program",
+                    "the key that moves the marker down"
+                ],
+                "the record of the stop holds the keys typed: {record}"
+            );
+            assert!(
+                record["typed"][1]["before"].is_array() && record["typed"][1]["after"].is_array(),
+                "each key keeps the screen before and after it: {record}"
+            );
+            assert!(
+                record["processes"].is_array(),
+                "the record of the stop holds the processes of the run: {record}"
+            );
+            serde_json::json!({ "stopped": record })
+        },
+    );
+}
+
+/// A stop is told with the keys typed before it, in the lines the live runner reads.
+#[test]
+fn gateway_claude_first_start_tells_the_keys_typed_before_a_stop_in_lines() {
+    let stop = Stop {
+        class: "marker_not_on_the_answer",
+        why: "the marker did not move".to_owned(),
+        rows: vec!["a row".to_owned()],
+        record: serde_json::json!({
+            "typed": [
+                { "what": "the line that starts the program", "bytes": "636c617564650d" },
+                { "what": "the key that moves the marker down", "bytes": "1b5b42" },
+            ],
+        }),
+    };
+    assert_eq!(
+        report_lines(&Err(stop)),
+        [
+            "f1: typed the line that starts the program bytes 636c617564650d",
+            "f1: typed the key that moves the marker down bytes 1b5b42",
+            "f1: stop marker_not_on_the_answer: the marker did not move",
+            "f1:   | a row"
+        ],
+        "the keys typed come before the stop"
+    );
+}
+
+/// The probes the case ran are kept in the record of a stop beside the keys.
+#[test]
+fn gateway_claude_first_start_keeps_the_probes_in_the_record_of_a_stop() {
+    let stop = Stop {
+        class: "signed_out",
+        why: "the screen shows \"x\"".to_owned(),
+        rows: Vec::new(),
+        record: serde_json::json!({ "typed": [{ "what": "a key", "bytes": "0d" }] }),
+    };
+    let probes = vec![
+        serde_json::json!({ "arguments": ["mcp", "list"] }),
+        serde_json::json!({ "arguments": ["--strict-mcp-config", "mcp", "list"] }),
+    ];
+    let kept = kept_with_probes(stop, probes.clone());
+    assert_eq!(
+        kept.record["probes"],
+        serde_json::json!(probes),
+        "the record of the stop holds the two probes: {}",
+        kept.record
+    );
+    assert_eq!(
+        kept.record["typed"][0]["bytes"],
+        serde_json::json!("0d"),
+        "the keys typed are still in the record: {}",
+        kept.record
     );
 }
 
@@ -1412,7 +1647,14 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> serde_json::Va
     for shown in report_lines(&started) {
         eprintln!("{shown}");
     }
-    let mut record = started.unwrap_or_else(|stop| panic!("{}", stop.text()));
+    let mut record = match started {
+        Ok(record) => record,
+        Err(stop) => {
+            let stop = kept_with_probes(stop, probes);
+            eprintln!("f1: partial record {}", stop.record);
+            panic!("{}", stop.text());
+        }
+    };
     record["probes"] = serde_json::Value::Array(probes);
     record
 }

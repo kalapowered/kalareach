@@ -19,6 +19,10 @@
 //! - `loading`: a loading frame is shown for a moment before the next screen.
 //! - `signed-out`: the next screen offers a login method, as a start with no sign-in does.
 //! - `no-trust`: the trust question is not asked and the next screen shows at once.
+//! - `late-answers`: the first drawing of the trust question shows the question and a moment later
+//!   its answers, as a screen that is drawn in two steps does.
+//! - `no-marker`: no answer of the trust question starts with the marker.
+//! - `two-markers`: every answer of the trust question starts with the marker.
 //! - `leak`: the next screen names the home directory, the working directory and the mark
 //!   (`STAND_IN_MARK`), as a screen that shows a path does.
 
@@ -84,6 +88,10 @@ mod stand_in {
         let mut input = stdin.lock();
         if !has("no-trust") {
             let mut marker = usize::from(has("exit-first"));
+            if has("late-answers") {
+                draw_trust_question_alone();
+                std::thread::sleep(Duration::from_millis(400));
+            }
             draw_trust(marker);
             loop {
                 let Some(keys) = next_keys(&mut input) else {
@@ -207,8 +215,21 @@ mod stand_in {
         let _ = out.flush();
     }
 
+    /// Shows the trust question with no answer yet.
+    fn draw_trust_question_alone() {
+        let directory = std::env::current_dir().unwrap_or_default();
+        let place = format!(" {}", directory.display());
+        show(&[
+            " Accessing workspace:",
+            place.as_str(),
+            " Quick safety check: Is this a project you created or one you trust?",
+        ]);
+    }
+
     /// Shows the trust question with its marker on answer `marker`.
     fn draw_trust(marker: usize) {
+        let variants = std::env::var("STAND_IN").unwrap_or_default();
+        let has = |name: &str| variants.split(',').any(|variant| variant == name);
         let directory = std::env::current_dir().unwrap_or_default();
         let place = format!(" {}", directory.display());
         let mut lines = vec![
@@ -220,7 +241,7 @@ mod stand_in {
             .iter()
             .enumerate()
             .map(|(index, answer)| {
-                if index == marker {
+                if has("two-markers") || (index == marker && !has("no-marker")) {
                     format!(" ❯ {answer}")
                 } else {
                     format!("   {answer}")
