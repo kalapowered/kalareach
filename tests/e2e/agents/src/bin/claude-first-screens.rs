@@ -7,7 +7,7 @@
 //! `STAND_IN_RECEIVED` names, so that a case can show exactly what was typed at it.
 //!
 //! - `--version` prints a version line.
-//! - `mcp list`, with or without `--strict-mcp-config`, prints one line that tells the two apart.
+//! - `mcp list` and `--strict-mcp-config mcp list` print one line each, which tells the two apart.
 //! - Any other start shows the trust question with its marker on the first answer, moves the
 //!   marker with the up and down keys, and on Enter either ends, where the marker is on the
 //!   second answer, or shows the next screen: a warning that waits for a key, and after that key a
@@ -59,12 +59,12 @@ mod stand_in {
             println!("{VERSION}");
             return;
         }
-        if arguments.first().is_some_and(|word| word == "mcp") {
-            if arguments.iter().any(|word| word == "--strict-mcp-config") {
-                println!("claude-first-screens: servers none (made up)");
-            } else {
-                println!("claude-first-screens: servers kalareach (made up)");
-            }
+        if arguments == ["mcp", "list"] {
+            println!("claude-first-screens: servers kalareach (made up)");
+            return;
+        }
+        if arguments == ["--strict-mcp-config", "mcp", "list"] {
+            println!("claude-first-screens: servers none (made up)");
             return;
         }
         screens();

@@ -5,7 +5,8 @@
 //! The leg types from what the screen shows and from nothing else. It presses the key that
 //! confirms only where the marker is on the answer that trusts the folder, and it types no key at
 //! the screen after that. Its record holds every key it typed with the screen before and after the
-//! key, and the screen it ended on.
+//! key, and the screen it ended on. Before the start, two probes list the servers the program
+//! shows, and the record keeps what each printed, with the run's names replaced by their words.
 
 use super::*;
 
@@ -25,6 +26,8 @@ pub(super) struct Bounds {
     /// The time between two reads of the screen while it is waited for: the screen is stable
     /// after three reads that show the same rows.
     pub(super) between: Duration,
+    /// The longest that one probe of the agent's servers may run.
+    pub(super) probe: Duration,
 }
 
 impl Bounds {
@@ -33,6 +36,7 @@ impl Bounds {
         screen: Duration::from_secs(5),
         stable: Duration::from_secs(8),
         between: Duration::from_secs(1),
+        probe: Duration::from_secs(10),
     };
 }
 
@@ -203,6 +207,152 @@ fn processes_of_the_run(ctx: &Context) -> Vec<serde_json::Value> {
             })
         })
         .collect()
+}
+
+/// The most rows of a probe's output that the record keeps.
+const PROBE_ROWS: usize = 40;
+
+/// The most characters of a row of a probe's output that the record keeps.
+const PROBE_COLUMNS: usize = 200;
+
+/// What the error of a probe that ran out of time says.
+const DID_NOT_FINISH: &str = "did not finish within";
+
+/// The two probes of the agent's servers, each run once: what the agent lists with the package's
+/// bridge in place, and what it lists with the option that makes it ignore every server but those
+/// the command line names.
+const PROBES: [&[&str]; 2] = [&["mcp", "list"], &["--strict-mcp-config", "mcp", "list"]];
+
+/// The rows of `bytes` as the record keeps them: the names of the run replaced by their words, the
+/// rows cut at [`PROBE_ROWS`] and each row at [`PROBE_COLUMNS`] characters, and whether anything was
+/// cut.
+fn kept_rows(bytes: &[u8], redactions: &Redactions) -> (Vec<String>, bool) {
+    let text = String::from_utf8_lossy(bytes);
+    let rows: Vec<String> = text.lines().map(|row| redactions.applied(row)).collect();
+    let mut cut = rows.len() > PROBE_ROWS;
+    let kept = rows
+        .into_iter()
+        .take(PROBE_ROWS)
+        .map(|row| {
+            if row.chars().count() > PROBE_COLUMNS {
+                cut = true;
+                row.chars().take(PROBE_COLUMNS).collect()
+            } else {
+                row
+            }
+        })
+        .collect();
+    (kept, cut)
+}
+
+/// Runs `program` once with `arguments`, in `work`, with `variables` and no other variable, for at
+/// most `bound`, and returns what it did: its arguments, its exit code, whether it ran out of time,
+/// why it did not finish, and its output rows. A program that does not finish within `bound` is
+/// ended with everything it started, and the record keeps none of its output.
+fn probe(
+    program: &Path,
+    arguments: &[&str],
+    variables: &[(String, String)],
+    work: &Path,
+    bound: Duration,
+    redactions: &Redactions,
+) -> serde_json::Value {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(arguments)
+        .env_clear()
+        .envs(
+            variables
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
+        .current_dir(work);
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|word| redactions.applied(word))
+        .collect();
+    match grouped_output(command, bound) {
+        Ok(output) => {
+            let (stdout, out_cut) = kept_rows(&output.stdout, redactions);
+            let (stderr, err_cut) = kept_rows(&output.stderr, redactions);
+            serde_json::json!({
+                "arguments": arguments,
+                "exit": output.status.code(),
+                "timed_out": false,
+                "error": null,
+                "stdout": stdout,
+                "stderr": stderr,
+                "cut": out_cut || err_cut,
+            })
+        }
+        Err(why) => serde_json::json!({
+            "arguments": arguments,
+            "exit": null,
+            "timed_out": why.contains(DID_NOT_FINISH),
+            "error": redactions.applied(&why),
+            "stdout": [],
+            "stderr": [],
+            "cut": false,
+        }),
+    }
+}
+
+/// The two probes of the agent's servers, run once each by the program as the run placed it, with
+/// the session's variables and in the run's working directory.
+pub(super) fn probes_of_the_servers(
+    ctx: &Context,
+    variables: &[(String, String)],
+    bound: Duration,
+    person_home: &Path,
+) -> Vec<serde_json::Value> {
+    let redactions = Redactions::of(ctx, person_home);
+    PROBES
+        .iter()
+        .map(|arguments| {
+            probe(
+                &ctx.executable,
+                arguments,
+                variables,
+                &ctx.run.work(),
+                bound,
+                &redactions,
+            )
+        })
+        .collect()
+}
+
+/// The lines that tell what the probes did, as the live runner reads them from the log: one line
+/// for each probe with how it ended, and its output rows below it.
+pub(super) fn probe_lines(probes: &[serde_json::Value]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for probe in probes {
+        let arguments: Vec<&str> = probe["arguments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|word| word.as_str().unwrap_or("?"))
+            .collect();
+        let arguments = arguments.join(" ");
+        if probe["timed_out"] == true {
+            lines.push(format!("f1: probe {arguments} timed out"));
+        } else if let Some(code) = probe["exit"].as_i64() {
+            lines.push(format!("f1: probe {arguments} exit {code}"));
+        } else {
+            lines.push(format!(
+                "f1: probe {arguments} did not end with a code: {}",
+                probe["error"].as_str().unwrap_or("no reason")
+            ));
+        }
+        for (stream, label) in [("stdout", "out"), ("stderr", "err")] {
+            for row in probe[stream].as_array().into_iter().flatten() {
+                lines.push(format!("f1:   {label} | {}", row.as_str().unwrap_or("?")));
+            }
+        }
+        if probe["cut"] == true {
+            lines.push("f1:   the output was cut".to_owned());
+        }
+    }
+    lines
 }
 
 /// One start of the program at a terminal, and what it typed.
@@ -739,5 +889,238 @@ fn gateway_claude_first_start_reports_each_key_the_screen_and_the_processes_in_l
             "f1:   | a row"
         ],
         "a stop is told by its class and its screen"
+    );
+}
+
+/// Runs `body` over the probes of the stand-in's servers, run on the stand-in route, with the
+/// variables of the run's session.
+fn probes_on_the_stand_in(
+    case: &str,
+    body: impl FnOnce(&Context, Vec<serde_json::Value>) -> serde_json::Value,
+) {
+    let setup = Setup {
+        claude_code: Some(claude_recipe::Program::Built(PROGRAM)),
+        no_login: true,
+        ..Setup::default()
+    };
+    run_case_in(
+        setup,
+        "claude-first-start",
+        case,
+        "claude_first_start",
+        "",
+        |ctx, session| {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+            let probes = probes_of_the_servers(
+                ctx,
+                &ctx.variables(&session.host),
+                Bounds::STAND_IN.probe,
+                &home,
+            );
+            for line in probe_lines(&probes) {
+                eprintln!("{line}");
+            }
+            body(ctx, probes)
+        },
+    );
+}
+
+/// The first probe, with no option, lists the server of the package; the second, with the option
+/// that ignores every server the command line does not name, lists none. Each runs once and ends
+/// with the code 0.
+#[test]
+fn gateway_claude_first_start_runs_the_two_probes_once_each_and_keeps_what_each_listed() {
+    probes_on_the_stand_in("claude-first-start-probes", |_, probes| {
+        assert_eq!(probes.len(), 2, "two probes ran, one of each: {probes:?}");
+        assert_eq!(
+            probes[0]["arguments"],
+            serde_json::json!(["mcp", "list"]),
+            "the first probe lists the servers with no option: {probes:?}"
+        );
+        assert_eq!(
+            probes[1]["arguments"],
+            serde_json::json!(["--strict-mcp-config", "mcp", "list"]),
+            "the second probe lists them with the option that ignores the others: {probes:?}"
+        );
+        for (probe, shows) in probes.iter().zip(["servers kalareach", "servers none"]) {
+            assert_eq!(
+                probe["exit"],
+                serde_json::json!(0),
+                "it ended with the code 0: {probe}"
+            );
+            assert!(
+                probe["stdout"].to_string().contains(shows),
+                "its output shows {shows:?}: {probe}"
+            );
+        }
+        serde_json::json!(probes)
+    });
+}
+
+/// A probe gets the variables it is given and no other, and starts in the folder it is given.
+#[test]
+fn gateway_claude_first_start_starts_a_probe_with_the_variables_and_the_folder_it_is_given() {
+    let work = std::fs::canonicalize(std::env::temp_dir()).expect("a folder to start in");
+    let variables = vec![("ONLY_THIS".to_owned(), "1".to_owned())];
+    let bound = Duration::from_secs(10);
+    let environment = probe(
+        Path::new("/usr/bin/env"),
+        &[],
+        &variables,
+        &work,
+        bound,
+        &Redactions::default(),
+    );
+    let rows = environment["stdout"].to_string();
+    assert!(
+        rows.contains("ONLY_THIS=1"),
+        "the probe holds the variable it was given: {environment}"
+    );
+    assert!(
+        !rows.contains("PATH=") && !rows.contains("HOME="),
+        "the probe holds no variable of the test that started it: {environment}"
+    );
+    let folder = probe(
+        Path::new("/bin/pwd"),
+        &[],
+        &variables,
+        &work,
+        bound,
+        &Redactions::default(),
+    );
+    assert_eq!(
+        folder["stdout"],
+        serde_json::json!([work.display().to_string()]),
+        "the probe started in the folder it was given: {folder}"
+    );
+}
+
+/// A probe that does not finish within its bound is ended with what it started, and the record
+/// says it ran out of time, with no exit code and no output.
+#[test]
+fn gateway_claude_first_start_ends_a_probe_that_runs_out_of_time_and_what_it_started() {
+    let work = std::fs::canonicalize(std::env::temp_dir()).expect("a folder to start in");
+    let marked = mark();
+    let ended = probe(
+        Path::new("/bin/sh"),
+        &["-c", &format!("sleep 30; : {marked}")],
+        &[("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
+        &work,
+        Duration::from_secs(1),
+        &Redactions::default(),
+    );
+    assert_eq!(
+        ended["timed_out"],
+        serde_json::json!(true),
+        "the record says the probe ran out of time: {ended}"
+    );
+    assert_eq!(
+        ended["exit"],
+        serde_json::Value::Null,
+        "a probe that was ended has no exit code: {ended}"
+    );
+    let table = kr_e2e_m1b::run::process_table().expect("the process table");
+    assert!(
+        !table.iter().any(|entry| entry.command.contains(&marked)),
+        "nothing the probe started is still running"
+    );
+}
+
+/// The probe's output names the run's directory: the record keeps the word for it in the rows of
+/// both streams and in the arguments, and not the name.
+#[test]
+fn gateway_claude_first_start_keeps_no_name_of_the_run_in_what_a_probe_printed() {
+    let work = std::fs::canonicalize(std::env::temp_dir()).expect("a folder to start in");
+    let name = format!("/run/{}", mark());
+    let redactions = Redactions(vec![(name.clone(), "<run>")]);
+    let said = probe(
+        Path::new("/bin/sh"),
+        &["-c", &format!("echo {name}/out; echo err {name} >&2")],
+        &[],
+        &work,
+        Duration::from_secs(10),
+        &redactions,
+    );
+    assert_eq!(
+        said["stdout"],
+        serde_json::json!(["<run>/out"]),
+        "the row of the output names the run by its word: {said}"
+    );
+    assert_eq!(
+        said["stderr"],
+        serde_json::json!(["err <run>"]),
+        "the row of the error output names the run by its word: {said}"
+    );
+    assert!(
+        !said.to_string().contains(&name),
+        "the record holds the name of the run: {said}"
+    );
+}
+
+/// A probe that prints more than the record keeps is cut at 40 rows, and a row at 200 characters,
+/// and the record says it was cut.
+#[test]
+fn gateway_claude_first_start_cuts_what_a_probe_printed_at_forty_rows_of_two_hundred_characters() {
+    let work = std::fs::canonicalize(std::env::temp_dir()).expect("a folder to start in");
+    let run = |script: &str| {
+        probe(
+            Path::new("/bin/sh"),
+            &["-c", script],
+            &[],
+            &work,
+            Duration::from_secs(10),
+            &Redactions::default(),
+        )
+    };
+    let rows = run("i=0; while [ \"$i\" -lt 60 ]; do echo \"row$i\"; i=$((i+1)); done");
+    assert_eq!(
+        rows["stdout"].as_array().map(Vec::len),
+        Some(40),
+        "sixty rows are cut to forty: {rows}"
+    );
+    assert_eq!(
+        rows["cut"],
+        serde_json::json!(true),
+        "the record says it cut: {rows}"
+    );
+    let long = run("printf '%0300d\\n' 0");
+    assert_eq!(
+        long["stdout"][0].as_str().map(str::len),
+        Some(200),
+        "a row of three hundred characters is cut to two hundred: {long}"
+    );
+    let short = run("echo one");
+    assert_eq!(
+        short["cut"],
+        serde_json::json!(false),
+        "nothing was cut: {short}"
+    );
+}
+
+/// The lines the live runner reads for the probes: one for each, with its exit code or the word
+/// that it ran out of time, and its output rows below it.
+#[test]
+fn gateway_claude_first_start_reports_each_probe_and_its_rows_in_lines() {
+    let probes = [
+        serde_json::json!({
+            "arguments": ["mcp", "list"], "exit": 0, "timed_out": false, "error": null,
+            "stdout": ["a server"], "stderr": ["a warning"], "cut": true,
+        }),
+        serde_json::json!({
+            "arguments": ["--strict-mcp-config", "mcp", "list"], "exit": null,
+            "timed_out": true, "error": "it did not finish within 60s",
+            "stdout": [], "stderr": [], "cut": false,
+        }),
+    ];
+    assert_eq!(
+        probe_lines(&probes),
+        [
+            "f1: probe mcp list exit 0",
+            "f1:   out | a server",
+            "f1:   err | a warning",
+            "f1:   the output was cut",
+            "f1: probe --strict-mcp-config mcp list timed out",
+        ],
+        "each line the runner reads is as the runner reads it"
     );
 }
