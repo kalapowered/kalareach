@@ -99,6 +99,8 @@ pub mod observe;
 #[cfg(unix)]
 pub mod outcome;
 #[cfg(unix)]
+pub mod placed_change;
+#[cfg(unix)]
 pub mod provenance;
 #[cfg(unix)]
 pub mod session_environment;

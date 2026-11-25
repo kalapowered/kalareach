@@ -96,6 +96,17 @@ struct Placed {
     digest: [u8; 32],
 }
 
+/// A digest as lower-case hexadecimal.
+fn hex(digest: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    digest
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
 /// One leg's run.
 #[derive(Debug)]
 pub struct Run {
@@ -302,8 +313,11 @@ impl Run {
         let now = self.look_at_placed(relative)?;
         if now.digest != recorded.digest {
             return Err(format!(
-                "the run's copy of {} is not the file that was placed: its bytes differ",
-                relative.display()
+                "the run's copy of {} is not the file that was placed: its bytes differ \
+                 (SHA-256 of the placed file {}, of the file now {})",
+                relative.display(),
+                hex(&recorded.digest),
+                hex(&now.digest)
             ));
         }
         if now.stamp != recorded.stamp {
@@ -318,10 +332,31 @@ impl Run {
         Ok(())
     }
 
+    /// The bytes of the file at `relative` as they stand now, read through the run's handles as
+    /// [`Run::placed_as_it_was`] reads them, so that a caller can say what differs from what was
+    /// placed.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the file is not a regular file of the run with one name, or why it was not read.
+    pub fn read_placed(&self, relative: &Path) -> Result<Vec<u8>, String> {
+        self.read_through_the_handles(relative)
+            .map(|(_, bytes)| bytes)
+    }
+
     /// The file at `relative` as it stands: through the run's handles, then its stamp and the
     /// digest of its bytes, read at every look. The stamp alone decides nothing: a write through a
     /// shared mapping leaves it as it was while the mapping stays open.
     fn look_at_placed(&self, relative: &Path) -> Result<Placed, String> {
+        let (stamp, bytes) = self.read_through_the_handles(relative)?;
+        Ok(Placed {
+            stamp,
+            digest: kr_cbor::sha256(&bytes),
+        })
+    }
+
+    /// The stamp and the bytes of the file at `relative`, opened beneath the run's pinned place.
+    fn read_through_the_handles(&self, relative: &Path) -> Result<(Stamp, Vec<u8>), String> {
         let said = |why: &dyn std::fmt::Display| {
             format!(
                 "the run's copy of {} cannot be looked at as the file that was placed: {why}",
@@ -345,10 +380,7 @@ impl Run {
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut std::fs::File::from(file), &mut bytes)
             .map_err(|why| said(&why))?;
-        Ok(Placed {
-            stamp,
-            digest: kr_cbor::sha256(&bytes),
-        })
+        Ok((stamp, bytes))
     }
 
     /// Places another program this build made at `destination`, for a leg that needs it beside the

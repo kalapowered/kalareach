@@ -108,6 +108,7 @@ use kr_e2e_agents::held::{
 };
 use kr_e2e_agents::launch_report::{Seen, launch_report};
 use kr_e2e_agents::outcome::{Failure, Outcome};
+use kr_e2e_agents::placed_change;
 use kr_e2e_agents::session_environment::{self, Expected};
 use kr_e2e_agents::stage::{
     Installation, PlacedProgram, closed_port, inode_of, scan_rules, session_variables, text_image,
@@ -322,8 +323,9 @@ struct Real {
     /// The agent's program as the run placed it, recorded once before the agent first starts.
     placed: std::sync::OnceLock<PlacedProgram>,
     /// The agent's configuration files as the harness wrote them, by their place below the run's
-    /// directory, each recorded with its stamp and digest when it was written.
-    configured: std::sync::Mutex<Vec<PathBuf>>,
+    /// directory, each recorded with its stamp and digest when it was written, and with the text
+    /// that was written, from which a failure names the keys that changed.
+    configured: std::sync::Mutex<Vec<(PathBuf, String)>>,
     /// The session's variables as they stood when the configuration was written, before the
     /// agent's first start: what every later read of them returns.
     prepared: std::sync::Mutex<Option<Vec<(String, String)>>>,
@@ -642,8 +644,8 @@ impl Real {
                 .configured
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !configured.contains(&place) {
-                configured.push(place);
+            if !configured.iter().any(|(kept, _)| kept == &place) {
+                configured.push((place, content.clone()));
             }
         }
         let variables =
@@ -704,7 +706,8 @@ impl Real {
             named.is_empty(),
             "{ISOLATION_UNPROVEN} the newer build's configuration names a provider ({named:?})"
         );
-        std::fs::write(directory.join("config.toml"), text).expect("writes the configuration file");
+        std::fs::write(directory.join("config.toml"), &text)
+            .expect("writes the configuration file");
         let place = Path::new(NEWER_CONFIG_DIRECTORY).join("config.toml");
         host.run()
             .note_placed(&place)
@@ -712,7 +715,7 @@ impl Real {
         self.configured
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(place);
+            .push((place, text));
         let login = self.held.key.as_ref().map(|(name, _)| name.as_str());
         let mut variables: Vec<(String, String)> = first
             .iter()
@@ -1066,15 +1069,16 @@ impl Real {
 
     /// Whether each configuration file the harness wrote is still the file that was written, read
     /// through the run's handles with its stamp and digest: the isolation probes vouch for the
-    /// agent's configuration, and an earlier start of the agent may have rewritten it.
+    /// agent's configuration, and an earlier start of the agent may have rewritten it. A file that
+    /// differs is described by the names of its keys that came, went or changed, and no value.
     fn configuration_as_placed(&self, run: &Run) -> Result<(), String> {
         let configured = self
             .configured
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        for place in configured {
-            run.placed_as_it_was(&place)
+        for (place, kept) in configured {
+            placed_change::as_placed(run, &place, &kept)
                 .map_err(|why| format!("the agent's configuration: {why}"))?;
         }
         Ok(())
@@ -6005,6 +6009,53 @@ fn gateway_a_newer_build_the_agent_replaced_is_not_run_by_the_next_start() {
         .placed_as_it_was(place)
         .expect_err("a replaced newer build is not as it was placed");
     assert!(why.contains("symbolic link"), "{why}");
+    run.closing_check().expect("nothing runs");
+}
+
+/// A configuration file that the agent rewrote at its start, as the newer build rewrites its own,
+/// is refused by the check that runs before each typing, and the failure names the key that came
+/// and gives the digest of the placed file and of the file now, and shows no value.
+#[test]
+fn gateway_a_configuration_file_the_agent_rewrote_is_refused_with_its_key_names_and_digests() {
+    let run = Run::start("gateway-config-rewritten");
+    let directory = run.root().join("agent-config-newer");
+    kr_ipc::paths::create_private_tree(run.root(), &directory)
+        .expect("a directory for the configuration");
+    let placed = "approval_policy = \"on-request\"\ntui.show_tooltips = false\n";
+    std::fs::write(directory.join("config.toml"), placed).expect("the configuration file");
+    let place = Path::new("agent-config-newer/config.toml");
+    run.note_placed(place).expect("the file is recorded");
+    placed_change::as_placed(&run, place, placed).expect("the file as it was placed passes");
+    // What the stand-in writes is what the real build writes at its start.
+    let rewritten = format!("{placed}tui.screen_reader_detection_done = true\n");
+    std::fs::write(directory.join("config.toml"), &rewritten).expect("the rewritten file");
+    let why = placed_change::as_placed(&run, place, placed)
+        .expect_err("a file the agent rewrote is not as it was placed");
+    let digest = |text: &str| {
+        kr_cbor::sha256(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    assert!(
+        why.contains(&format!(
+            "its bytes differ (SHA-256 of the placed file {}, of the file now {})",
+            digest(placed),
+            digest(&rewritten)
+        )),
+        "{why}"
+    );
+    assert!(
+        why.contains(
+            "keys added: tui.screen_reader_detection_done; keys removed: none; keys whose value \
+             changed: none; no value is shown"
+        ),
+        "{why}"
+    );
+    assert!(
+        !why.contains("true") && !why.contains("on-request"),
+        "no value is shown: {why}"
+    );
     run.closing_check().expect("nothing runs");
 }
 
