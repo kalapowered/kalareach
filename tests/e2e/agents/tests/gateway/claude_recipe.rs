@@ -327,6 +327,83 @@ pub(super) fn configuration_below(root: &Path, home: &Path) -> String {
         .to_string()
 }
 
+/// The keys the agent's own start-up code adds to its state file, each as a path from the top of
+/// the file: nothing else it adds passes, and the list grows only where a live start shows another.
+const VENDOR_ADDITIONS: [&str; 1] = [".firstStartTime"];
+
+/// Whether `now` holds every key `written` holds at the same place with the same value, and no
+/// key that `written` lacks but the agent's own additions ([`VENDOR_ADDITIONS`]). `path` is where
+/// the two stand in the file. A key is told by its path, never by its value.
+///
+/// # Errors
+///
+/// Returns the path of the first key that was written and is gone or changed, or that was added
+/// and is not one of the agent's own.
+pub(super) fn written_keys_are_kept(
+    written: &serde_json::Value,
+    now: &serde_json::Value,
+    path: &str,
+) -> Result<(), String> {
+    use serde_json::Value;
+    match (written, now) {
+        (Value::Object(wrote), Value::Object(found)) => {
+            for (key, value) in wrote {
+                let here = format!("{path}.{key}");
+                let kept = found
+                    .get(key)
+                    .ok_or_else(|| format!("{here} was written and is gone"))?;
+                written_keys_are_kept(value, kept, &here)?;
+            }
+            for key in found.keys().filter(|key| !wrote.contains_key(*key)) {
+                let here = format!("{path}.{key}");
+                if !VENDOR_ADDITIONS.contains(&here.as_str()) {
+                    return Err(format!(
+                        "{here} was added, and it is not one of the agent's own additions"
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ if written == now => Ok(()),
+        _ => Err(format!(
+            "{} is not as it was written",
+            if path.is_empty() { "the file" } else { path }
+        )),
+    }
+}
+
+/// Fails where the agent's state file at `relative`, below the run's directory, is not the file
+/// the entry wrote with the agent's own additions: it is read through the run's handles, with no
+/// link followed, and held to the keys `written` holds ([`written_keys_are_kept`]).
+///
+/// # Errors
+///
+/// Returns why the file cannot be looked at, is not JSON, or differs from what was written.
+pub(super) fn state_file_keeps_its_keys(
+    run: &Run,
+    relative: &Path,
+    written: &serde_json::Value,
+) -> Result<(), String> {
+    use std::io::Read;
+    let said = |why: &dyn std::fmt::Display| {
+        format!(
+            "the run's copy of {} cannot be looked at as the file that was placed: {why}",
+            relative.display()
+        )
+    };
+    let handle = kr_e2e_m1b::run::open_file_below(run.root(), run.pin(), relative)
+        .map_err(|why| said(&why))?
+        .ok_or_else(|| said(&"it is not there"))?;
+    let mut text = String::new();
+    std::fs::File::from(handle)
+        .read_to_string(&mut text)
+        .map_err(|why| said(&why))?;
+    let now: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| said(&"it is not JSON any more"))?;
+    written_keys_are_kept(written, &now, "")
+        .map_err(|why| format!("the state file {}: {why}", relative.display()))
+}
+
 /// Fails the case unless the three files of the recipe are in the run's configuration directory,
 /// where the host's daemon wrote them before any program ran.
 pub(super) fn assert_the_recipe_files_are_in_place(ctx: &Context) {

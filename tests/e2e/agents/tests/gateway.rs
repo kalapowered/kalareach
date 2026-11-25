@@ -341,6 +341,10 @@ struct Real {
     /// directory, each recorded with its stamp and digest when it was written, and with the text
     /// that was written, from which a failure names the keys that changed.
     configured: std::sync::Mutex<Vec<(PathBuf, String)>>,
+    /// The agent's own state files among the configuration files the harness wrote, by their place
+    /// below the run's directory, each with the JSON the entry wrote: the agent's start-up code
+    /// adds keys to such a file, so each is held to the keys the entry wrote, not to its bytes.
+    state_files: std::sync::Mutex<Vec<(PathBuf, serde_json::Value)>>,
     /// The session's variables as they stood when the configuration was written, before the
     /// agent's first start: what every later read of them returns.
     prepared: std::sync::Mutex<Option<Vec<(String, String)>>>,
@@ -470,6 +474,103 @@ fn release_with_generation(subject: &Subject, generation: Option<&Path>) -> Opti
             subject.plugin()
         )
     })
+}
+
+/// Why the agent would not have its updates and installs switched off, or nothing where it would:
+/// the entry must give it each switch, and, for Codex, the switches that are options reach it as
+/// keys of its file. Claude Code's arguments are command-line options that no file holds, so only
+/// the entry's switches are read for it.
+///
+/// # Errors
+///
+/// Returns the switch that is not given.
+fn installs_off_refusal(
+    build: &Build,
+    account: &Account,
+    claude_code: bool,
+    root: &str,
+    work: &str,
+) -> Result<(), String> {
+    build.installs_are_off()?;
+    if claude_code {
+        return Ok(());
+    }
+    let keys = account.switches_as_keys(root, work)?;
+    for switch in &account.installs_off {
+        if let InstallSwitch::Argument { text } = switch {
+            let given = text
+                .split_once('=')
+                .is_some_and(|(key, value)| keys.contains(&(key.to_owned(), value.to_owned())));
+            if !given {
+                return Err(format!(
+                    "{text:?} switches the agent's updates and installs off, and no key of its \
+                     configuration file says so"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An entry of the build list as the cases below read it: the application's name, the account's
+/// arguments and the switches that turn its updates and installs off.
+#[cfg(test)]
+fn installs_entry(
+    application: &str,
+    arguments: &serde_json::Value,
+    installs_off: &serde_json::Value,
+) -> Build {
+    serde_json::from_value(serde_json::json!({
+        "package": "p", "application": application, "version": "1", "prefix": "/p",
+        "pinned": "bin/a", "sha256": "00", "command": "a", "launch": "native",
+        "ready": "r", "harmless": { "input": "h", "shows": "h" }, "transcript": "t",
+        "environment": { "DISABLE_AUTOUPDATER": "1" },
+        "account": {
+            "login": "l", "stored": "s", "home": "run", "budget": "b", "turns": 3,
+            "conversations": "sessions/{date}", "prompt_line": "p", "ready": "r",
+            "composer": "c", "submit": "\r", "clear": "x", "reply_line": "x",
+            "decision_line": "y", "busy": "b", "slash": { "input": "/p", "shows": "p" },
+            "interrupt": { "input": "e", "shows": "i" },
+            "approval": { "shows": "a", "allow": "y", "deny": "n" },
+            "resume": ["resume", "{conversation}"], "image": "paste",
+            "variables": {}, "arguments": arguments, "installs_off": installs_off,
+        }
+    }))
+    .expect("an entry")
+}
+
+/// Claude Code's entry gives `--model haiku --strict-mcp-config` in its account's arguments, and
+/// turns its updater off by a variable: the check passes, though `--model` is no key of a file.
+#[test]
+fn an_installs_off_check_passes_the_arguments_of_claude_codes_entry() {
+    let build = installs_entry(
+        "claude-code",
+        &serde_json::json!(["--model", "haiku", "--strict-mcp-config"]),
+        &serde_json::json!([{ "switch": "variable", "name": "DISABLE_AUTOUPDATER", "value": "1" }]),
+    );
+    let account = build.account.as_ref().expect("an account");
+    let refused = installs_off_refusal(&build, account, true, "/run", "/work");
+    assert!(
+        refused.is_ok(),
+        "Claude Code's updates are off by its variable, and its arguments need no key: {refused:?}"
+    );
+}
+
+/// The same entry read as the other agent's is refused: an option such as `--model` has no key of
+/// its file there, so the agent would not have its switches as keys.
+#[test]
+fn an_installs_off_check_refuses_an_option_of_the_other_agent_that_has_no_key() {
+    let build = installs_entry(
+        "codex",
+        &serde_json::json!(["--model", "haiku", "--strict-mcp-config"]),
+        &serde_json::json!([{ "switch": "variable", "name": "DISABLE_AUTOUPDATER", "value": "1" }]),
+    );
+    let account = build.account.as_ref().expect("an account");
+    let refused = installs_off_refusal(&build, account, false, "/run", "/work");
+    assert!(
+        refused.is_err(),
+        "an option with no key is not shown to be a key of the file: {refused:?}"
+    );
 }
 
 /// Whether a leg asks the entry how the agent runs with the package's native bridge in place. Every
@@ -606,6 +707,7 @@ impl Route {
             placed: std::sync::OnceLock::new(),
             newer_resolved: std::sync::OnceLock::new(),
             configured: std::sync::Mutex::new(Vec::new()),
+            state_files: std::sync::Mutex::new(Vec::new()),
             prepared: std::sync::Mutex::new(None),
             prepared_newer: std::sync::Mutex::new(None),
             newer_absent: std::sync::OnceLock::new(),
@@ -792,7 +894,14 @@ impl Real {
             host.run()
                 .note_placed(&place)
                 .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
-            self.notes_configured(place, content);
+            match serde_json::from_str::<serde_json::Value>(content) {
+                Ok(written) if relative.ends_with(".json") && written.is_object() => self
+                    .state_files
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((place, written)),
+                _ => self.notes_configured(place, content),
+            }
         }
         if self.account.login_keychain {
             kr_e2e_agents::account::borrow_login_keychain(&host.run().home(), &self.home)
@@ -950,30 +1059,18 @@ impl Real {
         )
     }
 
-    /// Fails the case when the agent would not have its updates and installs switched off: the
-    /// entry must give it each switch, and the switches that are options reach it as keys of its
-    /// file.
+    /// Fails the case when the agent would not have its updates and installs switched off
+    /// ([`installs_off_refusal`]).
     fn checks_installs_off(&self, run: &Run) {
-        self.build
-            .installs_are_off()
-            .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
         let (root, work) = Self::places(run);
-        let keys = self
-            .account
-            .switches_as_keys(&root, &work)
-            .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
-        for switch in &self.account.installs_off {
-            if let InstallSwitch::Argument { text } = switch {
-                let given = text
-                    .split_once('=')
-                    .is_some_and(|(key, value)| keys.contains(&(key.to_owned(), value.to_owned())));
-                assert!(
-                    given,
-                    "{ISOLATION_UNPROVEN} {text:?} switches the agent's updates and installs off, \
-                     and no key of its configuration file says so"
-                );
-            }
-        }
+        installs_off_refusal(
+            &self.build,
+            &self.account,
+            self.is_claude_code(),
+            &root,
+            &work,
+        )
+        .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
     }
 
     /// The paths of the entry's list of files that would load the person's own settings, hooks or
@@ -1256,6 +1353,15 @@ impl Real {
             .clone();
         for (place, kept) in configured {
             placed_change::as_placed(run, &place, &kept)
+                .map_err(|why| format!("the agent's configuration: {why}"))?;
+        }
+        let state_files = self
+            .state_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for (place, written) in state_files {
+            claude_recipe::state_file_keeps_its_keys(run, &place, &written)
                 .map_err(|why| format!("the agent's configuration: {why}"))?;
         }
         Ok(())

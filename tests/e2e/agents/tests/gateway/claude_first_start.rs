@@ -1700,3 +1700,90 @@ fn gateway_claude_first_start_names_the_configuration_directory_below_the_runs_h
         "the directory is the recipe's, below the run's home"
     );
 }
+
+/// The JSON the entry writes into the agent's state file in the cases below.
+fn written_state() -> serde_json::Value {
+    serde_json::json!({ "hasCompletedOnboarding": true, "theme": "dark", "nested": { "a": 1 } })
+}
+
+/// The agent's start-up code adds `firstStartTime` to its state file: the file still holds what the
+/// entry wrote.
+#[test]
+fn gateway_claude_first_start_accepts_the_key_the_agents_start_up_code_adds_to_its_state_file() {
+    let mut now = written_state();
+    now["firstStartTime"] = serde_json::json!("2026-11-25T00:00:00Z");
+    let kept = claude_recipe::written_keys_are_kept(&written_state(), &now, "");
+    assert!(
+        kept.is_ok(),
+        "the key firstStartTime is one of the agent's own additions: {kept:?}"
+    );
+}
+
+/// Any other key added to the state file, at the top or below a key the entry wrote, is refused
+/// with its path.
+#[test]
+fn gateway_claude_first_start_refuses_a_key_added_to_the_state_file_that_is_not_the_agents_own() {
+    let mut at_the_top = written_state();
+    at_the_top["mcpServers"] = serde_json::json!({});
+    let refused = claude_recipe::written_keys_are_kept(&written_state(), &at_the_top, "");
+    assert!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|why| why.contains(".mcpServers")),
+        "a key added at the top is refused with its path: {refused:?}"
+    );
+    let mut below = written_state();
+    below["nested"]["env"] = serde_json::json!("x");
+    let refused = claude_recipe::written_keys_are_kept(&written_state(), &below, "");
+    assert!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|why| why.contains(".nested.env")),
+        "a key added below a key the entry wrote is refused with its path: {refused:?}"
+    );
+}
+
+/// A value the entry wrote that is not the same any more is refused with its path, at the top and
+/// below a key.
+#[test]
+fn gateway_claude_first_start_refuses_a_value_of_the_state_file_that_changed() {
+    let mut at_the_top = written_state();
+    at_the_top["theme"] = serde_json::json!("light");
+    let refused = claude_recipe::written_keys_are_kept(&written_state(), &at_the_top, "");
+    assert!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|why| why.contains(".theme")),
+        "a changed value at the top is refused with its path: {refused:?}"
+    );
+    let mut below = written_state();
+    below["nested"]["a"] = serde_json::json!(2);
+    let refused = claude_recipe::written_keys_are_kept(&written_state(), &below, "");
+    assert!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|why| why.contains(".nested.a")),
+        "a changed value below a key is refused with its path: {refused:?}"
+    );
+}
+
+/// A key the entry wrote that is gone from the state file is refused with its path.
+#[test]
+fn gateway_claude_first_start_refuses_a_key_of_the_state_file_that_is_gone() {
+    let mut now = written_state();
+    now.as_object_mut()
+        .expect("an object")
+        .remove("hasCompletedOnboarding");
+    let refused = claude_recipe::written_keys_are_kept(&written_state(), &now, "");
+    assert!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|why| why.contains(".hasCompletedOnboarding")),
+        "a key that was written and is gone is refused with its path: {refused:?}"
+    );
+}
