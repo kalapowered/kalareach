@@ -700,6 +700,12 @@ pub(super) fn kept_with_probes(mut stop: Stop, probes: Vec<serde_json::Value>) -
     stop
 }
 
+/// The line that names the run's folder, as the live runner reads it from the log to find the
+/// processes of the run and the jobs of its workers.
+pub(super) fn run_folder_line(folder: &Path) -> String {
+    format!("f1: run folder {}", folder.display())
+}
+
 /// The lines that tell what a start did, as the live runner reads them from the log: each key
 /// typed, the screen the leg ended on, and the processes of the run, or the stop and its screen.
 pub(super) fn report_lines(result: &Result<serde_json::Value, Stop>) -> Vec<String> {
@@ -1428,6 +1434,16 @@ fn gateway_claude_first_start_reports_each_probe_and_its_rows_in_lines() {
             "f1: probe --strict-mcp-config mcp list timed out",
         ],
         "each line the runner reads is as the runner reads it"
+    );
+}
+
+/// The line the live runner reads to find the run's folder holds the folder and nothing else.
+#[test]
+fn gateway_claude_first_start_names_the_runs_folder_in_the_line_the_runner_reads() {
+    assert_eq!(
+        run_folder_line(Path::new("/tmp/0123abcd")),
+        "f1: run folder /tmp/0123abcd",
+        "the line is as the runner reads it"
     );
 }
 

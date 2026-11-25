@@ -5533,6 +5533,9 @@ fn run_case_on(
         Err(panic) => fails_before_its_run(route, case, test, panic),
     };
     let mut ctx = Context::new(shell, route, run, runtime);
+    if setup.record {
+        eprintln!("{}", claude_first_start::run_folder_line(ctx.run.root()));
+    }
     ctx.subject = subject;
     ctx.upgrade = setup.upgrade;
     ctx.forge = setup.forge;
