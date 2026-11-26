@@ -23,6 +23,8 @@
 //!   its answers, as a screen that is drawn in two steps does.
 //! - `no-marker`: no answer of the trust question starts with the marker.
 //! - `two-markers`: every answer of the trust question starts with the marker.
+//! - `shows-<text>`: the screen that offers a login method also shows `<text>`, as a screen that
+//!   shows a string does.
 //! - `leak`: the next screen names the home directory, the working directory and the mark
 //!   (`STAND_IN_MARK`), as a screen that shows a path does.
 
@@ -128,7 +130,12 @@ mod stand_in {
             std::thread::sleep(Duration::from_millis(1500));
         }
         if has("signed-out") {
-            show(&[SIGNED_OUT]);
+            let shown = variants
+                .split(',')
+                .find_map(|variant| variant.strip_prefix("shows-"));
+            let mut rows = vec![SIGNED_OUT];
+            rows.extend(shown);
+            show(&rows);
         } else if has("leak") {
             let home = std::env::var("HOME").unwrap_or_default();
             let directory = std::env::current_dir().unwrap_or_default();

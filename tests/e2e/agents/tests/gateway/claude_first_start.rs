@@ -703,6 +703,68 @@ pub(super) fn kept_with_probes(mut stop: Stop, probes: Vec<serde_json::Value>) -
     stop
 }
 
+/// What stands for a line that held one of the strings of a login's files.
+const LINE_HELD: &str = "f1: a line held a string of the login's files and is not printed";
+
+/// What stands for the partial record of a stop that held one of the strings of a login's files.
+const RECORD_HELD: &str =
+    "f1: partial record held a string of the login's files and is not printed";
+
+/// `line`, or, where it holds one of `secrets` (the strings of a login's files), the words that
+/// stand for it. Every line of a first start that reaches a log, and every text it fails with, goes
+/// through this.
+pub(super) fn kept_out(secrets: &[String], line: String) -> String {
+    if kr_e2e_agents::outcome::holding(secrets)(&line) {
+        LINE_HELD.to_owned()
+    } else {
+        line
+    }
+}
+
+/// The line that tells the partial record of a stop, or, where the record holds one of `secrets`,
+/// as the line is written or as its strings, keys and numbers are decoded, the words that stand
+/// for it.
+pub(super) fn partial_record_line(secrets: &[String], record: &serde_json::Value) -> String {
+    let held = kr_e2e_agents::outcome::holding(secrets);
+    let line = format!("f1: partial record {record}");
+    if held(&line) || kr_e2e_agents::outcome::holds_decoded(record, &held) {
+        RECORD_HELD.to_owned()
+    } else {
+        line
+    }
+}
+
+/// The lines a first start prints, each kept out ([`kept_out`]) where it holds one of the
+/// strings of a login's files, and kept here in the order they were printed.
+struct Printed<'a> {
+    secrets: &'a [String],
+    lines: Vec<String>,
+}
+
+impl Printed<'_> {
+    /// Prints `line` to the log, kept out where it holds one of the strings.
+    fn says(&mut self, line: String) {
+        let line = kept_out(self.secrets, line);
+        eprintln!("{line}");
+        self.lines.push(line);
+    }
+
+    /// Prints the partial record of a stop to the log, kept out where it holds one of the strings.
+    fn says_the_record(&mut self, record: &serde_json::Value) {
+        let line = partial_record_line(self.secrets, record);
+        eprintln!("{line}");
+        self.lines.push(line);
+    }
+}
+
+/// The strings of the login's files that the run holds: none on the stand-in route.
+fn held_values(ctx: &Context) -> Vec<String> {
+    match &ctx.route {
+        Route::StandIn => Vec::new(),
+        Route::Real(real) => real.held.values(),
+    }
+}
+
 /// The line that names the run's folder, as the live runner reads it from the log to find the
 /// processes of the run and the jobs of its workers.
 pub(super) fn run_folder_line(folder: &Path) -> String {
@@ -968,6 +1030,93 @@ fn gateway_claude_first_start_types_no_key_where_two_rows_of_the_question_have_t
             );
             serde_json::json!({ "stopped": "several_marker_rows" })
         },
+    );
+}
+
+/// A string of a login's files that a screen shows is kept out of every line the start prints, out
+/// of the text it fails with, and out of the files the run saves: the log lines and the result are
+/// written to files and read back for the string.
+#[test]
+fn gateway_claude_first_start_keeps_a_held_string_out_of_what_a_stop_prints_and_saves() {
+    let secret = "synthetic-held-string-7f3c19a2e4b8d605";
+    let setup = Setup {
+        claude_code: Some(claude_recipe::Program::Built(PROGRAM)),
+        no_login: true,
+        record: true,
+        ..Setup::default()
+    };
+    run_case_in(
+        setup,
+        "claude-first-start",
+        "claude-first-start-held-string",
+        "claude_first_start",
+        &format!("signed-out,shows-{secret}"),
+        |ctx, session| {
+            let secrets = vec![secret.to_owned()];
+            let started = records_a_first_start(ctx, session, &secrets);
+            let stop = started
+                .record
+                .as_ref()
+                .expect_err("the screen that offers a login method is a stop");
+            assert!(
+                stop.text().contains(secret) && stop.record.to_string().contains(secret),
+                "the screen of the stop and its partial record show the string"
+            );
+            let printed = started.printed.join("\n");
+            assert!(
+                !printed.contains(secret),
+                "no line the start printed holds the string"
+            );
+            assert!(
+                started.printed.iter().any(|line| line == LINE_HELD)
+                    && started.printed.iter().any(|line| line == RECORD_HELD),
+                "the row of the screen and the partial record are each replaced by their words"
+            );
+            let text = started.stop_text.clone().unwrap_or_default();
+            assert!(
+                !text.is_empty() && !text.contains(secret),
+                "the text the stop fails with holds no string and is not empty"
+            );
+            let log = ctx.run.root().join("held-string-log.txt");
+            std::fs::write(&log, &printed).expect("the log lines are written to a file");
+            let result = ctx.run.root().join("held-string-result.jsonl");
+            Outcome::failed(
+                "claude-first-start-held-string",
+                "claude_first_start",
+                &text,
+                serde_json::json!({ "partial": stop.record }),
+            )
+            .without(&secrets)
+            .append(&result);
+            for saved in [&log, &result] {
+                let read = std::fs::read_to_string(saved).expect("the saved file is read back");
+                assert!(
+                    !read.is_empty() && !read.contains(secret),
+                    "the saved file {} is not empty and holds no string",
+                    saved.display()
+                );
+            }
+            serde_json::json!({ "stopped": stop.class })
+        },
+    );
+}
+
+/// A string of a login's files with a quote and a backslash in it is written escaped in the line
+/// that tells a partial record, where the string itself is not found: the record is searched as it
+/// is decoded too.
+#[test]
+fn gateway_claude_first_start_keeps_out_a_held_string_that_the_record_line_escapes() {
+    let secret = "synthetic\"held\\string-4d8e";
+    let record = serde_json::json!({ "screen": [format!("a row with {secret} in it")] });
+    let line = partial_record_line(&[], &record);
+    assert!(
+        line.contains("synthetic") && !line.contains(secret),
+        "the line writes the string escaped: {line}"
+    );
+    assert_eq!(
+        partial_record_line(&[secret.to_owned()], &record),
+        RECORD_HELD,
+        "the record that holds the string is replaced by its words"
     );
 }
 
@@ -1702,7 +1851,11 @@ fn gateway_claude_first_start_refuses_any_second_key_but_one_return() {
 /// # Panics
 ///
 /// Panics where a file the run placed or the shell's environment is not as it was written.
-fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> FirstStart {
+fn records_a_first_start(ctx: &Context, session: &Session<'_>, secrets: &[String]) -> FirstStart {
+    let mut printed = Printed {
+        secrets,
+        lines: Vec::new(),
+    };
     let (trust, bounds, line, home, real) = match &ctx.route {
         Route::StandIn => (
             Trust::stand_in(),
@@ -1728,8 +1881,8 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> FirstStart {
         .person
         .reads_the_environment(&session.person.expected)
     {
-        Ok(compared) => eprintln!("{compared}"),
-        Err(why) => panic!("{why}"),
+        Ok(compared) => printed.says(compared),
+        Err(why) => panic!("{}", kept_out(secrets, why)),
     }
     if real.is_none() {
         session.host.agent_is_a_stand_in();
@@ -1746,6 +1899,8 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> FirstStart {
             record: Ok(serde_json::Value::Null),
             missing_recipe_files,
             received_before_the_start: None,
+            printed: printed.lines,
+            stop_text: None,
         };
     }
     let probes = probes_of_the_servers(
@@ -1759,13 +1914,14 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> FirstStart {
         real.checks_absent(&ctx.run, absent);
     }
     for shown in probe_lines(&probes) {
-        eprintln!("{shown}");
+        printed.says(shown);
     }
     let received_before_the_start = real.is_none().then(|| received(ctx));
     let started = first_start(ctx, session, &trust, bounds, &line, &home);
     for shown in report_lines(&started) {
-        eprintln!("{shown}");
+        printed.says(shown);
     }
+    let mut stop_text = None;
     let record = match started {
         Ok(mut record) => {
             record["probes"] = serde_json::Value::Array(probes);
@@ -1773,7 +1929,8 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> FirstStart {
         }
         Err(stop) => {
             let stop = kept_with_probes(stop, probes);
-            eprintln!("f1: partial record {}", stop.record);
+            printed.says_the_record(&stop.record);
+            stop_text = Some(kept_out(secrets, stop.text()));
             Err(stop)
         }
     };
@@ -1781,16 +1938,21 @@ fn records_a_first_start(ctx: &Context, session: &Session<'_>) -> FirstStart {
         record,
         missing_recipe_files,
         received_before_the_start,
+        printed: printed.lines,
+        stop_text,
     }
 }
 
 /// What a first start showed: its record or the stop that ended it, the files of the recipe that
 /// were not in place before the probes, and, on the stand-in route, the bytes the program had
-/// received after the probes and before the start.
+/// received after the probes and before the start. It also holds each line the start printed to
+/// the log, and the text of the stop that ended it, both kept out of the strings of a login's files.
 struct FirstStart {
     record: Result<serde_json::Value, Stop>,
     missing_recipe_files: Vec<&'static str>,
     received_before_the_start: Option<String>,
+    printed: Vec<String>,
+    stop_text: Option<String>,
 }
 
 /// The first start of Claude Code through the host, once, in the run's new folder, with the two
@@ -1813,7 +1975,8 @@ fn gateway_claude_code_first_start() {
         "claude_first_start::gateway_claude_code_first_start",
         "",
         |ctx, session| {
-            let started = records_a_first_start(ctx, session);
+            let secrets = held_values(ctx);
+            let started = records_a_first_start(ctx, session, &secrets);
             assert!(
                 started.missing_recipe_files.is_empty(),
                 "the recipe's files {:?} are in place before the program is probed",
@@ -1826,13 +1989,17 @@ fn gateway_claude_code_first_start() {
                     "the probes typed nothing at the program, and nothing was typed before them"
                 );
             }
+            let stop_text = started.stop_text;
             let record = started
                 .record
-                .unwrap_or_else(|stop| panic!("{}", stop.text()));
-            assert_eq!(
-                record["probes"].as_array().map(Vec::len),
-                Some(2),
-                "the record holds the two probes: {record}"
+                .unwrap_or_else(|_| panic!("{}", stop_text.unwrap_or_default()));
+            assert!(
+                record["probes"].as_array().map(Vec::len) == Some(2),
+                "{}",
+                kept_out(
+                    &secrets,
+                    format!("the record holds the two probes: {record}")
+                )
             );
             record
         },

@@ -133,7 +133,7 @@ const REASON: &str = "the part's result held a string of the login's files, so i
 const SHORT: &str = "not kept";
 
 /// Whether `held` says a text holds a string searched for.
-fn holding(values: &[String]) -> impl Fn(&str) -> bool + '_ {
+pub fn holding(values: &[String]) -> impl Fn(&str) -> bool + '_ {
     move |text| {
         values
             .iter()
@@ -151,7 +151,7 @@ fn fixed(text: &'static str, held: &impl Fn(&str) -> bool) -> &'static str {
 }
 
 /// Whether any string, key or number of `value`, at any depth, is held by `held`.
-fn holds_decoded(value: &serde_json::Value, held: &impl Fn(&str) -> bool) -> bool {
+pub fn holds_decoded(value: &serde_json::Value, held: &impl Fn(&str) -> bool) -> bool {
     match value {
         serde_json::Value::String(text) => held(text),
         serde_json::Value::Number(number) => held(&number.to_string()),
