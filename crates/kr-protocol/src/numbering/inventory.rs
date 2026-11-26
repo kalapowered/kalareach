@@ -247,6 +247,7 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "ShareOffer.display_number",
     "WorkerDescriptor.display_number",
     "WorkerLaunchSpec.display_number",
+    "WorkflowAlert.sequence",
 ];
 
 /// The rows whose class is not known and which the change-log work finds out.
@@ -663,7 +664,6 @@ pub const TABLE: &[Group] = &[
             "AttentionAutomationSubject.workflow.revision",
             "CausalBudgetSummary.generation",
             "WorkflowAlert.revision",
-            "WorkflowAlert.sequence",
             "WorkflowDefinition.revision",
             "WorkflowDefinitionSummary.revision",
             "WorkflowEnableParams.revision",
@@ -679,6 +679,14 @@ pub const TABLE: &[Group] = &[
             "WorkflowRunResult.revision",
             "WorkflowRunSummary.revision",
         ],
+    },
+    // workflow-alert-sequence
+    Group {
+        class: Class::Pending(
+            "the journal position of an alert: the automation journal gives every event of every grant the next position, and a paired device reads the position that `workflow.read` returns after its history filter has dropped the alerts of other grants; it is not known whether the gaps between the positions a device is shown tell it how many journal events came outside its grants or before its history",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["WorkflowAlert.sequence"],
     },
     // owner-state-keys
     Group {
@@ -988,11 +996,20 @@ pub const TABLE: &[Group] = &[
             "DecoderLedgerEntry.source_generation",
             "PendingResource.source_generation",
             "PluginAdmissionsAck.report_seq",
+            "ProjectionReset.window_revision",
+            "ProjectionSnapshot.window_revision",
+        ],
+    },
+    // projection-cursors
+    Group {
+        class: Class::Pending(
+            "the cursor of a projection update or reset, which a client compares with `ProjectionSnapshot.output_cursor`, decided as an output offset: the worker numbering work reads where the projection's batches take their cursors from and gives these rows the same class, or says why they differ",
+        ),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
             "ProjectionDelta.base_cursor",
             "ProjectionDelta.next_cursor",
             "ProjectionReset.cursor",
-            "ProjectionReset.window_revision",
-            "ProjectionSnapshot.window_revision",
         ],
     },
     // terminal-rows
