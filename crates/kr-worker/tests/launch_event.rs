@@ -1422,6 +1422,20 @@ async fn a_projected_join_is_sent_its_screen_whole_before_the_launch_event() {
         };
         let kind = notification.event_type.as_str().to_owned();
         if kind == LAUNCH_SURFACE_CHANGED_EVENT {
+            assert!(
+                matches!(
+                    kinds.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+                    [PROJECTION_RESET_EVENT, PROJECTION_SNAPSHOT_EVENT, pages @ ..]
+                        if !pages.is_empty()
+                            && pages.iter().all(|kind| *kind == PROJECTION_ROWS_EVENT)
+                ),
+                "the launch event did not follow a reset, a snapshot and the row pages of the screen the stream installed: {kinds:?}"
+            );
+            assert_eq!(
+                ended,
+                Some(true),
+                "the launch event came before the row page that ends the screen"
+            );
             break;
         }
         if kind == PROJECTION_ROWS_EVENT {
@@ -1431,19 +1445,6 @@ async fn a_projected_join_is_sent_its_screen_whole_before_the_launch_event() {
         }
         kinds.push(kind);
     }
-    assert!(
-        matches!(
-            kinds.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
-            [PROJECTION_RESET_EVENT, PROJECTION_SNAPSHOT_EVENT, pages @ ..]
-                if !pages.is_empty() && pages.iter().all(|kind| *kind == PROJECTION_ROWS_EVENT)
-        ),
-        "the launch event did not follow a reset, a snapshot and the row pages of the screen the stream installed: {kinds:?}"
-    );
-    assert_eq!(
-        ended,
-        Some(true),
-        "the launch event came before the row page that ends the screen"
-    );
 }
 
 /// A burst of changes that lands while the task waits to build is sent as one event, and that event
