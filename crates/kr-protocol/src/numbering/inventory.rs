@@ -1613,7 +1613,7 @@ pub const TABLE: &[Group] = &[
     // authority-counts
     Group {
         class: Class::Pending(
-            "how many retained revocation records no enrolled host has acknowledged: whether a device whose history has a bound can tell from it how many records came before that history is not read",
+            "how many retained revocation records are still awaiting acknowledgement from every enrolled host, whatever their age: whether a device whose history has a bound can read it, and learn from it how many records came before that history, is not read",
         ),
         owner: Some(Owner::Open),
         fields: &["AuthorityFeedStatus.unacknowledged_records"],
@@ -1657,7 +1657,7 @@ pub const TABLE: &[Group] = &[
     },
     Group {
         class: Class::Pending(
-            "the queue entries of an input window or of the credit given back, which the worker counts (two for each frame): whether a device that reads them can tell how much typing came before its attach is not read",
+            "the frames of an input window: a device's own window counts client frames, at a fixed limit that the host states, while the window the worker gives a lane and the credit it gives back count queue entries, two for each frame; whether a device that reads them can tell how much typing came before its attach is not read",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &[
