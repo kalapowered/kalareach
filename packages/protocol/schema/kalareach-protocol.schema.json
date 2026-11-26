@@ -2325,7 +2325,7 @@
         },
         "withheld_entries": {
           "$ref": "#/$defs/U64",
-          "description": "How many entries the actor's own history filter withheld.\n\nThe count is the honest part: a reader can tell a short answer from a complete one without\nbeing shown what it may not see."
+          "description": "How many entries the host withheld from this caller, among those its history reaches.\nEntries from before its history started are not counted when the session's worker is of\nthis release; a worker of an earlier release counts them."
         }
       },
       "required": [
@@ -44814,7 +44814,7 @@
       "properties": {
         "count": {
           "$ref": "#/$defs/U64",
-          "description": "How many items."
+          "description": "How many entries of this kind the host withheld from the voice context, among those the\ncaller's history reaches. The run of entries the history bound withheld is not in the list,\nand the run of entries produced before privacy mode last changed or the host last started\ncounts only those the caller's history reaches."
         },
         "reason": {
           "description": "Why it was kept out.",

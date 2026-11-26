@@ -229,10 +229,9 @@ pub struct AgentSnapshotResult {
     /// transcript file cannot reconstruct an unobserved pending approval, so the gap is reported
     /// rather than filled in.
     pub history_gap: bool,
-    /// How many entries the actor's own history filter withheld.
-    ///
-    /// The count is the honest part: a reader can tell a short answer from a complete one without
-    /// being shown what it may not see.
+    /// How many entries the host withheld from this caller, among those its history reaches.
+    /// Entries from before its history started are not counted when the session's worker is of
+    /// this release; a worker of an earlier release counts them.
     pub withheld_entries: U64,
 }
 

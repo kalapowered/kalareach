@@ -628,7 +628,11 @@ exclusively organisation-managed, remote use past the offline-validity bound), o
 after the policy and the host's configured ceiling, include nothing a notification can ask for
 admits nothing. The host filter decides which interval of history the grant reaches, and the
 producer checks that each line's session is one the grant covers. A line that fails either is left
-out, and the message says how many were left out and why.
+out, and the message says how many were left out and why. A destination whose history starts at a
+moment is told two of the reasons without a number: that items older than its history were left
+out, and that items with no recorded time were left out. In the JSON document the `withheld` member
+lists each reason with its count; for such a destination it lists those two reasons with the count
+0, which means left out and not counted.
 
 ### Five kinds
 
@@ -866,11 +870,12 @@ causal chain by identifier and the limit or the refusal as the workflow journal 
 on a node's wait names the node by the identifier its author gave it); no other rule carries a
 summary out. Nothing a session said is in the lines, and a worker's words cannot be: the attention
 store keeps none. The lines are checked when the message is composed, against the grant of the rule
-that sends it, as far as each is about a session: a line naming a session the grant does not reach,
-or dated before the history the grant reaches (for a grant with no history bound, before the grant
-began, whether or not it includes the live screen), is left out and counted in the message, and a
-notice about a session the grant does not reach produces no message for that destination at all. A
-line that names no session is the host's own words about the host or an automation, and the grant's
+that sends it, as far as each is about a session: a line naming a session the grant does not reach
+is left out and counted in the message, and a line dated before the history the grant reaches (for a
+grant with no history bound, before the grant began, whether or not it includes the live screen) is
+left out and the message says so without a number, and a notice about a session the grant does not
+reach produces no message for that destination at all. A line that names no session is the host's
+own words about the host or an automation, and the grant's
 right to be told of that is all it needs. A recovery that produces from the same event again
 composes from the same input lines and applies the destination's current grant to them again.
 

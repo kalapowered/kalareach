@@ -1535,7 +1535,10 @@ pub struct VoiceContextProvenance {
 pub struct VoiceWithheld {
     /// Why it was kept out.
     pub reason: String,
-    /// How many items.
+    /// How many entries of this kind the host withheld from the voice context, among those the
+    /// caller's history reaches. The run of entries the history bound withheld is not in the list,
+    /// and the run of entries produced before privacy mode last changed or the host last started
+    /// counts only those the caller's history reaches.
     pub count: U64,
 }
 
