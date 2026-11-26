@@ -176,13 +176,93 @@ pub const NAMED_PLAIN_FIELDS: &[&str] = &["AgentSnapshotEntry.omitted_text_bytes
 /// The rows whose class is not known and which no numbering work has been assigned. A row leaves
 /// this list only by an edit of it, and a new numbered field cannot enter the table as one of
 /// these without the case that holds the table to the lists failing.
-pub const PENDING_OPEN_ROWS: &[&str] = &[];
+pub const PENDING_OPEN_ROWS: &[&str] = &[
+    "ActionObservation.subject_revision",
+    "AgentDraftAddAttachmentParams.expected_revision",
+    "AnswerRecord.question_revision",
+    "DescriptionFacts.revision",
+    "DescriptionProvenance.context_revision",
+    "DescriptionProvenance.profile_revision",
+    "DraftFacts.revision",
+    "DraftRecord.revision",
+    "DraftUpdateParams.expected_revision",
+    "FrameId.revision",
+    "HeldShare.display_number",
+    "LocalAccess.sequence",
+    "LocalAccessAck.sequence",
+    "NamedQuestionPreview.revision",
+    "Notification.sequence",
+    "Question.revision",
+    "QuestionAnswerParams.expected_revision",
+    "QuestionCancelParams.expected_revision",
+    "QuestionResolveResult.revision",
+    "Receipt.revision",
+    "SessionSummary.display_number",
+    "ShareOffer.display_number",
+    "WorkerDescriptor.display_number",
+    "WorkerLaunchSpec.display_number",
+];
 
 /// The rows whose class is not known and which the change-log work finds out.
-pub const PENDING_CHANGE_LOG_ROWS: &[&str] = &[];
+pub const PENDING_CHANGE_LOG_ROWS: &[&str] = &[
+    "ActionObservation.source_cursor",
+    "AttentionGap.from_sequence",
+    "AttentionGap.to_sequence",
+    "DescriptionEvent.cursor",
+    "DescriptionProvenance.source_cursor_from",
+    "DescriptionProvenance.source_cursor_to",
+    "LogViewState.source_offset",
+    "RetainedLogView.requested_offset",
+];
 
 /// The rows whose class is not known and which the worker numbering work finds out.
-pub const PENDING_WORKER_ROWS: &[&str] = &[];
+pub const PENDING_WORKER_ROWS: &[&str] = &[
+    "AgentInstanceEvent.sequence",
+    "AgentInstanceList.sequence",
+    "AttachmentViewportResult.window_revision",
+    "CommandBackend.prompt_generation",
+    "DecoderLedgerEntry.source_generation",
+    "EditorFence.prompt_generation",
+    "EditorFence.reader_revision",
+    "EditorState.buffer_revision",
+    "FenceAcknowledgement.cwd_revision",
+    "FenceAcknowledgement.prompt_generation",
+    "FenceAcknowledgement.reader_revision",
+    "InputAck.accepted_through",
+    "InputAck.sequence",
+    "InputAck.through",
+    "InputFrame.sequence",
+    "InputLeaseState.next_sequence",
+    "InputWriteParams.sequence",
+    "InputWriteResult.sequence",
+    "LaunchEditor.buffer_revision",
+    "LaunchEditor.cwd_revision",
+    "LaunchEditor.prompt_generation",
+    "PendingResource.source_generation",
+    "ProjectionDelta.base_cursor",
+    "ProjectionDelta.next_cursor",
+    "ProjectionReset.cursor",
+    "ProjectionReset.window_revision",
+    "ProjectionSnapshot.window_revision",
+    "RootCommandAcceptedParams.prompt_generation",
+    "RootCommandBlockParams.cwd_revision",
+    "RootCommandBlockParams.prompt_generation",
+    "RootCommandBlockResult.prompt_generation",
+    "RootCommandResolveParams.cwd_revision",
+    "RootCommandResolveParams.prompt_generation",
+    "RootEditorEnterParams.cwd_revision",
+    "RootEditorEnterParams.prompt_generation",
+    "RootEditorEnterParams.reader_revision",
+    "RootEditorFenceParams.prompt_generation",
+    "RootEditorFenceParams.reader_revision",
+    "RootEditorLeaveParams.prompt_generation",
+    "RootEditorLeaveParams.reader_revision",
+    "RootEofDetachParams.prompt_generation",
+    "ShellLaunchParams.expected_buffer_revision",
+    "ShellLaunchParams.expected_prompt_generation",
+    "ShellLaunchResult.buffer_revision",
+    "ShellLaunchResult.prompt_generation",
+];
 
 /// The sites that are not fields of the schema.
 pub const SITES: &[Site] = &[
