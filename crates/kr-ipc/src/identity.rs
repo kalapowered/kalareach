@@ -316,14 +316,28 @@ impl ProcessSetNumber {
 /// What a read of another process's group or session answered.
 ///
 /// The three answers are kept apart so that a caller that needs only one of them can tell it from
-/// the others. They are not comparable with one another: two answers of "outside" or two of
-/// "unreadable" name nothing in common.
+/// the others. The type has no equality: two answers of "outside" or two of "unreadable" name
+/// nothing in common. Two readings compare through [`ProcessSetReading::same_set_as`], which
+/// answers "the same", "not the same" or "unknown".
 ///
-/// Which answer is safe depends on the use. A use that selects what to act on takes
-/// [`ProcessSetReading::Number`] as the only proof of membership: it compares through
-/// [`ProcessSetReading::number`], and both other answers read as "not in it", so nothing is acted
-/// on by a number that was not read. A use that must not lose a member keeps its own record of
-/// what it owns, and takes neither other answer to mean that a member is absent.
+/// A number is a snapshot of what the kernel answered when it was read, not proof that the caller
+/// owns the processes in it: the group can empty, and its number can pass to another, at any time
+/// after the read.
+///
+/// Which answer is safe depends on the use:
+///
+/// - A use that selects what to act on takes [`ProcessSetReading::Number`] as the only proof of
+///   membership. It compares a reading through [`ProcessSetReading::number`] with a number that
+///   the caller already holds, and both other answers read as "not in it", so nothing is acted on
+///   by a number that was not read. [`ProcessSetReading::number`] is not for comparing two
+///   readings: it gives `None` for both other answers, and two of them then read as equal.
+/// - A use that must not lose a member keeps its own record of what it owns, and takes neither
+///   other answer to mean that a member is absent.
+/// - A guard, which refuses to act on a group or session that is the caller's, reads the other
+///   way. It compares through [`ProcessSetReading::same_set_as`], refuses when the answer is "the
+///   same" and when it is "unknown", and goes on only on "not the same". An unreadable reading, or
+///   two groups outside the namespace, could be the guarded group, so the guard refuses; a group
+///   outside the namespace against a number is known to differ, so the guard goes on.
 #[derive(Clone, Copy, Debug)]
 pub enum ProcessSetReading {
     /// A group or session number the read gave, in the range of a process number.
@@ -339,11 +353,33 @@ pub enum ProcessSetReading {
 
 impl ProcessSetReading {
     /// The number, where the read gave one; `None` for both other answers.
+    ///
+    /// Compare it only with a number that the caller already holds. Two readings compare through
+    /// [`ProcessSetReading::same_set_as`], not through two of these.
     #[must_use]
     pub const fn number(self) -> Option<u32> {
         match self {
             Self::Number(number) => Some(number.get()),
             Self::OutsideNamespace | Self::Unreadable => None,
+        }
+    }
+
+    /// Whether two readings name the same group or session.
+    ///
+    /// Two numbers are the same or not. A number and a group outside the namespace are NOT the
+    /// same, in either order: the outside group has no number in this namespace, so no number can
+    /// name it. Two groups outside the namespace are unknown, since they can be one group or two,
+    /// and an unreadable reading is unknown against every reading.
+    ///
+    /// Compare two readings of the same kind, both of a group or both of a session. A guard goes
+    /// on only on `Some(false)`, and refuses on `Some(true)` and on `None`.
+    #[must_use]
+    pub const fn same_set_as(self, other: Self) -> Option<bool> {
+        match (self, other) {
+            (Self::Number(left), Self::Number(right)) => Some(left.get() == right.get()),
+            (Self::Number(_), Self::OutsideNamespace)
+            | (Self::OutsideNamespace, Self::Number(_)) => Some(false),
+            _ => None,
         }
     }
 
@@ -3838,6 +3874,57 @@ mod tests {
         assert_eq!(ProcessSetReading::Number(seven).number(), Some(7));
         assert_eq!(ProcessSetReading::OutsideNamespace.number(), None);
         assert_eq!(ProcessSetReading::Unreadable.number(), None);
+    }
+
+    /// A reading of a group or session number, for the comparison cases.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn number(value: u32) -> ProcessSetReading {
+        ProcessSetReading::Number(ProcessSetNumber::new(value).expect("in the range"))
+    }
+
+    /// Two readings of the same number are the same set.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_number_is_the_same_set_as_the_same_number() {
+        assert_eq!(number(7).same_set_as(number(7)), Some(true));
+    }
+
+    /// A number is not the same set as another number, in either order.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_number_is_not_the_same_set_as_another_number() {
+        assert_eq!(number(7).same_set_as(number(8)), Some(false));
+        assert_eq!(number(8).same_set_as(number(7)), Some(false));
+    }
+
+    /// A group outside the namespace has no number in it, so no number names it: against a number
+    /// it is known to differ, in either order.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_group_outside_the_namespace_is_not_the_same_set_as_a_number() {
+        let outside = ProcessSetReading::OutsideNamespace;
+        assert_eq!(number(7).same_set_as(outside), Some(false));
+        assert_eq!(outside.same_set_as(number(7)), Some(false));
+    }
+
+    /// Two groups outside the namespace can be one group or two: unknown.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn two_groups_outside_the_namespace_are_unknown_against_each_other() {
+        let outside = ProcessSetReading::OutsideNamespace;
+        assert_eq!(outside.same_set_as(outside), None);
+    }
+
+    /// An unreadable reading is unknown against every reading, on either side, and against
+    /// itself.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn an_unreadable_reading_is_unknown_against_every_reading() {
+        let unreadable = ProcessSetReading::Unreadable;
+        for other in [number(7), ProcessSetReading::OutsideNamespace, unreadable] {
+            assert_eq!(unreadable.same_set_as(other), None, "against {other:?}");
+            assert_eq!(other.same_set_as(unreadable), None, "{other:?} against it");
+        }
     }
 
     /// The tasks an account holds include every thread of this test's own process, which is the

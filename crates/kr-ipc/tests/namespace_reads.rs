@@ -135,16 +135,18 @@ fn raw_field(text: &str, index: usize) -> u32 {
         .expect("a number")
 }
 
-/// Run on the build box, in one named step, as
-/// `bwrap --unshare-pid --die-with-parent --bind / / --proc /proc --dev /dev setsid -w <command> -- --ignored`.
-/// Inside it process 1 is the sandbox's own stub, and its group and session read `0`.
+/// Needs a process namespace of its own, in which process 1 is the sandbox's stub and its group
+/// and session read `0`. Run the test program inside one, as
+/// `bwrap --unshare-pid --die-with-parent --bind / / --proc /proc --dev /dev setsid -w <command> -- --ignored`,
+/// where `<command>` runs this program (for example `cargo test -p kr-ipc --test namespace_reads`).
 ///
 /// The form has no `--new-session`: with that option of `bwrap`, process 1 leads session 1, its
 /// raw fields are not `0`, and the premise of this case fails by design. The final assertion rests
-/// on `setsid -w`: the test then leads a group of its own, above 1, inside the namespace.
+/// on `setsid -w`: the run is then in a group and a session that `setsid` made inside the
+/// namespace, numbered above 1.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-#[ignore = "runs on the build box inside bwrap --unshare-pid"]
+#[ignore = "needs a process namespace of its own: run inside bwrap --unshare-pid"]
 fn a_group_and_a_session_outside_the_namespace_are_outside_the_namespace() {
     let stub = std::fs::read_to_string("/proc/1/stat").expect("process 1 is readable");
     assert_eq!(
@@ -167,7 +169,7 @@ fn a_group_and_a_session_outside_the_namespace_are_outside_the_namespace() {
     );
     let own = process_group_of(std::process::id())
         .number()
-        .expect("the test leads a group in here");
+        .expect("the test is in a group of this namespace");
     assert!(
         own > 1,
         "a group inside the namespace is a real one: this holds under `setsid -w`"
