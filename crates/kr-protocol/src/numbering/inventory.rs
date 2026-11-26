@@ -1,14 +1,21 @@
 //! The inventory of the protocol's numbered fields.
 //!
-//! A field is numbered when its type is one of the protocol's counter types, or when it is a plain
-//! integer whose name says it counts or orders something (`revision`, `cursor`, `sequence`, and so
-//! on). Every such field is a place where a host may give a reader a number, and each has to be
-//! given a class by a person: the tool that turns the number back when a reader sends it (an
-//! offset, an equality token or a log), or the reason the number is kept as it is, or what is not
-//! yet known about it and which numbering work finds out.
+//! A field is numbered when its type is one of the protocol's counter types, when the schema
+//! declares it with the plain integer type (`integer`, of any width), or when it is a `U64` whose
+//! name says it counts or orders something (`revision`, `cursor`, `sequence`, and so on) or is in
+//! [`NAMED_PLAIN_FIELDS`]. Every such field is a place where a host may give a reader a number, and
+//! each has to be given a class by a person: the tool that turns the number back when a reader
+//! sends it (an offset, an equality token or a log), or the reason the number is kept as it is, or
+//! what is not yet known about it and which numbering work finds out.
 //!
 //! The list of fields is read from the generated schema, so a new numbered field fails the case
 //! that holds this table to the schema until a row names it. Only tests read the table.
+//!
+//! The inventory is complete for the counter types and for the fields of the plain integer type.
+//! It is not complete for `U64`, which is the type of sizes, limits, durations and counts alike: a
+//! `U64` field is found by its name or by [`NAMED_PLAIN_FIELDS`], so a count of that type with
+//! another name, such as a number of items left out, has no row until a person adds it to that
+//! list. Of the `U64` fields without a row, many say in their documentation that they count.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,7 +107,7 @@ pub struct Site {
 /// The pattern the schema gives every counter, which is how a numbered type is found.
 pub const COUNTER_PATTERN: &str = "^(0|[1-9][0-9]*)$";
 
-/// The type a schema gives a plain integer field of a fixed width.
+/// The type a schema gives a plain integer field of a fixed width (`uint8` to `uint64`).
 pub const PLAIN_INTEGER: &str = "integer";
 
 /// The types that are counters and are numbered: every field of these types has a row.
@@ -147,7 +154,8 @@ pub const NUMBERED_TYPES: &[&str] = &[
 ];
 
 /// The counter types that are set aside, with why: a field of one is listed only when its name is
-/// one of [`PLAIN_NAME_PARTS`] or it is in [`NAMED_PLAIN_FIELDS`].
+/// one of [`PLAIN_NAME_PARTS`] or it is in [`NAMED_PLAIN_FIELDS`]. A field of the plain integer
+/// type is listed whatever its name.
 pub const NOT_COUNTERS: &[(&str, &str)] = &[
     (
         "U64",
@@ -176,16 +184,19 @@ pub const PLAIN_NAME_PARTS: &[&str] = &[
     "seq",
 ];
 
-/// Plain integer fields that count something and have none of those names in theirs.
+/// `U64` fields that count something and have none of those names in theirs.
 pub const NAMED_PLAIN_FIELDS: &[&str] = &[
     "AgentSnapshotEntry.omitted_text_bytes",
     "AttentionApprovalSlice.head",
     "AttentionHostSlice.head",
+    "AttentionItem.occurrences",
     "AttentionQuestionSlice.head",
+    "AttentionReadResult.dropped",
     "AttentionSourcePage.output_floor",
     "AttentionSourcesRequest.approvals_after",
     "AttentionSourcesRequest.host_events_after",
     "AttentionSourcesRequest.questions_after",
+    "ChangeSetVersionRecord.omitted_changes",
     "DescriptionFactsRequest.after",
     "FrameId.round",
     "HyperlinkRange.row",
@@ -207,6 +218,9 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "ActionObservation.subject_revision",
     "AgentDraftAddAttachmentParams.expected_revision",
     "AnswerRecord.question_revision",
+    "AttentionItem.occurrences",
+    "AuthorityFeedStatus.unacknowledged_records",
+    "AuthorityRevisionNotice.evidence_from",
     "DescriptionFacts.revision",
     "DescriptionFactsRequest.after",
     "DescriptionProvenance.context_revision",
@@ -221,11 +235,14 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "LocalAccessAck.sequence",
     "NamedQuestionPreview.revision",
     "Notification.sequence",
+    "PairOwnerView.remaining_confirmations",
+    "PairStatus.open.remaining_confirmations",
     "Question.revision",
     "QuestionAnswerParams.expected_revision",
     "QuestionCancelParams.expected_revision",
     "QuestionResolveResult.revision",
     "Receipt.revision",
+    "RendezvousMessage.refused.remaining_confirmations",
     "SessionSummary.display_number",
     "ShareOffer.display_number",
     "WorkerDescriptor.display_number",
@@ -237,6 +254,7 @@ pub const PENDING_CHANGE_LOG_ROWS: &[&str] = &[
     "ActionObservation.source_cursor",
     "AttentionGap.from_sequence",
     "AttentionGap.to_sequence",
+    "AttentionReadResult.dropped",
     "DescriptionEvent.cursor",
     "DescriptionProvenance.source_cursor_from",
     "DescriptionProvenance.source_cursor_to",
@@ -263,9 +281,13 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "InputAck.sequence",
     "InputAck.through",
     "InputFrame.sequence",
+    "InputLaneReady.frames",
     "InputLeaseState.next_sequence",
+    "InputWindow.frames",
     "InputWriteParams.sequence",
     "InputWriteResult.sequence",
+    "LaneCredit.frames",
+    "LaneWindow.frames",
     "LaunchEditor.buffer_revision",
     "LaunchEditor.cwd_revision",
     "LaunchEditor.prompt_generation",
@@ -793,15 +815,22 @@ pub const TABLE: &[Group] = &[
     // format-versions
     Group {
         class: Class::Kept {
-            reason: "the version of a stored format or of a capability's contract, fixed by the code that wrote it: it counts nothing the host recorded",
-            readers: "whoever reads the archive, the recovery kit, the configuration or the capability record: the owner, and a paired device for the configuration and capability answers",
+            reason: "the version or level of a stored format, of a capability's contract, of the handshake or of a package, fixed by the code that wrote it: it counts nothing the host recorded",
+            readers: "whoever reads the archive, the recovery kit, the configuration, the capability record, the handshake or a package record: the owner, every peer, and a paired device for the configuration and capability answers",
         },
         owner: None,
         fields: &[
             "ArchiveDescriptor.version",
             "ArchiveManifest.schema_version",
             "CapabilityRecord.version",
+            "ConfigurationDocument.level",
+            "ConfigurationDocument.version",
             "EffectiveConfiguration.schema_version",
+            "PackageVersion.major",
+            "PackageVersion.minor",
+            "PackageVersion.patch",
+            "ProtocolVersion.major",
+            "ProtocolVersion.minor",
             "RecoveryBundle.schema_version",
             "RecoveryKit.profile_version",
         ],
@@ -814,6 +843,7 @@ pub const TABLE: &[Group] = &[
         },
         owner: None,
         fields: &[
+            "ConfigurationDocument.revision",
             "EffectiveConfiguration.revision",
             "MachineExpected.revision",
             "MachineGroup.revision",
@@ -1080,6 +1110,159 @@ pub const TABLE: &[Group] = &[
         owner: Some(Owner::Open),
         fields: &["LocalAccess.sequence", "LocalAccessAck.sequence"],
     },
+    // device-codes
+    Group {
+        class: Class::Kept {
+            reason: "a colour component, a palette index or a key code that the terminal standard or the console defines, or the repeat count of one key record that the device itself sent: none counts what the host did",
+            readers: "paired devices and local callers through the terminal output and the input methods",
+        },
+        owner: None,
+        fields: &[
+            "CellColour.indexed",
+            "ConsoleKey.control_keys",
+            "ConsoleKey.repeat",
+            "ConsoleKey.scan_code",
+            "ConsoleKey.unicode",
+            "ConsoleKey.virtual_key",
+            "PaletteOverride.index",
+            "Rgb.blue",
+            "Rgb.green",
+            "Rgb.red",
+        ],
+    },
+    // limits-and-budgets
+    Group {
+        class: Class::Kept {
+            reason: "a limit, a budget, a span or a size that the owner or the service configures or that a caller asks for: it bounds what may happen and counts nothing that did",
+            readers: "local callers and paired devices through the configuration, enrolment, description and voice methods",
+        },
+        owner: None,
+        fields: &[
+            "ConfigurationCeilings.session_limit",
+            "ConfiguredEnrolmentBudgets.cached_payload_bytes",
+            "ConfiguredEnrolmentBudgets.compilation_ms",
+            "ConfiguredEnrolmentBudgets.expanded_pack_bytes",
+            "ConfiguredEnrolmentBudgets.metadata_bytes",
+            "ConfiguredEnrolmentBudgets.metadata_entries",
+            "ConfiguredEnrolmentBudgets.object_count",
+            "ConfiguredEnrolmentBudgets.package_bytes",
+            "ConfiguredEnrolmentBudgets.retained_generations",
+            "ConfiguredEnrolmentBudgets.retained_metadata_bytes",
+            "ConfiguredEnrolmentBudgets.transfer_bytes",
+            "DescriptionBudgets.process_memory_bytes",
+            "DescriptionBudgets.reserve_bytes",
+            "VoiceContextSelection.text_tokens",
+            "VoiceManagedTerms.context_bytes",
+            "VoiceManagedTerms.heartbeat_seconds",
+            "VoiceManagedTerms.maximum_session_seconds",
+            "VoiceManagedTerms.minimum_request_seconds",
+            "VoicePrepareResult.token_cap",
+            "VoiceRate.minimum_seconds",
+            "VoiceSessionDescriptor.heartbeat_seconds",
+            "VoiceStartParams.duration_seconds",
+        ],
+    },
+    // message-parts
+    Group {
+        class: Class::Kept {
+            reason: "the index of one frame among the frames of one message, or how many there are, numbered from one by the sender of that message: it is the same for every reader and counts no event",
+            readers: "the peers of the plugin admissions exchange",
+        },
+        owner: None,
+        fields: &[
+            "AdmissionsHeader.parts",
+            "PluginAdmissions.part",
+            "PluginAdmissions.parts",
+            "PluginAdmissionsAck.part",
+            "PluginAdmissionsAck.parts",
+        ],
+    },
+    // own-launch-number
+    Group {
+        class: Class::Kept {
+            reason: "the client's own number for a launch, which the host and the worker echo and never allocate: a reader is shown back what it sent",
+            readers: "the client that sent it, through the input lane",
+        },
+        owner: None,
+        fields: &[
+            "InputAck.launch",
+            "InputBarrier.launch",
+            "LaneLaunch.launch",
+        ],
+    },
+    // host-selection-counts
+    Group {
+        class: Class::Kept {
+            reason: "a count the host makes for one answer from the context it selected for it: it counts that selection and no history before a reader's bound",
+            readers: "local callers and paired devices through the voice methods",
+        },
+        owner: None,
+        fields: &[
+            "VoiceContextSelection.secrets_stripped",
+            "VoicePrepareResult.message_count",
+        ],
+    },
+    // omitted-paths
+    Group {
+        class: Class::Kept {
+            reason: "how many of one version's changed paths its list left out: a count of paths in one stored record, not of events in a history",
+            readers: "local callers and paired devices through the change-set reads",
+        },
+        owner: None,
+        fields: &["ChangeSetVersionRecord.omitted_changes"],
+    },
+    // authority-counts
+    Group {
+        class: Class::Pending(
+            "how many retained revocation records no enrolled host has acknowledged: whether a device whose history has a bound can tell from it how many records came before that history is not read",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["AuthorityFeedStatus.unacknowledged_records"],
+    },
+    Group {
+        class: Class::Pending(
+            "how many names of a revision's fence evidence the daemon already has, which the notice carries as the start of the next page: which domain it takes, or whether it is a position of the worker's list that no reader sees, is not read",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["AuthorityRevisionNotice.evidence_from"],
+    },
+    Group {
+        class: Class::Pending(
+            "how many failed confirmations an invitation still allows: it falls with every failed confirmation by anyone, and whether the count tells a device how many were tried before it asked is not read",
+        ),
+        owner: Some(Owner::Open),
+        fields: &[
+            "PairOwnerView.remaining_confirmations",
+            "PairStatus.open.remaining_confirmations",
+            "RendezvousMessage.refused.remaining_confirmations",
+        ],
+    },
+    Group {
+        class: Class::Pending(
+            "how many times a condition occurred, counting the occurrences that de-duplication suppressed: whether the count of a reader whose history has a bound includes the occurrences before it, and so tells it how much happened, is not read",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["AttentionItem.occurrences"],
+    },
+    Group {
+        class: Class::Pending(
+            "how many items the host dropped to stay inside its own bound: whether a reader with a bound is shown the host's count, or the count of the items its own history reaches, is for the log views to decide",
+        ),
+        owner: Some(Owner::ChangeLog),
+        fields: &["AttentionReadResult.dropped"],
+    },
+    Group {
+        class: Class::Pending(
+            "the queue entries of an input window or of the credit given back, which the worker counts (two for each frame): whether a device that reads them can tell how much typing came before its attach is not read",
+        ),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "InputLaneReady.frames",
+            "InputWindow.frames",
+            "LaneCredit.frames",
+            "LaneWindow.frames",
+        ],
+    },
 ];
 
 /// Returns the group that holds `field`, when one does.
@@ -1130,6 +1313,14 @@ fn types_of(schema: &Value, found: &mut BTreeSet<String>) {
     if map.get("pattern").and_then(Value::as_str) == Some(COUNTER_PATTERN) {
         found.insert("U64".to_owned());
     }
+    let plain_integer = match map.get("type") {
+        Some(Value::String(name)) => name == PLAIN_INTEGER,
+        Some(Value::Array(names)) => names.iter().any(|name| name == PLAIN_INTEGER),
+        _ => false,
+    };
+    if plain_integer {
+        found.insert(PLAIN_INTEGER.to_owned());
+    }
     for key in ["anyOf", "oneOf", "allOf", "prefixItems"] {
         if let Some(Value::Array(items)) = map.get(key) {
             for item in items {
@@ -1166,6 +1357,7 @@ fn collect(
                     let by_type = types.iter().any(|name| {
                         NUMBERED_TYPES.contains(&name.as_str())
                             || COMPOSITES.contains(&name.as_str())
+                            || name == PLAIN_INTEGER
                     });
                     let lower = member.to_ascii_lowercase();
                     let by_name = types.contains("U64")
