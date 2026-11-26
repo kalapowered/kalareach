@@ -2135,11 +2135,11 @@ fn a_lane_bind_that_holds_the_domain_does_not_deadlock_with_a_view_build() {
 }
 
 /// A bind that comes after its parent's withdrawal began is refused, and the link of the lane is
-/// closed, while the stream of another connection is sent the change that the withdrawal makes.
+/// closed; the stream of another connection is then sent the change that the withdrawal makes.
 /// The case does not show the latch check of the bind: the parent is marked and out of the registry
 /// before the latch is set, so the bind is refused before it comes to the latch.
 #[test]
-fn a_bind_after_the_parents_withdrawal_began_is_refused_while_a_view_build_runs() {
+fn a_bind_after_the_parents_withdrawal_began_is_refused_and_the_other_stream_is_sent_the_change() {
     within(
         Duration::from_secs(30),
         "a bind after its parent's withdrawal began, or the build beside it, did not finish",

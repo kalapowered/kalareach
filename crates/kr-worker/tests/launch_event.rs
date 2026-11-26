@@ -1503,8 +1503,8 @@ async fn the_first_notification_that_is_not_a_gap_is_never_the_event() {
     );
 }
 
-/// KR-REQ-13.11: a stream that is sent a projected screen is sent the launch event after the whole
-/// of it, from the reset to the row page that ends it.
+/// A stream that is sent a projected screen is sent the launch event after the whole of it, from
+/// the reset to the row page that ends it.
 ///
 /// A client that reads a projected join as a reset, a snapshot and its row pages finds them
 /// together, so the event does not fall between them.

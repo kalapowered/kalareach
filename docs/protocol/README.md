@@ -837,17 +837,22 @@ fence acknowledgement that arrives after its hold expired publishes nothing.
 The worker sends `shell.launch.surface.changed` on the attachments stream. Its payload is the
 session and the `editor` and `input` that `shell.launch.surface` would have answered to that
 connection at the moment the worker built the event. It leaves out `shell` and `offers`. The worker
-reads the prompt and the input lease first and the connection's own attachments a moment later, so
-a payload can lag the state, and for a moment it can combine two states that never held together;
-the next event corrects it. The worker writes none before the first frame of the stream that is not
-the gap notice, and none while the stream installs a screen: on a projected stream the first event
-follows the last row page of that screen, the page with `more` clear. Each later one follows a
-change in the `editor` or the `input` that the read would answer. Changes that arrive together may
-share one event, and an event may repeat the payload of the one before it. A connection whose grant
-does not reach the live screen is sent none, and the read gives it `not_shown` for `editor` and
-`withheld` for `input`. The event is advice, as the read is. A client keeps its launch buttons
-disabled until a read that began after the event has answered, and the worker checks the input lease
-and the fence again when a launch arrives.
+reads the prompt and the input lease first and the connection's own attachments a moment later, so a
+payload can lag the state, and for a moment it can combine two states that never held together; the
+next event corrects it once changes stop and its write succeeds. The worker writes none before the
+first frame of the stream that is not the gap notice, and none while the stream installs a screen:
+on a projected stream the first event follows the last row page of that screen, the page with `more`
+clear. Each later one follows a change of what the read depends on in the session: its lifecycle
+state, its launch standing and the holder of the input lease. The worker counts those changes; each
+time it wakes it makes the payload again, and it sends an event when the payload differs from the
+last one it sent or when it counted more than one change since it last made the payload, so an event
+may repeat the payload of the one before it, and another can come though this connection's `editor`
+and `input` never differ. Changes that arrive together may share one event. A connection whose grant
+does not reach the live screen is sent none, and the read gives it `withheld` for `input` and,
+unless `closing`, `not_a_shell`, `stock_shell` or `profile_forbids` applies first, `not_shown` for
+`editor`. The event is advice, as the read is. A client keeps its launch buttons disabled until a
+read that began after the event has answered, and the worker checks the input lease and the fence
+again when a launch arrives.
 
 `LAUNCH_READER_BUDGET` is 200 milliseconds: the reader's own budget for a launch, shorter than the
 worker's hold because the two measure on their own clocks. The decision between installing and

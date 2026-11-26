@@ -202,8 +202,8 @@ async fn the_ceiling_leaves_out_the_subscribe_right(adopted: &Adopted) {
         .expect("the ceiling that leaves out the subscribe right is accepted");
 }
 
-/// KR-REQ-13.11: a launch event that the daemon holds for a device when the host's ceiling removes
-/// the right its stream needs is refused, and the device is sent nothing more.
+/// A launch event that the daemon holds for a device when the host's ceiling removes the right its
+/// stream needs is refused, and the device is sent nothing more.
 ///
 /// The event is held in the relay's write after the feed is read, with the device idle so
 /// that it is the one write waiting. The ceiling change is accepted while it waits. The case does not
@@ -251,8 +251,8 @@ async fn a_host_ceiling_that_removes_the_subscribe_right_refuses_a_queued_write_
     adopted.stop().await;
 }
 
-/// KR-REQ-13.11: after the host's ceiling removes the right a device's stream needs, a change of the
-/// worker's view sends the device no event.
+/// After the host's ceiling removes the right a device's stream needs, a change of the worker's view
+/// sends the device no event.
 ///
 /// Nothing is queued when the ceiling changes. Either the connection is already ended or the
 /// delivery is refused; the case allows both.

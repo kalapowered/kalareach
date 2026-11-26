@@ -4857,7 +4857,8 @@ impl WorkerService {
                 let event_stall = Arc::clone(&self.delivery_event_stall);
                 // The task reads the launch surface from the input domain, which it holds by this
                 // `Arc` for as long as it runs, and asks this connection's own list of attachments
-                // who the holder is. It never takes the session.
+                // who the holder is. The path of an event never takes the session; the end of the
+                // task does, to settle the connection's effects.
                 let input = Arc::clone(self.runtime.input());
                 let mut views = input.views();
                 let connection = state.facts.clone();
@@ -4914,8 +4915,9 @@ impl WorkerService {
                             // A stream that is shown the live screen is told what the launch
                             // surface says once it has begun, and again each time that changes. It
                             // is never told before its first frame that is not a gap, nor inside a
-                            // screen it is installing. The wake is cleared first, so a change
-                            // that lands during the build builds again.
+                            // screen it is installing. A change that lands during the build moves the
+                            // watch's version, so `changed()` completes again and the task builds
+                            // again, whether the wake is cleared before the build or after it.
                             if shown && view_due && opened && !installing {
                                 view_due = false;
                                 #[cfg(feature = "testing")]
@@ -4948,6 +4950,10 @@ impl WorkerService {
                                         break;
                                     }
                                 }
+                                // `notification` returns nothing only when the name or the payload
+                                // cannot be encoded. The name is a constant of the protocol and the
+                                // payload is an identifier and two plain enums, so that cannot happen
+                                // here, and moving these two on is the same as having sent the event.
                                 last = Some(view);
                                 built_epoch = epoch;
                             }
