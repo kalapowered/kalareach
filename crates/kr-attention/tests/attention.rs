@@ -1936,6 +1936,48 @@ fn a_bounded_viewer_is_not_shown_how_many_changes_came_before_its_history() {
     );
 }
 
+/// KR-REQ-10.49: the number a viewer is shown for one fixed store secret, one session and one bound
+/// is this, in every release: a device keeps the numbers it was shown, so a change of what the host
+/// passes the derivation (the subject's kind, the session's text or the bound) moves every cursor
+/// it holds. The literal is computed apart from this crate, as the HMAC-SHA256 chain the key and
+/// the offset define, for the bytes 0 to 31 as the secret.
+#[test]
+fn the_visit_cursor_shown_for_one_fixed_secret_session_and_bound_never_changes() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("attention.db");
+    {
+        let mut attention =
+            Attention::open(&path, reading(0), &opener()).expect("the feature store opens");
+        for sequence in 1_u64..=3 {
+            attention
+                .apply(
+                    &turn_completed(sequence, 1_000 * sequence, sequence),
+                    reading(0),
+                )
+                .expect("the store records the decision");
+        }
+    }
+    {
+        let connection = rusqlite::Connection::open(&path).expect("the store is a database");
+        let fixed: Vec<u8> = (0..32).collect();
+        connection
+            .execute(
+                "UPDATE attention_key_secret SET secret = ?1 WHERE id = 0",
+                [fixed],
+            )
+            .expect("the secret is replaced");
+    }
+    let attention =
+        Attention::open(&path, reading(1_000), &opener()).expect("the feature store opens");
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let viewer = device_from(&admits_one, NOON + 2_000);
+    let numbering = attention
+        .numbering(&actor("device:phone"), &viewer, session(1))
+        .expect("the store is this owner's")
+        .expect("a viewer with a bound is numbered");
+    assert_eq!(numbering.shown(2), 2_223_806_543_411_512_230);
+}
+
 /// KR-REQ-10.49: a viewer with a bound sends back the number it was shown and the store takes the
 /// log's own cursor for it. A number that is not one it was given is none: the log's own cursor,
 /// one below the first number shown, and one past where the log ends. The owner, and a viewer whose history
