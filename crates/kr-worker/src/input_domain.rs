@@ -3187,11 +3187,16 @@ mod tests {
         let reader = std::thread::spawn(move || {
             let _ = reading.lock_for_view();
         });
+        // The case's own bound for the count: the reader waits for the domain that the case holds,
+        // and the case waits for the count that the reader makes, so a read that is not counted
+        // leaves the two waiting for each other until this passes.
+        const COUNT_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
         let started = Instant::now();
         while shared.view_waits() == 0 {
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(10),
-                "the read that waited for the domain was not counted"
+                started.elapsed() < COUNT_BOUND,
+                "a read that waited for the held domain and the case that held it waited for each \
+                 other: the read was not counted within {COUNT_BOUND:?}"
             );
             std::thread::yield_now();
         }
