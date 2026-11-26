@@ -222,6 +222,7 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "AttachmentViewportResult.window_revision",
     "CommandBackend.prompt_generation",
     "DecoderLedgerEntry.source_generation",
+    "DownstreamRequestId.connection",
     "EditorFence.prompt_generation",
     "EditorFence.reader_revision",
     "EditorState.buffer_revision",
@@ -569,15 +570,6 @@ pub const TABLE: &[Group] = &[
             "WorkerVerifyProof.session_epoch",
         ],
     },
-    // connection-id
-    Group {
-        class: Class::Kept {
-            reason: "the identifier of one connection into the worker-owned gateway: it names a connection and counts nothing",
-            readers: "the worker and the client that opened that connection",
-        },
-        owner: None,
-        fields: &["DownstreamRequestId.connection"],
-    },
     // workflow
     Group {
         class: Class::Kept {
@@ -610,7 +602,7 @@ pub const TABLE: &[Group] = &[
     Group {
         class: Class::Kept {
             reason: "a revision, epoch or sequence of the owner's own keys, organisation policy, pairing, synchronised collections, relay, push sender or backup (the type's own text names who advances it): it is recorded outside every session, so no session date reaches it",
-            readers: "the owner and the services; a paired device reads a key revision in the pairing, share and key-update answers addressed to it",
+            readers: "the owner and the services; paired devices and an unpaired peer in the pairing, share, preview-key and organisation answers addressed to them",
         },
         owner: None,
         fields: &[
@@ -667,7 +659,7 @@ pub const TABLE: &[Group] = &[
     Group {
         class: Class::Kept {
             reason: "the host's own authority revision, which only the host issues (the type's own text): it counts changes of grants and policy, none of which is an entry of a session's history",
-            readers: "local callers and paired devices through the grant and device reads (history_filter not_applicable), and the worker in its authority frames",
+            readers: "local callers, paired devices and an unpaired peer through the grant, device and organisation reads (history_filter not_applicable), and the worker in its authority frames",
         },
         owner: None,
         fields: &[
@@ -824,6 +816,14 @@ pub const TABLE: &[Group] = &[
             "AttentionRecordRef.sequence",
             "AttentionRecordText.sequence",
         ],
+    },
+    // gateway-connection
+    Group {
+        class: Class::Pending(
+            "the identifier of one connection into the worker-owned gateway: whether it is allocated in increasing order (a count of the connections before the device's own) and a history-filtered method carries it to a device (the method table lists one that does)",
+        ),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &["DownstreamRequestId.connection"],
     },
     // shell-counters
     Group {
