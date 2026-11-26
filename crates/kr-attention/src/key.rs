@@ -23,8 +23,9 @@
 use core::fmt::Write;
 
 use hmac::{Hmac, KeyInit, Mac};
+use kr_crypto::numbering::{self, NumberingKey, Subject};
 use kr_protocol::attention::{AttentionKey, AttentionRule};
-use kr_protocol::numbering::OFFSET_FLOOR;
+use kr_protocol::numbering::{Domain, OFFSET_FLOOR};
 use sha2::Sha256;
 
 use crate::error::Result;
@@ -131,6 +132,29 @@ impl KeySecret {
         let mut head = [0u8; 8];
         head.copy_from_slice(&digest[..8]);
         OFFSET_FLOOR + u64::from_be_bytes(head) % OFFSET_FLOOR
+    }
+
+    /// Returns the key the numbers of `subject` are drawn under for readers whose history reaches
+    /// back to `moment` (milliseconds), the form a worker is handed.
+    #[must_use]
+    pub fn numbering_key(&self, subject: &Subject, moment: u64) -> NumberingKey {
+        NumberingKey::derive(&self.0, subject, moment)
+    }
+
+    /// Returns the offset a sequence of `domain` that belongs to `subject` is numbered by for
+    /// readers whose history reaches back to `bound`: the key's form, drawn from the key of
+    /// `subject` and `bound`.
+    #[must_use]
+    pub fn offset(&self, domain: Domain, subject: &Subject, bound: u64) -> u64 {
+        numbering::offset(&self.numbering_key(subject, bound), domain)
+    }
+
+    /// Returns the token that stands for `value` of `subject` in `domain` for readers whose
+    /// history reaches back to `bound`: the key's form, drawn from the key of `subject` and
+    /// `bound`.
+    #[must_use]
+    pub fn token(&self, domain: Domain, subject: &Subject, value: u64, bound: u64) -> u64 {
+        numbering::token(&self.numbering_key(subject, bound), domain, subject, value)
     }
 
     /// Returns the form of `subject` a key carries: a digest under this secret, and nothing else.

@@ -103,6 +103,7 @@ pub mod envelope;
 mod error;
 pub mod kdf;
 pub mod keys;
+pub mod numbering;
 pub mod relay;
 pub mod sealed;
 pub mod secret;

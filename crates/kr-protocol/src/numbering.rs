@@ -25,6 +25,87 @@
 /// position of the sequence is told by that.
 pub const OFFSET_FLOOR: u64 = 1 << 60;
 
+/// What a number is drawn for: the offsets and tokens of two domains are unrelated, so two numbers
+/// a reader is shown from two domains say nothing of each other.
+///
+/// One rule decides what a domain is: numbers that the contract compares or links share one
+/// domain, and counters that nothing compares keep their own. A domain's label is an input of
+/// every offset and token drawn for it, so changing one changes every number shown for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Domain {
+    /// A session's output positions: every cursor the output methods compare.
+    Output,
+    /// A transcript node.
+    Node,
+    /// The broker's resource snapshot `cursor` and its stream's `sequence` and `parent_sequence`:
+    /// a view installs the snapshot and applies the events whose `sequence` is above its `cursor`,
+    /// and `parent_sequence` names the previous event's `sequence`, so the three share one offset.
+    ResourceSequence,
+    /// An attachment's join order.
+    Attachment,
+    /// The broker's stream generation, which a client only compares for equality.
+    Generation,
+    /// The broker's snapshot identity, which a client only compares for equality.
+    Snapshot,
+    /// A projection's generation, which a client only compares for equality.
+    ProjectionGeneration,
+    /// A capability record's revision, which a client only compares for equality.
+    Capability,
+    /// An agent binding's revision, which a client only compares for equality.
+    Binding,
+    /// An attention item's revision, which a client only echoes.
+    Revision,
+    /// A completed turn's version, which a client only echoes.
+    TurnVersion,
+    /// A terminal geometry owner's epoch, which a client only echoes.
+    Geometry,
+    /// An input lease's epoch, which a client only echoes.
+    InputLease,
+    /// The cursors of one session's attention change log that a visit acknowledges.
+    VisitCursor,
+}
+
+impl Domain {
+    /// Every domain, in declaration order.
+    pub const ALL: [Self; 14] = [
+        Self::Output,
+        Self::Node,
+        Self::ResourceSequence,
+        Self::Attachment,
+        Self::Generation,
+        Self::Snapshot,
+        Self::ProjectionGeneration,
+        Self::Capability,
+        Self::Binding,
+        Self::Revision,
+        Self::TurnVersion,
+        Self::Geometry,
+        Self::InputLease,
+        Self::VisitCursor,
+    ];
+
+    /// Returns the label the domain's offsets and tokens are drawn under.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Output => "output",
+            Self::Node => "node",
+            Self::ResourceSequence => "resource-sequence",
+            Self::Attachment => "attachment",
+            Self::Generation => "generation",
+            Self::Snapshot => "snapshot",
+            Self::ProjectionGeneration => "projection-generation",
+            Self::Capability => "capability",
+            Self::Binding => "binding",
+            Self::Revision => "revision",
+            Self::TurnVersion => "turn-version",
+            Self::Geometry => "geometry",
+            Self::InputLease => "input-lease",
+            Self::VisitCursor => "visit-cursor",
+        }
+    }
+}
+
 /// How one sequence is numbered for one reader whose history has a bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offset {
