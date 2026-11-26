@@ -106,6 +106,10 @@ impl Domain {
     }
 }
 
+/// The inventory of the protocol's numbered fields, which the tests hold to the generated schema.
+#[cfg(any(test, feature = "testing"))]
+pub mod inventory;
+
 /// How one sequence is numbered for one reader whose history has a bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offset {
