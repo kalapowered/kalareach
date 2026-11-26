@@ -1379,7 +1379,9 @@ async fn a_keystroke_is_accepted_while_a_view_build_waits_for_the_attachment_lis
 async fn a_keystroke_is_accepted_while_a_launch_surface_read_waits_for_the_attachment_list() {
     let hosted = managed().await;
     let (mut typist, typing, epoch) = controlling(&hosted).await;
-    let (mut reader, watching) = attached(&hosted, false).await;
+    // The reader has no stream, so no delivery task of its connection asks its list: the wait that
+    // the hold counts is the read's.
+    let (mut reader, watching) = attached_without_a_stream(&hosted, false).await;
     let held = hosted
         .service
         .hold_attachment_list(watching)
