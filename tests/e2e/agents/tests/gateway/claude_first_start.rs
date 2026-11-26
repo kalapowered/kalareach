@@ -2051,16 +2051,28 @@ fn written_state() -> serde_json::Value {
     serde_json::json!({ "hasCompletedOnboarding": true, "theme": "dark", "nested": { "a": 1 } })
 }
 
-/// The agent's start-up code adds `firstStartTime` to its state file: the file still holds what the
-/// entry wrote.
+/// The agent's start-up code adds `firstStartTime`, `firstStartVersion`, `machineID` and `userID`
+/// to its state file, each alone or all four together: the file still holds what the entry wrote.
 #[test]
-fn gateway_claude_first_start_accepts_the_key_the_agents_start_up_code_adds_to_its_state_file() {
+fn gateway_claude_first_start_accepts_the_keys_the_agents_start_up_code_adds_to_its_state_file() {
+    let names = ["firstStartTime", "firstStartVersion", "machineID", "userID"];
+    for name in names {
+        let mut now = written_state();
+        now[name] = serde_json::json!("made up");
+        let kept = claude_recipe::written_keys_are_kept(&written_state(), &now, "");
+        assert!(
+            kept.is_ok(),
+            "the key {name} is one of the agent's own additions: {kept:?}"
+        );
+    }
     let mut now = written_state();
-    now["firstStartTime"] = serde_json::json!("2026-11-25T00:00:00Z");
+    for name in names {
+        now[name] = serde_json::json!("made up");
+    }
     let kept = claude_recipe::written_keys_are_kept(&written_state(), &now, "");
     assert!(
         kept.is_ok(),
-        "the key firstStartTime is one of the agent's own additions: {kept:?}"
+        "the four keys added together are the agent's own additions: {kept:?}"
     );
 }
 

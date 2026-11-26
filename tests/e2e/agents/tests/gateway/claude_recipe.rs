@@ -328,8 +328,14 @@ pub(super) fn configuration_below(root: &Path, home: &Path) -> String {
 }
 
 /// The keys the agent's own start-up code adds to its state file, each as a path from the top of
-/// the file: nothing else it adds passes, and the list grows only where a live start shows another.
-const VENDOR_ADDITIONS: [&str; 1] = [".firstStartTime"];
+/// the file: nothing else it adds passes, and the list grows only where the agent's code or a live
+/// start shows another.
+const VENDOR_ADDITIONS: [&str; 4] = [
+    ".firstStartTime",
+    ".firstStartVersion",
+    ".machineID",
+    ".userID",
+];
 
 /// Whether `now` holds every key `written` holds at the same place with the same value, and no
 /// key that `written` lacks but the agent's own additions ([`VENDOR_ADDITIONS`]). `path` is where
