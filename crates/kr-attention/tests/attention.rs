@@ -6001,6 +6001,11 @@ fn a_token_shown_for_an_incarnation_of_an_item_covers_that_incarnation_alone() {
             )
             .expect("the store records the decision");
     }
+    // With this secret the token shown for incarnation 0 is above the one shown for incarnation 1,
+    // and the one for incarnation 3 is above the one for incarnation 4. A compare that put tokens
+    // in order would take the earlier token of each pair for the later incarnation, and the loop
+    // above would find it; no number here depends on chance.
+    assert!(shown[0] > shown[1] && shown[3] > shown[4], "{shown:?}");
     let distinct: BTreeSet<_> = shown.iter().collect();
     assert_eq!(distinct.len(), shown.len(), "no two incarnations share one");
 }
