@@ -1308,7 +1308,7 @@ async fn subscribed_over(client: &mut LocalClient, wired: &Wired, attachment_id:
 }
 
 /// Reads the stream until a launch event that `wanted` accepts, and returns it with how many frames
-/// of the terminal's output came before it, or `None` when the bound passes first.
+/// of the terminal's output came before it, or `None` when the bound passes or the stream ends first.
 async fn launch_event_within(
     client: &mut LocalClient,
     wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
@@ -1319,7 +1319,7 @@ async fn launch_event_within(
         let frame = tokio::time::timeout_at(deadline, client.recv())
             .await
             .ok()?
-            .expect("the stream is open");
+            .ok()?;
         let ControlFrame::Notification(notification) = frame else {
             continue;
         };

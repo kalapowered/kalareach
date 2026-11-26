@@ -484,27 +484,39 @@ fn launch_event_of(frame: ControlFrame) -> Option<LaunchSurfaceChanged> {
 }
 
 /// Reads what the stream is sent until a launch event that `wanted` accepts arrives, and returns it
-/// with how many frames came before it. `what` is what the case says when none arrives.
-async fn launch_event_where(
+/// with how many frames came before it, or `None` when the bound passes or the stream ends first.
+/// A case that holds the worker to an event asserts on what this returns in its own body.
+async fn launch_event_within(
     client: &mut LocalClient,
     wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
-    what: &str,
-) -> (LaunchSurfaceChanged, usize) {
+) -> Option<(LaunchSurfaceChanged, usize)> {
     let deadline = tokio::time::Instant::now() + BOUND;
     let mut before = 0;
     loop {
         let frame = tokio::time::timeout_at(deadline, client.recv())
             .await
-            .unwrap_or_else(|_| panic!("{what}"))
-            .expect("the stream is open");
+            .ok()?
+            .ok()?;
         match launch_event_of(frame) {
-            Some(event) if wanted(&event) => return (event, before),
+            Some(event) if wanted(&event) => return Some((event, before)),
             _ => before += 1,
         }
     }
 }
 
-/// Reads the stream until the next launch event, whatever it says.
+/// As [`launch_event_within`], for a step whose event a case needs to go on and does not hold the
+/// worker to. `what` is what the case says when none arrives.
+async fn launch_event_where(
+    client: &mut LocalClient,
+    wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
+    what: &str,
+) -> (LaunchSurfaceChanged, usize) {
+    launch_event_within(client, wanted)
+        .await
+        .unwrap_or_else(|| panic!("{what}"))
+}
+
+/// As [`launch_event_where`], for the next launch event, whatever it says.
 async fn next_launch_event(client: &mut LocalClient, what: &str) -> (LaunchSurfaceChanged, usize) {
     launch_event_where(client, |_| true, what).await
 }
@@ -531,23 +543,34 @@ fn says(surface: &ShellLaunchSurfaceResult, event: &LaunchSurfaceChanged) -> boo
         && surface.input == event.input
 }
 
+/// What a connection was told by an event and what a read over the same connection said.
+struct Told {
+    /// The event that the case waited for.
+    event: LaunchSurfaceChanged,
+    /// What the read said.
+    surface: ShellLaunchSurfaceResult,
+    /// The newest event the connection was sent before the read was answered: the event the read
+    /// is held against, which is `event` when no newer one came.
+    newest: LaunchSurfaceChanged,
+}
+
 /// Reads the stream until an event that `wanted` accepts, then reads the surface over the same
-/// connection and checks that the two say the same, unless the connection was sent a newer event
-/// in between, which the read is then held against.
+/// connection, and returns both with the newest event the connection was sent before the answer.
+/// It returns `None` when no such event arrives. The case asserts that the read says what the
+/// newest event says.
 async fn told_what_the_read_says(
     client: &mut LocalClient,
     session_id: SessionId,
     wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
-    what: &str,
-) -> LaunchSurfaceChanged {
-    let (event, _) = launch_event_where(client, wanted, what).await;
+) -> Option<Told> {
+    let (event, _) = launch_event_within(client, wanted).await?;
     let (surface, later) = surface_and_events_before_it(client, session_id).await;
-    let newest = later.last().unwrap_or(&event);
-    assert!(
-        says(&surface, newest),
-        "the event says {newest:?} and the read says {surface:?}"
-    );
-    event
+    let newest = later.last().unwrap_or(&event).clone();
+    Some(Told {
+        event,
+        surface,
+        newest,
+    })
 }
 
 /// Waits until no stream has built the launch surface for 200 ms, and returns how many builds there
@@ -822,26 +845,38 @@ impl Device {
         self.take_sent()
     }
 
-    /// Reads the device's link until a launch event that `wanted` accepts arrives, and returns it.
-    /// `what` is what the case says when none arrives.
+    /// Reads the device's link until a launch event that `wanted` accepts arrives, and returns it,
+    /// or `None` when the bound passes or the link ends first. A case that holds the worker to an
+    /// event asserts on what this returns in its own body.
+    async fn next_event_within(
+        &mut self,
+        wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
+    ) -> Option<LaunchSurfaceChanged> {
+        let deadline = tokio::time::Instant::now() + BOUND;
+        loop {
+            while let Some(event) = self.sent.pop_front() {
+                if wanted(&event) {
+                    return Some(event);
+                }
+            }
+            let frame = tokio::time::timeout_at(deadline, self.link.recv())
+                .await
+                .ok()?
+                .ok()?;
+            self.sent.extend(launch_event_of(frame));
+        }
+    }
+
+    /// As [`Device::next_event_within`], for a step whose event a case needs to go on and does not
+    /// hold the worker to. `what` is what the case says when none arrives.
     async fn next_event_where(
         &mut self,
         wanted: impl Fn(&LaunchSurfaceChanged) -> bool,
         what: &str,
     ) -> LaunchSurfaceChanged {
-        let deadline = tokio::time::Instant::now() + BOUND;
-        loop {
-            while let Some(event) = self.sent.pop_front() {
-                if wanted(&event) {
-                    return event;
-                }
-            }
-            let frame = tokio::time::timeout_at(deadline, self.link.recv())
-                .await
-                .unwrap_or_else(|_| panic!("{what}"))
-                .expect("the link is open");
-            self.sent.extend(launch_event_of(frame));
-        }
+        self.next_event_within(wanted)
+            .await
+            .unwrap_or_else(|| panic!("{what}"))
     }
 }
 
@@ -856,11 +891,12 @@ fn is_verified(event: &LaunchSurfaceChanged) -> bool {
 async fn a_stream_is_sent_the_launch_view_after_its_first_frame_and_on_each_change() {
     let hosted = managed().await;
     let (mut watcher, _) = attached(&hosted, false).await;
-    let (first, frames_before) = next_launch_event(
-        &mut watcher,
-        "the stream was sent no launch event after its first frame",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the stream was sent no launch event after its first frame"
+    );
+    let (first, frames_before) = heard.expect("asserted above");
     assert!(
         frames_before > 0,
         "a launch event came before the first frame of the stream"
@@ -871,32 +907,30 @@ async fn a_stream_is_sent_the_launch_view_after_its_first_frame_and_on_each_chan
         "the first launch event says {first:?} and the read says {surface:?}"
     );
     let (_typist, _, _) = controlling(&hosted).await;
-    let (second, _) = launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "taking the lease sent no launch event to the other stream",
-    )
+    let heard = launch_event_within(&mut watcher, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
+    assert!(
+        heard.is_some(),
+        "taking the lease sent no launch event to the other stream"
+    );
+    let (second, _) = heard.expect("asserted above");
     assert_eq!(
         second.editor, first.editor,
         "taking the lease changed what the editor says"
     );
 }
 
-/// What a device whose grant leaves the live screen out is told: nothing by the stream, and the
-/// input withheld by the read.
-async fn hidden_is_told_nothing(hidden: &mut Device, hosted: &Hosted) {
+/// What a device whose grant leaves the live screen out was told: the input its read gave, and the
+/// launch events its stream was sent before the answer. The case asserts that the input is
+/// withheld and that no event was sent.
+async fn what_a_hidden_device_is_told(
+    hidden: &mut Device,
+    hosted: &Hosted,
+) -> (LaunchInput, Vec<LaunchSurfaceChanged>) {
     let surface = hidden.surface(hosted).await;
-    let sent = hidden.take_sent();
-    assert!(
-        sent.is_empty(),
-        "a stream that is not shown the live screen was sent a launch event: {sent:?}"
-    );
-    assert_eq!(
-        surface.input,
-        LaunchInput::Withheld,
-        "the read of a caller that is not shown the live screen did not withhold the input"
-    );
+    (surface.input, hidden.take_sent())
 }
 
 /// A stream whose grant leaves the live screen out is sent no launch event, and a stream of the
@@ -911,19 +945,30 @@ async fn a_stream_whose_grant_does_not_reach_the_live_screen_is_sent_no_launch_e
         .await
         .expect("the subscription is answered");
     let (mut shown, _) = attached(&hosted, false).await;
-    next_launch_event(
-        &mut shown,
-        "the stream that is shown the live screen was sent no launch event after its first frame",
-    )
-    .await;
+    let heard = launch_event_within(&mut shown, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the stream that is shown the live screen was sent no launch event after its first frame"
+    );
     let (_typist, _, _) = controlling(&hosted).await;
-    launch_event_where(
-        &mut shown,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "taking the lease sent no launch event to the stream that is shown the live screen",
-    )
+    let heard = launch_event_within(&mut shown, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
-    hidden_is_told_nothing(&mut hidden, &hosted).await;
+    assert!(
+        heard.is_some(),
+        "taking the lease sent no launch event to the stream that is shown the live screen"
+    );
+    let (input, sent) = what_a_hidden_device_is_told(&mut hidden, &hosted).await;
+    assert!(
+        sent.is_empty(),
+        "a stream that is not shown the live screen was sent a launch event: {sent:?}"
+    );
+    assert_eq!(
+        input,
+        LaunchInput::Withheld,
+        "the read of a caller that is not shown the live screen did not withhold the input"
+    );
 }
 
 /// Two connections are each told their own side of the input, and a change of holder that leaves
@@ -934,47 +979,53 @@ async fn two_connections_are_each_sent_their_own_input_and_a_holder_change_with_
     let hosted = managed().await;
     let (mut first, first_attachment) = attached(&hosted, true).await;
     let (mut second, second_attachment) = attached(&hosted, true).await;
-    next_launch_event(
-        &mut first,
-        "the first stream was sent no launch event after its first frame",
-    )
-    .await;
-    next_launch_event(
-        &mut second,
-        "the second stream was sent no launch event after its first frame",
-    )
-    .await;
+    let heard = launch_event_within(&mut first, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the first stream was sent no launch event after its first frame"
+    );
+    let heard = launch_event_within(&mut second, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the second stream was sent no launch event after its first frame"
+    );
     let epoch = acquire(&hosted, &mut first, first_attachment).await;
-    let (told_first, _) = launch_event_where(
-        &mut first,
-        |event| event.input == LaunchInput::HeldHere,
-        "the connection that took the lease was not told that it holds it",
-    )
+    let heard = launch_event_within(&mut first, |event| event.input == LaunchInput::HeldHere).await;
+    assert!(
+        heard.is_some(),
+        "the connection that took the lease was not told that it holds it"
+    );
+    let (told_first, _) = heard.expect("asserted above");
+    let heard = launch_event_within(&mut second, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
-    let (told_second, _) = launch_event_where(
-        &mut second,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "the other connection was not told that the input is held elsewhere",
-    )
-    .await;
+    assert!(
+        heard.is_some(),
+        "the other connection was not told that the input is held elsewhere"
+    );
+    let (told_second, _) = heard.expect("asserted above");
     assert_eq!(
         told_first.editor, told_second.editor,
         "the two connections were told different editors"
     );
     release(&hosted, &mut first, first_attachment, epoch).await;
     acquire(&hosted, &mut second, second_attachment).await;
-    launch_event_where(
-        &mut second,
-        |event| event.input == LaunchInput::HeldHere,
-        "the connection that took the lease after the other was not told that it holds it",
-    )
+    let heard =
+        launch_event_within(&mut second, |event| event.input == LaunchInput::HeldHere).await;
+    assert!(
+        heard.is_some(),
+        "the connection that took the lease after the other was not told that it holds it"
+    );
+    let heard = launch_event_within(&mut first, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
-    let (now_elsewhere, _) = launch_event_where(
-        &mut first,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "the connection that let the lease go was not told that it is held elsewhere now",
-    )
-    .await;
+    assert!(
+        heard.is_some(),
+        "the connection that let the lease go was not told that it is held elsewhere now"
+    );
+    let (now_elsewhere, _) = heard.expect("asserted above");
     assert_eq!(
         now_elsewhere.editor, told_first.editor,
         "the change of holder changed what the editor says"
@@ -1000,70 +1051,116 @@ async fn the_event_and_the_read_agree_for_the_three_holder_relations_both_values
         .expect("the subscription is answered");
     let mut inputs = Vec::new();
     let mut editors = Vec::new();
+    // What the device is told by its read and its stream: the input withheld, and no event.
+    let assert_hidden_is_told_nothing = |told: (LaunchInput, Vec<LaunchSurfaceChanged>)| {
+        let (input, sent) = told;
+        assert!(
+            sent.is_empty(),
+            "a stream that is not shown the live screen was sent a launch event: {sent:?}"
+        );
+        assert_eq!(
+            input,
+            LaunchInput::Withheld,
+            "the read of a caller that is not shown the live screen did not withhold the input"
+        );
+    };
     // Nobody holds the input, and the editor has no fence behind it.
     for (client, what) in [
         (&mut holder, "the first stream"),
         (&mut other, "the second stream"),
     ] {
-        let told = told_what_the_read_says(
-            client,
-            session_id,
-            |_| true,
-            &format!("{what} was sent no launch event after its first frame"),
-        )
-        .await;
-        inputs.push(told.input);
-        editors.push(is_verified(&told));
+        let told = told_what_the_read_says(client, session_id, |_| true).await;
+        assert!(
+            told.is_some(),
+            "{what} was sent no launch event after its first frame"
+        );
+        let told = told.expect("asserted above");
+        assert!(
+            says(&told.surface, &told.newest),
+            "the event says {:?} and the read says {:?}",
+            told.newest,
+            told.surface
+        );
+        inputs.push(told.event.input);
+        editors.push(is_verified(&told.event));
     }
-    hidden_is_told_nothing(&mut hidden, &hosted).await;
+    assert_hidden_is_told_nothing(what_a_hidden_device_is_told(&mut hidden, &hosted).await);
     // The first connection takes the lease.
     let epoch = acquire(&hosted, &mut holder, holder_attachment).await;
-    let told = told_what_the_read_says(
-        &mut holder,
-        session_id,
-        |event| event.input == LaunchInput::HeldHere,
-        "the holder was not told that it holds the input",
-    )
+    let told = told_what_the_read_says(&mut holder, session_id, |event| {
+        event.input == LaunchInput::HeldHere
+    })
     .await;
-    inputs.push(told.input);
-    let told = told_what_the_read_says(
-        &mut other,
-        session_id,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "the other connection was not told that the input is held elsewhere",
-    )
+    assert!(
+        told.is_some(),
+        "the holder was not told that it holds the input"
+    );
+    let told = told.expect("asserted above");
+    assert!(
+        says(&told.surface, &told.newest),
+        "the event says {:?} and the read says {:?}",
+        told.newest,
+        told.surface
+    );
+    inputs.push(told.event.input);
+    let told = told_what_the_read_says(&mut other, session_id, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
-    inputs.push(told.input);
-    hidden_is_told_nothing(&mut hidden, &hosted).await;
+    assert!(
+        told.is_some(),
+        "the other connection was not told that the input is held elsewhere"
+    );
+    let told = told.expect("asserted above");
+    assert!(
+        says(&told.surface, &told.newest),
+        "the event says {:?} and the read says {:?}",
+        told.newest,
+        told.surface
+    );
+    inputs.push(told.event.input);
+    assert_hidden_is_told_nothing(what_a_hidden_device_is_told(&mut hidden, &hosted).await);
     // A fence stands behind a prompt.
     stand_a_prompt(&hosted, 1);
     for (client, what) in [
         (&mut holder, "the holder"),
         (&mut other, "the other connection"),
     ] {
-        let told = told_what_the_read_says(
-            client,
-            session_id,
-            is_verified,
-            &format!("{what} was not told that the editor is verified"),
-        )
-        .await;
-        inputs.push(told.input);
-        editors.push(is_verified(&told));
+        let told = told_what_the_read_says(client, session_id, is_verified).await;
+        assert!(
+            told.is_some(),
+            "{what} was not told that the editor is verified"
+        );
+        let told = told.expect("asserted above");
+        assert!(
+            says(&told.surface, &told.newest),
+            "the event says {:?} and the read says {:?}",
+            told.newest,
+            told.surface
+        );
+        inputs.push(told.event.input);
+        editors.push(is_verified(&told.event));
     }
-    hidden_is_told_nothing(&mut hidden, &hosted).await;
+    assert_hidden_is_told_nothing(what_a_hidden_device_is_told(&mut hidden, &hosted).await);
     release(&hosted, &mut holder, holder_attachment, epoch).await;
     for (client, what) in [
         (&mut holder, "the holder"),
         (&mut other, "the other connection"),
     ] {
-        told_what_the_read_says(
-            client,
-            session_id,
-            |event| event.input == LaunchInput::Free,
-            &format!("{what} was not told that the input is free after the release"),
-        )
-        .await;
+        let told =
+            told_what_the_read_says(client, session_id, |event| event.input == LaunchInput::Free)
+                .await;
+        assert!(
+            told.is_some(),
+            "{what} was not told that the input is free after the release"
+        );
+        let told = told.expect("asserted above");
+        assert!(
+            says(&told.surface, &told.newest),
+            "the event says {:?} and the read says {:?}",
+            told.newest,
+            told.surface
+        );
     }
     for relation in [
         LaunchInput::Free,
@@ -1187,19 +1284,20 @@ async fn a_release_sends_the_holder_change() {
     let hosted = managed().await;
     let (mut watcher, _) = attached(&hosted, false).await;
     let (mut typist, typing, epoch) = controlling(&hosted).await;
-    launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "taking the lease sent no launch event to the other stream",
-    )
+    let heard = launch_event_within(&mut watcher, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
+    assert!(
+        heard.is_some(),
+        "taking the lease sent no launch event to the other stream"
+    );
     release(&hosted, &mut typist, typing, epoch).await;
-    launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::Free,
-        "the release sent no launch event to the other stream",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |event| event.input == LaunchInput::Free).await;
+    assert!(
+        heard.is_some(),
+        "the release sent no launch event to the other stream"
+    );
 }
 
 /// A detach of the attachment that holds the lease is told to the other stream.
@@ -1208,19 +1306,20 @@ async fn a_detach_sends_the_holder_change_to_the_other_streams() {
     let hosted = managed().await;
     let (mut watcher, _) = attached(&hosted, false).await;
     let (mut typist, typing, _) = controlling(&hosted).await;
-    launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "taking the lease sent no launch event to the other stream",
-    )
+    let heard = launch_event_within(&mut watcher, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
+    assert!(
+        heard.is_some(),
+        "taking the lease sent no launch event to the other stream"
+    );
     detach(&hosted, &mut typist, typing).await;
-    launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::Free,
-        "the detach sent no launch event to the other stream",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |event| event.input == LaunchInput::Free).await;
+    assert!(
+        heard.is_some(),
+        "the detach sent no launch event to the other stream"
+    );
 }
 
 /// A keystroke is not held back by a view that waits for a connection's attachment list: the build
@@ -1320,13 +1419,17 @@ async fn a_keystroke_is_accepted_while_a_launch_surface_read_waits_for_the_attac
     );
 }
 
-/// Waits until a stop that the case armed says its step has been reached. `what` is what the case
-/// says when it is not.
+/// Waits until a stop that the case armed says its step has been reached, and returns whether it
+/// was: the bound passes, or the stop is dropped, when the step is never reached. A case that holds
+/// the worker to the step asserts on what this returns in its own body.
+async fn reached(at: tokio::sync::oneshot::Receiver<()>) -> bool {
+    matches!(tokio::time::timeout(BOUND, at).await, Ok(Ok(())))
+}
+
+/// As [`reached`], for a step that a case needs to go on and does not hold the worker to. `what` is
+/// what the case says when it is not reached.
 async fn arrived(at: tokio::sync::oneshot::Receiver<()>, what: &str) {
-    tokio::time::timeout(BOUND, at)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"))
-        .expect("the stop was armed and not dropped");
+    assert!(reached(at).await, "{what}");
 }
 
 /// Whether the editor changed since the fence.
@@ -1498,18 +1601,20 @@ async fn a_burst_whose_final_view_equals_the_last_sent_still_sends_an_event() {
     let session_id = hosted.session_id;
     let (mut typist, typing) = attached_without_a_stream(&hosted, true).await;
     let (mut watcher, _) = attached(&hosted, false).await;
-    next_launch_event(
-        &mut watcher,
-        "the stream was sent no launch event after its first frame",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the stream was sent no launch event after its first frame"
+    );
     let epoch = acquire(&hosted, &mut typist, typing).await;
-    launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "taking the lease sent no launch event to the other stream",
-    )
+    let heard = launch_event_within(&mut watcher, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
+    assert!(
+        heard.is_some(),
+        "taking the lease sent no launch event to the other stream"
+    );
     // A barrier and a quiet count, so that the stop meets the change below and no other.
     let (_, owed) = surface_and_events_before_it(&mut watcher, session_id).await;
     quiet_builds(&hosted).await;
@@ -1520,11 +1625,10 @@ async fn a_burst_whose_final_view_equals_the_last_sent_still_sends_an_event() {
     let (at_the_wake, go) = hosted.service.stall_a_launch_view_before_its_build();
     // The first change lets the lease go, and the task takes it. The second takes the lease again.
     release(&hosted, &mut typist, typing, epoch).await;
-    arrived(
-        at_the_wake,
-        "the task did not take the change that the release made",
-    )
-    .await;
+    assert!(
+        reached(at_the_wake).await,
+        "the task did not take the change that the release made"
+    );
     let read = surface_over(&mut typist, session_id).await;
     assert_eq!(
         read.input,
@@ -1533,11 +1637,12 @@ async fn a_burst_whose_final_view_equals_the_last_sent_still_sends_an_event() {
     );
     acquire(&hosted, &mut typist, typing).await;
     go.send(()).expect("the task waits");
-    let (told, _) = next_launch_event(
-        &mut watcher,
-        "a burst that ended on what the stream was last told sent no launch event",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "a burst that ended on what the stream was last told sent no launch event"
+    );
+    let (told, _) = heard.expect("asserted above");
     assert_eq!(
         told.input,
         LaunchInput::HeldElsewhere,
@@ -1551,19 +1656,20 @@ async fn a_connections_cleanup_sends_the_holder_change_to_the_other_streams() {
     let hosted = managed().await;
     let (mut watcher, _) = attached(&hosted, false).await;
     let (typist, _, _) = controlling(&hosted).await;
-    launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "taking the lease sent no launch event to the other stream",
-    )
+    let heard = launch_event_within(&mut watcher, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
+    assert!(
+        heard.is_some(),
+        "taking the lease sent no launch event to the other stream"
+    );
     drop(typist);
-    launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::Free,
-        "the end of the connection that held the lease sent no launch event to the other stream",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |event| event.input == LaunchInput::Free).await;
+    assert!(
+        heard.is_some(),
+        "the end of the connection that held the lease sent no launch event to the other stream"
+    );
 }
 
 /// The withdrawal of a connection by a restriction of local access is told to a stream that the
@@ -1577,30 +1683,33 @@ async fn a_restriction_withdrawal_sends_the_holder_change_to_the_other_streams()
         .subscribe(&hosted, watching)
         .await
         .expect("subscribes");
-    device
-        .next_event_where(
-            |event| event.input == LaunchInput::Free,
-            "the device's stream was sent no launch event after its first frame",
-        )
+    let heard = device
+        .next_event_within(|event| event.input == LaunchInput::Free)
         .await;
+    assert!(
+        heard.is_some(),
+        "the device's stream was sent no launch event after its first frame"
+    );
     let (_typist, _, _) = controlling(&hosted).await;
-    device
-        .next_event_where(
-            |event| event.input == LaunchInput::HeldElsewhere,
-            "taking the lease sent no launch event to the device's stream",
-        )
+    let heard = device
+        .next_event_within(|event| event.input == LaunchInput::HeldElsewhere)
         .await;
+    assert!(
+        heard.is_some(),
+        "taking the lease sent no launch event to the device's stream"
+    );
     let mut authority = daemon_link(&hosted, ControllerConnectionRole::Authority).await;
     authority
         .announce_local_access(closed(1))
         .await
         .expect("the worker takes the statement");
-    device
-        .next_event_where(
-            |event| event.input == LaunchInput::Free,
-            "the withdrawal of the connection that held the lease sent no launch event to the device's stream",
-        )
+    let heard = device
+        .next_event_within(|event| event.input == LaunchInput::Free)
         .await;
+    assert!(
+        heard.is_some(),
+        "the withdrawal of the connection that held the lease sent no launch event to the device's stream"
+    );
 }
 
 /// An event that the task built while its connection was being withdrawn is not written: the
@@ -1666,18 +1775,17 @@ async fn the_domain_and_the_list_are_free_while_the_event_waits_to_be_written() 
     let session_id = hosted.session_id;
     let (mut typist, typing) = attached_without_a_stream(&hosted, true).await;
     let (mut watcher, _) = attached(&hosted, false).await;
-    next_launch_event(
-        &mut watcher,
-        "the stream was sent no launch event after its first frame",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the stream was sent no launch event after its first frame"
+    );
     let (at_the_write, go) = hosted.service.stall_a_launch_event_before_its_write();
     let epoch = acquire(&hosted, &mut typist, typing).await;
-    arrived(
-        at_the_write,
-        "the task did not reach the write of its event",
-    )
-    .await;
+    assert!(
+        reached(at_the_write).await,
+        "the task did not reach the write of its event"
+    );
     let (sent, accepted) = std::sync::mpsc::channel();
     // The task keeps the client, so that the end of its connection is not the one the stop below
     // waits for.
@@ -1695,11 +1803,10 @@ async fn the_domain_and_the_list_are_free_while_the_event_waits_to_be_written() 
         .service
         .stall_a_connection_after_its_attachments_are_taken();
     drop(watcher);
-    arrived(
-        taken,
-        "the connection's attachments were not taken while the event waited to be written",
-    )
-    .await;
+    assert!(
+        reached(taken).await,
+        "the connection's attachments were not taken while the event waited to be written"
+    );
     go_taken.send(()).expect("the connection waits");
     go.send(()).expect("the task waits");
     let _typist = typing_task.await.expect("the keystroke task ended");
@@ -1715,11 +1822,11 @@ async fn an_attach_takes_no_lease_and_sends_no_event_and_the_lease_taken_after_i
     let (mut holder, _) = attached(&hosted, true).await;
     let (mut other, _) = attached(&hosted, false).await;
     for client in [&mut holder, &mut other] {
-        next_launch_event(
-            client,
-            "the stream was sent no launch event after its first frame",
-        )
-        .await;
+        let heard = launch_event_within(client, |_| true).await;
+        assert!(
+            heard.is_some(),
+            "the stream was sent no launch event after its first frame"
+        );
     }
     let builds = quiet_builds(&hosted).await;
     let second = attach_over(&hosted, &mut holder, true, Dimensions::new(80, 24)).await;
@@ -1733,18 +1840,20 @@ async fn an_attach_takes_no_lease_and_sends_no_event_and_the_lease_taken_after_i
         "an attach made a stream build the launch surface"
     );
     acquire(&hosted, &mut holder, second).await;
-    launch_event_where(
-        &mut holder,
-        |event| event.input == LaunchInput::HeldHere,
-        "the lease taken on a second attachment did not tell its connection it holds it",
-    )
+    let heard =
+        launch_event_within(&mut holder, |event| event.input == LaunchInput::HeldHere).await;
+    assert!(
+        heard.is_some(),
+        "the lease taken on a second attachment did not tell its connection it holds it"
+    );
+    let heard = launch_event_within(&mut other, |event| {
+        event.input == LaunchInput::HeldElsewhere
+    })
     .await;
-    launch_event_where(
-        &mut other,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "the lease taken on a second attachment did not tell another connection it is held elsewhere",
-    )
-    .await;
+    assert!(
+        heard.is_some(),
+        "the lease taken on a second attachment did not tell another connection it is held elsewhere"
+    );
 }
 
 /// A detach that lands between the task's read of the domain and its question to the list makes an
@@ -1755,39 +1864,38 @@ async fn a_detach_between_the_domain_read_and_the_list_read_sends_the_corrected_
     let hosted = managed().await;
     let (mut parent, _) = attached(&hosted, false).await;
     let held = attach_over(&hosted, &mut parent, true, Dimensions::new(80, 24)).await;
-    next_launch_event(
-        &mut parent,
-        "the stream was sent no launch event after its first frame",
-    )
-    .await;
+    let heard = launch_event_within(&mut parent, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the stream was sent no launch event after its first frame"
+    );
     quiet_builds(&hosted).await;
     // The lease is the change that the task is woken for. It reads the holder and stops there.
     let (at_the_owner, go) = hosted.service.stall_a_launch_view_before_its_owner();
     acquire(&hosted, &mut parent, held).await;
-    arrived(
-        at_the_owner,
-        "the task did not reach its question to the list",
-    )
-    .await;
+    assert!(
+        reached(at_the_owner).await,
+        "the task did not reach its question to the list"
+    );
     detach(&hosted, &mut parent, held).await;
     go.send(()).expect("the task waits");
-    let (crossed, _) = launch_event_where(
-        &mut parent,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "the answer that the detach made between the two reads was not sent",
-    )
-    .await;
+    // The first event after the stop is the answer that was never true at one instant.
+    let heard = launch_event_within(&mut parent, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "the answer that the detach made between the two reads was not sent"
+    );
+    let (crossed, _) = heard.expect("asserted above");
     assert_eq!(
         crossed.input,
         LaunchInput::HeldElsewhere,
-        "the holder was read before the detach and the list after it"
+        "the holder was read before the detach and the list after it: {crossed:?}"
     );
-    launch_event_where(
-        &mut parent,
-        |event| event.input == LaunchInput::Free,
-        "the release that the detach made sent no corrected launch event",
-    )
-    .await;
+    let heard = launch_event_within(&mut parent, |event| event.input == LaunchInput::Free).await;
+    assert!(
+        heard.is_some(),
+        "the release that the detach made sent no corrected launch event"
+    );
 }
 
 /// An event that the task built while its connection was being withdrawn by a newer generation is
