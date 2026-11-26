@@ -4849,6 +4849,67 @@ async fn device_preview_key_update_via_controller() {
         .unwrap();
 }
 
+/// The document of a destination whose history starts at a moment lists the bound's omission and
+/// the omission of lines with no production time with the count 0, and a queued message of that
+/// form is read back whole: the reasons are the names it already knew, and a count of 0 is a count.
+#[test]
+fn message_from_reads_whole_the_document_of_a_destination_whose_history_starts_at_a_moment() {
+    let filter = kr_worker::history_filter::HistoryFilter::new(
+        kr_worker::history_filter::ViewerScope::from_history(
+            &kr_protocol::grant::HistoryScope {
+                lower_bound_ms: kr_protocol::scalars::Nullable::some(
+                    kr_protocol::scalars::TimestampMs::new(5_000),
+                ),
+                include_live_screen: true,
+                named_questions: kr_protocol::scalars::CanonicalSet::new(),
+                named_approvals: kr_protocol::scalars::CanonicalSet::new(),
+            },
+            true,
+        ),
+    );
+    let granted_sessions = SessionSelector::These {
+        session_ids: [SessionId::new(uuid(1))].into_iter().collect(),
+    };
+    let line = |at: Option<u64>, text: &str| kr_delivery::external::ContentLine {
+        produced_at_ms: at,
+        session_id: Some(SessionId::new(uuid(1))),
+        text: text.to_owned(),
+    };
+
+    let composed = kr_delivery::external::compose(
+        DestinationKind::Webhook,
+        PushAlert::WorkComplete,
+        vec![
+            line(Some(1_000), "older than the history"),
+            line(Some(2_000), "older still"),
+            line(None, "no production time"),
+            line(Some(9_000), "inside the history"),
+        ],
+        &filter,
+        &granted_sessions,
+        Some("delivery-2".to_owned()),
+    )
+    .expect("compose succeeds");
+    assert_eq!(
+        composed.withheld,
+        vec![
+            (kr_delivery::external::Withheld::OutsideHistoryScope, 0),
+            (kr_delivery::external::Withheld::NoProductionTime, 0),
+        ]
+    );
+
+    let json = kr_delivery::producer::message_json(&composed);
+    assert_eq!(
+        json["withheld"],
+        serde_json::json!([["outside_history_scope", "0"], ["no_production_time", "0"]])
+    );
+    let bytes = serde_json::to_vec(&json).expect("serialized");
+    let restored =
+        kr_controller::push::client::message_from(&bytes).expect("restored from serialized json");
+    assert_eq!(restored, composed, "the whole document is read back");
+    assert!(!restored.is_complete());
+}
+
 #[test]
 fn message_from_restores_withheld_metadata_and_rejects_invalid_timestamps() {
     let filter = kr_worker::history_filter::HistoryFilter::new(

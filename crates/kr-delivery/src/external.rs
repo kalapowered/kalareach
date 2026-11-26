@@ -84,11 +84,15 @@ impl Timed for ContentLine {
 /// Why a line did not reach the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Withheld {
-    /// It is outside the viewer's history scope.
+    /// It is outside the viewer's history scope. For a destination whose history starts at a
+    /// moment the count is 0 for what lies before that moment: left out and not counted, since
+    /// a number would say how much history there is from before it.
     OutsideHistoryScope,
     /// It names a session the grant does not.
     ResourceNotGranted,
-    /// It carries no production time, so nothing can place it inside a scope.
+    /// It carries no production time, so nothing can place it inside a scope. For a destination
+    /// whose history starts at a moment the count is 0: left out and not counted, since a number
+    /// would say how many of the lines lie outside its history.
     NoProductionTime,
 }
 
@@ -100,6 +104,19 @@ impl Withheld {
             Self::OutsideHistoryScope => "outside_history_scope",
             Self::ResourceNotGranted => "resource_not_granted",
             Self::NoProductionTime => "no_production_time",
+        }
+    }
+
+    /// The sentence a message says for this reason when it does not say how many.
+    const fn said_without_a_number(self) -> &'static str {
+        match self {
+            Self::OutsideHistoryScope => {
+                "Some items older than this destination's history were left out."
+            }
+            Self::ResourceNotGranted => {
+                "Some items from sessions this destination does not name were left out."
+            }
+            Self::NoProductionTime => "Some items with no recorded time were left out.",
         }
     }
 
@@ -126,7 +143,8 @@ pub struct ExternalMessage {
     pub body: String,
     /// What the content was derived from, published beside it.
     pub provenance: Provenance,
-    /// What was kept back, and why, so the message can say it is partial.
+    /// What was kept back, and why, so the message can say it is partial. A count of 0 means left
+    /// out and not counted.
     pub withheld: Vec<(Withheld, u64)>,
 }
 
@@ -227,11 +245,35 @@ pub fn compose(
         }
     };
 
-    // Resource authority first, because it does not depend on time and a line the grant does not
-    // name is not a line whose timestamp is worth reading.
+    // A destination whose history starts at a moment is told that lines were left out for the two
+    // reasons that would say how much history lies outside it, and not how many: a line from before
+    // that moment, and a line with no production time, which cannot be placed inside it. In
+    // production a grant with no history bound has its own start as the bound, so only a scope
+    // that starts at the first moment reaches every line.
+    let bounded = filter.scope().lower_bound_ms() != Some(0);
+    let mut before_the_bound = false;
+    let mut with_no_time = false;
+
+    // For a bounded destination the date comes first, as it does in the filter: a line the history
+    // does not reach is the bound's whether or not the grant names its session. Resource authority
+    // next, because it does not depend on time and a line the grant does not name is not a line
+    // whose timestamp is worth reading.
     let mut candidates = Vec::new();
     let mut hosts_own = Vec::new();
     for line in lines {
+        if bounded {
+            match (line.produced_at_ms, line.session_id) {
+                (None, _) => {
+                    with_no_time = true;
+                    continue;
+                }
+                (Some(at), Some(_)) if !filter.reaches(Surface::EventPage, at) => {
+                    before_the_bound = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
         match line.session_id {
             Some(session) if !sessions.admits(session) => {
                 count(Withheld::ResourceNotGranted, 1);
@@ -243,15 +285,7 @@ pub fn compose(
     }
 
     let filtered = filter.filter(Surface::EventPage, candidates);
-    // Every run, whatever its reason: this message still tells how many lines the filter left out.
-    count(
-        Withheld::OutsideHistoryScope,
-        filtered
-            .withheld
-            .iter()
-            .map(|run| run.count)
-            .fold(0, u64::saturating_add),
-    );
+    count(Withheld::OutsideHistoryScope, filtered.withheld_entries());
     let mut kept = filtered.kept;
 
     // A message with no line of any session left in it is this host's own generic alert and the
@@ -264,7 +298,7 @@ pub fn compose(
             alert,
             hosts_own,
             Provenance::over(SourceInterval::at(0)),
-            withheld,
+            with_the_uncounted(withheld, before_the_bound, with_no_time),
             delivery_id,
         ));
     }
@@ -304,10 +338,8 @@ pub fn compose(
                 })
                 .cloned()
                 .collect();
-            count(
-                Withheld::OutsideHistoryScope,
-                before.saturating_sub(narrowed.len() as u64),
-            );
+            // What the narrowing dropped lies before the bound, which is not counted.
+            before_the_bound |= before > narrowed.len() as u64;
             let mut rebuilt = Provenance::over(interval);
             rebuilt.resources = narrowed
                 .iter()
@@ -316,7 +348,13 @@ pub fn compose(
                 .into_iter()
                 .collect();
             narrowed.extend(hosts_own);
-            return Ok(assemble(alert, narrowed, rebuilt, withheld, delivery_id));
+            return Ok(assemble(
+                alert,
+                narrowed,
+                rebuilt,
+                with_the_uncounted(withheld, before_the_bound, with_no_time),
+                delivery_id,
+            ));
         }
         DerivedDecision::Omit { reason } => {
             return Err(DeliveryError::NotAuthorised(format!(
@@ -325,7 +363,30 @@ pub fn compose(
         }
     };
     kept.extend(hosts_own);
-    Ok(assemble(alert, kept, provenance, withheld, delivery_id))
+    Ok(assemble(
+        alert,
+        kept,
+        provenance,
+        with_the_uncounted(withheld, before_the_bound, with_no_time),
+        delivery_id,
+    ))
+}
+
+/// Adds the reasons a bounded destination is told without a number, each with the count 0, after
+/// the reasons that are counted: an entry of its own, so that a numbered one for the same reason
+/// beside it is kept.
+fn with_the_uncounted(
+    mut withheld: Vec<(Withheld, u64)>,
+    before_the_bound: bool,
+    with_no_time: bool,
+) -> Vec<(Withheld, u64)> {
+    if before_the_bound {
+        withheld.push((Withheld::OutsideHistoryScope, 0));
+    }
+    if with_no_time {
+        withheld.push((Withheld::NoProductionTime, 0));
+    }
+    withheld
 }
 
 fn assemble(
@@ -341,16 +402,26 @@ fn assemble(
         body.push('\n');
         body.push_str(&line.text);
     }
-    if !withheld.is_empty() {
-        let total: u64 = withheld.iter().map(|(_, count)| *count).sum();
+    let counted: Vec<&(Withheld, u64)> = withheld.iter().filter(|(_, count)| *count > 0).collect();
+    if !counted.is_empty() {
+        let total: u64 = counted.iter().map(|(_, count)| *count).sum();
         body.push_str(&format!(
             "\n\n{total} item(s) were left out of this message: {}.",
-            withheld
+            counted
                 .iter()
                 .map(|(reason, count)| format!("{count} {}", reason.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    let uncounted: Vec<&str> = withheld
+        .iter()
+        .filter(|(_, count)| *count == 0)
+        .map(|(reason, _)| reason.said_without_a_number())
+        .collect();
+    if !uncounted.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&uncounted.join(" "));
     }
     body.push_str("\n\n");
     body.push_str(RECIPIENTS_CAN_READ);
@@ -749,7 +820,8 @@ mod tests {
     /// whatever their history reaches and whether or not they may see a session at all, since
     /// what the viewer may be told of the host was decided where the notice was placed in an
     /// audience. The control: a session's line that the same viewer's filter does not reach is
-    /// still left out, and the message says one line was.
+    /// still left out, and the message says so: with the number for a viewer who may not see
+    /// sessions, and without one for a viewer whose history does not reach the line.
     #[test]
     fn a_line_with_no_session_is_carried_whatever_the_viewers_history() {
         use kr_protocol::grant::HistoryScope;
@@ -761,17 +833,19 @@ mod tests {
             named_approvals: CanonicalSet::new(),
         };
         let viewers = [
-            ("a history cursor", reaching(5_000)),
+            ("a history cursor", reaching(5_000), 0),
             (
                 "no retained history",
                 ViewerScope::from_history(&no_history, true),
+                0,
             ),
             (
                 "no retained history and no session.view",
                 ViewerScope::from_history(&no_history, false),
+                1,
             ),
         ];
-        for (name, viewer) in viewers {
+        for (name, viewer, counted) in viewers {
             let message = compose(
                 DestinationKind::Slack,
                 PushAlert::SessionNeedsAttention,
@@ -794,10 +868,341 @@ mod tests {
             );
             assert_eq!(
                 message.withheld,
-                vec![(Withheld::OutsideHistoryScope, 1)],
+                vec![(Withheld::OutsideHistoryScope, counted)],
                 "{name}: only the session's line was left out"
             );
         }
+    }
+
+    /// The scope of a viewer whose grant reaches no retained history, drawn the live screen or not.
+    fn no_retained_history(include_live_screen: bool) -> ViewerScope {
+        ViewerScope::from_history(
+            &kr_protocol::grant::HistoryScope {
+                lower_bound_ms: kr_protocol::scalars::Nullable::null(),
+                include_live_screen,
+                named_questions: kr_protocol::scalars::CanonicalSet::new(),
+                named_approvals: kr_protocol::scalars::CanonicalSet::new(),
+            },
+            true,
+        )
+    }
+
+    /// What a message says, without a number, when the history bound left items out.
+    const BOUND_SENTENCE: &str = "Some items older than this destination's history were left out.";
+
+    /// What a message says, without a number, when items with no production time were left out of a
+    /// destination whose history starts at a moment.
+    const UNTIMED_SENTENCE: &str = "Some items with no recorded time were left out.";
+
+    /// A destination whose history starts at a moment is told that items older than its history
+    /// were left out, and not how many: how many there were would say how much history there is
+    /// from before the bound. The message is partial, carries what its history reaches, and has no
+    /// count line when nothing was counted.
+    #[test]
+    fn a_destination_with_a_history_bound_is_told_the_bound_left_items_out_and_not_how_many() {
+        let filter = HistoryFilter::new(reaching(5_000));
+        let message = compose(
+            DestinationKind::Discord,
+            PushAlert::WorkComplete,
+            vec![
+                line(Some(session(1)), Some(1_000), "older, first"),
+                line(Some(session(1)), Some(2_000), "older, second"),
+                line(Some(session(1)), Some(3_000), "older, third"),
+                line(Some(session(1)), Some(9_000), "inside the history"),
+            ],
+            &filter,
+            &granted(&[session(1)]),
+            None,
+        )
+        .expect("a message");
+        assert!(message.body.contains("inside the history"));
+        assert!(!message.body.contains("older, "));
+        assert_eq!(message.withheld, vec![(Withheld::OutsideHistoryScope, 0)]);
+        assert!(!message.is_complete());
+        assert!(message.body.contains(BOUND_SENTENCE));
+        assert!(
+            !message.body.contains("item(s)"),
+            "nothing was counted, so there is no count line"
+        );
+        assert!(
+            !message.body.contains("outside_history_scope"),
+            "the reason is said in words and not as a name beside a number"
+        );
+    }
+
+    /// The reasons that are counted keep their numbers beside the bound's sentence, and the count
+    /// line leaves the bound out.
+    #[test]
+    fn a_bounded_destination_keeps_the_numbers_of_the_reasons_that_are_counted() {
+        let filter = HistoryFilter::new(reaching(5_000));
+        let message = compose(
+            DestinationKind::Slack,
+            PushAlert::WorkComplete,
+            vec![
+                line(Some(session(1)), Some(9_000), "inside the history"),
+                line(Some(session(2)), Some(9_000), "not named, first"),
+                line(Some(session(2)), Some(9_500), "not named, second"),
+                line(Some(session(1)), Some(1_000), "older"),
+            ],
+            &filter,
+            &granted(&[session(1)]),
+            None,
+        )
+        .expect("a message");
+        assert_eq!(
+            message.withheld,
+            vec![
+                (Withheld::ResourceNotGranted, 2),
+                (Withheld::OutsideHistoryScope, 0)
+            ]
+        );
+        assert!(
+            message
+                .body
+                .contains("2 item(s) were left out of this message: 2 resource_not_granted."),
+            "the count line is the counted reasons' alone: {}",
+            message.body
+        );
+        assert!(message.body.contains(BOUND_SENTENCE));
+    }
+
+    /// A line from a session the grant does not name and from before the bound is the bound's: the
+    /// resource test does not come first, since it would count a line that lies outside the
+    /// history. The same line from inside the history is the resource scope's.
+    #[test]
+    fn an_entry_outside_the_resource_scope_and_before_the_bound_is_the_bounds() {
+        let filter = HistoryFilter::new(reaching(5_000));
+        let compose_with = |at: u64| {
+            compose(
+                DestinationKind::Slack,
+                PushAlert::WorkComplete,
+                vec![
+                    line(Some(session(1)), Some(9_000), "inside the history"),
+                    line(Some(session(2)), Some(at), "not named"),
+                ],
+                &filter,
+                &granted(&[session(1)]),
+                None,
+            )
+            .expect("a message")
+        };
+        assert_eq!(
+            compose_with(1_000).withheld,
+            vec![(Withheld::OutsideHistoryScope, 0)]
+        );
+        assert_eq!(
+            compose_with(9_000).withheld,
+            vec![(Withheld::ResourceNotGranted, 1)]
+        );
+    }
+
+    /// A line with no production time, offered to a destination whose history starts at a moment,
+    /// is not counted and is said in a sentence of its own with no number: a count of them would
+    /// say how many of the lines lie outside the history.
+    #[test]
+    fn a_line_with_no_production_time_is_not_counted_for_a_bounded_destination() {
+        let filter = HistoryFilter::new(reaching(5_000));
+        let message = compose(
+            DestinationKind::Email,
+            PushAlert::SessionNeedsAttention,
+            vec![
+                line(Some(session(1)), None, "a session's line, no time"),
+                line(None, None, "the host's line, no time"),
+                line(Some(session(1)), Some(9_000), "inside the history"),
+            ],
+            &filter,
+            &granted(&[session(1)]),
+            None,
+        )
+        .expect("a message");
+        assert_eq!(message.withheld, vec![(Withheld::NoProductionTime, 0)]);
+        assert!(message.body.contains("inside the history"));
+        assert!(!message.body.contains("no time"));
+        assert!(message.body.contains(UNTIMED_SENTENCE));
+        assert!(!message.body.contains("item(s)"));
+        assert!(!message.body.contains("no_production_time"));
+    }
+
+    /// A destination whose history reaches every moment is told what it is told today: a line with
+    /// no production time is counted under its name, and no entry of the message has a zero count.
+    #[test]
+    fn a_destination_whose_history_reaches_every_moment_is_given_no_zero_entry() {
+        for (name, viewer) in [
+            ("the owner", ViewerScope::owner()),
+            ("a grant from the first moment", reaching(0)),
+        ] {
+            let message = compose(
+                DestinationKind::Telegram,
+                PushAlert::WorkComplete,
+                vec![
+                    line(Some(session(1)), None, "no time"),
+                    line(Some(session(2)), Some(1_000), "not named"),
+                    line(Some(session(1)), Some(1_000), "inside the history"),
+                ],
+                &HistoryFilter::new(viewer),
+                &granted(&[session(1)]),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                message.withheld,
+                vec![
+                    (Withheld::NoProductionTime, 1),
+                    (Withheld::ResourceNotGranted, 1)
+                ],
+                "{name}"
+            );
+            assert!(
+                message.withheld.iter().all(|(_, count)| *count > 0),
+                "{name}: no zero entry"
+            );
+            assert!(
+                message.body.contains(
+                    "2 item(s) were left out of this message: 1 no_production_time, \
+                     1 resource_not_granted."
+                ),
+                "{name}: {}",
+                message.body
+            );
+            assert!(!message.body.contains("Some items"), "{name}");
+        }
+    }
+
+    /// A grant that reaches no retained history is told, as a grant with a bound is, that items
+    /// older than its history were left out and not how many, whether or not it is drawn the live
+    /// screen; the host's own words still reach it.
+    #[test]
+    fn a_grant_with_no_retained_history_is_told_the_bound_left_items_out_and_not_how_many() {
+        for include_live_screen in [false, true] {
+            let message = compose(
+                DestinationKind::Slack,
+                PushAlert::WorkComplete,
+                vec![
+                    line(None, Some(1_000), "the host's own words"),
+                    line(Some(session(1)), Some(1_000), "an old line"),
+                    line(Some(session(1)), Some(9_000), "a later line"),
+                ],
+                &HistoryFilter::new(no_retained_history(include_live_screen)),
+                &granted(&[session(1)]),
+                None,
+            )
+            .expect("a message");
+            let name = format!("live screen {include_live_screen}");
+            assert!(message.body.contains("the host's own words"), "{name}");
+            assert!(!message.body.contains("old line"), "{name}");
+            assert!(!message.body.contains("later line"), "{name}");
+            assert_eq!(
+                message.withheld,
+                vec![(Withheld::OutsideHistoryScope, 0)],
+                "{name}"
+            );
+            assert!(message.body.contains(BOUND_SENTENCE), "{name}");
+            assert!(!message.body.contains("item(s)"), "{name}");
+        }
+    }
+
+    /// A grant with a bound and no `session.view` is still told how many items it could not see
+    /// inside its history, beside the bound's sentence: the two entries are both kept.
+    #[test]
+    fn a_grant_without_session_view_is_told_how_many_it_could_not_see_beside_the_bound() {
+        let scope = ViewerScope::from_history(
+            &kr_protocol::grant::HistoryScope {
+                lower_bound_ms: kr_protocol::scalars::Nullable::some(TimestampMs::new(5_000)),
+                include_live_screen: true,
+                named_questions: kr_protocol::scalars::CanonicalSet::new(),
+                named_approvals: kr_protocol::scalars::CanonicalSet::new(),
+            },
+            false,
+        );
+        let message = compose(
+            DestinationKind::Slack,
+            PushAlert::WorkComplete,
+            vec![
+                line(Some(session(1)), Some(1_000), "older"),
+                line(Some(session(1)), Some(9_000), "inside the history"),
+            ],
+            &HistoryFilter::new(scope),
+            &granted(&[session(1)]),
+            None,
+        )
+        .expect("a message");
+        assert_eq!(
+            message.withheld,
+            vec![
+                (Withheld::OutsideHistoryScope, 1),
+                (Withheld::OutsideHistoryScope, 0)
+            ]
+        );
+        assert!(
+            message
+                .body
+                .contains("1 item(s) were left out of this message: 1 outside_history_scope.")
+        );
+        assert!(message.body.contains(BOUND_SENTENCE));
+    }
+
+    /// Adds the digit runs of `text`: `7 items in 2024` holds `7` and `2024`.
+    fn digit_runs(text: &str, found: &mut Vec<String>) {
+        found.extend(
+            text.split(|character: char| !character.is_ascii_digit())
+                .filter(|run| !run.is_empty())
+                .map(str::to_owned),
+        );
+    }
+
+    /// Adds the digit runs of every key and value of a document.
+    fn numbers_in(value: &serde_json::Value, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => digit_runs(text, found),
+            serde_json::Value::Number(number) => digit_runs(&number.to_string(), found),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    numbers_in(item, found);
+                }
+            }
+            serde_json::Value::Object(members) => {
+                for (key, member) in members {
+                    digit_runs(key, found);
+                    numbers_in(member, found);
+                }
+            }
+            serde_json::Value::Bool(_) | serde_json::Value::Null => {}
+        }
+    }
+
+    /// The number of items the history bound left out is in no field of the document that is stored
+    /// and sent to a destination: not in the body, not in the `withheld` member and not in the
+    /// interval. The member lists the bound's omission with the count 0, which says left out and
+    /// not counted.
+    #[test]
+    fn the_number_the_bound_left_out_is_in_no_field_of_the_document_that_is_sent() {
+        let filter = HistoryFilter::new(reaching(5_000));
+        // Seven items from before the bound, none of whose moments holds the digit seven, and one
+        // inside the history.
+        let mut lines: Vec<ContentLine> = (0..7u64)
+            .map(|n| line(Some(session(1)), Some(1_000 + n * 100), "older"))
+            .collect();
+        lines.push(line(Some(session(1)), Some(9_000), "inside the history"));
+        let message = compose(
+            DestinationKind::Webhook,
+            PushAlert::WorkComplete,
+            lines,
+            &filter,
+            &granted(&[session(1)]),
+            Some("delivery-1".to_owned()),
+        )
+        .expect("a message");
+        let document = crate::producer::message_json(&message);
+        assert_eq!(
+            document["withheld"],
+            serde_json::json!([["outside_history_scope", "0"]])
+        );
+        let mut numbers = Vec::new();
+        numbers_in(&document, &mut numbers);
+        assert!(
+            !numbers.iter().any(|number| number == "7"),
+            "the number of items from before the bound is in the document: {document}"
+        );
     }
 
     #[test]
