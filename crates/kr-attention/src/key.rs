@@ -22,11 +22,11 @@
 
 use core::fmt::Write;
 
-use hmac::{Hmac, KeyInit, Mac};
+use kr_crypto::kdf::hmac_sha256_secret;
 use kr_crypto::numbering::{self, NumberingKey, Subject};
+use kr_crypto::secret::Secret;
 use kr_protocol::attention::{AttentionKey, AttentionRule};
 use kr_protocol::numbering::Domain;
-use sha2::Sha256;
 
 use crate::error::Result;
 
@@ -51,8 +51,26 @@ pub const SECRET_BYTES: usize = 32;
 /// key is only useful for naming an item, and a reader who cannot compute one cannot ask whether a
 /// guess produced it. Two stores therefore give the same subject different keys, which is exactly
 /// what stops a key being a name anybody can work out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct KeySecret([u8; SECRET_BYTES]);
+///
+/// It cannot be copied, is wiped when it is dropped and prints nothing, and what draws a number
+/// from it ([`KeySecret::offset`], [`KeySecret::token`]) borrows it. It can be cloned, and a clone
+/// is wiped when it is dropped like the original: the host clones it where it clones the engine to
+/// try a change on, where it snapshots the engine into the state it writes down, and where it
+/// clones that written state. The numbering path clones nothing.
+///
+/// What outlives it: the row the store wrote, the buffer the database driver read that row
+/// through, and the array [`KeySecret::from_bytes`] was given are outside this type and are not
+/// wiped by it.
+#[derive(Clone)]
+pub struct KeySecret(Secret<SECRET_BYTES>);
+
+impl PartialEq for KeySecret {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.constant_time_eq(&other.0)
+    }
+}
+
+impl Eq for KeySecret {}
 
 impl core::fmt::Debug for KeySecret {
     /// Prints that there is one, and never what it is.
@@ -68,21 +86,19 @@ impl KeySecret {
     ///
     /// Returns [`crate::Error::KeySecretUnavailable`] when the random source is unavailable.
     pub fn fresh() -> Result<Self> {
-        let mut bytes = [0u8; SECRET_BYTES];
-        kr_crypto::random_bytes(&mut bytes)?;
-        Ok(Self(bytes))
+        Ok(Self(Secret::random()?))
     }
 
     /// Returns the secret a store read back.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; SECRET_BYTES]) -> Self {
-        Self(bytes)
+        Self(Secret::from_bytes(bytes))
     }
 
     /// Returns the bytes a store writes down.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; SECRET_BYTES] {
-        &self.0
+        self.0.expose()
     }
 
     /// Returns the key for one rule and one subject.
@@ -104,17 +120,15 @@ impl KeySecret {
     /// with whether its text was served. The whole keyed digest is the fingerprint.
     #[must_use]
     pub fn fingerprint(&self, subject: &str) -> crate::event::Fingerprint {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.0).expect("this length is one HMAC accepts");
-        mac.update(subject.as_bytes());
-        crate::event::Fingerprint::from_bytes(mac.finalize().into_bytes().into())
+        let digest = hmac_sha256_secret(self.0.expose(), subject.as_bytes());
+        crate::event::Fingerprint::from_bytes(*digest.expose())
     }
 
     /// Returns the key the numbers of `subject` are drawn under for readers whose history reaches
     /// back to `moment` (milliseconds), the form a worker is handed.
     #[must_use]
     pub fn numbering_key(&self, subject: &Subject, moment: u64) -> NumberingKey {
-        NumberingKey::derive(&self.0, subject, moment)
+        NumberingKey::derive(self.0.expose(), subject, moment)
     }
 
     /// Returns the offset a sequence of `domain` that belongs to `subject` is numbered by for
@@ -136,13 +150,10 @@ impl KeySecret {
     /// Returns the form of `subject` a key carries: a digest under this secret, and nothing else.
     #[must_use]
     pub fn keyable(&self, subject: &str) -> String {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.0).expect("this length is one HMAC accepts");
-        mac.update(subject.as_bytes());
-        let digest = mac.finalize().into_bytes();
+        let digest = hmac_sha256_secret(self.0.expose(), subject.as_bytes());
         let mut derived = String::with_capacity(DIGEST_CHARS + 1);
         derived.push(DERIVED_MARKER);
-        for byte in digest.iter().take(DIGEST_CHARS / 2) {
+        for byte in digest.expose().iter().take(DIGEST_CHARS / 2) {
             write!(derived, "{byte:02x}").expect("writing to a string cannot fail");
         }
         derived
@@ -154,6 +165,68 @@ mod tests {
     use kr_protocol::numbering::OFFSET_FLOOR;
 
     use super::*;
+
+    /// Compiles only for a type that is not `Copy`: a `Copy` type satisfies both impls, and the call
+    /// below is then ambiguous.
+    trait AmbiguousIfCopy<A> {
+        fn is_not_copy() {}
+    }
+    impl<T> AmbiguousIfCopy<()> for T {}
+    impl<T: Copy> AmbiguousIfCopy<u8> for T {}
+
+    /// What one fixed secret gives for one subject is these, in every release: the key a store
+    /// names an item by and the fingerprint it records are both kept with the state, so a change of
+    /// either is a change of what every stored item is called. The literals are the HMAC-SHA256 of
+    /// the subject under the secret, computed apart from this crate.
+    #[test]
+    fn the_keyed_forms_of_one_fixed_secret_and_subject_never_change() {
+        let bytes: [u8; SECRET_BYTES] = core::array::from_fn(|index| index as u8);
+        let secret = KeySecret::from_bytes(bytes);
+        assert_eq!(
+            secret.keyable("the build finished"),
+            "~4eface945ba2885b379176a66c71e830"
+        );
+        let fingerprint: String = secret
+            .fingerprint("the build finished")
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            fingerprint,
+            "4eface945ba2885b379176a66c71e830c73a59bc750bb4f38f29465282daad59"
+        );
+        let empty: String = secret
+            .fingerprint("")
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            empty,
+            "d38b42096d80f45f826b44a9d5607de72496a415d3f4a1a8c88e3bb9da8dc1cb"
+        );
+    }
+
+    /// KR-REQ-10.49: the store's secret cannot be copied and is wiped when it is dropped. A `Copy`
+    /// secret leaves a duplicate behind on every move and a duplicate cannot be wiped, so the type
+    /// that holds it has to have a destructor, and cannot be `Copy`.
+    #[test]
+    fn the_store_secret_cannot_be_copied() {
+        <KeySecret as AmbiguousIfCopy<_>>::is_not_copy();
+        assert!(
+            core::mem::needs_drop::<KeySecret>(),
+            "a secret that is wiped when it is dropped has a destructor"
+        );
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let clone = secret.clone();
+        assert_eq!(clone, secret, "a clone holds the same secret");
+        assert_ne!(
+            clone,
+            KeySecret::from_bytes([0xff; SECRET_BYTES]),
+            "another secret is another secret"
+        );
+    }
 
     /// A new secret is 256 bits from the random source: over 64 draws every bit of it is set in
     /// some and clear in others. A secret built from two version-four identifiers fixes twelve of
@@ -406,9 +479,14 @@ mod tests {
         );
     }
 
+    /// KR-REQ-10.49: the store's secret prints nothing, alone or inside a value that holds it.
     #[test]
     fn a_secret_never_prints_itself() {
-        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let bytes: [u8; SECRET_BYTES] = core::array::from_fn(|index| index as u8);
+        let secret = KeySecret::from_bytes(bytes);
         assert_eq!(format!("{secret:?}"), "KeySecret(..)");
+        assert_eq!(format!("{secret:#?}"), "KeySecret(..)");
+        assert_eq!(format!("{:?}", Some(secret.clone())), "Some(KeySecret(..))");
+        assert_eq!(format!("{:?}", vec![secret]), "[KeySecret(..)]");
     }
 }

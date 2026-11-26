@@ -1507,7 +1507,7 @@ fn snapshot(state: &State) -> StoredState {
         next_announcement: state.engine.next_announcement(),
         next_revision: state.engine.next_revision(),
         finalised: state.engine.finalised().clone(),
-        keys: state.engine.key_secret(),
+        keys: state.engine.key_secret().clone(),
         pending_inputs: state.engine.pending_inputs().clone(),
         quiet: state.engine.quiet_hours().cloned(),
         subjects: state

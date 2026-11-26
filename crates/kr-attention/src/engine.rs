@@ -550,10 +550,11 @@ impl Engine {
         self.keys.attention_key(rule, subject.as_str())
     }
 
-    /// Returns the secret this store derives its keys under, for the store to write down.
+    /// Borrows the secret this store derives its keys under, for the store to write down and for
+    /// the numbering path to draw from.
     #[must_use]
-    pub const fn key_secret(&self) -> crate::key::KeySecret {
-        self.keys
+    pub const fn key_secret(&self) -> &crate::key::KeySecret {
+        &self.keys
     }
 
     /// Returns the highest announcement identity this store has handed out.
