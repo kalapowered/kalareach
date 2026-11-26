@@ -133,9 +133,10 @@ pub fn token(key: &NumberingKey, domain: Domain, subject: &Subject, value: u64) 
 mod tests {
     use std::collections::BTreeSet;
 
-    use kr_protocol::scalars::Uuid;
+    use kr_protocol::scalars::{Mac256, Uuid};
 
     use super::*;
+    use crate::kdf::hmac_sha256_secret;
 
     const RANGE: core::ops::Range<u64> = OFFSET_FLOOR..2 * OFFSET_FLOOR;
 
@@ -309,6 +310,47 @@ mod tests {
             in_order.windows(2).any(|pair| pair[0] > pair[1]),
             "the tokens of 1,000 consecutive values only rise"
         );
+    }
+
+    /// The ways a byte string is printed.
+    fn printed_forms(bytes: &[u8; KEY_BYTES]) -> Vec<(&'static str, String)> {
+        let base64 = format!("{:?}", Mac256::from_bytes(*bytes));
+        vec![
+            ("hexadecimal", hex::encode(bytes)),
+            ("upper-case hexadecimal", hex::encode_upper(bytes)),
+            (
+                "base64url",
+                base64
+                    .trim_start_matches("Mac256(")
+                    .trim_end_matches(')')
+                    .to_owned(),
+            ),
+            ("a list", format!("{bytes:?}").replace(['[', ']'], "")),
+        ]
+    }
+
+    /// KR-REQ-10.49: no debug form along the key's path prints the key's bytes, in any of the ways a
+    /// byte string is printed: the key, a value that holds it, and the secret the derivation draws.
+    #[test]
+    fn no_debug_form_along_the_key_path_prints_key_bytes() {
+        let key = key_of(3);
+        let derived = hmac_sha256_secret(&[3; KEY_BYTES], b"message");
+        let mut needles = printed_forms(key.expose());
+        needles.extend(printed_forms(derived.expose()));
+        for (what, shown) in [
+            ("the key", format!("{key:?}")),
+            ("the key, pretty", format!("{key:#?}")),
+            ("an optional key", format!("{:?}", Some(key.clone()))),
+            ("a key in a list", format!("{:#?}", vec![key.clone()])),
+            ("the derived secret", format!("{derived:?}")),
+        ] {
+            for (form, needle) in &needles {
+                assert!(
+                    !shown.contains(needle.as_str()),
+                    "{what} prints its bytes as {form}: {shown}"
+                );
+            }
+        }
     }
 
     /// A token for one device is the same on every connection it makes: it is drawn from the key

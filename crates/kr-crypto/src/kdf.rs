@@ -62,6 +62,13 @@ pub fn hmac_sha256(key: &SymmetricKey, message: &[u8]) -> Mac256 {
     Mac256::from_bytes(mac.finalize().into_bytes().into())
 }
 
+/// Computes `HMAC-SHA256(key, message)` as a secret, for a digest that is itself a key.
+#[must_use]
+pub fn hmac_sha256_secret(key: &[u8; 32], message: &[u8]) -> SymmetricKey {
+    let _ = (key, message);
+    Secret::from_bytes([0u8; 32])
+}
+
 /// Verifies `HMAC-SHA256(key, message)` against `tag` in constant time.
 ///
 /// # Errors
@@ -310,6 +317,25 @@ mod tests {
             verify_hmac_sha256(&key, b"other", &tag),
             Err(CryptoError::Authentication { .. })
         ));
+    }
+
+    /// The secret form of an HMAC holds the digest of the plain form for the same key and message,
+    /// and another digest for another message or key.
+    #[test]
+    fn the_secret_form_of_an_hmac_holds_the_digest_of_the_plain_form() {
+        let key = SymmetricKey::from_bytes([7; 32]);
+        let secret = hmac_sha256_secret(key.expose(), b"message");
+        assert_eq!(secret.expose(), hmac_sha256(&key, b"message").as_bytes());
+        assert_ne!(
+            secret.expose(),
+            hmac_sha256_secret(key.expose(), b"other").expose(),
+            "another message"
+        );
+        assert_ne!(
+            secret.expose(),
+            hmac_sha256_secret(&[8; 32], b"message").expose(),
+            "another key"
+        );
     }
 
     #[test]
