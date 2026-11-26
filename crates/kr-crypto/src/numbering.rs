@@ -12,7 +12,7 @@
 use kr_protocol::ids::SessionId;
 use kr_protocol::numbering::{Domain, OFFSET_FLOOR};
 
-use crate::kdf::hmac_sha256;
+use crate::kdf::{hmac_sha256, hmac_sha256_secret};
 use crate::secret::SymmetricKey;
 
 /// How many bytes a numbering key, and the secret one is drawn from, is.
@@ -98,8 +98,7 @@ impl NumberingKey {
         let mut message = KEY_LABEL.to_vec();
         subject.write_to(&mut message);
         message.extend_from_slice(&moment.to_be_bytes());
-        let digest = hmac_sha256(&SymmetricKey::from_bytes(*secret), &message);
-        Self::from_bytes(*digest.as_bytes())
+        Self(hmac_sha256_secret(secret, &message))
     }
 }
 
@@ -136,7 +135,6 @@ mod tests {
     use kr_protocol::scalars::{Mac256, Uuid};
 
     use super::*;
-    use crate::kdf::hmac_sha256_secret;
 
     const RANGE: core::ops::Range<u64> = OFFSET_FLOOR..2 * OFFSET_FLOOR;
 

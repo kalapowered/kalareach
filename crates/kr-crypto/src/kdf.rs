@@ -63,10 +63,22 @@ pub fn hmac_sha256(key: &SymmetricKey, message: &[u8]) -> Mac256 {
 }
 
 /// Computes `HMAC-SHA256(key, message)` as a secret, for a digest that is itself a key.
+///
+/// The digest never exists as a copyable value that prints its bytes: it goes into a [`Secret`],
+/// which is wiped when it is dropped. The two buffers it passes through on the way are wiped
+/// through libsodium, which the compiler may not elide, before they leave scope. The key is taken
+/// as its holder has it, so no copy of it is made here.
 #[must_use]
 pub fn hmac_sha256_secret(key: &[u8; 32], message: &[u8]) -> SymmetricKey {
-    let _ = (key, message);
-    Secret::from_bytes([0u8; 32])
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(message);
+    let mut output = mac.finalize().into_bytes();
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&output);
+    sodium::memzero(&mut output);
+    let secret = Secret::from_bytes(digest);
+    sodium::memzero(&mut digest);
+    secret
 }
 
 /// Verifies `HMAC-SHA256(key, message)` against `tag` in constant time.
