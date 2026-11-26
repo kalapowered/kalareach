@@ -354,6 +354,14 @@ export function Badge({
   )
 }
 
+/**
+ * The dot before the words that say whether a host is in contact. The words carry the state, so the
+ * dot is hidden from assistive technology; `.status-dot` sets its size, level and distance.
+ */
+export function StatusDot({ connected }: { readonly connected: boolean }): ReactNode {
+  return <span className={connected ? 'status-dot' : 'status-dot offline'} aria-hidden="true" />
+}
+
 /** A card. */
 export function Card({
   children,

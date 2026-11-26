@@ -20,7 +20,7 @@ import {
 import type { ActionRight } from '@kalareach/protocol'
 
 import { AccountPanel, useAccount } from './components/AccountPanel'
-import { Brand, Button, INERT_SUPPORTED, Sheet, Toast, closeWithSheets, useModalSurface } from './components/ui'
+import { Brand, Button, INERT_SUPPORTED, Sheet, StatusDot, Toast, closeWithSheets, useModalSurface } from './components/ui'
 import { isSigningIn, type AccountView } from './model/account'
 import { lostLine } from './model/connection-line'
 import { ShellConnection } from './app/rights'
@@ -457,7 +457,7 @@ export function App(): ReactNode {
                 'Checking the connection…'
               ) : (
                 <>
-                  <span className={`status-dot${connection.connected ? '' : ' offline'}`} />
+                  <StatusDot connected={connection.connected} />
                   {connection.connected ? 'Connected to this machine' : lostLine(connection).words}
                 </>
               )}
@@ -487,9 +487,7 @@ export function App(): ReactNode {
         </main>
 
         <footer className="statusbar">
-          <span>
-            <span className="status-dot" /> Sessions stay on your hosts
-          </span>
+          <span>Sessions stay on your hosts</span>
         </footer>
       </div>
 

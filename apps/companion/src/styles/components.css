@@ -200,14 +200,28 @@ main {
   font-size: 0.5625rem;
 }
 
+/*
+ * The dot before the words that say a state: a circle of max(6px, 0.46em), with its centre level
+ * with the middle of the lowercase letters of the first line of its words and half an em from the
+ * first letter, the em being the font size of its own line. Its bottom edge sits on that line's
+ * baseline and it moves down by half its height less half the x-height, which puts its centre half
+ * an x-height above the baseline. `vertical-align` sets the baseline in a line of text and
+ * `align-self` in a flex row, where `vertical-align: middle` has no effect. The words take no space
+ * or gap of their own after it.
+ */
 .status-dot {
+  --dot: max(6px, 0.46em);
+  position: relative;
+  top: calc(var(--dot) / 2 - 0.5ex);
   display: inline-block;
-  width: 6px;
-  height: 6px;
-  flex: 0 0 6px;
+  width: var(--dot);
+  height: var(--dot);
+  flex: none;
+  margin-inline-end: 0.5em;
   border-radius: 50%;
   background: var(--success);
-  vertical-align: middle;
+  vertical-align: baseline;
+  align-self: baseline;
 }
 
 .status-dot.warning {

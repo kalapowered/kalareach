@@ -895,8 +895,9 @@ test.describe('the connection line', () => {
       page
     }) => {
       await openWindow(page, 721, ratio)
-      // The distance from the dot's right edge to the left edge of the first letter of the words.
-      const distance = (): Promise<number> =>
+      // The distance from the dot's right edge to the left edge of the first letter of the words, and
+      // the font size of the line that holds that letter.
+      const distance = (): Promise<{ readonly gap: number; readonly font: number }> =>
         page.evaluate(() => {
           const holder = document.querySelector('.topbar .connection') as Element
           const mark = (holder.querySelector('.status-dot') as Element).getBoundingClientRect()
@@ -905,16 +906,22 @@ test.describe('the connection line', () => {
             const range = document.createRange()
             range.selectNodeContents(node)
             const first = Array.from(range.getClientRects()).find((line) => line.width > 0)
-            if (first !== undefined) return first.left - mark.right
+            if (first !== undefined) {
+              const font = parseFloat(getComputedStyle(node.parentElement as Element).fontSize)
+              return { gap: first.left - mark.right, font }
+            }
           }
-          return NaN
+          return { gap: NaN, font: NaN }
         })
       await expect(page.locator('.topbar .connection')).toContainText('Connected to this machine')
       const wide = await distance()
+      expect(wide.gap, `the distance at 721 points against half of ${wide.font.toFixed(1)}`).toBeCloseTo(0.5 * wide.font, 0)
       for (const width of [900, 1280, 720, 600, 480]) {
         await page.setViewportSize({ width, height: HEIGHT })
         await expect(page.locator('.topbar .connection')).toContainText('Connected to this machine')
-        expect(await distance(), `the distance at ${width} points against ${wide.toFixed(1)} at 721`).toBeCloseTo(wide, 0)
+        const now = await distance()
+        expect(now.gap, `the distance at ${width} points against half of ${now.font.toFixed(1)}`).toBeCloseTo(0.5 * now.font, 0)
+        expect(now.gap, `the distance at ${width} points against ${wide.gap.toFixed(1)} at 721`).toBeCloseTo(wide.gap, 0)
       }
     })
   }
