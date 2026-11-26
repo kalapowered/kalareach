@@ -371,20 +371,28 @@ mod tests {
         );
     }
 
-    /// The ways a byte string is printed.
+    /// The ways a byte string is printed, and the start of it that a short print gives.
     fn printed_forms(bytes: &[u8; KEY_BYTES]) -> Vec<(&'static str, String)> {
-        let base64 = format!("{:?}", Mac256::from_bytes(*bytes));
+        let url_safe = format!("{:?}", Mac256::from_bytes(*bytes))
+            .trim_start_matches("Mac256(")
+            .trim_end_matches(')')
+            .to_owned();
+        let standard = format!("{}=", url_safe.replace('-', "+").replace('_', "/"));
+        assert_ne!(
+            url_safe, standard,
+            "these bytes print the same in both alphabets, so the second form would test nothing"
+        );
         vec![
             ("hexadecimal", hex::encode(bytes)),
             ("upper-case hexadecimal", hex::encode_upper(bytes)),
-            (
-                "base64url",
-                base64
-                    .trim_start_matches("Mac256(")
-                    .trim_end_matches(')')
-                    .to_owned(),
-            ),
+            ("base64url", url_safe),
+            ("standard base64", standard),
             ("a list", format!("{bytes:?}").replace(['[', ']'], "")),
+            (
+                "a hexadecimal list",
+                format!("{bytes:x?}").replace(['[', ']'], ""),
+            ),
+            ("a four-byte hexadecimal prefix", hex::encode(&bytes[..4])),
         ]
     }
 
