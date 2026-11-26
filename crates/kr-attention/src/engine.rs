@@ -133,7 +133,7 @@ pub struct Item {
     pub steps_taken: usize,
     /// How many times the condition occurred, including suppressed repeats.
     pub occurrences: u64,
-    /// When the condition was first observed.
+    /// When the condition was first observed: the earliest moment any occurrence of it is dated.
     pub first_seen_ms: TimestampMs,
     /// When it was last observed.
     pub last_seen_ms: TimestampMs,
@@ -1470,6 +1470,11 @@ impl Engine {
                 .expect("the item was found a moment ago");
             item.occurrences = item.occurrences.saturating_add(1);
             item.revision = revision;
+            // An occurrence can reach the engine dated before the ones it already holds, so the
+            // item is as old as the earliest of them. A reader whose history starts at a moment is
+            // shown the item only when that moment is not after this date, and then every
+            // occurrence it is counted is dated at or after its own start.
+            item.first_seen_ms = item.first_seen_ms.min(raise.at_ms);
             item.last_seen_ms = raise.at_ms;
             item.text = raise.text;
             item.routing = raise.routing;
