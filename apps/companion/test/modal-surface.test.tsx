@@ -357,3 +357,85 @@ describe('a key that scrolls while a surface is open', () => {
     expect(press(document.body, 'PageDown'), 'nothing holds the page once the surface has gone').toBe(false)
   })
 })
+
+describe('where the focus goes as a surface is removed', () => {
+  function Page({ open }: { readonly open: boolean }): ReactNode {
+    return (
+      <main data-testid="main" tabIndex={-1}>
+        <button type="button" data-testid="opener">
+          opener
+        </button>
+        <button type="button" data-testid="other">
+          other
+        </button>
+        <Surface id="sheet" open={open}>
+          <button type="button" data-testid="inside">
+            inside
+          </button>
+        </Surface>
+      </main>
+    )
+  }
+
+  /** A page with the surface open, from a press on the opener. */
+  function opened(): ReturnType<typeof render> {
+    const view = render(<Page open={false} />)
+    view.getByTestId('opener').focus()
+    view.rerender(<Page open />)
+    expect(document.activeElement, 'the surface takes the focus').not.toBe(view.getByTestId('opener'))
+    return view
+  }
+
+  it('is the opener, when the focus is on the page’s body as the surface goes', () => {
+    const view = opened()
+    view.getByTestId('inside').focus()
+    view.rerender(<Page open={false} />)
+    expect(document.activeElement).toBe(view.getByTestId('opener'))
+  })
+
+  it('is the opener, when the focus rests on a part the surface sat in', () => {
+    const view = opened()
+    // As an engine that gives a pressed button no focus leaves it: on the nearest part that takes it.
+    view.getByTestId('main').focus()
+    expect(document.activeElement).toBe(view.getByTestId('main'))
+    view.rerender(<Page open={false} />)
+    expect(document.activeElement).toBe(view.getByTestId('opener'))
+  })
+
+  it('stays where the person put it, when it is on any other part of the page', () => {
+    const view = opened()
+    view.getByTestId('other').focus()
+    view.rerender(<Page open={false} />)
+    expect(document.activeElement).toBe(view.getByTestId('other'))
+  })
+
+  it('is each surface’s own opener, the one under a newer surface included', () => {
+    function Stack({ lower, upper }: { readonly lower: boolean; readonly upper: boolean }): ReactNode {
+      return (
+        <main data-testid="stack">
+          <button type="button" data-testid="page-opener">
+            page
+          </button>
+          <Surface id="lower" open={lower}>
+            <button type="button" data-testid="lower-opener">
+              opens the upper
+            </button>
+          </Surface>
+          <Surface id="upper" open={upper} />
+        </main>
+      )
+    }
+    const view = render(<Stack lower={false} upper={false} />)
+    view.getByTestId('page-opener').focus()
+    view.rerender(<Stack lower upper={false} />)
+    view.getByTestId('lower-opener').focus()
+    view.rerender(<Stack lower upper />)
+    // The newer surface goes first: the focus is the one it was opened from, a part of the lower one.
+    view.getByTestId('stack').focus()
+    view.rerender(<Stack lower upper={false} />)
+    expect(document.activeElement).toBe(view.getByTestId('lower-opener'))
+    view.getByTestId('stack').focus()
+    view.rerender(<Stack lower={false} upper={false} />)
+    expect(document.activeElement).toBe(view.getByTestId('page-opener'))
+  })
+})

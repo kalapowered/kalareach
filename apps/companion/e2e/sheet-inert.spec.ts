@@ -41,8 +41,6 @@ interface Opener {
   readonly control: (page: Page) => Locator
   /** What has the focus when the sheet has gone, where that is not the control. */
   readonly returns?: (page: Page) => Locator
-  /** The sheet sits inside the page's `main`, which is focusable: an engine that focuses nothing on a press puts the focus there. */
-  readonly insideMain?: true
   /** A control inside the sheet that closes it and commits nothing, for the sheets that have one. */
   readonly choice?: (page: Page) => Locator
 }
@@ -79,7 +77,6 @@ const OPENERS: readonly Opener[] = [
   },
   {
     name: 'New session',
-    insideMain: true,
     width: 900,
     height: 700,
     url: '/harness.html',
@@ -91,7 +88,6 @@ const OPENERS: readonly Opener[] = [
   },
   {
     name: 'a session’s settings',
-    insideMain: true,
     width: 900,
     height: 700,
     url: '/harness.html',
@@ -100,7 +96,6 @@ const OPENERS: readonly Opener[] = [
   },
   {
     name: 'closing a session',
-    insideMain: true,
     width: 900,
     height: 700,
     url: '/harness.html',
@@ -110,7 +105,6 @@ const OPENERS: readonly Opener[] = [
   },
   {
     name: 'what each check does',
-    insideMain: true,
     width: 900,
     height: 700,
     url: '/harness.html',
@@ -132,7 +126,6 @@ const OPENERS: readonly Opener[] = [
   },
   {
     name: 'the phone’s invitation',
-    insideMain: true,
     width: 390,
     height: 844,
     url: '/harness.html?surface=ios&tab=attention',
@@ -605,29 +598,24 @@ for (const opener of OPENERS) {
     }
 
 
-    /** How a sheet is closed, and whether that is a pointer press on a control of the sheet. */
-    const WAYS: readonly (readonly [string, (page: Page) => Promise<void>, boolean])[] = [
-      ['Escape', (page) => page.keyboard.press('Escape'), false],
-      ['the close control by the keyboard', (page) => activate(page, sheetOf(page).locator('[data-sheet-close]')), false],
-      ['the close control by a press', (page) => sheetOf(page).locator('[data-sheet-close]').click(), true],
-      ['a press on the scrim', (page) => page.mouse.click(SCRIM_POINT.x, SCRIM_POINT.y), false],
+    /** How a sheet is closed: from the keyboard, and by a pointer press on a control of the sheet or on its scrim. */
+    const WAYS: readonly (readonly [string, (page: Page) => Promise<void>])[] = [
+      ['Escape', (page) => page.keyboard.press('Escape')],
+      ['the close control by the keyboard', (page) => activate(page, sheetOf(page).locator('[data-sheet-close]'))],
+      ['the close control by a press', (page) => sheetOf(page).locator('[data-sheet-close]').click()],
+      ['a press on the scrim', (page) => page.mouse.click(SCRIM_POINT.x, SCRIM_POINT.y)],
       ...(opener.choice === undefined
         ? []
         : ([
             [
               'a choice inside by the keyboard',
-              (page: Page) => activate(page, (opener.choice as (page: Page) => Locator)(page)),
-              false
+              (page: Page) => activate(page, (opener.choice as (page: Page) => Locator)(page))
             ],
-            ['a choice inside by a press', (page: Page) => (opener.choice as (page: Page) => Locator)(page).click(), true]
+            ['a choice inside by a press', (page: Page) => (opener.choice as (page: Page) => Locator)(page).click()]
           ] as const))
     ]
-    for (const [way, close, byPress] of WAYS) {
-      test(`the focus returns to what opened the sheet when ${way} closes it`, async ({ page, browserName }) => {
-        test.skip(
-          byPress && browserName === 'webkit' && opener.insideMain === true,
-          'this engine gives a pressed button no focus, so a press puts it on the page’s main, which holds this sheet: it does so without the cure too'
-        )
+    for (const [way, close] of WAYS) {
+      test(`the focus returns to what opened the sheet when ${way} closes it`, async ({ page }) => {
         await openPage(page, opener)
         await openSheet(page, opener)
         await close(page)
@@ -678,6 +666,7 @@ for (const opener of OPENERS) {
           (each) => sheet?.contains(each) !== true && each.closest('[inert]') === null
         )
         free?.focus()
+        free?.setAttribute('data-free', '')
         return {
           leaving: sheet?.getAttribute('data-presentation') ?? null,
           modal: sheet?.getAttribute('aria-modal') ?? null,
@@ -689,6 +678,9 @@ for (const opener of OPENERS) {
       expect(state.modal).not.toBe('true')
       expect(state.found, 'the page has a control that is not held').toBe(true)
       expect(state.focusTaken, 'a page control took the focus while the sheet went').toBe(true)
+      // What the focus was sent to stays the focus: the sheet's own return is for a focus that is lost.
+      await expect(sheetOf(page)).toBeHidden({ timeout: PRESENTATION_DEADLINE })
+      await expect(page.locator('[data-free]'), 'the sheet took the focus back from a page control').toBeFocused()
     })
 
     test('the dialog is read as it was: its role, its name and whether it is modal', async ({ page }) => {

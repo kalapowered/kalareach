@@ -1058,6 +1058,12 @@ export function useModalSurface(
     const element = surface.current
     if (!element) return
     const asked = latest.current
+    // The parts the surface sits in, read now, while it is in the page: once it is removed they are
+    // no longer its parents, and the press that closed it may have put the focus on one of them.
+    const around: Element[] = []
+    for (let part = element.parentElement; part !== null && part !== document.body; part = part.parentElement) {
+      around.push(part)
+    }
     const focusable = () => stopsOf(element)
     ;(asked.firstStop?.() ?? focusable()[0])?.focus()
 
@@ -1100,7 +1106,10 @@ export function useModalSurface(
       document.removeEventListener('focusin', onFocus)
       document.removeEventListener('keydown', onKey)
       const active = document.activeElement
-      const lost = active === null || active === document.body
+      // The focus is lost when it is on the page's body, or on a part the surface sat in: an engine
+      // that gives a pressed button no focus puts it on the nearest part that takes it. It is not lost
+      // when it is on anything else, a control or a field the person went to: that stays as it is.
+      const lost = active === null || active === document.body || around.includes(active)
       if (asked.returnTo === undefined) {
         const from = restoreFocus.current
         if (lost && from !== null) {
