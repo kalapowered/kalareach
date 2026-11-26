@@ -32,6 +32,7 @@ use kr_protocol::projection::{
     ProjectionDelta, ProjectionReset, ProjectionResetReason, ProjectionRowPage, ProjectionSnapshot,
 };
 use kr_protocol::recovery::{EventStream, EventsSubscribeParams, EventsSubscribeResult};
+use kr_protocol::root::LAUNCH_SURFACE_CHANGED_EVENT;
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
 use kr_worker::runtime::SessionRuntime;
@@ -424,7 +425,7 @@ enum Event {
     Delta(Box<ProjectionDelta>),
     Resync(kr_protocol::recovery::ResyncRequired),
     /// Anything else the session published, named so a test can prove it did not arrive.
-    Other(#[expect(dead_code, reason = "read through Debug when a test reports one")] String),
+    Other(String),
 }
 
 /// Section 8's live-forwarding handoff window, which an attachment mid-sequence outlives.
@@ -3432,13 +3433,16 @@ async fn an_attachment_stays_projected_until_a_parser_ground_boundary_arrives() 
             .any(|event| matches!(event, Event::Snapshot(_) | Event::Rows(_) | Event::Delta(_))),
         "it is being sent something, and what it is being sent is the canonical grid: {held:?}"
     );
+    // A launch event is no output and ends no projection, so it may come while the attachment stays
+    // projected.
     assert!(
         held.iter()
             .take_while(|event| !matches!(event, Event::Resync(_)))
-            .all(|event| matches!(
-                event,
-                Event::Reset(_) | Event::Snapshot(_) | Event::Rows(_) | Event::Delta(_)
-            )),
+            .all(|event| match event {
+                Event::Reset(_) | Event::Snapshot(_) | Event::Rows(_) | Event::Delta(_) => true,
+                Event::Other(kind) => kind == LAUNCH_SURFACE_CHANGED_EVENT,
+                Event::Resync(_) => false,
+            }),
         "and never bytes, which would assume its terminal is already in the session's state: \
          {held:?}"
     );
