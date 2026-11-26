@@ -5636,3 +5636,195 @@ fn an_owner_whose_store_was_taken_answers_nothing_more() {
             .is_empty()
     );
 }
+
+// ----- An item's date follows its earliest occurrence ---------------------------------------
+
+/// What a device whose history starts `bound_ms` after noon is shown of session one's inbox.
+fn shown_to_phone(attention: &Attention, bound_ms: u64) -> Vec<AttentionItem> {
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    attention
+        .inbox(
+            &actor("device:phone"),
+            &device_from(&admits_one, NOON + bound_ms),
+            true,
+        )
+        .expect("the store is this owner's")
+}
+
+/// A late repeat of a condition, dated before the moment a device's history starts, is the
+/// condition's earliest occurrence, so the device that reaches only what came after the bound is no
+/// longer shown it: its count never includes an occurrence from before the bound.
+#[test]
+fn a_late_repeat_dated_before_a_device_s_bound_hides_the_item_from_it() {
+    let mut attention = engine();
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    assert_eq!(
+        shown_to_phone(&attention, 90).len(),
+        1,
+        "the first occurrence is dated inside the bound"
+    );
+
+    attention
+        .apply(&approval(2, 80, "req-1"), reading(1_000))
+        .expect("the store records the decision");
+    assert!(
+        shown_to_phone(&attention, 90).is_empty(),
+        "an occurrence dated before the bound is not the device's to be counted"
+    );
+    let owner = whole_inbox(&attention);
+    assert_eq!(owner.len(), 1);
+    assert_eq!(owner[0].first_seen_ms, TimestampMs::new(NOON + 80));
+    assert_eq!(owner[0].occurrences, U64::new(2));
+}
+
+#[test]
+fn a_repeat_dated_inside_the_bound_keeps_the_item_with_its_count() {
+    let mut attention = engine();
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    attention
+        .apply(&approval(2, 150, "req-1"), reading(1_000))
+        .expect("the store records the decision");
+
+    let shown = shown_to_phone(&attention, 90);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].occurrences, U64::new(2));
+    assert_eq!(
+        shown[0].first_seen_ms,
+        TimestampMs::new(NOON + 100),
+        "a later occurrence does not move the first date"
+    );
+}
+
+/// An idle reminder is dated by the question it is about and never by the moment it fired. A late
+/// repeat of the question moves the question's date, and so hides the reminder from a device that
+/// does not reach it; the reminder's own date stays where it was set.
+#[test]
+fn an_idle_reminder_is_dated_by_its_question() {
+    let mut attention = engine();
+    attention
+        .apply(
+            &pending_question(1, 100, question(9), true, 100),
+            reading(0),
+        )
+        .expect("the store records the decision");
+    attention
+        .apply(&pending_question(2, 80, question(9), true, 80), reading(0))
+        .expect("the store records the decision");
+    let due = attention
+        .tick_all(reading(IDLE_REMINDER_MS))
+        .expect("the store records the decision");
+    assert!(raised(&due).contains(&AttentionRule::InputIdleReminder));
+    assert!(
+        shown_to_phone(&attention, 90).is_empty(),
+        "a question dated before the bound takes its reminder with it"
+    );
+
+    let owner = whole_inbox(&attention);
+    let asked = owner
+        .iter()
+        .find(|item| item.rule == AttentionRule::PendingInput)
+        .expect("the question is in the inbox");
+    let reminder = owner
+        .iter()
+        .find(|item| item.rule == AttentionRule::InputIdleReminder)
+        .expect("the reminder is in the inbox");
+    assert_eq!(asked.first_seen_ms, TimestampMs::new(NOON + 80));
+    assert_eq!(
+        reminder.first_seen_ms,
+        TimestampMs::new(NOON + IDLE_REMINDER_MS),
+        "the reminder's own date is the moment it fired"
+    );
+}
+
+/// What the store holds of an item whose date moved back survives every way the host reads and
+/// writes the store again: the reopen that re-anchors every interval (which replaces every row),
+/// a later write, and one more reopen. The columns are the ones an earlier release reads.
+#[test]
+fn an_item_dated_by_an_earlier_repeat_keeps_its_date_and_count_through_every_rewrite() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("attention.db");
+    let written = {
+        let mut attention =
+            Attention::open(&path, reading(0), &opener()).expect("the feature store opens");
+        attention
+            .apply(&approval(1, 100, "req-1"), reading(0))
+            .expect("the store records the decision");
+        attention
+            .apply(&approval(2, 80, "req-1"), reading(1_000))
+            .expect("the store records the decision");
+        let item = whole_inbox(&attention).remove(0);
+        assert_eq!(item.first_seen_ms, TimestampMs::new(NOON + 80));
+        assert_eq!(item.occurrences, U64::new(2));
+        item
+    };
+
+    let after_reopen = {
+        let attention =
+            Attention::open(&path, reading(10_000), &opener()).expect("the store reopens");
+        let item = whole_inbox(&attention).remove(0);
+        assert_eq!(item.first_seen_ms, written.first_seen_ms);
+        assert_eq!(item.occurrences, written.occurrences);
+        item
+    };
+    assert_eq!(after_reopen, written);
+
+    {
+        let mut attention =
+            Attention::open(&path, reading(20_000), &opener()).expect("the store reopens");
+        attention
+            .apply(&approval(3, 150, "req-1"), reading(30_000))
+            .expect("the store records the decision");
+    }
+    let attention = Attention::open(&path, reading(40_000), &opener()).expect("the store reopens");
+    let item = whole_inbox(&attention).remove(0);
+    assert_eq!(item.first_seen_ms, TimestampMs::new(NOON + 80));
+    assert_eq!(item.occurrences, U64::new(3));
+}
+
+/// An item stored before an item's date followed its earliest occurrence may already count a repeat
+/// dated before its first date, and nothing records which: it keeps the count it was stored with,
+/// and a device that reaches its first date is still shown it. Only a repeat from now on moves the
+/// date back.
+#[test]
+fn an_item_stored_with_a_repeat_dated_before_its_first_keeps_its_count() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("attention.db");
+    {
+        let mut attention =
+            Attention::open(&path, reading(0), &opener()).expect("the feature store opens");
+        attention
+            .apply(&approval(1, 100, "req-1"), reading(0))
+            .expect("the store records the decision");
+    }
+    // The store as a build before the date followed the earliest occurrence wrote it after a late
+    // repeat: the count is two and the last occurrence is dated before the first.
+    let raw = rusqlite::Connection::open(&path).expect("the file opens");
+    raw.execute(
+        "UPDATE attention_items SET occurrences = 2, last_seen_ms = ?1",
+        [i64::try_from(NOON + 80).expect("a moment")],
+    )
+    .expect("the stored shape");
+    drop(raw);
+
+    let mut attention =
+        Attention::open(&path, reading(10_000), &opener()).expect("the old store opens");
+    let owner = whole_inbox(&attention).remove(0);
+    assert_eq!(owner.occurrences, U64::new(2), "the stored count stays");
+    assert_eq!(owner.first_seen_ms, TimestampMs::new(NOON + 100));
+    assert_eq!(owner.last_seen_ms, TimestampMs::new(NOON + 80));
+    assert_eq!(
+        shown_to_phone(&attention, 90).len(),
+        1,
+        "a device that reaches the first date is still shown the item with its count"
+    );
+
+    attention
+        .apply(&approval(2, 95, "req-1"), reading(20_000))
+        .expect("the store records the decision");
+    let later = whole_inbox(&attention).remove(0);
+    assert_eq!(later.occurrences, U64::new(3));
+}
