@@ -373,3 +373,112 @@ fn no_request_but_force_is_made_to_a_process_on_this_platform() {
     assert_eq!(stop_process(&identity, Stop::Hangup), Stopped::Unsupported);
     assert_eq!(process_state(&identity), ProcessState::Running);
 }
+
+/// A shell that sets its trap for CONT, then writes a ready line, then waits in a way the trap can
+/// interrupt: it exits 37 when CONT reaches it. A foreground `sleep` would delay the trap until the
+/// sleep ended, and `exec sleep` would drop it, so each wait is on a background sleep of one second.
+#[cfg(unix)]
+fn trapping() -> Child {
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap 'exit 37' CONT; echo ready; while :; do sleep 1 & wait $!; done",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("starts the process")
+}
+
+/// A child this test made that is ended when the case ends, unless the case has already collected
+/// it with `waitpid`: a child that was collected is never signalled or waited on again, since its
+/// number could by then belong to another process.
+#[cfg(unix)]
+struct Paused {
+    child: Child,
+    collected: bool,
+}
+
+#[cfg(unix)]
+impl Drop for Paused {
+    fn drop(&mut self) {
+        if !self.collected {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// A paused process stops and a resumed one runs on.
+///
+/// The child traps CONT and answers it with an exit of 37, and says it is ready only after the trap
+/// is set, so nothing is sent before it. After `Pause`, a blocking `waitpid` that returns for a
+/// stop or an end reads "stopped". After `Resume`, on Linux, one read without a wait accepts
+/// "continued" or an exit of 37 and nothing else; the status of a resume on macOS is not asserted
+/// here, and only the exit that the resume brings about is.
+///
+/// This sends STOP and CONT to the one child the case made. It is never run on a person's own
+/// machine: run it inside a process namespace of its own, by its exact name, with `--ignored`.
+#[cfg(unix)]
+#[test]
+#[ignore = "sends STOP and CONT to a child it makes: run it only inside a process namespace of its own, by its exact name"]
+fn a_paused_process_stops_and_a_resumed_one_runs_on() {
+    use std::io::{BufRead as _, BufReader};
+
+    use rustix::process::{Pid, WaitOptions, waitpid};
+
+    let mut held = Paused {
+        child: trapping(),
+        collected: false,
+    };
+    let mut ready = String::new();
+    BufReader::new(held.child.stdout.take().expect("the output is piped"))
+        .read_line(&mut ready)
+        .expect("reads the ready line");
+    assert_eq!(
+        ready, "ready\n",
+        "the trap is set before the child is ready"
+    );
+    let identity = identity_of(&held.child);
+    let pid = Pid::from_raw(i32::try_from(held.child.id()).expect("a process number"))
+        .expect("a process number is not 0");
+
+    assert_eq!(stop_process(&identity, Stop::Pause), Stopped::Signalled);
+    let (_, status) = waitpid(Some(pid), WaitOptions::UNTRACED)
+        .expect("waits for a change")
+        .expect("a status");
+    held.collected = status.exited() || status.signaled();
+    assert!(status.stopped(), "the paused child is stopped: {status:?}");
+
+    assert_eq!(stop_process(&identity, Stop::Resume), Stopped::Signalled);
+    #[cfg(target_os = "linux")]
+    {
+        let read = waitpid(Some(pid), WaitOptions::NOHANG | WaitOptions::CONTINUED)
+            .expect("reads the status");
+        match read {
+            Some((_, status)) if status.continued() => {}
+            Some((_, status)) if status.exit_status() == Some(37) => {
+                // Ended by its trap already, and collected by this read.
+                held.collected = true;
+                return;
+            }
+            other => panic!("the resumed child is continued or has ended: {other:?}"),
+        }
+    }
+    let (_, status) = waitpid(Some(pid), WaitOptions::empty())
+        .expect("waits for the end")
+        .expect("a status");
+    held.collected = status.exited() || status.signaled();
+    assert_eq!(status.exit_status(), Some(37), "{status:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn no_request_to_pause_or_resume_is_made_to_a_process_on_this_platform() {
+    let child = Reaped(stubborn());
+    let identity = identity_of(&child.0);
+    assert_eq!(stop_process(&identity, Stop::Pause), Stopped::Unsupported);
+    assert_eq!(stop_process(&identity, Stop::Resume), Stopped::Unsupported);
+    assert_eq!(process_state(&identity), ProcessState::Running);
+}

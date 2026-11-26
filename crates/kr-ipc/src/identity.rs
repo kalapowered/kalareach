@@ -821,6 +821,10 @@ pub enum Stop {
     /// Hang up on it, the request a terminal makes of the jobs of a session that ends and nothing
     /// more. A platform with no such request ([`Stopped::Unsupported`]) is waited on instead.
     Hangup,
+    /// Stop the process without ending it: sends STOP.
+    Pause,
+    /// Let a stopped process run on: sends CONT.
+    Resume,
     /// End it, with no chance to refuse.
     Kill,
 }
@@ -1709,7 +1713,7 @@ mod platform {
     #[cfg(target_os = "linux")]
     pub(super) fn stop(identity: &ProcessStartIdentity, stop: super::Stop) -> super::Stopped {
         use rustix::io::Errno;
-        use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+        use rustix::process::{Pid, PidfdFlags, pidfd_open, pidfd_send_signal};
 
         let Some(raw) = u32::try_from(identity.pid.get()).ok() else {
             return super::Stopped::Gone;
@@ -1742,13 +1746,7 @@ mod platform {
         if let Err(answer) = held() {
             return answer;
         }
-        let signals: &[Signal] = match stop {
-            super::Stop::Terminate => &[Signal::TERM, Signal::HUP, Signal::CONT],
-            super::Stop::Term => &[Signal::TERM, Signal::CONT],
-            super::Stop::Hangup => &[Signal::HUP],
-            super::Stop::Kill => &[Signal::KILL],
-        };
-        for (index, signal) in signals.iter().enumerate() {
+        for (index, signal) in signals_for(stop).iter().enumerate() {
             match pidfd_send_signal(&descriptor, *signal) {
                 Ok(()) => {}
                 Err(Errno::SRCH) if index == 0 => return super::Stopped::Gone,
@@ -1758,6 +1756,22 @@ mod platform {
             }
         }
         super::Stopped::Signalled
+    }
+
+    /// The signals one kind of stop sends, in the order they are sent. The Android arm never
+    /// signals, so only Linux has it.
+    #[cfg(target_os = "linux")]
+    pub(super) fn signals_for(stop: super::Stop) -> &'static [rustix::process::Signal] {
+        use rustix::process::Signal;
+
+        match stop {
+            super::Stop::Terminate => &[Signal::TERM, Signal::HUP, Signal::CONT],
+            super::Stop::Term => &[Signal::TERM, Signal::CONT],
+            super::Stop::Hangup => &[Signal::HUP],
+            super::Stop::Pause => &[Signal::STOP],
+            super::Stop::Resume => &[Signal::CONT],
+            super::Stop::Kill => &[Signal::KILL],
+        }
     }
 
     /// The `0::` line of `/proc/<pid>/cgroup`: where the process is in the unified hierarchy.
@@ -2403,17 +2417,11 @@ mod platform {
         if let Some(then) = AFTER_INSTANCE_READ.with(|slot| slot.borrow_mut().take()) {
             then();
         }
-        let signals: &[i32] = match stop {
-            super::Stop::Terminate => &[libc::SIGTERM, libc::SIGHUP, libc::SIGCONT],
-            super::Stop::Term => &[libc::SIGTERM, libc::SIGCONT],
-            super::Stop::Hangup => &[libc::SIGHUP],
-            super::Stop::Kill => &[libc::SIGKILL],
-        };
         // How many times a process that keeps running new programs is followed before it is said
         // to be out of reach.
         const MOVED_ON: u32 = 4;
         let mut instance = instance;
-        for (index, signal) in signals.iter().enumerate() {
+        for (index, signal) in signals_for(stop).iter().enumerate() {
             // A process that runs a new program between the reading and the signal has the same
             // identifier and start and a new version, and the kernel answers that no process has
             // the old one. So an answer of "none" is checked: the same process again, under its
@@ -2446,6 +2454,18 @@ mod platform {
             }
         }
         super::Stopped::Signalled
+    }
+
+    /// The signals one kind of stop sends, in the order they are sent.
+    pub(super) fn signals_for(stop: super::Stop) -> &'static [i32] {
+        match stop {
+            super::Stop::Terminate => &[libc::SIGTERM, libc::SIGHUP, libc::SIGCONT],
+            super::Stop::Term => &[libc::SIGTERM, libc::SIGCONT],
+            super::Stop::Hangup => &[libc::SIGHUP],
+            super::Stop::Pause => &[libc::SIGSTOP],
+            super::Stop::Resume => &[libc::SIGCONT],
+            super::Stop::Kill => &[libc::SIGKILL],
+        }
     }
 
     /// The base name of the executable a process runs, from `proc_pidpath`, or `None` when the
@@ -3800,6 +3820,45 @@ mod windows_boot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each kind of stop sends the signals it names on Linux: a pause sends STOP alone, a resume
+    /// CONT alone, and the four older kinds keep their lists. Nothing is sent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_kind_of_stop_sends_the_signals_it_names_on_linux() {
+        use rustix::process::Signal;
+
+        assert_eq!(platform::signals_for(Stop::Pause), [Signal::STOP]);
+        assert_eq!(platform::signals_for(Stop::Resume), [Signal::CONT]);
+        assert_eq!(
+            platform::signals_for(Stop::Terminate),
+            [Signal::TERM, Signal::HUP, Signal::CONT]
+        );
+        assert_eq!(
+            platform::signals_for(Stop::Term),
+            [Signal::TERM, Signal::CONT]
+        );
+        assert_eq!(platform::signals_for(Stop::Hangup), [Signal::HUP]);
+        assert_eq!(platform::signals_for(Stop::Kill), [Signal::KILL]);
+    }
+
+    /// Each kind of stop sends the signals it names on macOS, as on Linux. Nothing is sent.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn each_kind_of_stop_sends_the_signals_it_names_on_macos() {
+        assert_eq!(platform::signals_for(Stop::Pause), [libc::SIGSTOP]);
+        assert_eq!(platform::signals_for(Stop::Resume), [libc::SIGCONT]);
+        assert_eq!(
+            platform::signals_for(Stop::Terminate),
+            [libc::SIGTERM, libc::SIGHUP, libc::SIGCONT]
+        );
+        assert_eq!(
+            platform::signals_for(Stop::Term),
+            [libc::SIGTERM, libc::SIGCONT]
+        );
+        assert_eq!(platform::signals_for(Stop::Hangup), [libc::SIGHUP]);
+        assert_eq!(platform::signals_for(Stop::Kill), [libc::SIGKILL]);
+    }
 
     /// What a reading answered, in a form that tests compare: the answer type itself has no
     /// equality, so that two answers of "outside" or two of "unreadable" never read as equal.
