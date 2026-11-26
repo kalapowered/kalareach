@@ -168,10 +168,34 @@ pub const PLAIN_NAME_PARTS: &[&str] = &[
     "ordinal",
     "offset",
     "index",
+    "snapshot_id",
+    "node",
+    "seq",
 ];
 
 /// Plain integer fields that count something and have none of those names in theirs.
-pub const NAMED_PLAIN_FIELDS: &[&str] = &["AgentSnapshotEntry.omitted_text_bytes"];
+pub const NAMED_PLAIN_FIELDS: &[&str] = &[
+    "AgentSnapshotEntry.omitted_text_bytes",
+    "AttentionApprovalSlice.head",
+    "AttentionHostSlice.head",
+    "AttentionQuestionSlice.head",
+    "AttentionSourcePage.output_floor",
+    "AttentionSourcesRequest.approvals_after",
+    "AttentionSourcesRequest.host_events_after",
+    "AttentionSourcesRequest.questions_after",
+    "DescriptionFactsRequest.after",
+    "FrameId.round",
+    "HyperlinkRange.row",
+    "ProjectedRow.row",
+    "ProjectedViewport.screen_top_row",
+    "ProjectedViewport.top_row",
+    "ProjectionDelta.oldest_retained_row",
+    "ProjectionRowPage.oldest_retained_row",
+    "ProjectionSnapshot.oldest_retained_row",
+    "ViewportPosition.above",
+    "ViewportPosition.line",
+    "ViewportPosition.row",
+];
 
 /// The rows whose class is not known and which no numbering work has been assigned. A row leaves
 /// this list only by an edit of it, and a new numbered field cannot enter the table as one of
@@ -424,6 +448,18 @@ pub const TABLE: &[Group] = &[
             "LaneWindow.epoch",
             "RootEofDetachParams.input_epoch",
         ],
+    },
+    // node
+    Group {
+        class: Class::Offset(Domain::Node),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[],
+    },
+    // snapshot
+    Group {
+        class: Class::Token(Domain::Snapshot),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[],
     },
     // item-revision
     Group {
@@ -897,6 +933,14 @@ pub const TABLE: &[Group] = &[
             "ProjectionSnapshot.window_revision",
         ],
     },
+    // terminal-rows
+    Group {
+        class: Class::Pending(
+            "a terminal row identifier or a position in the viewport (terminal row numbers are not yet read): whether a device that attached later is shown a row number that counts the rows before it, and which domain it takes",
+        ),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[],
+    },
     // attention-sequences
     Group {
         class: Class::Pending(
@@ -1338,6 +1382,34 @@ mod tests {
                 site.needle
             );
             assert_eq!(site.class, Class::Token(Domain::Binding), "{}", site.file);
+        }
+    }
+
+    /// KR-REQ-10.49: the agent snapshot's `from_node` and the nodes it counts over are in the node
+    /// domain, and the broker's `snapshot_id` is an equality token of the snapshot domain: the
+    /// field names carry no counter type, so the lists of plain fields have to find them.
+    #[test]
+    fn the_node_and_snapshot_rows_are_present() {
+        for field in [
+            "AgentSnapshotParams.from_node",
+            "SemanticContinuation.from_node",
+            "AgentSnapshotEntry.node",
+        ] {
+            assert_eq!(
+                group_of(field).map(|group| group.class),
+                Some(Class::Offset(Domain::Node)),
+                "{field}"
+            );
+        }
+        for field in [
+            "AgentResourceSnapshot.snapshot_id",
+            "AgentResourceSnapshotContinuation.snapshot_id",
+        ] {
+            assert_eq!(
+                group_of(field).map(|group| group.class),
+                Some(Class::Token(Domain::Snapshot)),
+                "{field}"
+            );
         }
     }
 
