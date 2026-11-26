@@ -111,6 +111,15 @@ pub const COUNTER_PATTERN: &str = "^(0|[1-9][0-9]*)$";
 /// The type a schema gives a plain integer field of a fixed width (`uint8` to `uint64`).
 pub const PLAIN_INTEGER: &str = "integer";
 
+/// The name of the schema's wider counter type, which also holds sizes, limits, durations and
+/// counts that are not numbers a reader is shown a position by.
+pub const WIDE_COUNTER: &str = "U64";
+
+/// The fields of the wider counter type that are not rows and that no person has classed yet. A
+/// field leaves this list when it gets a row, and a new field of that type is neither a row nor
+/// in this list until a person puts it in one of them.
+pub const UNCLASSED_U64_FIELDS: &[&str] = &[];
+
 /// The types that are counters and are numbered: every field of these types has a row.
 pub const NUMBERED_TYPES: &[&str] = &[
     "AgentBindingRevision",
@@ -1320,6 +1329,25 @@ pub fn counter_types(schema: &Value) -> BTreeSet<String> {
     found
 }
 
+/// The rule that keeps a field of the schema: its member name, its name as `Type.member` and the
+/// types it holds.
+type Keep = fn(&str, &str, &BTreeSet<String>) -> bool;
+
+/// Whether a field is numbered: by a type that numbers, or by being a `U64` that is named for a
+/// count.
+fn is_numbered(member: &str, field: &str, types: &BTreeSet<String>) -> bool {
+    let by_type = types.iter().any(|name| {
+        NUMBERED_TYPES.contains(&name.as_str())
+            || COMPOSITES.contains(&name.as_str())
+            || name == PLAIN_INTEGER
+    });
+    let lower = member.to_ascii_lowercase();
+    let by_name = types.contains(WIDE_COUNTER)
+        && (PLAIN_NAME_PARTS.iter().any(|part| lower.contains(part))
+            || NAMED_PLAIN_FIELDS.contains(&field));
+    by_type || by_name
+}
+
 /// Returns every numbered field of the schema as `Type.member`, with the numbered types it holds.
 ///
 /// A field is found through a reference, an optional value, a list or a map, and a reference to a
@@ -1331,10 +1359,39 @@ pub fn numbered_fields(schema: &Value) -> BTreeMap<String, BTreeSet<String>> {
     let mut found = BTreeMap::new();
     if let Some(Value::Object(definitions)) = schema.get("$defs") {
         for (name, definition) in definitions {
-            collect(definition, name, &mut Vec::new(), definitions, &mut found);
+            collect(
+                definition,
+                name,
+                &mut Vec::new(),
+                definitions,
+                is_numbered,
+                &mut found,
+            );
         }
     }
     found
+}
+
+/// Returns every field of the schema that holds the wider counter type, `U64`, as `Type.member`.
+///
+/// The type is the schema's type of sizes, limits, durations and counts alike, so a field of it is
+/// numbered only when a person says so: it is a row, or it is in [`UNCLASSED_U64_FIELDS`].
+#[must_use]
+pub fn u64_fields(schema: &Value) -> BTreeSet<String> {
+    let mut found = BTreeMap::new();
+    if let Some(Value::Object(definitions)) = schema.get("$defs") {
+        for (name, definition) in definitions {
+            collect(
+                definition,
+                name,
+                &mut Vec::new(),
+                definitions,
+                |_, _, types| types.contains(WIDE_COUNTER),
+                &mut found,
+            );
+        }
+    }
+    found.into_keys().collect()
 }
 
 fn types_of(
@@ -1363,7 +1420,7 @@ fn types_of(
         }
     }
     if map.get("pattern").and_then(Value::as_str) == Some(COUNTER_PATTERN) {
-        found.insert("U64".to_owned());
+        found.insert(WIDE_COUNTER.to_owned());
     }
     let plain_integer = match map.get("type") {
         Some(Value::String(name)) => name == PLAIN_INTEGER,
@@ -1392,6 +1449,7 @@ fn collect(
     owner: &str,
     path: &mut Vec<String>,
     definitions: &Map<String, Value>,
+    keep: Keep,
     found: &mut BTreeMap<String, BTreeSet<String>>,
 ) {
     match node {
@@ -1407,16 +1465,7 @@ fn collect(
                     }
                     field.push('.');
                     field.push_str(member);
-                    let by_type = types.iter().any(|name| {
-                        NUMBERED_TYPES.contains(&name.as_str())
-                            || COMPOSITES.contains(&name.as_str())
-                            || name == PLAIN_INTEGER
-                    });
-                    let lower = member.to_ascii_lowercase();
-                    let by_name = types.contains("U64")
-                        && (PLAIN_NAME_PARTS.iter().any(|part| lower.contains(part))
-                            || NAMED_PLAIN_FIELDS.contains(&field.as_str()));
-                    if by_type || by_name {
+                    if keep(member, &field, &types) {
                         found.entry(field).or_default().extend(types);
                     }
                 }
@@ -1427,19 +1476,19 @@ fn collect(
                         if let Value::Object(properties) = value {
                             for (member, schema) in properties {
                                 path.push(member.clone());
-                                collect(schema, owner, path, definitions, found);
+                                collect(schema, owner, path, definitions, keep, found);
                                 path.pop();
                             }
                         }
                     }
                     "$defs" => {}
-                    _ => collect(value, owner, path, definitions, found),
+                    _ => collect(value, owner, path, definitions, keep, found),
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect(item, owner, path, definitions, found);
+                collect(item, owner, path, definitions, keep, found);
             }
         }
         _ => {}
@@ -1510,6 +1559,37 @@ mod tests {
             "a field is in two rows or twice in one"
         );
         assert!(TABLE.iter().all(|group| !group.fields.is_empty()));
+    }
+
+    /// KR-REQ-10.49: every field of the wider counter type is a row or is in the one list of fields
+    /// with no class yet: a new field of that type fails here until a person puts it in one of them,
+    /// a name in the list that the schema no longer has fails, and so does a field that is both.
+    #[test]
+    fn every_field_of_the_wider_counter_type_is_a_row_or_in_the_list() {
+        let found = u64_fields(&protocol_schema());
+        let rows: BTreeSet<&str> = rows().into_iter().map(|(field, _)| field).collect();
+        let listed: BTreeSet<&str> = UNCLASSED_U64_FIELDS.iter().copied().collect();
+        assert_eq!(
+            listed.len(),
+            UNCLASSED_U64_FIELDS.len(),
+            "a name is listed twice"
+        );
+        let in_neither: Vec<_> = found
+            .iter()
+            .filter(|field| !rows.contains(field.as_str()) && !listed.contains(field.as_str()))
+            .collect();
+        let stale: Vec<_> = listed
+            .iter()
+            .filter(|field| !found.contains(**field))
+            .collect();
+        let in_both: Vec<_> = listed.intersection(&rows).collect();
+        assert!(
+            in_neither.is_empty() && stale.is_empty() && in_both.is_empty(),
+            "fields in neither: {} ({:?}); listed and not in the schema: {stale:?}; rows that are \
+             still listed: {in_both:?}",
+            in_neither.len(),
+            in_neither.iter().take(5).collect::<Vec<_>>()
+        );
     }
 
     /// Every row says what it is: a number that is kept gives its reason and its readers, a number
