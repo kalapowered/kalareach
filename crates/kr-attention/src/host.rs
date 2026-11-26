@@ -54,7 +54,7 @@ use kr_protocol::attention::{
     ReviewSubject, SemanticChange, SemanticChangeKind, VisitAcknowledgeResult, VisitChangedResult,
 };
 use kr_protocol::ids::{ActorId, SessionId};
-use kr_protocol::numbering::Offset;
+use kr_protocol::numbering::{Domain, Offset};
 use kr_protocol::scalars::{Nullable, U64};
 
 use crate::engine::{Announcement, Content, Engine, Item, Outcome, Restored, Text, clip_summary};
@@ -950,10 +950,11 @@ impl Attention {
             self.state.visits.numbering_bounds(actor, session_id, reach)
         });
         Ok(Some(Offset::new(
-            self.state
-                .engine
-                .key_secret()
-                .cursor_offset(session_id, viewer.history_from_ms()),
+            self.state.engine.key_secret().offset(
+                Domain::VisitCursor,
+                &kr_crypto::numbering::Subject::session(session_id),
+                viewer.history_from_ms(),
+            ),
             floor,
             ceiling,
         )))

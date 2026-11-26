@@ -25,7 +25,7 @@ use core::fmt::Write;
 use hmac::{Hmac, KeyInit, Mac};
 use kr_crypto::numbering::{self, NumberingKey, Subject};
 use kr_protocol::attention::{AttentionKey, AttentionRule};
-use kr_protocol::numbering::{Domain, OFFSET_FLOOR};
+use kr_protocol::numbering::Domain;
 use sha2::Sha256;
 
 use crate::error::Result;
@@ -110,30 +110,6 @@ impl KeySecret {
         crate::event::Fingerprint::from_bytes(mac.finalize().into_bytes().into())
     }
 
-    /// Returns the offset that numbers one session's cursors for readers whose history reaches back
-    /// to `history_from_ms`.
-    ///
-    /// The offset is a keyed digest of the session and the moment, drawn into
-    /// `[OFFSET_FLOOR, 2 * OFFSET_FLOOR)`, so it is the same whenever it is asked for
-    /// under this secret, another under another store's, and not one a reader can work out. A
-    /// cursor a reader is shown is the log's own plus this offset.
-    #[must_use]
-    pub fn cursor_offset(
-        &self,
-        session_id: kr_protocol::ids::SessionId,
-        history_from_ms: u64,
-    ) -> u64 {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.0).expect("this length is one HMAC accepts");
-        mac.update(b"kr-attention/cursor-offset/1");
-        mac.update(session_id.to_string().as_bytes());
-        mac.update(&history_from_ms.to_be_bytes());
-        let digest = mac.finalize().into_bytes();
-        let mut head = [0u8; 8];
-        head.copy_from_slice(&digest[..8]);
-        OFFSET_FLOOR + u64::from_be_bytes(head) % OFFSET_FLOOR
-    }
-
     /// Returns the key the numbers of `subject` are drawn under for readers whose history reaches
     /// back to `moment` (milliseconds), the form a worker is handed.
     #[must_use]
@@ -175,6 +151,8 @@ impl KeySecret {
 
 #[cfg(test)]
 mod tests {
+    use kr_protocol::numbering::OFFSET_FLOOR;
+
     use super::*;
 
     /// A new secret is 256 bits from the random source: over 64 draws every bit of it is set in
@@ -285,27 +263,30 @@ mod tests {
     /// range no log's cursor reaches.
     #[test]
     fn a_cursor_offset_is_fixed_by_the_secret_the_session_and_the_moment() {
-        use kr_protocol::ids::SessionId;
-        use kr_protocol::scalars::Uuid;
-
         let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
-        let session = SessionId::new(Uuid::from_bytes([1; 16]));
-        let offset = secret.cursor_offset(session, 5_000);
-        assert_eq!(offset, secret.cursor_offset(session, 5_000));
+        let offset = secret.offset(Domain::VisitCursor, &session(1), 5_000);
+        assert_eq!(
+            offset,
+            secret.offset(Domain::VisitCursor, &session(1), 5_000)
+        );
         assert!((OFFSET_FLOOR..2 * OFFSET_FLOOR).contains(&offset));
         assert_ne!(
             offset,
-            secret.cursor_offset(session, 5_001),
+            secret.offset(Domain::VisitCursor, &session(1), 5_001),
             "another moment"
         );
         assert_ne!(
             offset,
-            secret.cursor_offset(SessionId::new(Uuid::from_bytes([2; 16])), 5_000),
+            secret.offset(Domain::VisitCursor, &session(2), 5_000),
             "another session"
         );
         assert_ne!(
             offset,
-            KeySecret::from_bytes([8; SECRET_BYTES]).cursor_offset(session, 5_000),
+            KeySecret::from_bytes([8; SECRET_BYTES]).offset(
+                Domain::VisitCursor,
+                &session(1),
+                5_000
+            ),
             "another store"
         );
     }

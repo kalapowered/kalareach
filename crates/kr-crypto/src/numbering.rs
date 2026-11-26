@@ -12,10 +12,14 @@
 use kr_protocol::ids::SessionId;
 use kr_protocol::numbering::{Domain, OFFSET_FLOOR};
 
+use crate::kdf::hmac_sha256;
 use crate::secret::SymmetricKey;
 
 /// How many bytes a numbering key, and the secret one is drawn from, is.
 pub const KEY_BYTES: usize = 32;
+
+/// What a key is drawn under, ahead of the subject and the moment.
+const KEY_LABEL: &[u8] = b"kr-attention/numbering-key/1";
 
 /// What a number belongs to: the session whose output it counts, an attention item, a change set, a
 /// capability record.
@@ -46,6 +50,25 @@ impl Subject {
     pub fn session(session_id: SessionId) -> Self {
         Self::new(Self::SESSION, session_id.to_string().into_bytes())
     }
+
+    /// Appends the subject's kind and then its bytes, each behind its length.
+    fn write_to(&self, message: &mut Vec<u8>) {
+        write_with_length(message, self.kind.as_bytes());
+        write_with_length(message, &self.bytes);
+    }
+}
+
+fn write_with_length(message: &mut Vec<u8>, bytes: &[u8]) {
+    message.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    message.extend_from_slice(bytes);
+}
+
+/// Draws a number into `[OFFSET_FLOOR, 2 * OFFSET_FLOOR)` from a digest. The range is a power of
+/// two, so every number in it is as likely as every other.
+fn draw(digest: &[u8; KEY_BYTES]) -> u64 {
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest[..8]);
+    OFFSET_FLOOR + u64::from_be_bytes(head) % OFFSET_FLOOR
 }
 
 /// The key one subject's numbers are drawn under for readers whose history reaches back to one
@@ -71,21 +94,39 @@ impl NumberingKey {
     /// Draws the key for `subject` and the `moment` (milliseconds) a reader's history reaches back
     /// to from the host's `secret`.
     #[must_use]
-    pub fn derive(_secret: &[u8; KEY_BYTES], _subject: &Subject, _moment: u64) -> Self {
-        Self::from_bytes([0; KEY_BYTES])
+    pub fn derive(secret: &[u8; KEY_BYTES], subject: &Subject, moment: u64) -> Self {
+        let mut message = KEY_LABEL.to_vec();
+        subject.write_to(&mut message);
+        message.extend_from_slice(&moment.to_be_bytes());
+        let digest = hmac_sha256(&SymmetricKey::from_bytes(*secret), &message);
+        Self::from_bytes(*digest.as_bytes())
     }
 }
 
 /// Returns the offset a sequence of `domain` is numbered by under `key`.
+///
+/// It is an HMAC of the key and the domain's label, so it is the same whenever it is asked for, and
+/// it is unrelated to the offset of any other domain under the same key.
 #[must_use]
-pub fn offset(_key: &NumberingKey, _domain: Domain) -> u64 {
-    OFFSET_FLOOR
+pub fn offset(key: &NumberingKey, domain: Domain) -> u64 {
+    let mut message = b"kr-attention/offset/".to_vec();
+    message.extend_from_slice(domain.label().as_bytes());
+    message.extend_from_slice(b"/1");
+    draw(hmac_sha256(&key.0, &message).as_bytes())
 }
 
 /// Returns the token that stands for `value` of `subject` in `domain` under `key`.
+///
+/// It is an HMAC of the key, the domain's label, the subject and the value. A reader that holds two
+/// tokens can tell whether they are equal and nothing else about them.
 #[must_use]
-pub fn token(_key: &NumberingKey, _domain: Domain, _subject: &Subject, _value: u64) -> u64 {
-    OFFSET_FLOOR
+pub fn token(key: &NumberingKey, domain: Domain, subject: &Subject, value: u64) -> u64 {
+    let mut message = b"kr-attention/token/".to_vec();
+    message.extend_from_slice(domain.label().as_bytes());
+    message.extend_from_slice(b"/1");
+    subject.write_to(&mut message);
+    message.extend_from_slice(&value.to_be_bytes());
+    draw(hmac_sha256(&key.0, &message).as_bytes())
 }
 
 #[cfg(test)]
