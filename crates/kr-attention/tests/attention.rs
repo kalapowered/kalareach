@@ -6355,3 +6355,53 @@ fn a_bounded_device_that_names_a_number_ahead_of_what_it_was_shown_learns_and_ch
     assert_eq!(host_revision(&attention, &hidden_key), hidden_revision);
     assert_eq!(shown_number(&attention, 90, &shown_key), shown);
 }
+
+// ----- One place an item is dropped -------------------------------------------------------------
+
+/// Letting go of an item for want of room is one function of the engine, and the count of what has
+/// been let go of rises there and nowhere else, so every drop the engine makes, and every later
+/// reason it has to make one, is counted once and is the one thing that writes a record of it. The
+/// scan reads the engine's own source: a write of the counter inside any other function, or the
+/// function missing, fails it.
+#[test]
+fn the_dropped_count_rises_only_inside_drop_item() {
+    let source = include_str!("../src/engine.rs");
+    let code = source
+        .split("#[cfg(test)]")
+        .next()
+        .expect("the source has a part before its tests");
+    let mut inside = "";
+    let mut writers: BTreeSet<&str> = BTreeSet::new();
+    let mut defined: BTreeSet<&str> = BTreeSet::new();
+    for line in code.lines() {
+        let trimmed = line.trim();
+        for prefix in [
+            "fn ",
+            "pub fn ",
+            "pub(crate) fn ",
+            "pub const fn ",
+            "const fn ",
+            "pub(crate) const fn ",
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                inside = rest
+                    .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+                    .next()
+                    .expect("a function has a name");
+                defined.insert(inside);
+            }
+        }
+        let writes = trimmed.starts_with("self.dropped")
+            && (trimmed.contains(" = ") || trimmed.contains(" += "))
+            && !trimmed.contains("restored.dropped");
+        if writes {
+            writers.insert(inside);
+        }
+    }
+    assert!(defined.contains("drop_item"), "the engine has one");
+    assert_eq!(
+        writers,
+        BTreeSet::from(["drop_item"]),
+        "the count rises in no other function"
+    );
+}
