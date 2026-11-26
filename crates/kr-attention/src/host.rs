@@ -54,12 +54,12 @@ use kr_protocol::attention::{
     ReviewSubject, SemanticChange, SemanticChangeKind, VisitAcknowledgeResult, VisitChangedResult,
 };
 use kr_protocol::ids::{ActorId, SessionId};
+use kr_protocol::numbering::Offset;
 use kr_protocol::scalars::{Nullable, U64};
 
 use crate::engine::{Announcement, Content, Engine, Item, Outcome, Restored, Text, clip_summary};
 use crate::error::Result;
 use crate::event::{EventCursor, EventKind, Origin, SourceEvent};
-use crate::numbering::Numbering;
 use crate::review::Reviews;
 use crate::scope::Viewer;
 use crate::store::{ActionRecord, Claimant, Owner, Store, StoredState};
@@ -926,11 +926,11 @@ impl Attention {
     }
 
     /// Returns how this viewer is shown one session's cursors, or none when its history reaches
-    /// every moment and it is shown the log's own ([`crate::numbering`]).
+    /// every moment and it is shown the log's own ([`kr_protocol::numbering`]).
     ///
-    /// A cursor a viewer sends back (`visit.acknowledge`) is read with [`Numbering::cursor`], and
+    /// A cursor a viewer sends back (`visit.acknowledge`) is read with [`Offset::cursor`], and
     /// every cursor [`Attention::changed`] answers a viewer with a bound has been through
-    /// [`Numbering::shown`]. `actor` is the viewer's own identity: where its visit stands is part of
+    /// [`Offset::shown`]. `actor` is the viewer's own identity: where its visit stands is part of
     /// how far it can have been shown.
     ///
     /// # Errors
@@ -941,7 +941,7 @@ impl Attention {
         actor: &ActorId,
         viewer: &Viewer<'_>,
         session_id: SessionId,
-    ) -> Result<Option<Numbering>> {
+    ) -> Result<Option<Offset>> {
         self.live()?;
         if viewer.reaches_every_moment() {
             return Ok(None);
@@ -949,10 +949,11 @@ impl Attention {
         let (floor, ceiling) = with_reach_of(viewer, |reach| {
             self.state.visits.numbering_bounds(actor, session_id, reach)
         });
-        Ok(Some(Numbering::new(
-            &self.state.engine.key_secret(),
-            session_id,
-            viewer.history_from_ms(),
+        Ok(Some(Offset::new(
+            self.state
+                .engine
+                .key_secret()
+                .cursor_offset(session_id, viewer.history_from_ms()),
             floor,
             ceiling,
         )))

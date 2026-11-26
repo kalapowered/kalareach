@@ -91,7 +91,6 @@ pub mod error;
 pub mod event;
 pub mod host;
 pub mod key;
-pub mod numbering;
 pub mod review;
 pub mod scope;
 pub mod store;

@@ -24,6 +24,7 @@ use core::fmt::Write;
 
 use hmac::{Hmac, KeyInit, Mac};
 use kr_protocol::attention::{AttentionKey, AttentionRule};
+use kr_protocol::numbering::OFFSET_FLOOR;
 use sha2::Sha256;
 
 use crate::error::Result;
@@ -42,11 +43,6 @@ pub const DIGEST_CHARS: usize = 32;
 
 /// How many bytes the secret a store derives its keys under is.
 pub const SECRET_BYTES: usize = 32;
-
-/// The least offset a reader's cursors are numbered by ([`KeySecret::cursor_offset`]): 2^60. A
-/// cursor counts changes one session's log recorded, so no log reaches an offset's size, and a
-/// number a reader sends back that is not an offset's sum with a cursor is told by that.
-pub const CURSOR_OFFSET_FLOOR: u64 = 1 << 60;
 
 /// The secret one store derives its keys under.
 ///
@@ -117,7 +113,7 @@ impl KeySecret {
     /// to `history_from_ms`.
     ///
     /// The offset is a keyed digest of the session and the moment, drawn into
-    /// `[CURSOR_OFFSET_FLOOR, 2 * CURSOR_OFFSET_FLOOR)`, so it is the same whenever it is asked for
+    /// `[OFFSET_FLOOR, 2 * OFFSET_FLOOR)`, so it is the same whenever it is asked for
     /// under this secret, another under another store's, and not one a reader can work out. A
     /// cursor a reader is shown is the log's own plus this offset.
     #[must_use]
@@ -134,7 +130,7 @@ impl KeySecret {
         let digest = mac.finalize().into_bytes();
         let mut head = [0u8; 8];
         head.copy_from_slice(&digest[..8]);
-        CURSOR_OFFSET_FLOOR + u64::from_be_bytes(head) % CURSOR_OFFSET_FLOOR
+        OFFSET_FLOOR + u64::from_be_bytes(head) % OFFSET_FLOOR
     }
 
     /// Returns the form of `subject` a key carries: a digest under this secret, and nothing else.
@@ -272,7 +268,7 @@ mod tests {
         let session = SessionId::new(Uuid::from_bytes([1; 16]));
         let offset = secret.cursor_offset(session, 5_000);
         assert_eq!(offset, secret.cursor_offset(session, 5_000));
-        assert!((CURSOR_OFFSET_FLOOR..2 * CURSOR_OFFSET_FLOOR).contains(&offset));
+        assert!((OFFSET_FLOOR..2 * OFFSET_FLOOR).contains(&offset));
         assert_ne!(
             offset,
             secret.cursor_offset(session, 5_001),
