@@ -419,10 +419,11 @@ impl Drop for Paused {
 /// here, and only the exit that the resume brings about is.
 ///
 /// This sends STOP and CONT to the one child the case made. It is never run on a person's own
-/// machine: run it inside a process namespace of its own, by its exact name, with `--ignored`.
+/// machine: run it inside a process namespace of its own, or on a hosted runner whose account is the
+/// run's alone, by its exact name, with `--ignored`.
 #[cfg(unix)]
 #[test]
-#[ignore = "sends STOP and CONT to a child it makes: run it only inside a process namespace of its own, by its exact name"]
+#[ignore = "sends STOP and CONT to a child it makes: run it only inside a process namespace of its own or on a hosted runner, by its exact name"]
 fn a_paused_process_stops_and_a_resumed_one_runs_on() {
     use std::io::{BufRead as _, BufReader};
 

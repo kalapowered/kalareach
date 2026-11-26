@@ -3940,6 +3940,16 @@ jobs:
         timeout-minutes: 2
         run: bash scripts/disk-report.sh step "the cases that need another filesystem"
 
+      # The case sends STOP and then CONT, through the held send, to one shell that it starts. It
+      # is ignored in an ordinary run, so the leg's test step does not run it, and it runs here by
+      # its exact name: the account of a hosted runner is the run's alone.
+      - name: The pause and resume of a held process
+        if: ${{ !cancelled() && matrix.part == 'tests-1' }}
+        timeout-minutes: 10
+        run: >-
+          cargo test --locked -p kr-ipc --test stop --
+          --ignored --exact a_paused_process_stops_and_a_resumed_one_runs_on --show-output
+
       # Real processes, real sockets and real terminals, the suites the script names and nothing
       # else, each of which must demonstrate something, and no process of the run left behind. This
       # leg builds the suites' test programs itself, which the other leg's test step did before the
