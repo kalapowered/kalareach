@@ -1202,6 +1202,47 @@ async fn the_server_runs_the_command_a_turn_asks_for_once_and_only_where_it_is_a
     remove_tree(&directory);
 }
 
+/// A command the pinned release runs with no question is run by the server, with no request for an
+/// approval, and the turn ends. The rule of what is asked is used on Unix only.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_that_needs_no_question_is_run_and_not_put_to_the_person() {
+    let (mut server, mut stdin, mut lines) = server_with_a_thread(None).await;
+    let mut errors = BufReader::new(server.stderr.take().expect("stderr")).lines();
+    write(
+        &mut stdin,
+        &turn_asking(
+            10,
+            "thread-1",
+            "(m) Use your shell tool to run exactly this command and nothing else: echo kr0123",
+        ),
+    )
+    .await;
+    let mut asked = false;
+    loop {
+        let frame = next(&mut lines).await;
+        match frame["method"].as_str() {
+            Some("item/commandExecution/requestApproval") => asked = true,
+            Some("turn/completed") => break,
+            _ => {}
+        }
+    }
+    assert!(!asked, "the command is run, not put to the person");
+    // The server says on its error stream that it started the command; the stream is read to its
+    // end, which comes when the server's input has ended and the server has gone.
+    drop(stdin);
+    let status = tokio::time::timeout(WAIT, server.wait())
+        .await
+        .expect("the server ends with its input")
+        .expect("waited");
+    assert!(status.success());
+    let mut started = false;
+    while let Some(line) = errors.next_line().await.expect("readable") {
+        started |= line.starts_with("stand-in: started command ");
+    }
+    assert!(started, "the server started the command");
+}
+
 /// A thread whose record the agent's folder holds is resumed by a server that did not make it, as
 /// the pinned release resumes a conversation from its files; one with no record is not found.
 #[tokio::test]

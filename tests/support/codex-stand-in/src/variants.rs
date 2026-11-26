@@ -301,6 +301,45 @@ pub fn command_asked(turn_request: &serde_json::Value) -> Option<String> {
         })
 }
 
+/// Whether the pinned release puts `command` to the person before it runs it, under the policy and
+/// sandbox the harness places for it (`on-request`, read-only). Two kinds of command are put to the
+/// person:
+///
+/// - A forced removal, which the release flags itself and asks about whatever the model does: a
+///   part of the command, between the shell's control operators, that starts with the program
+///   `rm` (by its base name) and gives `--force` or a group of short options with an `f` in it,
+///   before any `--`.
+/// - A write by redirection (`>`, `>>`). The release asks about it only because the model's call
+///   asks to run it outside the read-only sandbox, as the release's own instructions tell the model
+///   to do for a command that writes; the stand-in assumes that the model asks.
+///
+/// Any other command runs inside the sandbox with no question, as `echo` does. The command's words
+/// are split at blanks and its quotes are not read.
+///
+/// The rule models where the pinned build asks on a POSIX shell, so the server uses it on Unix
+/// only. No build is qualified on Windows, and the port of the rule waits for one.
+#[cfg(unix)]
+#[must_use]
+pub fn asks_first(command: &str) -> bool {
+    command.contains('>') || command.split([';', '&', '|']).any(forces_a_removal)
+}
+
+/// Whether the part `segment` of a command is a forced removal, as the pinned release reads one.
+#[cfg(unix)]
+fn forces_a_removal(segment: &str) -> bool {
+    let mut words = segment.split_whitespace();
+    let Some(program) = words.next() else {
+        return false;
+    };
+    program.rsplit('/').next() == Some("rm")
+        && words.take_while(|word| *word != "--").any(|word| {
+            word == "--force"
+                || word
+                    .strip_prefix('-')
+                    .is_some_and(|flags| !flags.starts_with('-') && flags.contains('f'))
+        })
+}
+
 /// The variable that names the directory of the agent's own configuration and record.
 pub const CONFIG_VARIABLE: &str = "CODEX_HOME";
 

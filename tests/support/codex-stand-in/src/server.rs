@@ -838,6 +838,37 @@ impl Server {
         self.send(request).await;
     }
 
+    /// Starts the turn `turn_id` of `thread_id`, which asked to run `command`, where the pinned
+    /// release asks no question: the command runs at once, in the system's shell, and the turn
+    /// ends when it does.
+    #[cfg(unix)]
+    async fn runs_without_asking(
+        &mut self,
+        id: &Value,
+        thread_id: &str,
+        turn_id: &str,
+        command: String,
+    ) {
+        self.send(json!({ "id": id, "result": { "turn": turn(turn_id, "inProgress") }}))
+            .await;
+        self.send(json!({
+            "method": "turn/started",
+            "params": { "threadId": thread_id, "turn": turn(turn_id, "inProgress") }
+        }))
+        .await;
+        self.user_message(thread_id, turn_id).await;
+        self.running = Some(Running {
+            thread: thread_id.to_owned(),
+            turn: turn_id.to_owned(),
+            approval: None,
+            command: None,
+        });
+        match self.run_command(&shell(command)) {
+            Some(place) => self.awaited = Some(place),
+            None => self.finishes_the_turn_of_the_awaited_command().await,
+        }
+    }
+
     /// Says that the turn's input was taken as the next message of the thread, as the server does
     /// when a turn starts, under `write-the-record`.
     async fn user_message(&mut self, thread_id: &str, turn_id: &str) {
@@ -898,8 +929,18 @@ impl Server {
         if self.variants.write_the_record {
             Self::writes_the_record(frame, &thread_id, &turn_id);
         }
-        // A turn whose input asks to run a command asks for that command's approval.
+        // A turn whose input asks to run a command asks for that command's approval. On Unix it
+        // asks only where the pinned release asks, and runs the command with no question where
+        // the release does not.
         if let Some(command) = crate::variants::command_asked(frame) {
+            #[cfg(unix)]
+            {
+                if !crate::variants::asks_first(&command) {
+                    self.runs_without_asking(id, &thread_id, &turn_id, command)
+                        .await;
+                    return;
+                }
+            }
             self.asks_to_run(id, &thread_id, &turn_id, command).await;
             return;
         }
