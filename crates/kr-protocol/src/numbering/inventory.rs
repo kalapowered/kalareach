@@ -205,12 +205,14 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "AgentDraftAddAttachmentParams.expected_revision",
     "AnswerRecord.question_revision",
     "DescriptionFacts.revision",
+    "DescriptionFactsRequest.after",
     "DescriptionProvenance.context_revision",
     "DescriptionProvenance.profile_revision",
     "DraftFacts.revision",
     "DraftRecord.revision",
     "DraftUpdateParams.expected_revision",
     "FrameId.revision",
+    "FrameId.round",
     "HeldShare.display_number",
     "LocalAccess.sequence",
     "LocalAccessAck.sequence",
@@ -253,6 +255,7 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "FenceAcknowledgement.cwd_revision",
     "FenceAcknowledgement.prompt_generation",
     "FenceAcknowledgement.reader_revision",
+    "HyperlinkRange.row",
     "InputAck.accepted_through",
     "InputAck.sequence",
     "InputAck.through",
@@ -264,10 +267,17 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "LaunchEditor.cwd_revision",
     "LaunchEditor.prompt_generation",
     "PendingResource.source_generation",
+    "PluginAdmissionsAck.report_seq",
+    "ProjectedRow.row",
+    "ProjectedViewport.screen_top_row",
+    "ProjectedViewport.top_row",
     "ProjectionDelta.base_cursor",
     "ProjectionDelta.next_cursor",
+    "ProjectionDelta.oldest_retained_row",
     "ProjectionReset.cursor",
     "ProjectionReset.window_revision",
+    "ProjectionRowPage.oldest_retained_row",
+    "ProjectionSnapshot.oldest_retained_row",
     "ProjectionSnapshot.window_revision",
     "RootCommandAcceptedParams.prompt_generation",
     "RootCommandBlockParams.cwd_revision",
@@ -287,6 +297,9 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "ShellLaunchParams.expected_prompt_generation",
     "ShellLaunchResult.buffer_revision",
     "ShellLaunchResult.prompt_generation",
+    "ViewportPosition.above",
+    "ViewportPosition.line",
+    "ViewportPosition.row",
 ];
 
 /// The sites that are not fields of the schema.
@@ -362,6 +375,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Offset(Domain::Output),
         owner: Some(Owner::WorkerNumbering),
         fields: &[
+            "AttentionSourcePage.output_floor",
             "EventsSnapshotResult.cursor",
             "EventsSnapshotResult.oldest_retained_cursor",
             "EventsSubscribeParams.from_cursor",
@@ -453,13 +467,20 @@ pub const TABLE: &[Group] = &[
     Group {
         class: Class::Offset(Domain::Node),
         owner: Some(Owner::WorkerNumbering),
-        fields: &[],
+        fields: &[
+            "AgentSnapshotEntry.node",
+            "AgentSnapshotParams.from_node",
+            "SemanticContinuation.from_node",
+        ],
     },
     // snapshot
     Group {
         class: Class::Token(Domain::Snapshot),
         owner: Some(Owner::WorkerNumbering),
-        fields: &[],
+        fields: &[
+            "AgentResourceSnapshot.snapshot_id",
+            "AgentResourceSnapshotContinuation.snapshot_id",
+        ],
     },
     // item-revision
     Group {
@@ -761,6 +782,7 @@ pub const TABLE: &[Group] = &[
             "CatalogueSyncResult.index_bytes",
             "ChunkDescriptor.index",
             "DownloadChunkParams.index",
+            "SemanticContinuation.nodes",
             "UploadChunkResult.index",
             "VoiceDelegateParams.offset_ms",
         ],
@@ -845,12 +867,18 @@ pub const TABLE: &[Group] = &[
         owner: None,
         fields: &[
             "AttentionApprovalRecord.sequence",
+            "AttentionApprovalSlice.head",
             "AttentionBarrier.sequence",
             "AttentionBarrierAcknowledged.sequence",
             "AttentionHostRecord.sequence",
+            "AttentionHostSlice.head",
             "AttentionQuestionRecord.sequence",
+            "AttentionQuestionSlice.head",
             "AttentionRecordRef.sequence",
             "AttentionRecordText.sequence",
+            "AttentionSourcesRequest.approvals_after",
+            "AttentionSourcesRequest.host_events_after",
+            "AttentionSourcesRequest.questions_after",
         ],
     },
     // gateway-connection
@@ -926,6 +954,7 @@ pub const TABLE: &[Group] = &[
             "AttachmentViewportResult.window_revision",
             "DecoderLedgerEntry.source_generation",
             "PendingResource.source_generation",
+            "PluginAdmissionsAck.report_seq",
             "ProjectionDelta.base_cursor",
             "ProjectionDelta.next_cursor",
             "ProjectionReset.cursor",
@@ -939,7 +968,18 @@ pub const TABLE: &[Group] = &[
             "a terminal row identifier or a position in the viewport (terminal row numbers are not yet read): whether a device that attached later is shown a row number that counts the rows before it, and which domain it takes",
         ),
         owner: Some(Owner::WorkerNumbering),
-        fields: &[],
+        fields: &[
+            "HyperlinkRange.row",
+            "ProjectedRow.row",
+            "ProjectedViewport.screen_top_row",
+            "ProjectedViewport.top_row",
+            "ProjectionDelta.oldest_retained_row",
+            "ProjectionRowPage.oldest_retained_row",
+            "ProjectionSnapshot.oldest_retained_row",
+            "ViewportPosition.above",
+            "ViewportPosition.line",
+            "ViewportPosition.row",
+        ],
     },
     // attention-sequences
     Group {
@@ -1000,6 +1040,7 @@ pub const TABLE: &[Group] = &[
         fields: &[
             "ActionObservation.subject_revision",
             "DescriptionFacts.revision",
+            "DescriptionFactsRequest.after",
             "DescriptionProvenance.context_revision",
             "DescriptionProvenance.profile_revision",
         ],
@@ -1018,7 +1059,7 @@ pub const TABLE: &[Group] = &[
             "whether the admission revision a local frame carries is the host authority revision",
         ),
         owner: Some(Owner::Open),
-        fields: &["FrameId.revision"],
+        fields: &["FrameId.revision", "FrameId.round"],
     },
     // notification-sequence
     Group {
