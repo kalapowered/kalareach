@@ -1732,11 +1732,17 @@ async fn a_device_s_batch_acknowledges_only_what_its_grant_shows_it() {
         ActionTarget::environment(host.environment_id),
         Method::AttentionAcknowledge,
         &AttentionAcknowledgeParams {
+            // The device names the number it was shown for the item it sees, and the host's own
+            // for the one it is not shown.
             items: everything
                 .iter()
                 .map(|item| AttentionItemRevision {
                     key: item.key.clone(),
-                    revision: item.revision,
+                    revision: seen
+                        .items
+                        .iter()
+                        .find(|shown| shown.key == item.key)
+                        .map_or(item.revision, |shown| shown.revision),
                 })
                 .collect(),
         },
@@ -1751,6 +1757,71 @@ async fn a_device_s_batch_acknowledges_only_what_its_grant_shows_it() {
         .clone();
     assert_eq!(batch.acknowledged, vec![seen.items[0].key.clone()]);
     assert_eq!(batch.stale, vec![hidden]);
+    host.stop().await;
+}
+
+/// KR-REQ-10.49 and KR-REQ-23.45: a device whose history has a bound is shown a number for an item's
+/// revision that it can send back and compare for equality and cannot put in order. The host's own
+/// revision, and one past it, are numbers the device was never given: each is answered as stale,
+/// records nothing and is not refused, and the number the device was shown acknowledges the item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_with_a_history_bound_that_names_the_host_s_own_revision_is_answered_stale() {
+    let owner_keys = DeviceKeys::generate().expect("owner keys");
+    let host = net_support::Host::start(&owner_keys).await;
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let (_phone, bounded) =
+        net_support::paired_device(&host, &owner_keys, &[ActionRight::SessionView]).await;
+    host.controller()
+        .attention()
+        .observe(&[approval(session_id, "req-1")])
+        .expect("the store records the approval");
+    let mut control = host.client().await;
+    let owners = owner_inbox(&mut control).await;
+    assert_eq!(owners.len(), 1);
+    let seen = device_inbox(&bounded).await;
+    assert_eq!(seen.items.len(), 1);
+    let (own, shown) = (owners[0].clone(), seen.items[0].clone());
+    assert_eq!(shown.key, own.key);
+    assert_ne!(
+        shown.revision, own.revision,
+        "the device is shown a token and not the host's revision"
+    );
+
+    for named in [own.revision, U64::new(own.revision.get() + 100)] {
+        let answer: AttentionAcknowledgeResult = device_mutation(
+            &bounded,
+            ActionTarget::environment(host.environment_id),
+            Method::AttentionAcknowledge,
+            &AttentionAcknowledgeParams {
+                items: vec![AttentionItemRevision {
+                    key: own.key.clone(),
+                    revision: named,
+                }],
+            },
+        )
+        .await
+        .expect("a number the device was not given is answered and not refused");
+        assert!(answer.acknowledged.is_empty(), "{named:?}");
+        assert_eq!(answer.stale, vec![own.key.clone()], "{named:?}");
+    }
+    assert!(
+        !device_inbox(&bounded).await.items[0].acknowledged,
+        "nothing was recorded"
+    );
+    let taken: AttentionAcknowledgeResult = device_mutation(
+        &bounded,
+        ActionTarget::environment(host.environment_id),
+        Method::AttentionAcknowledge,
+        &AttentionAcknowledgeParams {
+            items: vec![AttentionItemRevision {
+                key: own.key.clone(),
+                revision: shown.revision,
+            }],
+        },
+    )
+    .await
+    .expect("the number the device was shown is answered");
+    assert_eq!(taken.acknowledged, vec![own.key.clone()]);
     host.stop().await;
 }
 
@@ -4379,11 +4450,17 @@ async fn a_device_sees_an_automation_item_only_under_its_grant() {
         ActionTarget::environment(host.environment_id),
         Method::AttentionAcknowledge,
         &AttentionAcknowledgeParams {
+            // The device names the number it was shown for each item it sees, and the host's own
+            // for the others.
             items: everything
                 .iter()
                 .map(|item| AttentionItemRevision {
                     key: item.key.clone(),
-                    revision: item.revision,
+                    revision: first_read
+                        .items
+                        .iter()
+                        .find(|shown| shown.key == item.key)
+                        .map_or(item.revision, |shown| shown.revision),
                 })
                 .collect(),
         },
