@@ -2514,6 +2514,9 @@ mod tests {
     }
 
     /// A process in this process's own session is in it, and one that is not is not.
+    ///
+    /// The assertion that the session is above 1 rests on the run's `setsid -w`: the test then
+    /// leads a session of its own inside the namespace.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_process_is_in_the_session_the_kernel_names_for_it() {
@@ -2528,8 +2531,14 @@ mod tests {
         );
     }
 
-    /// Run on the build box under `bwrap --unshare-pid ... setsid -w`, where process 1 is the
-    /// sandbox's own stub, whose session lies outside the namespace and so reads `0`.
+    /// Run on the build box, in one named step, as
+    /// `bwrap --unshare-pid --die-with-parent --bind / / --proc /proc --dev /dev setsid -w <command> -- --ignored`.
+    /// Inside it process 1 is the sandbox's own stub, and its session reads `0`.
+    ///
+    /// The form has no `--new-session`: with that option of `bwrap`, process 1 leads session 1,
+    /// its raw field is not `0`, and the premise of this case fails by design. The old read, which
+    /// made a process number from the kernel's `0` without checking it, panicked here in a debug
+    /// build and is undefined behaviour in a release build.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     #[ignore = "runs on the build box inside bwrap --unshare-pid"]

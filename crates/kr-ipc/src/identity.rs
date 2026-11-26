@@ -287,17 +287,50 @@ pub fn controlling_terminal(pid: u32) -> Result<Option<u32>> {
     platform::controlling_terminal(pid)
 }
 
+/// A group or session number that a read of a process's entry gave: from `1` to the largest signed
+/// 32-bit number, the range of a process number.
+///
+/// Only this module makes one, from what the kernel printed, so no caller and no test outside it
+/// can make a group or session of `0` or one above that range.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessSetNumber(u32);
+
+impl ProcessSetNumber {
+    /// The number, when it is from `1` to the largest signed 32-bit number.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    const fn new(value: u32) -> Option<Self> {
+        if value >= 1 && value <= i32::MAX.cast_unsigned() {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// The plain number.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
 /// What a read of another process's group or session answered.
 ///
 /// The three answers are kept apart so that a caller that needs only one of them can tell it from
-/// the others. A caller that compares the answer with a group or session it holds uses
-/// [`ProcessSetReading::number`], which takes neither of the other two for equal to anything.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// the others. They are not comparable with one another: two answers of "outside" or two of
+/// "unreadable" name nothing in common.
+///
+/// Which answer is safe depends on the use. A use that selects what to act on takes
+/// [`ProcessSetReading::Number`] as the only proof of membership: it compares through
+/// [`ProcessSetReading::number`], and both other answers read as "not in it", so nothing is acted
+/// on by a number that was not read. A use that must not lose a member keeps its own record of
+/// what it owns, and takes neither other answer to mean that a member is absent.
+#[derive(Clone, Copy, Debug)]
 pub enum ProcessSetReading {
-    /// A group or session number above `0`, in the range of a process number.
-    Number(u32),
-    /// The kernel's `0`: the group or session lies outside this process namespace, so no number
-    /// here names it. On macOS, which has no process namespaces, it is the kernel's own `0`.
+    /// A group or session number the read gave, in the range of a process number.
+    Number(ProcessSetNumber),
+    /// The kernel printed `0`: no process number here names the group or session. On Linux it lies
+    /// outside the process namespace of the `/proc` that was read, or is the kernel's own, as for a
+    /// kernel thread; on macOS it is the kernel's own `0`.
     OutsideNamespace,
     /// The read gave no number: the process is gone or refused, its entry is missing a field or
     /// holds one that is negative, out of range or malformed, or the platform names none.
@@ -305,38 +338,42 @@ pub enum ProcessSetReading {
 }
 
 impl ProcessSetReading {
-    /// The number, where the read gave one above `0`; `None` for both other answers.
+    /// The number, where the read gave one; `None` for both other answers.
     #[must_use]
     pub const fn number(self) -> Option<u32> {
         match self {
-            Self::Number(number) => Some(number),
+            Self::Number(number) => Some(number.get()),
             Self::OutsideNamespace | Self::Unreadable => None,
         }
     }
 
-    /// Reads a number as the kernel prints it for a group or session: `0` is outside this
-    /// namespace and a negative number is no group or session at all.
+    /// Reads a number as the kernel prints it for a group or session: `0` is the kernel's `0`, and
+    /// one above the range of a process number is no group or session at all.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    const fn from_signed(value: i32) -> Self {
+    fn from_unsigned(value: u32) -> Self {
         match value {
             0 => Self::OutsideNamespace,
-            1.. => Self::Number(value.cast_unsigned()),
-            _ => Self::Unreadable,
+            _ => ProcessSetNumber::new(value).map_or(Self::Unreadable, Self::Number),
         }
+    }
+
+    /// Reads a number the kernel prints as signed: a negative number is no group or session.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn from_signed(value: i32) -> Self {
+        u32::try_from(value).map_or(Self::Unreadable, Self::from_unsigned)
     }
 }
 
 /// Reads the process group a process is in, through the process's own entry and not through
 /// `getpgid`, which makes its process number from the kernel's answer without checking it.
 ///
-/// No build can make a process number of `0` here. A group that lies outside the caller's process
-/// namespace reads as [`ProcessSetReading::OutsideNamespace`]; a process that is gone, an entry
-/// that cannot be read and a platform with no process groups read as
-/// [`ProcessSetReading::Unreadable`].
+/// No build can make a process number of `0` here. A `0` that the kernel prints for the group
+/// reads as [`ProcessSetReading::OutsideNamespace`]; a process that is gone, an entry that cannot
+/// be read and a platform with no process groups read as [`ProcessSetReading::Unreadable`].
 ///
-/// The reader checks the form of what the kernel prints, a number in the range of a process
-/// number, and not that a process of that number exists: a number is a snapshot, and a caller that
-/// acts on a group proves its own claim to the processes in it.
+/// The reader checks that the kernel printed a number in the range of a process number. It does
+/// not check that a process of that number exists. The number can be stale by the time it is
+/// used, so a caller that acts on a group must first prove that it owns the processes in it.
 #[must_use]
 pub fn process_group_of(pid: u32) -> ProcessSetReading {
     platform::process_group_of(pid)
@@ -1916,13 +1953,14 @@ mod platform {
         use super::{
             Held, after_a_missing_entry, decide, liveness_from, parse_start_ticks, set_field,
         };
-        use crate::identity::{ProcessQuery, ProcessSetReading, ProcessState};
+        use crate::identity::tests::{Said, said};
+        use crate::identity::{ProcessQuery, ProcessState};
 
         /// The group and the session of an entry, as [`set_field`] reads them.
-        fn group_and_session(entry: &[u8]) -> (ProcessSetReading, ProcessSetReading) {
+        fn group_and_session(entry: &[u8]) -> (Said, Said) {
             (
-                set_field(entry, super::STAT_PROCESS_GROUP),
-                set_field(entry, super::STAT_SESSION),
+                said(set_field(entry, super::STAT_PROCESS_GROUP)),
+                said(set_field(entry, super::STAT_SESSION)),
             )
         }
 
@@ -1931,7 +1969,7 @@ mod platform {
         /// field and one that is not a number are unreadable, never a large number.
         #[test]
         fn the_group_and_session_of_an_entry_are_read_as_signed_numbers() {
-            use ProcessSetReading::{Number, OutsideNamespace, Unreadable};
+            use Said::{Number, OutsideNamespace, Unreadable};
 
             assert_eq!(
                 group_and_session(b"12 (sleep) S 1 77 66 0 -1 4194560"),
@@ -1968,7 +2006,7 @@ mod platform {
         /// bracket; what follows the last closing bracket is what is read, and it is text.
         #[test]
         fn a_command_name_that_is_not_text_does_not_hide_the_group_and_session() {
-            use ProcessSetReading::{Number, Unreadable};
+            use Said::{Number, Unreadable};
 
             assert_eq!(
                 group_and_session(b"12 (aaaaaaaaaaaaaa\xc3) S 1 77 66"),
@@ -2385,20 +2423,15 @@ mod platform {
         Ok((info.e_tdev != u32::MAX).then_some(info.e_tdev))
     }
 
-    /// A process's group from one `proc_pidinfo` reading. A process the reading refuses (one that
-    /// is gone, or of another account) is unreadable; macOS has no process namespaces, so a `0`
-    /// is the kernel's own and no group a caller can name.
+    /// A process's group from one `proc_pidinfo` reading. A reading that the kernel refuses, or
+    /// that answers with less than the whole structure, is unreadable (a process that is gone, or
+    /// of another account). macOS has no process namespaces, so a `0` is the kernel's own and no
+    /// group a caller can name.
     pub(super) fn process_group_of(pid: u32) -> ProcessSetReading {
-        let Ok(raw) = i32::try_from(pid) else {
-            return ProcessSetReading::Unreadable;
-        };
-        let Ok(info) = pidinfo::<BSDInfo>(raw, 0) else {
-            return ProcessSetReading::Unreadable;
-        };
-        i32::try_from(info.pbi_pgid).map_or(
-            ProcessSetReading::Unreadable,
-            ProcessSetReading::from_signed,
-        )
+        match super::macos_signal::read_instance(pid) {
+            Ok(Some(instance)) => ProcessSetReading::from_unsigned(instance.group),
+            Ok(None) | Err(_) => ProcessSetReading::Unreadable,
+        }
     }
 
     use super::{
@@ -2624,6 +2657,8 @@ mod macos_signal {
         pid: u32,
         /// Microseconds since the epoch at which it started.
         pub(super) start_value: u64,
+        /// The process group the kernel named in the same reading; `0` is the kernel's own.
+        pub(super) group: u32,
         version: u32,
         uid: u32,
         gid: u32,
@@ -2686,6 +2721,7 @@ mod macos_signal {
                 .pbi_start_tvsec
                 .saturating_mul(1_000_000)
                 .saturating_add(read.bsd.pbi_start_tvusec),
+            group: read.bsd.pbi_pgid,
             version: read.unique.version.cast_unsigned(),
             uid: read.bsd.pbi_uid,
             gid: read.bsd.pbi_gid,
@@ -3688,41 +3724,118 @@ mod windows_boot {
 mod tests {
     use super::*;
 
-    /// A group or session number above `0` is a number, the kernel's `0` is outside this
-    /// namespace, and a negative number is no answer, never a large number.
+    /// What a reading answered, in a form that tests compare: the answer type itself has no
+    /// equality, so that two answers of "outside" or two of "unreadable" never read as equal.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Said {
+        Number(u32),
+        OutsideNamespace,
+        Unreadable,
+    }
+
+    /// The answer of a reading, in a form that tests compare.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    pub(super) fn said(reading: ProcessSetReading) -> Said {
+        match reading {
+            ProcessSetReading::Number(number) => Said::Number(number.get()),
+            ProcessSetReading::OutsideNamespace => Said::OutsideNamespace,
+            ProcessSetReading::Unreadable => Said::Unreadable,
+        }
+    }
+
+    /// Only a number from `1` to the largest signed 32-bit number is a group or session number: `0`,
+    /// a number above that range and the bit pattern of a negative number are refused.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
-    fn a_number_the_kernel_prints_for_a_group_is_read_as_one_of_three_answers() {
-        assert_eq!(
-            ProcessSetReading::from_signed(1),
-            ProcessSetReading::Number(1)
+    fn a_group_or_session_number_is_made_only_from_one_to_the_signed_maximum() {
+        let max = i32::MAX.cast_unsigned();
+        assert!(ProcessSetNumber::new(0).is_none(), "0 is no number");
+        assert!(
+            ProcessSetNumber::new(max + 1).is_none(),
+            "above the maximum"
         );
-        assert_eq!(
-            ProcessSetReading::from_signed(4242),
-            ProcessSetReading::Number(4242)
+        assert!(
+            ProcessSetNumber::new((-1_i32).cast_unsigned()).is_none(),
+            "-1 as the bit pattern a kernel field can carry"
         );
-        assert_eq!(
-            ProcessSetReading::from_signed(i32::MAX),
-            ProcessSetReading::Number(i32::MAX.cast_unsigned())
+        assert!(
+            ProcessSetNumber::new(i32::MIN.cast_unsigned()).is_none(),
+            "the smallest negative number"
         );
-        assert_eq!(
-            ProcessSetReading::from_signed(0),
-            ProcessSetReading::OutsideNamespace
+        assert!(
+            ProcessSetNumber::new(u32::MAX).is_none(),
+            "the largest number"
         );
+        assert_eq!(ProcessSetNumber::new(1).map(ProcessSetNumber::get), Some(1));
         assert_eq!(
-            ProcessSetReading::from_signed(-1),
-            ProcessSetReading::Unreadable
-        );
-        assert_eq!(
-            ProcessSetReading::from_signed(i32::MIN),
-            ProcessSetReading::Unreadable
+            ProcessSetNumber::new(max).map(ProcessSetNumber::get),
+            Some(max)
         );
     }
 
-    /// Only a number is a number: neither other answer equals a group a caller holds.
+    /// A group or session number the kernel prints as unsigned (macOS) is a number from `1` to
+    /// the largest signed 32-bit number, the kernel's `0` is the kernel's `0`, and a larger one is
+    /// no answer, never a number.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn an_unsigned_field_the_kernel_prints_for_a_group_is_read_as_one_of_three_answers() {
+        let max = i32::MAX.cast_unsigned();
+        assert_eq!(said(ProcessSetReading::from_unsigned(1)), Said::Number(1));
+        assert_eq!(
+            said(ProcessSetReading::from_unsigned(4242)),
+            Said::Number(4242)
+        );
+        assert_eq!(
+            said(ProcessSetReading::from_unsigned(max)),
+            Said::Number(max)
+        );
+        assert_eq!(
+            said(ProcessSetReading::from_unsigned(0)),
+            Said::OutsideNamespace
+        );
+        assert_eq!(
+            said(ProcessSetReading::from_unsigned(max + 1)),
+            Said::Unreadable
+        );
+        assert_eq!(
+            said(ProcessSetReading::from_unsigned(u32::MAX)),
+            Said::Unreadable
+        );
+    }
+
+    /// A group or session number above `0` is a number, the kernel's `0` is the kernel's `0`, and
+    /// a negative number is no answer, never a large number.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_signed_number_the_kernel_prints_for_a_group_is_read_as_one_of_three_answers() {
+        let max = i32::MAX.cast_unsigned();
+        assert_eq!(said(ProcessSetReading::from_signed(1)), Said::Number(1));
+        assert_eq!(
+            said(ProcessSetReading::from_signed(4242)),
+            Said::Number(4242)
+        );
+        assert_eq!(
+            said(ProcessSetReading::from_signed(i32::MAX)),
+            Said::Number(max)
+        );
+        assert_eq!(
+            said(ProcessSetReading::from_signed(0)),
+            Said::OutsideNamespace
+        );
+        assert_eq!(said(ProcessSetReading::from_signed(-1)), Said::Unreadable);
+        assert_eq!(
+            said(ProcessSetReading::from_signed(i32::MIN)),
+            Said::Unreadable
+        );
+    }
+
+    /// Only a number answers with a number: neither other answer names one.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn only_a_number_answers_with_a_number() {
-        assert_eq!(ProcessSetReading::Number(7).number(), Some(7));
+        let seven = ProcessSetNumber::new(7).expect("7 is in the range");
+        assert_eq!(ProcessSetReading::Number(seven).number(), Some(7));
         assert_eq!(ProcessSetReading::OutsideNamespace.number(), None);
         assert_eq!(ProcessSetReading::Unreadable.number(), None);
     }

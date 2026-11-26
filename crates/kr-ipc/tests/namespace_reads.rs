@@ -2,7 +2,8 @@
 //!
 //! The kernel answers `0` for a group or a session that lies outside the caller's process
 //! namespace, and a read that makes a process number from that answer without checking it panics
-//! in a debug build and makes a number of `0` in a release build. The reads here give three
+//! in a debug build and is undefined behaviour in a release build, where it makes a process number
+//! of `0`, which a process number cannot be. The reads here give three
 //! answers that a caller can tell apart: a number above `0`, the kernel's `0` as "outside this
 //! namespace", and "could not be read" for a process that is gone and an entry that cannot be
 //! read. The session reader exists on Linux and Android only, where its one caller is.
@@ -21,8 +22,8 @@ fn the_group_is_the_one_the_lineage_reading_names() {
     let own = std::process::id();
     let lineage = process_lineage(own).expect("reads this process");
     assert_eq!(
-        process_group_of(own),
-        ProcessSetReading::Number(lineage.group),
+        process_group_of(own).number(),
+        Some(lineage.group),
         "this process's group is the one its lineage names"
     );
 }
@@ -33,8 +34,8 @@ fn the_session_is_the_one_the_lineage_reading_names() {
     let own = std::process::id();
     let lineage = process_lineage(own).expect("reads this process");
     assert_eq!(
-        Some(session_of(own)),
-        lineage.session.map(ProcessSetReading::Number),
+        session_of(own).number(),
+        Some(lineage.session.expect("the lineage names a session")),
         "this process's session is the one its lineage names"
     );
 }
@@ -54,8 +55,8 @@ fn a_child_that_leads_a_group_of_its_own_is_in_the_group_named_after_it() {
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(
-        group,
-        ProcessSetReading::Number(pid),
+        group.number(),
+        Some(pid),
         "the child leads the group of its number"
     );
 }
@@ -71,15 +72,13 @@ fn a_process_that_has_gone_is_in_no_group_and_no_session_that_can_be_read() {
         .expect("starts a child");
     let pid = child.id();
     child.wait().expect("collects the child");
-    assert_eq!(
-        process_group_of(pid),
-        ProcessSetReading::Unreadable,
+    assert!(
+        matches!(process_group_of(pid), ProcessSetReading::Unreadable),
         "nothing holds {pid}"
     );
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    assert_eq!(
-        session_of(pid),
-        ProcessSetReading::Unreadable,
+    assert!(
+        matches!(session_of(pid), ProcessSetReading::Unreadable),
         "nothing holds {pid}"
     );
 }
@@ -112,14 +111,14 @@ fn a_program_name_cut_inside_a_character_does_not_hide_the_group_and_the_session
         "the precondition: the entry's name is cut inside a character and is not text"
     );
     assert_eq!(
-        group,
-        ProcessSetReading::Number(pid),
+        group.number(),
+        Some(pid),
         "the child leads the group of its number"
     );
     let own = process_lineage(std::process::id()).expect("reads this process");
     assert_eq!(
-        Some(session),
-        own.session.map(ProcessSetReading::Number),
+        session.number(),
+        Some(own.session.expect("the lineage names a session")),
         "the child is in this process's session"
     );
 }
@@ -136,8 +135,13 @@ fn raw_field(text: &str, index: usize) -> u32 {
         .expect("a number")
 }
 
-/// Run on the build box under `bwrap --unshare-pid ... setsid -w`, where process 1 is the
-/// sandbox's own stub, whose group and session lie outside the namespace and so read `0`.
+/// Run on the build box, in one named step, as
+/// `bwrap --unshare-pid --die-with-parent --bind / / --proc /proc --dev /dev setsid -w <command> -- --ignored`.
+/// Inside it process 1 is the sandbox's own stub, and its group and session read `0`.
+///
+/// The form has no `--new-session`: with that option of `bwrap`, process 1 leads session 1, its
+/// raw fields are not `0`, and the premise of this case fails by design. The final assertion rests
+/// on `setsid -w`: the test then leads a group of its own, above 1, inside the namespace.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 #[ignore = "runs on the build box inside bwrap --unshare-pid"]
@@ -153,18 +157,19 @@ fn a_group_and_a_session_outside_the_namespace_are_outside_the_namespace() {
         0,
         "the precondition: process 1's session lies outside this namespace"
     );
-    assert_eq!(
-        process_group_of(1),
-        ProcessSetReading::OutsideNamespace,
+    assert!(
+        matches!(process_group_of(1), ProcessSetReading::OutsideNamespace),
         "the kernel's 0 is outside this namespace, not a group and not unreadable"
     );
-    assert_eq!(
-        session_of(1),
-        ProcessSetReading::OutsideNamespace,
+    assert!(
+        matches!(session_of(1), ProcessSetReading::OutsideNamespace),
         "the kernel's 0 is outside this namespace, not a session and not unreadable"
     );
     let own = process_group_of(std::process::id())
         .number()
         .expect("the test leads a group in here");
-    assert!(own > 1, "a group inside the namespace is a real one");
+    assert!(
+        own > 1,
+        "a group inside the namespace is a real one: this holds under `setsid -w`"
+    );
 }

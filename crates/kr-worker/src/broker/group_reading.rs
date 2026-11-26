@@ -2,7 +2,8 @@
 //!
 //! The kernel answers `0` for a group that lies outside the caller's process namespace. A read
 //! that made its process number from that answer without checking it tripped a debug assertion in
-//! the look's thread and, in a release build, made a process number of `0`.
+//! the look's thread and, in a release build, was undefined behaviour: it made a process number of
+//! `0`, which a process number cannot be.
 
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 
@@ -10,6 +11,7 @@ use super::adoption::group_of;
 
 /// One field of a `/proc/<pid>/stat` line, counted from after the command name's closing bracket,
 /// where index 0 is the state: the group is index 2.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn raw_group(text: &str) -> u32 {
     let tail = &text[text.rfind(')').expect("a command name") + 1..];
     tail.split_whitespace()
@@ -20,6 +22,9 @@ fn raw_group(text: &str) -> u32 {
 }
 
 /// The group of a process reads as the process's own group where it can be read.
+///
+/// The assertion that the group is above 1 rests on the run's `setsid -w` on the build box: the
+/// test then leads a group of its own inside the namespace.
 #[test]
 fn the_group_of_a_process_in_this_namespace_is_read() {
     let own = ProcessStartIdentity::new(
@@ -33,14 +38,21 @@ fn the_group_of_a_process_in_this_namespace_is_read() {
         "a process of this run leads or joins a real group"
     );
     assert_eq!(
-        kr_ipc::identity::process_group_of(std::process::id()),
-        kr_ipc::identity::ProcessSetReading::Number(group.cast_unsigned()),
+        kr_ipc::identity::process_group_of(std::process::id()).number(),
+        Some(group.cast_unsigned()),
         "the look's read is the reader's"
     );
 }
 
-/// Run on the build box under `bwrap --unshare-pid ... setsid -w`, where process 1 is the
-/// sandbox's own stub, whose group lies outside the namespace and so reads `0`.
+/// Run on the build box, in one named step, as
+/// `bwrap --unshare-pid --die-with-parent --bind / / --proc /proc --dev /dev setsid -w <command> -- --ignored`.
+/// Inside it process 1 is the sandbox's own stub, and its group reads `0`.
+///
+/// The form has no `--new-session`: with that option of `bwrap`, process 1 leads session 1, its
+/// raw fields are not `0`, and the premise of this case fails by design. The old read, which made
+/// a process number from the kernel's `0` without checking it, panicked here in a debug build and
+/// is undefined behaviour in a release build.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 #[ignore = "runs on the build box inside bwrap --unshare-pid"]
 fn the_group_of_a_process_outside_the_namespace_is_unknown_and_never_a_panic() {
