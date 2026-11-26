@@ -5828,3 +5828,442 @@ fn an_item_stored_with_a_repeat_dated_before_its_first_keeps_its_count() {
     let later = whole_inbox(&attention).remove(0);
     assert_eq!(later.occurrences, U64::new(3));
 }
+
+// ----- The revision a bounded device is shown ---------------------------------------------------
+
+/// A store at `path` that derives its keys and numbers under one fixed secret, so that what a
+/// device is shown is the same in every run of a test.
+fn store_under_a_fixed_secret(path: &std::path::Path) -> Attention {
+    {
+        let mut attention =
+            Attention::open(path, reading(0), &opener()).expect("the feature store opens");
+        attention
+            .set_quiet_hours(Some(quiet_over_noon()))
+            .expect("the store records the window, and with it the secret");
+    }
+    let raw = rusqlite::Connection::open(path).expect("the file opens");
+    let changed = raw
+        .execute(
+            "UPDATE attention_key_secret SET secret = ?1 WHERE id = 0",
+            [vec![7_u8; 32]],
+        )
+        .expect("the secret is replaced");
+    assert_eq!(changed, 1, "the store holds one secret");
+    drop(raw);
+    let mut attention = Attention::open(path, reading(0), &opener()).expect("the store reopens");
+    attention
+        .set_quiet_hours(None)
+        .expect("the store clears the window");
+    attention
+}
+
+/// The revision the host holds for an item.
+fn host_revision(attention: &Attention, key: &AttentionKey) -> u64 {
+    attention
+        .engine()
+        .expect("the store is this owner's")
+        .item(key)
+        .expect("the item is held")
+        .revision
+}
+
+/// The token a device whose history starts `bound_ms` after noon is shown for one revision of one
+/// item, drawn here from the store's secret and the inputs the rule names: the key, the revision
+/// and the bound.
+fn token_of(attention: &Attention, key: &AttentionKey, revision: u64, bound_ms: u64) -> u64 {
+    attention
+        .engine()
+        .expect("the store is this owner's")
+        .key_secret()
+        .token(
+            kr_protocol::numbering::Domain::Revision,
+            &kr_crypto::numbering::Subject::new("item", key.as_str().as_bytes()),
+            revision,
+            NOON + bound_ms,
+        )
+}
+
+fn naming(key: &AttentionKey, revision: u64) -> AttentionItemRevision {
+    AttentionItemRevision {
+        key: key.clone(),
+        revision: U64::new(revision),
+    }
+}
+
+/// The number a device whose history starts `bound_ms` after noon is shown for one item.
+fn shown_number(attention: &Attention, bound_ms: u64, key: &AttentionKey) -> u64 {
+    shown_to_phone(attention, bound_ms)
+        .into_iter()
+        .find(|item| &item.key == key)
+        .expect("the device is shown the item")
+        .revision
+        .get()
+}
+
+fn req_key(attention: &Attention, request: &str) -> AttentionKey {
+    key(
+        attention,
+        AttentionRule::PendingApproval,
+        &approval_subject(request),
+    )
+}
+
+/// An item that ends and comes back under one key is new work: the revision the first
+/// incarnation had acknowledges nothing at the second, whatever the viewer.
+#[test]
+fn a_revision_from_before_an_item_ended_and_came_back_acknowledges_nothing() {
+    let mut attention = engine();
+    let phone = actor("device:phone");
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    let key = req_key(&attention, "req-1");
+    let first = host_revision(&attention, &key);
+    attention
+        .apply(&approval_resolved(2, 200, "req-1"), reading(200))
+        .expect("the store records the decision");
+    attention
+        .apply(&approval(3, 300, "req-1"), reading(300))
+        .expect("the store records the decision");
+    let second = host_revision(&attention, &key);
+    assert!(
+        second > first,
+        "the host's counter never hands one out again"
+    );
+
+    let old = attention
+        .acknowledge(&phone, &Viewer::Owner, &[naming(&key, first)], reading(400))
+        .expect("an old revision is answered");
+    assert!(old.acknowledged.is_empty());
+    assert_eq!(old.stale, vec![key.clone()]);
+    let current = attention
+        .acknowledge(
+            &phone,
+            &Viewer::Owner,
+            &[naming(&key, second)],
+            reading(500),
+        )
+        .expect("the current revision is answered");
+    assert_eq!(current.acknowledged, vec![key]);
+}
+
+/// The same through the numbers a device with a bound is shown: each incarnation is shown the token
+/// of its own revision, the token of an earlier incarnation acknowledges nothing at a later one,
+/// and the token shown for the later one acknowledges it. The store's secret is fixed, so the
+/// tokens of the six incarnations are the same in every run, and the case checks every earlier
+/// token against every later incarnation: a compare that put tokens in order would take one.
+#[test]
+fn a_token_shown_for_an_incarnation_of_an_item_covers_that_incarnation_alone() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let mut attention = store_under_a_fixed_secret(&directory.path().join("attention.db"));
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let device = device_from(&admits_one, NOON + 90);
+    let phone = actor("device:phone");
+    let key = req_key(&attention, "req-1");
+    let mut shown: Vec<u64> = Vec::new();
+    let mut sequence = 0;
+    for incarnation in 0..6_u64 {
+        let at = 100 + 10 * incarnation;
+        sequence += 1;
+        attention
+            .apply(&approval(sequence, at, "req-1"), reading(at))
+            .expect("the store records the decision");
+        let number = shown_number(&attention, 90, &key);
+        assert_eq!(
+            number,
+            token_of(&attention, &key, host_revision(&attention, &key), 90),
+            "incarnation {incarnation} is shown the token of its revision"
+        );
+        for (earlier, old) in shown.iter().enumerate() {
+            let answer = attention
+                .acknowledge(&phone, &device, &[naming(&key, *old)], reading(at))
+                .expect("an old token is answered and not refused");
+            assert!(
+                answer.acknowledged.is_empty(),
+                "the token shown for incarnation {earlier} acknowledges incarnation {incarnation}"
+            );
+            assert_eq!(answer.stale, vec![key.clone()]);
+        }
+        let taken = attention
+            .acknowledge(&phone, &device, &[naming(&key, number)], reading(at))
+            .expect("the current token is answered");
+        assert_eq!(
+            taken.acknowledged,
+            vec![key.clone()],
+            "incarnation {incarnation}"
+        );
+        shown.push(number);
+        sequence += 1;
+        attention
+            .apply(
+                &approval_resolved(sequence, at + 5, "req-1"),
+                reading(at + 5),
+            )
+            .expect("the store records the decision");
+    }
+    let distinct: BTreeSet<_> = shown.iter().collect();
+    assert_eq!(distinct.len(), shown.len(), "no two incarnations share one");
+}
+
+/// What a device with a bound is shown as an item's revision is the token of the item's key, its
+/// revision and the device's bound: the same on every read, new at each occurrence, unrelated
+/// between two items and between two bounds, and no raise of an item the device is not shown
+/// changes any of them.
+#[test]
+fn the_revision_a_bounded_device_is_shown_is_the_token_of_the_item_the_revision_and_the_bound() {
+    let mut attention = engine();
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    attention
+        .apply(&approval(2, 110, "req-2"), reading(0))
+        .expect("the store records the decision");
+    let (first, second) = (req_key(&attention, "req-1"), req_key(&attention, "req-2"));
+
+    let number_of_first = shown_number(&attention, 90, &first);
+    let number_of_second = shown_number(&attention, 90, &second);
+    assert_eq!(
+        number_of_first,
+        token_of(&attention, &first, host_revision(&attention, &first), 90)
+    );
+    assert_eq!(
+        number_of_second,
+        token_of(&attention, &second, host_revision(&attention, &second), 90)
+    );
+    assert_eq!(
+        number_of_first,
+        shown_number(&attention, 90, &first),
+        "twice"
+    );
+    assert_ne!(number_of_first, number_of_second, "two items");
+    assert_ne!(
+        number_of_first,
+        shown_number(&attention, 95, &first),
+        "two bounds"
+    );
+    assert_ne!(
+        number_of_first,
+        host_revision(&attention, &first),
+        "the host's own number is not what is shown"
+    );
+
+    attention
+        .apply(&approval(3, 120, "req-1"), reading(0))
+        .expect("the store records the decision");
+    let after_occurrence = shown_number(&attention, 90, &first);
+    assert_ne!(after_occurrence, number_of_first, "each occurrence");
+    assert_eq!(
+        after_occurrence,
+        token_of(&attention, &first, host_revision(&attention, &first), 90)
+    );
+    assert_eq!(shown_number(&attention, 90, &second), number_of_second);
+
+    // An item dated before the bound is not the device's; its raise is not something the device
+    // can see by what happens to the numbers of the items it is shown.
+    attention
+        .apply(&approval(4, 50, "req-hidden"), reading(0))
+        .expect("the store records the decision");
+    assert_eq!(shown_to_phone(&attention, 90).len(), 2);
+    assert_eq!(shown_number(&attention, 90, &first), after_occurrence);
+    assert_eq!(shown_number(&attention, 90, &second), number_of_second);
+}
+
+/// A token that is the item's current one acknowledges it. Any other number, an older token, one
+/// that was never given or the host's own revision, records nothing, is answered as stale and is
+/// not refused.
+#[test]
+fn a_current_token_acknowledges_and_any_other_number_records_nothing_and_is_not_refused() {
+    let mut attention = engine();
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let device = device_from(&admits_one, NOON + 90);
+    let phone = actor("device:phone");
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    let key = req_key(&attention, "req-1");
+    let old = shown_number(&attention, 90, &key);
+    attention
+        .apply(&approval(2, 150, "req-1"), reading(1_000))
+        .expect("the store records the decision");
+    let current = shown_number(&attention, 90, &key);
+    assert_ne!(old, current);
+
+    for other in [
+        old,
+        old.wrapping_add(1),
+        current.wrapping_add(1),
+        7,
+        host_revision(&attention, &key),
+        u64::MAX >> 4,
+    ] {
+        let answer = attention
+            .acknowledge(&phone, &device, &[naming(&key, other)], reading(2_000))
+            .expect("a number that is not the current token is answered and not refused");
+        assert!(answer.acknowledged.is_empty(), "{other}");
+        assert_eq!(answer.stale, vec![key.clone()], "{other}");
+        assert_eq!(
+            answer.revision,
+            U64::new(0),
+            "nothing was recorded for {other}"
+        );
+    }
+    assert_eq!(
+        attention
+            .inbox(&phone, &device, false)
+            .expect("the store is this owner's")
+            .len(),
+        1,
+        "the item is still outstanding for the actor"
+    );
+
+    let taken = attention
+        .acknowledge(&phone, &device, &[naming(&key, current)], reading(3_000))
+        .expect("the current token is answered");
+    assert_eq!(taken.acknowledged, vec![key]);
+    assert!(taken.stale.is_empty());
+    assert_eq!(taken.revision, U64::new(1));
+    assert!(
+        attention
+            .inbox(&phone, &device, false)
+            .expect("the store is this owner's")
+            .is_empty()
+    );
+}
+
+/// The check a host makes before it dispatches an acknowledgement and the acknowledgement itself
+/// answer one way for every request: no refusal for naming a revision past the item's own reaches
+/// a device with a bound, whatever number it names, and the owner is still refused one.
+#[test]
+fn the_admission_check_and_the_execution_give_one_answer_for_a_bounded_device() {
+    let mut attention = engine();
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let device = device_from(&admits_one, NOON + 90);
+    let phone = actor("device:phone");
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    let key = req_key(&attention, "req-1");
+    let raw = host_revision(&attention, &key);
+    let current = shown_number(&attention, 90, &key);
+    let requests = [
+        vec![naming(&key, current)],
+        vec![naming(&key, token_of(&attention, &key, raw, 95))],
+        vec![naming(&key, raw)],
+        vec![naming(&key, raw + 100)],
+        vec![naming(&key, u64::MAX >> 4)],
+        vec![naming(&key, current), naming(&key, raw + 100)],
+    ];
+    for request in &requests {
+        let admitted = attention.check_revisions(&device, request);
+        let executed = attention.acknowledge(&phone, &device, request, reading(1_000));
+        assert!(admitted.is_ok(), "{request:?}: {admitted:?}");
+        assert!(executed.is_ok(), "{request:?}: {executed:?}");
+    }
+
+    let ahead = [naming(&key, raw + 100)];
+    assert!(matches!(
+        attention.check_revisions(&Viewer::Owner, &ahead),
+        Err(kr_attention::Error::RevisionAhead { .. })
+    ));
+    assert!(matches!(
+        attention.acknowledge(&phone, &Viewer::Owner, &ahead, reading(2_000)),
+        Err(kr_attention::Error::RevisionAhead { .. })
+    ));
+}
+
+/// The owner and a device whose grant starts at the beginning of time are shown the host's own
+/// revision, and a revision past an item's own is refused for them as before.
+#[test]
+fn the_owner_and_a_device_from_the_beginning_of_time_are_shown_the_host_s_revision() {
+    let mut attention = engine();
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let whole = device_from(&admits_one, 0);
+    let phone = actor("device:phone");
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    let key = req_key(&attention, "req-1");
+    let raw = host_revision(&attention, &key);
+
+    assert_eq!(whole_inbox(&attention)[0].revision, U64::new(raw));
+    assert_eq!(
+        attention
+            .inbox(&phone, &whole, true)
+            .expect("the store is this owner's")[0]
+            .revision,
+        U64::new(raw)
+    );
+    let ahead = [naming(&key, raw + 100)];
+    for viewer in [&Viewer::Owner, &whole] {
+        assert!(matches!(
+            attention.check_revisions(viewer, &ahead),
+            Err(kr_attention::Error::RevisionAhead { revision, current, .. })
+                if revision == raw + 100 && current == raw
+        ));
+        assert!(matches!(
+            attention.acknowledge(&phone, viewer, &ahead, reading(1_000)),
+            Err(kr_attention::Error::RevisionAhead { .. })
+        ));
+    }
+    let taken = attention
+        .acknowledge(&phone, &whole, &[naming(&key, raw)], reading(2_000))
+        .expect("the revision is answered");
+    assert_eq!(taken.acknowledged, vec![key]);
+}
+
+/// A named limit: attention restored from an older copy takes back a lower revision counter, so an
+/// item that returns after the restore can take a revision for which a device holds an old token,
+/// and that token acknowledges it.
+#[test]
+fn attention_restored_from_an_older_copy_can_hand_a_returning_item_a_revision_an_old_token_names() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("attention.db");
+    let older = directory.path().join("older.db");
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let device = device_from(&admits_one, NOON + 90);
+    let phone = actor("device:phone");
+
+    {
+        let mut attention = store_under_a_fixed_secret(&path);
+        attention
+            .apply(&approval(1, 100, "req-1"), reading(0))
+            .expect("the store records the decision");
+    }
+    std::fs::copy(&path, &older).expect("the copy is taken");
+
+    let held_token = {
+        let mut attention =
+            Attention::open(&path, reading(10_000), &opener()).expect("the store reopens");
+        attention
+            .apply(&approval(2, 150, "req-2"), reading(10_000))
+            .expect("the store records the decision");
+        let key = req_key(&attention, "req-2");
+        shown_number(&attention, 90, &key)
+    };
+
+    std::fs::copy(&older, &path).expect("the older copy is restored");
+    let mut restored =
+        Attention::open(&path, reading(20_000), &opener()).expect("the restored store opens");
+    restored
+        .apply(&approval(2, 150, "req-2"), reading(20_000))
+        .expect("the store records the decision");
+    let key = req_key(&restored, "req-2");
+    assert_eq!(
+        shown_number(&restored, 90, &key),
+        held_token,
+        "the returning item takes the revision the lost one had"
+    );
+    let taken = restored
+        .acknowledge(
+            &phone,
+            &device,
+            &[naming(&key, held_token)],
+            reading(21_000),
+        )
+        .expect("the token is answered");
+    assert_eq!(
+        taken.acknowledged,
+        vec![key],
+        "the old token acknowledges it"
+    );
+}
