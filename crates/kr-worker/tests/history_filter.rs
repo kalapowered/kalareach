@@ -136,11 +136,8 @@ fn one_filter_covers_every_surface_a_grant_reaches() {
                 .any(|entry| entry.text.contains("api key")),
             "{surface} served content from before the cutoff"
         );
-        assert_eq!(
-            filtered.withheld_entries(),
-            2,
-            "{surface} did not say what it kept back"
-        );
+        let kept_back: u64 = filtered.withheld.iter().map(|run| run.count).sum();
+        assert_eq!(kept_back, 2, "{surface} did not say what it kept back");
         let withheld = filtered.withheld.first().expect("one reason");
         assert_eq!(withheld.reason, WithheldReason::BeforeHistoryBound);
         assert_eq!(withheld.earliest_ms, Some(1_000));

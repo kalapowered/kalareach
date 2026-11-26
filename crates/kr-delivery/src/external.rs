@@ -659,7 +659,7 @@ mod tests {
                 .any(|(reason, _)| *reason == Withheld::OutsideHistoryScope)
         );
         assert!(
-            message.body.contains("left out of this message"),
+            message.body.contains("were left out"),
             "a partial message says it is partial"
         );
     }
@@ -730,7 +730,7 @@ mod tests {
                     "{name}: a session's line the filter does not reach is not carried"
                 );
                 assert!(
-                    lined.body.contains("left out of this message"),
+                    lined.body.contains("were left out"),
                     "{name}: and it says so"
                 );
             }

@@ -473,8 +473,10 @@ mod tests {
 
     /// KR-REQ-15.20 and KR-REQ-10.49: the gathering runs through the shared host-side filter under
     /// a scope built from the requesting device's own grant, so content produced before that
-    /// grant's history begins is kept back and counted rather than carried. For 10.49 this is the
-    /// voice-context surface only: the other surfaces have their own cases.
+    /// grant's history begins is kept back rather than carried. What the bound withheld is not
+    /// told as a count: `the_run_the_history_bound_withheld_is_absent_and_the_policy_runs_are_counted`
+    /// holds that. For 10.49 this is the voice-context surface only: the other surfaces have
+    /// their own cases.
     #[tokio::test]
     async fn content_older_than_the_requesting_devices_bound_is_kept_back() {
         let facts = Facts(SessionSnapshot {
@@ -511,11 +513,6 @@ mod tests {
                 .map(|item| item.text.as_str())
                 .collect::<Vec<_>>(),
             vec!["after the bound"]
-        );
-        assert!(
-            gathered.withheld.iter().any(|run| run.count > 0),
-            "what was kept back is counted: {:?}",
-            gathered.withheld
         );
     }
 
@@ -559,11 +556,6 @@ mod tests {
         assert_eq!(
             text, "session 3 running /bin/zsh",
             "the description a bound admits carries nothing the model wrote"
-        );
-        assert!(
-            partial.withheld.iter().any(|run| run.count > 0),
-            "what was kept back is counted: {:?}",
-            partial.withheld
         );
     }
 

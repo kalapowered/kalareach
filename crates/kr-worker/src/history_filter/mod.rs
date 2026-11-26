@@ -945,7 +945,10 @@ mod tests {
         let filter = filter_at(1_000, false);
         let filtered = filter.filter(Surface::EventPage, [10_u64, 900, 1_000, 2_000]);
         assert_eq!(filtered.kept, vec![1_000, 2_000]);
-        assert_eq!(filtered.withheld_entries(), 2);
+        assert_eq!(
+            filtered.withheld.iter().map(|run| run.count).sum::<u64>(),
+            2
+        );
         assert!(!filtered.is_complete());
         let entry = filtered.withheld.first().expect("one reason");
         assert_eq!(entry.reason, WithheldReason::BeforeHistoryBound);
