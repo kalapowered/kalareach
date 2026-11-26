@@ -1874,18 +1874,13 @@ impl OwnedProcesses {
         if !matches!(rustix::process::child_subreaper(), Ok(Some(_))) {
             return None;
         }
-        let root = u32::try_from(self.root.pid.get()).ok()?;
+        // A root outside the range of a process number leads no session that can be read.
+        let root = u32::try_from(self.root.pid.get())
+            .ok()
+            .filter(|root| i32::try_from(*root).is_ok())?;
         let worker = std::process::id();
         // The root shell leads its session, so the session keeps the root shell's identifier
         // after the root shell has gone, and so do the processes still in it.
-        let session = rustix::process::Pid::from_raw(i32::try_from(root).ok()?)?;
-        let in_session = |pid: u32| {
-            i32::try_from(pid)
-                .ok()
-                .and_then(rustix::process::Pid::from_raw)
-                .and_then(|pid| rustix::process::getsid(Some(pid)).ok())
-                == Some(session)
-        };
         let scopes = Scopes::default();
         let mut members: Vec<ProcessStartIdentity> = Vec::new();
         let mut walked = std::collections::BTreeSet::new();
@@ -1949,7 +1944,7 @@ impl OwnedProcesses {
                 // A child of this worker in another session is read about no further: only the
                 // session's own are described, so what an observation reads follows this
                 // session's tree and not the worker's other children.
-                if walked.contains(&child) || !in_session(child) {
+                if walked.contains(&child) || !in_session(child, root) {
                     continue;
                 }
                 // A process that holds the root's number and is not the root shell is the leader
@@ -2364,6 +2359,15 @@ pub fn boundary_after_placement(
     boundary_for(group, root)
 }
 
+/// Whether the process `pid` is in the session whose leader is `session`.
+///
+/// A session that lies outside this process's namespace has no number here, so a process in one is
+/// in no session this can name.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn in_session(pid: u32, session: u32) -> bool {
+    kr_ipc::identity::session_of(pid).number() == Some(session)
+}
+
 /// Makes this worker the parent of every process of its session whose own parent exits, where the
 /// platform lets it: on Linux, the child subreaper.
 ///
@@ -2494,6 +2498,53 @@ mod tests {
 
     fn identity(pid: u64) -> ProcessStartIdentity {
         ProcessStartIdentity::new(pid, ProcessStartSource::MacosProcBsdInfo, 1)
+    }
+
+    /// The session field of a `/proc/<pid>/stat` line, counted from after the command name's
+    /// closing bracket, where index 0 is the state: the session is index 3.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn raw_session(text: &str) -> u32 {
+        let tail = &text[text.rfind(')').expect("a command name") + 1..];
+        tail.split_whitespace()
+            .nth(3)
+            .expect("a session field")
+            .parse()
+            .expect("a number")
+    }
+
+    /// A process in this process's own session is in it, and one that is not is not.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_process_is_in_the_session_the_kernel_names_for_it() {
+        let own = std::process::id();
+        let text = std::fs::read_to_string("/proc/self/stat").expect("reads this process");
+        let session = raw_session(&text);
+        assert!(session > 1, "this run is in a session of its own namespace");
+        assert!(in_session(own, session), "this process is in its session");
+        assert!(
+            !in_session(own, session + 1_000_000),
+            "and in no other session"
+        );
+    }
+
+    /// Run on the build box under `bwrap --unshare-pid ... setsid -w`, where process 1 is the
+    /// sandbox's own stub, whose session lies outside the namespace and so reads `0`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    #[ignore = "runs on the build box inside bwrap --unshare-pid"]
+    fn a_session_outside_the_namespace_is_in_no_session_and_never_a_panic() {
+        let stub = std::fs::read_to_string("/proc/1/stat").expect("process 1 is readable");
+        assert_eq!(
+            raw_session(&stub),
+            0,
+            "the precondition: process 1's session lies outside this namespace"
+        );
+        let read = std::panic::catch_unwind(|| in_session(1, 1));
+        assert!(
+            read.is_ok(),
+            "reading the session of a process outside the namespace panicked"
+        );
+        assert_eq!(read.ok(), Some(false), "an unknown session is no session");
     }
 
     #[test]

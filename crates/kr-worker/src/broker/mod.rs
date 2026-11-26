@@ -71,6 +71,8 @@ pub mod endpoint;
 pub mod error;
 pub mod framing;
 pub mod gateway;
+#[cfg(all(test, unix))]
+mod group_reading;
 pub mod host;
 pub mod host_claims;
 pub mod image;

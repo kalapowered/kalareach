@@ -1,0 +1,170 @@
+//! A process's group and session are read so that a number the kernel cannot give reads as unknown.
+//!
+//! The kernel answers `0` for a group or a session that lies outside the caller's process
+//! namespace, and a read that makes a process number from that answer without checking it panics
+//! in a debug build and makes a number of `0` in a release build. The reads here give three
+//! answers that a caller can tell apart: a number above `0`, the kernel's `0` as "outside this
+//! namespace", and "could not be read" for a process that is gone and an entry that cannot be
+//! read. The session reader exists on Linux and Android only, where its one caller is.
+
+#![cfg(unix)]
+
+use std::os::unix::process::CommandExt as _;
+use std::process::{Command, Stdio};
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use kr_ipc::identity::session_of;
+use kr_ipc::identity::{ProcessSetReading, process_group_of, process_lineage};
+
+#[test]
+fn the_group_is_the_one_the_lineage_reading_names() {
+    let own = std::process::id();
+    let lineage = process_lineage(own).expect("reads this process");
+    assert_eq!(
+        process_group_of(own),
+        ProcessSetReading::Number(lineage.group),
+        "this process's group is the one its lineage names"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn the_session_is_the_one_the_lineage_reading_names() {
+    let own = std::process::id();
+    let lineage = process_lineage(own).expect("reads this process");
+    assert_eq!(
+        Some(session_of(own)),
+        lineage.session.map(ProcessSetReading::Number),
+        "this process's session is the one its lineage names"
+    );
+}
+
+#[test]
+fn a_child_that_leads_a_group_of_its_own_is_in_the_group_named_after_it() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exec sleep 600"])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("starts a child");
+    let pid = child.id();
+    let group = process_group_of(pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        group,
+        ProcessSetReading::Number(pid),
+        "the child leads the group of its number"
+    );
+}
+
+#[test]
+fn a_process_that_has_gone_is_in_no_group_and_no_session_that_can_be_read() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("starts a child");
+    let pid = child.id();
+    child.wait().expect("collects the child");
+    assert_eq!(
+        process_group_of(pid),
+        ProcessSetReading::Unreadable,
+        "nothing holds {pid}"
+    );
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    assert_eq!(
+        session_of(pid),
+        ProcessSetReading::Unreadable,
+        "nothing holds {pid}"
+    );
+}
+
+/// The kernel keeps fifteen bytes of a program's name, which can end inside a character: here
+/// fourteen letters and the first byte of a two-byte one. The entry then holds a name that is not
+/// text, and a read of it as text fails; the group and the session are still there to read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_program_name_cut_inside_a_character_does_not_hide_the_group_and_the_session() {
+    let directory = kr_ipc::testing::PrivateTempDir::create();
+    let program = directory.path().join("aaaaaaaaaaaaaa\u{e9}");
+    std::os::unix::fs::symlink("/bin/sleep", &program).expect("links a program of that name");
+    let mut child = Command::new(&program)
+        .arg("600")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("starts a child");
+    let pid = child.id();
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+    let group = process_group_of(pid);
+    let session = session_of(pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        text.is_err(),
+        "the precondition: the entry's name is cut inside a character and is not text"
+    );
+    assert_eq!(
+        group,
+        ProcessSetReading::Number(pid),
+        "the child leads the group of its number"
+    );
+    let own = process_lineage(std::process::id()).expect("reads this process");
+    assert_eq!(
+        Some(session),
+        own.session.map(ProcessSetReading::Number),
+        "the child is in this process's session"
+    );
+}
+
+/// One field of a `/proc/<pid>/stat` line, counted from after the command name's closing bracket,
+/// where index 0 is the state: the group is index 2 and the session index 3.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn raw_field(text: &str, index: usize) -> u32 {
+    let tail = &text[text.rfind(')').expect("a command name") + 1..];
+    tail.split_whitespace()
+        .nth(index)
+        .expect("the field is there")
+        .parse()
+        .expect("a number")
+}
+
+/// Run on the build box under `bwrap --unshare-pid ... setsid -w`, where process 1 is the
+/// sandbox's own stub, whose group and session lie outside the namespace and so read `0`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+#[ignore = "runs on the build box inside bwrap --unshare-pid"]
+fn a_group_and_a_session_outside_the_namespace_are_outside_the_namespace() {
+    let stub = std::fs::read_to_string("/proc/1/stat").expect("process 1 is readable");
+    assert_eq!(
+        raw_field(&stub, 2),
+        0,
+        "the precondition: process 1's group lies outside this namespace"
+    );
+    assert_eq!(
+        raw_field(&stub, 3),
+        0,
+        "the precondition: process 1's session lies outside this namespace"
+    );
+    assert_eq!(
+        process_group_of(1),
+        ProcessSetReading::OutsideNamespace,
+        "the kernel's 0 is outside this namespace, not a group and not unreadable"
+    );
+    assert_eq!(
+        session_of(1),
+        ProcessSetReading::OutsideNamespace,
+        "the kernel's 0 is outside this namespace, not a session and not unreadable"
+    );
+    let own = process_group_of(std::process::id())
+        .number()
+        .expect("the test leads a group in here");
+    assert!(own > 1, "a group inside the namespace is a real one");
+}

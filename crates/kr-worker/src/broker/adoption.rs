@@ -767,12 +767,10 @@ impl Pace {
 
 /// Returns the process group a process is in, where it can be read.
 pub(crate) fn group_of(process: &ProcessStartIdentity) -> Option<i32> {
-    let pid = i32::try_from(process.pid.get()).ok()?;
-    let pid = rustix::process::Pid::from_raw(pid)?;
-    rustix::process::getpgid(Some(pid))
+    u32::try_from(process.pid.get())
         .ok()
-        .map(rustix::process::Pid::as_raw_nonzero)
-        .map(std::num::NonZeroI32::get)
+        .and_then(|pid| kr_ipc::identity::process_group_of(pid).number())
+        .and_then(|group| i32::try_from(group).ok())
 }
 
 /// Returns the argument vector a process was started with, as the kernel keeps it:

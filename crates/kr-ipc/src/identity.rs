@@ -287,6 +287,71 @@ pub fn controlling_terminal(pid: u32) -> Result<Option<u32>> {
     platform::controlling_terminal(pid)
 }
 
+/// What a read of another process's group or session answered.
+///
+/// The three answers are kept apart so that a caller that needs only one of them can tell it from
+/// the others. A caller that compares the answer with a group or session it holds uses
+/// [`ProcessSetReading::number`], which takes neither of the other two for equal to anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessSetReading {
+    /// A group or session number above `0`, in the range of a process number.
+    Number(u32),
+    /// The kernel's `0`: the group or session lies outside this process namespace, so no number
+    /// here names it. On macOS, which has no process namespaces, it is the kernel's own `0`.
+    OutsideNamespace,
+    /// The read gave no number: the process is gone or refused, its entry is missing a field or
+    /// holds one that is negative, out of range or malformed, or the platform names none.
+    Unreadable,
+}
+
+impl ProcessSetReading {
+    /// The number, where the read gave one above `0`; `None` for both other answers.
+    #[must_use]
+    pub const fn number(self) -> Option<u32> {
+        match self {
+            Self::Number(number) => Some(number),
+            Self::OutsideNamespace | Self::Unreadable => None,
+        }
+    }
+
+    /// Reads a number as the kernel prints it for a group or session: `0` is outside this
+    /// namespace and a negative number is no group or session at all.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    const fn from_signed(value: i32) -> Self {
+        match value {
+            0 => Self::OutsideNamespace,
+            1.. => Self::Number(value.cast_unsigned()),
+            _ => Self::Unreadable,
+        }
+    }
+}
+
+/// Reads the process group a process is in, through the process's own entry and not through
+/// `getpgid`, which makes its process number from the kernel's answer without checking it.
+///
+/// No build can make a process number of `0` here. A group that lies outside the caller's process
+/// namespace reads as [`ProcessSetReading::OutsideNamespace`]; a process that is gone, an entry
+/// that cannot be read and a platform with no process groups read as
+/// [`ProcessSetReading::Unreadable`].
+///
+/// The reader checks the form of what the kernel prints, a number in the range of a process
+/// number, and not that a process of that number exists: a number is a snapshot, and a caller that
+/// acts on a group proves its own claim to the processes in it.
+#[must_use]
+pub fn process_group_of(pid: u32) -> ProcessSetReading {
+    platform::process_group_of(pid)
+}
+
+/// Reads the session a process is in, as [`process_group_of`] reads its group.
+///
+/// Only Linux and Android name a session in a process's entry and have a caller that reads one;
+/// no other platform has this function, so none can answer that every process is unreadable.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[must_use]
+pub fn session_of(pid: u32) -> ProcessSetReading {
+    platform::session_of(pid)
+}
+
 /// A process's identity together with the facts that tie it to a session, read from one reading.
 ///
 /// A process identifier is a hint. A list of the processes on a terminal, in a group or below a
@@ -802,8 +867,8 @@ fn unavailable(what: &'static str, detail: impl Into<String>) -> IpcError {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod platform {
     use super::{
-        BootIdentity, BootIdentitySource, ProcessStartIdentity, ProcessStartSource, Result,
-        unavailable,
+        BootIdentity, BootIdentitySource, ProcessSetReading, ProcessStartIdentity,
+        ProcessStartSource, Result, unavailable,
     };
 
     const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
@@ -824,13 +889,31 @@ mod platform {
         file: &str,
         opened: impl FnOnce(u32) -> Option<std::io::Error>,
     ) -> std::io::Result<String> {
+        read_process_bytes_opened(pid, file, opened).and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                )
+            })
+        })
+    }
+
+    /// Reads one of a process's own `/proc` files as bytes, running `opened` as
+    /// [`read_process_file_opened`] does. A file whose text is not UTF-8 is read all the same: the
+    /// kernel cuts a command name at fifteen bytes, which can be inside a character.
+    fn read_process_bytes_opened(
+        pid: u32,
+        file: &str,
+        opened: impl FnOnce(u32) -> Option<std::io::Error>,
+    ) -> std::io::Result<Vec<u8>> {
         let read = std::fs::File::open(format!("/proc/{pid}/{file}")).and_then(|mut entry| {
             if let Some(failure) = opened(pid) {
                 return Err(failure);
             }
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut entry, &mut text)?;
-            Ok(text)
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes)?;
+            Ok(bytes)
         });
         #[cfg(feature = "testing")]
         {
@@ -1581,6 +1664,46 @@ mod platform {
         Ok(stat_field(&text, STAT_TERMINAL).filter(|terminal| *terminal != 0))
     }
 
+    /// A process's group from its own `stat` entry.
+    pub(super) fn process_group_of(pid: u32) -> ProcessSetReading {
+        set_field_of(pid, STAT_PROCESS_GROUP)
+    }
+
+    /// A process's session from its own `stat` entry.
+    pub(super) fn session_of(pid: u32) -> ProcessSetReading {
+        set_field_of(pid, STAT_SESSION)
+    }
+
+    fn set_field_of(pid: u32, index: usize) -> ProcessSetReading {
+        read_process_bytes_opened(pid, "stat", |_| None)
+            .map_or(ProcessSetReading::Unreadable, |entry| {
+                set_field(&entry, index)
+            })
+    }
+
+    /// One group or session field of a `/proc/<pid>/stat` entry, read as a signed number.
+    ///
+    /// The fields are counted from after the last closing bracket, as in [`stat_field`], and the
+    /// entry is bytes: only the command name, which is before that bracket, can be anything but
+    /// ASCII. The kernel prints `0` for a group or session outside this namespace; a negative
+    /// number, one above the range of a process number and one that is not a number are no
+    /// answer.
+    fn set_field(entry: &[u8], index: usize) -> ProcessSetReading {
+        let Some(end) = entry.iter().rposition(|byte| *byte == b')') else {
+            return ProcessSetReading::Unreadable;
+        };
+        let Ok(tail) = std::str::from_utf8(&entry[end + 1..]) else {
+            return ProcessSetReading::Unreadable;
+        };
+        tail.split_whitespace()
+            .nth(index)
+            .and_then(|field| field.parse::<i32>().ok())
+            .map_or(
+                ProcessSetReading::Unreadable,
+                ProcessSetReading::from_signed,
+            )
+    }
+
     /// Returns one numeric field of a `/proc/<pid>/stat` line, counted after the command name.
     ///
     /// The kernel prints `tty_nr` as a signed value, so it is read as one and kept as the same bit
@@ -1790,8 +1913,86 @@ mod platform {
 
     #[cfg(test)]
     mod tests {
-        use super::{Held, after_a_missing_entry, decide, liveness_from, parse_start_ticks};
-        use crate::identity::{ProcessQuery, ProcessState};
+        use super::{
+            Held, after_a_missing_entry, decide, liveness_from, parse_start_ticks, set_field,
+        };
+        use crate::identity::{ProcessQuery, ProcessSetReading, ProcessState};
+
+        /// The group and the session of an entry, as [`set_field`] reads them.
+        fn group_and_session(entry: &[u8]) -> (ProcessSetReading, ProcessSetReading) {
+            (
+                set_field(entry, super::STAT_PROCESS_GROUP),
+                set_field(entry, super::STAT_SESSION),
+            )
+        }
+
+        /// An entry's group and session are read as signed numbers: `0` is outside this
+        /// namespace, and a negative number, one above the range of a process number, a missing
+        /// field and one that is not a number are unreadable, never a large number.
+        #[test]
+        fn the_group_and_session_of_an_entry_are_read_as_signed_numbers() {
+            use ProcessSetReading::{Number, OutsideNamespace, Unreadable};
+
+            assert_eq!(
+                group_and_session(b"12 (sleep) S 1 77 66 0 -1 4194560"),
+                (Number(77), Number(66))
+            );
+            assert_eq!(
+                group_and_session(b"12 (sleep) S 1 0 0 0 -1"),
+                (OutsideNamespace, OutsideNamespace)
+            );
+            assert_eq!(
+                group_and_session(b"12 (sleep) S 1 -5 -6 0"),
+                (Unreadable, Unreadable)
+            );
+            assert_eq!(
+                group_and_session(b"12 (sleep) S 1 4294967295 3000000000 0"),
+                (Unreadable, Unreadable)
+            );
+            assert_eq!(
+                group_and_session(b"12 (sleep) S 1 x 66"),
+                (Unreadable, Number(66))
+            );
+            assert_eq!(
+                group_and_session(b"12 (sleep) S 1 77"),
+                (Number(77), Unreadable)
+            );
+            assert_eq!(
+                group_and_session(b"12 (sleep) S 1"),
+                (Unreadable, Unreadable)
+            );
+            assert_eq!(group_and_session(b""), (Unreadable, Unreadable));
+        }
+
+        /// The command name can hold anything and so can end inside a character or hold a
+        /// bracket; what follows the last closing bracket is what is read, and it is text.
+        #[test]
+        fn a_command_name_that_is_not_text_does_not_hide_the_group_and_session() {
+            use ProcessSetReading::{Number, Unreadable};
+
+            assert_eq!(
+                group_and_session(b"12 (aaaaaaaaaaaaaa\xc3) S 1 77 66"),
+                (Number(77), Number(66))
+            );
+            assert_eq!(
+                group_and_session(b"12 (\xff\xfe) S 1 77 66"),
+                (Number(77), Number(66))
+            );
+            assert_eq!(
+                group_and_session(b"12 (a) b) S 1 77 66"),
+                (Number(77), Number(66))
+            );
+            assert_eq!(
+                group_and_session(b"12 sleep S 1 77 66"),
+                (Unreadable, Unreadable),
+                "no closing bracket, so no fields"
+            );
+            assert_eq!(
+                group_and_session(b"12 (a) S 1 77 6\xff"),
+                (Unreadable, Unreadable),
+                "a tail that is not text is no answer"
+            );
+        }
 
         /// What the kernel says about numbers, read for real: a process of another account, or any
         /// process this account may signal, is held by somebody; the number of a child that has
@@ -2184,7 +2385,26 @@ mod platform {
         Ok((info.e_tdev != u32::MAX).then_some(info.e_tdev))
     }
 
-    use super::{BootIdentity, ProcessStartIdentity, ProcessStartSource, Result, unavailable};
+    /// A process's group from one `proc_pidinfo` reading. A process the reading refuses (one that
+    /// is gone, or of another account) is unreadable; macOS has no process namespaces, so a `0`
+    /// is the kernel's own and no group a caller can name.
+    pub(super) fn process_group_of(pid: u32) -> ProcessSetReading {
+        let Ok(raw) = i32::try_from(pid) else {
+            return ProcessSetReading::Unreadable;
+        };
+        let Ok(info) = pidinfo::<BSDInfo>(raw, 0) else {
+            return ProcessSetReading::Unreadable;
+        };
+        i32::try_from(info.pbi_pgid).map_or(
+            ProcessSetReading::Unreadable,
+            ProcessSetReading::from_signed,
+        )
+    }
+
+    use super::{
+        BootIdentity, ProcessSetReading, ProcessStartIdentity, ProcessStartSource, Result,
+        unavailable,
+    };
 
     pub(super) fn boot_identity() -> Result<BootIdentity> {
         super::macos_boot::boot_identity(&Sysctl)
@@ -2643,6 +2863,10 @@ mod platform {
         ))
     }
 
+    pub(super) fn process_group_of(_pid: u32) -> super::ProcessSetReading {
+        super::ProcessSetReading::Unreadable
+    }
+
     pub(super) fn lineage(pid: u32) -> Result<super::Lineage> {
         Err(unavailable(
             "process lineage",
@@ -2708,6 +2932,10 @@ mod platform {
 
     pub(super) fn controlling_terminal(_pid: u32) -> Result<Option<u32>> {
         Ok(None)
+    }
+
+    pub(super) fn process_group_of(_pid: u32) -> super::ProcessSetReading {
+        super::ProcessSetReading::Unreadable
     }
 
     pub(super) fn lineage(pid: u32) -> Result<super::Lineage> {
@@ -3459,6 +3687,45 @@ mod windows_boot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group or session number above `0` is a number, the kernel's `0` is outside this
+    /// namespace, and a negative number is no answer, never a large number.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_number_the_kernel_prints_for_a_group_is_read_as_one_of_three_answers() {
+        assert_eq!(
+            ProcessSetReading::from_signed(1),
+            ProcessSetReading::Number(1)
+        );
+        assert_eq!(
+            ProcessSetReading::from_signed(4242),
+            ProcessSetReading::Number(4242)
+        );
+        assert_eq!(
+            ProcessSetReading::from_signed(i32::MAX),
+            ProcessSetReading::Number(i32::MAX.cast_unsigned())
+        );
+        assert_eq!(
+            ProcessSetReading::from_signed(0),
+            ProcessSetReading::OutsideNamespace
+        );
+        assert_eq!(
+            ProcessSetReading::from_signed(-1),
+            ProcessSetReading::Unreadable
+        );
+        assert_eq!(
+            ProcessSetReading::from_signed(i32::MIN),
+            ProcessSetReading::Unreadable
+        );
+    }
+
+    /// Only a number is a number: neither other answer equals a group a caller holds.
+    #[test]
+    fn only_a_number_answers_with_a_number() {
+        assert_eq!(ProcessSetReading::Number(7).number(), Some(7));
+        assert_eq!(ProcessSetReading::OutsideNamespace.number(), None);
+        assert_eq!(ProcessSetReading::Unreadable.number(), None);
+    }
 
     /// The tasks an account holds include every thread of this test's own process, which is the
     /// figure the system's per-account limit is counted against on Linux.
