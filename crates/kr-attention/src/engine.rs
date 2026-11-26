@@ -397,7 +397,9 @@ pub struct ItemAck {
     /// The item revision the acknowledgement was made at.
     ///
     /// A later occurrence, or the condition ending and returning, gives the item a later revision,
-    /// and the acknowledgement does not cover it.
+    /// and the acknowledgement does not cover it. A caller whose grant starts at a moment is shown
+    /// a number it can send back and compare for equality and cannot put in order, and a number
+    /// that is not the item's current one records nothing and is not refused.
     pub revision: u64,
     /// When the actor acknowledged it.
     pub at_ms: TimestampMs,

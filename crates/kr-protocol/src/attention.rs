@@ -387,7 +387,11 @@ pub struct AttentionItem {
     pub routing: AttentionRouting,
     /// How many times the condition occurred, including the occurrences de-duplication suppressed.
     pub occurrences: U64,
-    /// When the condition was first observed.
+    /// When the condition was first seen: the earliest moment any occurrence of it is dated. A
+    /// caller whose history starts after that moment is not shown the item. A reminder keeps its
+    /// own first date in this field, and whether a caller is shown it follows the date of the
+    /// question it is about. An item the host stored before it took the earliest date can still
+    /// count a repeat dated before it.
     pub first_seen_ms: TimestampMs,
     /// When it was last observed.
     pub last_seen_ms: TimestampMs,
@@ -408,11 +412,10 @@ pub struct AttentionItem {
     /// inbox and says that the host cannot tell, which is section 24's rule that a history gap is
     /// never an inferred approval or completion.
     pub uncertain: bool,
-    /// The item's revision, which an acknowledgement names.
-    ///
-    /// It comes from one counter the host keeps for every item it holds, and it moves when the
-    /// item is raised and at each new occurrence of its condition. An acknowledgement made at one
-    /// revision does not cover a later one.
+    /// The item's revision. It changes each time the condition occurs again, and a caller sends it
+    /// back to acknowledge that occurrence. A caller whose grant starts at a moment is shown a
+    /// number that says only whether it is the current one; it cannot be ordered or counted, and a
+    /// number that is not the current one acknowledges nothing.
     pub revision: U64,
     /// The workflow revision or causal chain an automation item is about, and null for any other.
     pub automation: Nullable<AttentionAutomationSubject>,
@@ -697,10 +700,13 @@ pub struct AttentionReadResult {
 
 /// One item as the caller saw it: its key and the revision it was at.
 ///
-/// An acknowledgement covers the item at that revision and no later one. A later occurrence of
-/// the same condition, or the condition ending and coming back, gives the item a later revision,
-/// and it is outstanding again for this actor: a person who marked the first occurrence seen has
-/// not seen the second.
+/// A new occurrence of a condition, or the condition ending and coming back, gives the item a
+/// revision that no earlier acknowledgement names. A caller whose grant starts at a moment is
+/// shown a number it can send back and compare for equality and cannot put in order, and a number
+/// that is not the item's current one records nothing and is not refused. A key whose item has
+/// gone, moved past the named revision or is outside what the actor may see records nothing and is
+/// answered as stale; for the owner and a device whose grant starts at the beginning of time a
+/// revision beyond the item's own refuses the whole request with nothing written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttentionItemRevision {

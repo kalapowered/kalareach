@@ -7139,12 +7139,14 @@ authority, because one window suppresses the owner's delivery rather than one ac
 ### Acknowledgement
 
 An acknowledgement (`attention.acknowledge`) is one actor's, and it names each item by its key and
-the revision it was read at. An item's revision moves when the item is raised and at each new
-occurrence of its condition, so an acknowledgement covers what the actor saw and no more: a later
-occurrence is outstanding for that actor again. A key whose item has gone, moved past the named
-revision or is outside what the actor may see records nothing and is answered as stale; a revision
-beyond the item's own refuses the whole request with nothing written. Each actor has one revision
-for the environment, advanced by its acknowledgements of attention, review and visits.
+the revision it was read at. A new occurrence of a condition, or the condition ending and coming
+back, gives the item a revision that no earlier acknowledgement names. A caller whose grant starts
+at a moment is shown a number it can send back and compare for equality and cannot put in order,
+and a number that is not the item's current one records nothing and is not refused. A key whose
+item has gone, moved past the named revision or is outside what the actor may see records nothing
+and is answered as stale; for the owner and a device whose grant starts at the beginning of time a
+revision beyond the item's own refuses the whole request with nothing written. Each actor has one
+revision for the environment, advanced by its acknowledgements of attention, review and visits.
 
 Every change the group makes is the daemon's own action: its record is committed in the same
 transaction as its effect, the admission it carries is checked again inside that transaction

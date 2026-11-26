@@ -6935,10 +6935,13 @@ export interface AttentionAcknowledgeParams {
 /**
  * One item as the caller saw it: its key and the revision it was at.
  *
- * An acknowledgement covers the item at that revision and no later one. A later occurrence of
- * the same condition, or the condition ending and coming back, gives the item a later revision,
- * and it is outstanding again for this actor: a person who marked the first occurrence seen has
- * not seen the second.
+ * A new occurrence of a condition, or the condition ending and coming back, gives the item a
+ * revision that no earlier acknowledgement names. A caller whose grant starts at a moment is
+ * shown a number it can send back and compare for equality and cannot put in order, and a number
+ * that is not the item's current one records nothing and is not refused. A key whose item has
+ * gone, moved past the named revision or is outside what the actor may see records nothing and is
+ * answered as stale; for the owner and a device whose grant starts at the beginning of time a
+ * revision beyond the item's own refuses the whole request with nothing written.
  */
 export interface AttentionItemRevision {
   /**
