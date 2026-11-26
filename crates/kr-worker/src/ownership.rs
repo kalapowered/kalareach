@@ -1874,10 +1874,11 @@ impl OwnedProcesses {
         if !matches!(rustix::process::child_subreaper(), Ok(Some(_))) {
             return None;
         }
-        // A root outside the range of a process number leads no session that can be read.
+        // A root of 0, or above the signed maximum, is no process number: it leads no session that
+        // can be read, so there is no tree and the observation falls back.
         let root = u32::try_from(self.root.pid.get())
             .ok()
-            .filter(|root| i32::try_from(*root).is_ok())?;
+            .filter(|root| (1..=i32::MAX.cast_unsigned()).contains(root))?;
         let worker = std::process::id();
         // The root shell leads its session, so the session keeps the root shell's identifier
         // after the root shell has gone, and so do the processes still in it.
