@@ -59,10 +59,9 @@ fn the_group_of_a_process_in_this_namespace_is_read() {
 #[test]
 #[ignore = "needs a process namespace of its own: run inside bwrap --unshare-pid"]
 fn the_group_of_a_process_outside_the_namespace_is_unknown_and_never_a_panic() {
-    assert!(
-        cfg!(debug_assertions),
-        "this case needs a debug build: a release build of the old read gives no panic"
-    );
+    if !cfg!(debug_assertions) {
+        panic!("this case needs a debug build: a release build of the old read gives no panic");
+    }
     let stub = std::fs::read_to_string("/proc/1/stat").expect("process 1 is readable");
     assert_eq!(
         raw_group(&stub),

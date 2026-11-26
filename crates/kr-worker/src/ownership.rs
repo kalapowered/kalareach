@@ -2546,10 +2546,9 @@ mod tests {
     #[test]
     #[ignore = "needs a process namespace of its own: run inside bwrap --unshare-pid"]
     fn a_session_outside_the_namespace_is_in_no_session_and_never_a_panic() {
-        assert!(
-            cfg!(debug_assertions),
-            "this case needs a debug build: a release build of the old read gives no panic"
-        );
+        if !cfg!(debug_assertions) {
+            panic!("this case needs a debug build: a release build of the old read gives no panic");
+        }
         let stub = std::fs::read_to_string("/proc/1/stat").expect("process 1 is readable");
         assert_eq!(
             raw_session(&stub),

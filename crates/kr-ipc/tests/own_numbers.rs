@@ -79,7 +79,6 @@ struct Report {
     session: Said,
     parent: Option<(u32, Said)>,
     group_against_parents_group: Option<bool>,
-    group_against_session: Option<bool>,
 }
 
 impl Report {
@@ -100,7 +99,6 @@ impl Report {
                 (number.parse().expect("a number"), Said::parse(group))
             }),
             group_against_parents_group: parse_compared(&field("group_vs_parent=")),
-            group_against_session: parse_compared(&field("group_vs_session=")),
         }
     }
 }
@@ -125,13 +123,11 @@ fn report_numbers() {
         ),
     };
     println!(
-        "own-numbers: process={} group={} session={} parent={parent} group_vs_parent={} \
-         group_vs_session={}",
+        "own-numbers: process={} group={} session={} parent={parent} group_vs_parent={}",
         own.process(),
         Said::of(own.group()).text(),
         Said::of(own.session()).text(),
         compared(group_against_parents_group),
-        compared(own.group().same_set_as(own.session())),
     );
 }
 
@@ -195,7 +191,6 @@ fn l1_a_child_in_a_session_of_its_own_reports_its_own_numbers() {
     assert_ne!(report.process, own.process(), "a child is another process");
     assert_eq!(report.group, Said::Number(report.process));
     assert_eq!(report.session, Said::Number(report.process));
-    assert_eq!(report.group_against_session, Some(true));
     assert_eq!(
         report.parent.as_ref().map(|(number, _)| *number),
         Some(own.process()),
@@ -221,15 +216,16 @@ fn l2_a_child_in_a_group_of_its_own_keeps_this_processs_session() {
     let own = Own::read();
     let report = child("plain", true);
     assert_eq!(report.group, Said::Number(report.process));
+    let session = own.session().number().map(Said::Number);
     assert_eq!(
-        Some(report.session),
-        own.session().number().map(Said::Number),
+        Some(&report.session),
+        session.as_ref(),
         "the session is this process's"
     );
-    assert_eq!(
-        report.group_against_session,
-        Some(false),
-        "the group and the session differ"
+    assert_ne!(
+        report.session,
+        Said::Number(report.process),
+        "the session is not the child's own number: the group and the session differ"
     );
 }
 

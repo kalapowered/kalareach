@@ -383,8 +383,9 @@ impl ProcessSetReading {
     /// name it. Two groups outside the namespace are unknown, since they can be one group or two,
     /// and an unreadable reading is unknown against every reading.
     ///
-    /// Compare two readings of the same kind, both of a group or both of a session. A guard goes
-    /// on only on `Some(false)`, and refuses on `Some(true)` and on `None`.
+    /// Compare two readings of the same kind, both of a group or both of a session, taken in one
+    /// process namespace; a guard treats an unestablished relation of namespaces as unknown. A
+    /// guard goes on only on `Some(false)`, and refuses on `Some(true)` and on `None`.
     #[must_use]
     pub const fn same_set_as(self, other: Self) -> Option<bool> {
         match (self, other) {
