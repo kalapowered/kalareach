@@ -1694,14 +1694,24 @@ impl Engine {
                 // answering that nothing is waiting when something is.
                 break;
             };
-            self.items.remove(&victim);
-            for acks in self.acks.values_mut() {
-                acks.remove(&victim);
-            }
-            self.dropped = self.dropped.saturating_add(1);
-            outcomes.push(Outcome::Dropped { key: victim });
+            outcomes.extend(self.drop_item(&victim));
         }
         outcomes
+    }
+
+    /// Lets go of one item for want of room, and says so.
+    ///
+    /// The item and every acknowledgement of it go, the count of what has been let go of rises by
+    /// one, and the outcome that names the item is the record of it. This is the one place the
+    /// count rises, so every item the engine drops is counted once and no count rises without an
+    /// outcome to match it. Nothing is counted for a key the engine does not hold.
+    pub(crate) fn drop_item(&mut self, key: &AttentionKey) -> Option<Outcome> {
+        self.items.remove(key)?;
+        for acks in self.acks.values_mut() {
+            acks.remove(key);
+        }
+        self.dropped = self.dropped.saturating_add(1);
+        Some(Outcome::Dropped { key: key.clone() })
     }
 
     fn announce(
