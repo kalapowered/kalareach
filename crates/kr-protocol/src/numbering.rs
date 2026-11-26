@@ -213,6 +213,26 @@ mod tests {
         assert_eq!(numbering.cursor(u64::MAX), None);
     }
 
+    /// KR-REQ-10.49: every domain is listed once and has a label of its own, because the offsets
+    /// and tokens of a domain are drawn under its label and two domains that shared one would
+    /// share them.
+    #[test]
+    fn every_domain_is_listed_once_with_a_label_of_its_own() {
+        let mut labels = std::collections::BTreeSet::new();
+        for (index, domain) in Domain::ALL.iter().enumerate() {
+            assert_eq!(*domain as usize, index, "{domain:?} is out of order");
+            let label = domain.label();
+            assert!(
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-'),
+                "{domain:?}: {label:?}"
+            );
+            assert!(labels.insert(label), "{label} is the label of two domains");
+        }
+    }
+
     /// A number at the top of the range stays there: the sum saturates and does not wrap round to
     /// a small number that would be taken as a position.
     #[test]

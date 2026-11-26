@@ -310,6 +310,121 @@ mod tests {
         );
     }
 
+    fn session_id(byte: u8) -> kr_protocol::ids::SessionId {
+        kr_protocol::ids::SessionId::new(kr_protocol::scalars::Uuid::from_bytes([byte; 16]))
+    }
+
+    fn session(byte: u8) -> Subject {
+        Subject::session(session_id(byte))
+    }
+
+    /// KR-REQ-10.49: the offset of a domain is the same whenever it is asked for under one secret,
+    /// one subject and one bound, another for any other, and always in the range no sequence's
+    /// position reaches.
+    #[test]
+    fn an_offset_is_fixed_by_the_secret_the_domain_the_subject_and_the_bound() {
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let offset = secret.offset(Domain::Output, &session(1), 5_000);
+        assert_eq!(offset, secret.offset(Domain::Output, &session(1), 5_000));
+        assert!((OFFSET_FLOOR..2 * OFFSET_FLOOR).contains(&offset));
+        for (what, other) in [
+            (
+                "another bound",
+                secret.offset(Domain::Output, &session(1), 5_001),
+            ),
+            (
+                "another subject",
+                secret.offset(Domain::Output, &session(2), 5_000),
+            ),
+            (
+                "another domain",
+                secret.offset(Domain::Node, &session(1), 5_000),
+            ),
+            (
+                "another store",
+                KeySecret::from_bytes([8; SECRET_BYTES]).offset(Domain::Output, &session(1), 5_000),
+            ),
+        ] {
+            assert_ne!(offset, other, "{what}");
+        }
+    }
+
+    /// A session and another kind of subject with the same bytes never give one offset or one
+    /// token, so a domain whose subject is not a session cannot borrow a session's numbers.
+    #[test]
+    fn a_session_and_another_kind_of_subject_never_give_one_number() {
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let session = session(1);
+        let item = Subject::new("item", session_id(1).to_string().into_bytes());
+        assert_ne!(
+            secret.offset(Domain::Revision, &session, 5_000),
+            secret.offset(Domain::Revision, &item, 5_000)
+        );
+        assert_ne!(
+            secret.token(Domain::Revision, &session, 3, 5_000),
+            secret.token(Domain::Revision, &item, 3, 5_000)
+        );
+    }
+
+    /// KR-REQ-10.49: a token is the same whenever it is asked for under one secret, one domain, one
+    /// subject, one value and one bound, another for any other, and always in the range no
+    /// sequence's position reaches.
+    #[test]
+    fn a_token_is_fixed_by_the_secret_the_domain_the_subject_the_value_and_the_bound() {
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let token = secret.token(Domain::Revision, &session(1), 41, 5_000);
+        assert_eq!(
+            token,
+            secret.token(Domain::Revision, &session(1), 41, 5_000)
+        );
+        assert!((OFFSET_FLOOR..2 * OFFSET_FLOOR).contains(&token));
+        for (what, other) in [
+            (
+                "another bound",
+                secret.token(Domain::Revision, &session(1), 41, 5_001),
+            ),
+            (
+                "another value",
+                secret.token(Domain::Revision, &session(1), 42, 5_000),
+            ),
+            (
+                "another subject",
+                secret.token(Domain::Revision, &session(2), 41, 5_000),
+            ),
+            (
+                "another domain",
+                secret.token(Domain::TurnVersion, &session(1), 41, 5_000),
+            ),
+            (
+                "another store",
+                KeySecret::from_bytes([8; SECRET_BYTES]).token(
+                    Domain::Revision,
+                    &session(1),
+                    41,
+                    5_000,
+                ),
+            ),
+        ] {
+            assert_ne!(token, other, "{what}");
+        }
+    }
+
+    /// The secret's forms are the key's forms taken on the key of the subject and the bound, so a
+    /// worker handed that key numbers as the host does.
+    #[test]
+    fn the_secret_forms_are_the_key_forms_on_the_key_of_the_subject_and_the_bound() {
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let key = secret.numbering_key(&session(1), 5_000);
+        assert_eq!(
+            secret.offset(Domain::Output, &session(1), 5_000),
+            numbering::offset(&key, Domain::Output)
+        );
+        assert_eq!(
+            secret.token(Domain::Revision, &session(1), 41, 5_000),
+            numbering::token(&key, Domain::Revision, &session(1), 41)
+        );
+    }
+
     #[test]
     fn a_secret_never_prints_itself() {
         let secret = KeySecret::from_bytes([7; SECRET_BYTES]);

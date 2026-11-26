@@ -87,3 +87,207 @@ pub fn offset(_key: &NumberingKey, _domain: Domain) -> u64 {
 pub fn token(_key: &NumberingKey, _domain: Domain, _subject: &Subject, _value: u64) -> u64 {
     OFFSET_FLOOR
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use kr_protocol::scalars::Uuid;
+
+    use super::*;
+
+    const RANGE: core::ops::Range<u64> = OFFSET_FLOOR..2 * OFFSET_FLOOR;
+
+    fn session(byte: u8) -> Subject {
+        Subject::session(SessionId::new(Uuid::from_bytes([byte; 16])))
+    }
+
+    fn key_of(seed: u8) -> NumberingKey {
+        NumberingKey::derive(&[seed; KEY_BYTES], &session(1), 5_000)
+    }
+
+    /// KR-REQ-10.49: a key is the same whenever it is asked for under one secret, one subject and
+    /// one moment, and another for any other.
+    #[test]
+    fn a_key_is_fixed_by_the_secret_the_subject_and_the_moment() {
+        let secret = [7; KEY_BYTES];
+        let key = NumberingKey::derive(&secret, &session(1), 5_000);
+        assert_eq!(
+            key.expose(),
+            NumberingKey::derive(&secret, &session(1), 5_000).expose()
+        );
+        assert_ne!(key.expose(), &secret, "the key is not the secret");
+        for (what, other) in [
+            (
+                "another moment",
+                NumberingKey::derive(&secret, &session(1), 5_001),
+            ),
+            (
+                "another subject",
+                NumberingKey::derive(&secret, &session(2), 5_000),
+            ),
+            (
+                "another store's secret",
+                NumberingKey::derive(&[8; KEY_BYTES], &session(1), 5_000),
+            ),
+        ] {
+            assert_ne!(key.expose(), other.expose(), "{what}");
+        }
+    }
+
+    /// A subject is its kind and its bytes, each with its length: the same bytes of another kind,
+    /// or the same text split another way between the two, are another subject.
+    #[test]
+    fn a_subject_of_another_kind_gives_another_key() {
+        let secret = [7; KEY_BYTES];
+        let derive = |subject: &Subject| *NumberingKey::derive(&secret, subject, 5_000).expose();
+        assert_ne!(
+            derive(&Subject::new("session", b"bc".to_vec())),
+            derive(&Subject::new("item", b"bc".to_vec())),
+            "the same bytes under another kind"
+        );
+        assert_ne!(
+            derive(&Subject::new("ab", b"c".to_vec())),
+            derive(&Subject::new("a", b"bc".to_vec())),
+            "the same text split another way"
+        );
+    }
+
+    /// KR-REQ-10.49: every offset is in the range no sequence's position reaches, for every domain.
+    #[test]
+    fn every_offset_is_in_the_range_no_position_reaches() {
+        for seed in 0..64 {
+            let key = key_of(seed);
+            for domain in Domain::ALL {
+                let drawn = offset(&key, domain);
+                assert!(RANGE.contains(&drawn), "{domain:?}: {drawn}");
+            }
+        }
+    }
+
+    /// KR-REQ-10.49: an offset is the same whenever it is asked for under one key, another under
+    /// another key, and unrelated between two domains of one key.
+    #[test]
+    fn an_offset_is_fixed_by_the_key_and_the_domain() {
+        let key = key_of(1);
+        for domain in Domain::ALL {
+            assert_eq!(offset(&key, domain), offset(&key, domain), "{domain:?}");
+            assert_ne!(
+                offset(&key, domain),
+                offset(&key_of(2), domain),
+                "{domain:?} under another key"
+            );
+        }
+        let drawn: BTreeSet<u64> = Domain::ALL
+            .iter()
+            .map(|domain| offset(&key, *domain))
+            .collect();
+        assert_eq!(
+            drawn.len(),
+            Domain::ALL.len(),
+            "two domains share an offset"
+        );
+    }
+
+    /// KR-REQ-10.49: subtracting two shown numbers of two domains gives nothing. A constant
+    /// added to one domain's offset would leave the difference the same under every key; here it
+    /// changes with each.
+    #[test]
+    fn the_difference_of_two_domains_offsets_changes_with_the_key() {
+        let mut differences = BTreeSet::new();
+        for seed in 0..64 {
+            let key = key_of(seed);
+            differences
+                .insert(offset(&key, Domain::Output).wrapping_sub(offset(&key, Domain::Node)));
+        }
+        assert!(
+            differences.len() > 60,
+            "{} distinct differences over 64 keys",
+            differences.len()
+        );
+    }
+
+    /// KR-REQ-10.49: a token is always in the range no sequence's position reaches.
+    #[test]
+    fn every_token_is_in_the_range_no_position_reaches() {
+        let subject = session(3);
+        for seed in 0..32 {
+            let key = key_of(seed);
+            for domain in Domain::ALL {
+                for value in [0, 1, 7, u64::MAX] {
+                    let drawn = token(&key, domain, &subject, value);
+                    assert!(RANGE.contains(&drawn), "{domain:?} {value}: {drawn}");
+                }
+            }
+        }
+    }
+
+    /// KR-REQ-10.49: a token is the same for equal inputs and another for a changed key, value,
+    /// domain or subject, and nothing a device can read of two tokens but whether they are equal
+    /// tells it which value is the larger.
+    #[test]
+    fn a_token_is_fixed_by_the_key_the_domain_the_subject_and_the_value() {
+        let key = key_of(1);
+        let subject = session(3);
+        let token_of = token(&key, Domain::Revision, &subject, 41);
+        assert_eq!(token_of, token(&key, Domain::Revision, &subject, 41));
+        for (what, other) in [
+            (
+                "another key",
+                token(&key_of(2), Domain::Revision, &subject, 41),
+            ),
+            ("another value", token(&key, Domain::Revision, &subject, 42)),
+            (
+                "another domain",
+                token(&key, Domain::TurnVersion, &subject, 41),
+            ),
+            (
+                "another subject",
+                token(&key, Domain::Revision, &session(4), 41),
+            ),
+            (
+                "another kind of subject with the same bytes",
+                token(
+                    &key,
+                    Domain::Revision,
+                    &Subject::new("item", session(3).bytes),
+                    41,
+                ),
+            ),
+        ] {
+            assert_ne!(token_of, other, "{what}");
+        }
+        let values: BTreeSet<u64> = (0..1_000)
+            .map(|value| token(&key, Domain::Revision, &subject, value))
+            .collect();
+        assert_eq!(values.len(), 1_000, "two values share a token");
+        let in_order = (0..1_000)
+            .map(|value| token(&key, Domain::Revision, &subject, value))
+            .collect::<Vec<_>>();
+        assert!(
+            in_order.windows(2).any(|pair| pair[0] > pair[1]),
+            "the tokens of 1,000 consecutive values only rise"
+        );
+    }
+
+    /// A token for one device is the same on every connection it makes: it is drawn from the key
+    /// and the value alone, and nothing of a connection is an input. Two derivations that share
+    /// nothing but the secret, the subject, the moment, the domain and the value give one token.
+    #[test]
+    fn a_token_is_the_same_whatever_connection_asks_for_it() {
+        let secret = [9; KEY_BYTES];
+        let first = token(
+            &NumberingKey::derive(&secret, &session(1), 5_000),
+            Domain::Revision,
+            &session(3),
+            41,
+        );
+        let second = std::thread::spawn(move || {
+            let key = NumberingKey::derive(&secret, &session(1), 5_000);
+            token(&key, Domain::Revision, &session(3), 41)
+        })
+        .join()
+        .expect("the derivation");
+        assert_eq!(first, second);
+    }
+}
