@@ -32,6 +32,9 @@ use kr_protocol::local::{
     ControllerConnectionRole, ForwardedMutation, ForwardedRequest, LocalClientKind,
 };
 use kr_protocol::method::{Method, MethodVersion};
+use kr_protocol::projection::{
+    PROJECTION_RESET_EVENT, PROJECTION_ROWS_EVENT, PROJECTION_SNAPSHOT_EVENT, ProjectionRowPage,
+};
 use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::root::{
@@ -1392,6 +1395,54 @@ async fn the_first_notification_that_is_not_a_gap_is_never_the_event() {
     assert!(
         before > 0,
         "the launch event came before the first projection frame: {told:?} {epoch:?}"
+    );
+}
+
+/// KR-REQ-13.11: a stream that is sent a projected screen is sent the launch event after the whole
+/// of it, from the reset to the row page that ends it.
+///
+/// A client that reads a projected join as a reset, a snapshot and its row pages finds them
+/// together, so the event does not fall between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projected_join_is_sent_its_screen_whole_before_the_launch_event() {
+    let hosted = managed().await;
+    let mut client = connected(&hosted).await;
+    let attachment_id = attach_over(&hosted, &mut client, true, Dimensions::new(40, 12)).await;
+    subscribe_over(&hosted, &mut client, attachment_id, None).await;
+    let deadline = tokio::time::Instant::now() + BOUND;
+    let mut kinds = Vec::new();
+    let mut ended = None;
+    loop {
+        let frame = tokio::time::timeout_at(deadline, client.recv())
+            .await
+            .expect("the projected stream was sent no launch event after its screen")
+            .expect("the stream is open");
+        let ControlFrame::Notification(notification) = frame else {
+            continue;
+        };
+        let kind = notification.event_type.as_str().to_owned();
+        if kind == LAUNCH_SURFACE_CHANGED_EVENT {
+            break;
+        }
+        if kind == PROJECTION_ROWS_EVENT {
+            let page: ProjectionRowPage =
+                notification.payload.to_typed().expect("a row page decodes");
+            ended = Some(!page.more);
+        }
+        kinds.push(kind);
+    }
+    assert!(
+        matches!(
+            kinds.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+            [PROJECTION_RESET_EVENT, PROJECTION_SNAPSHOT_EVENT, pages @ ..]
+                if !pages.is_empty() && pages.iter().all(|kind| *kind == PROJECTION_ROWS_EVENT)
+        ),
+        "the launch event did not follow a reset, a snapshot and the row pages of the screen the stream installed: {kinds:?}"
+    );
+    assert_eq!(
+        ended,
+        Some(true),
+        "the launch event came before the row page that ends the screen"
     );
 }
 

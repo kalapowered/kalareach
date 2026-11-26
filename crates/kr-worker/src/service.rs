@@ -4891,6 +4891,11 @@ impl WorkerService {
                     let mut last: Option<crate::launch_surface::LaunchView> = None;
                     let mut built_epoch = 0_u64;
                     let mut view_due = true;
+                    // Whether the stream is inside a screen it is installing: after the reset
+                    // that begins it and before the row page that ends it. No launch event is
+                    // written there, so a client reads the reset, the snapshot and the pages as
+                    // one screen.
+                    let mut installing = false;
                     // The effect being written when a write failed, which is owed like the rest.
                     let mut failed: Option<Arc<kr_term::sideeffect::SideEffect>> = None;
                     // Every way out of this block but the stream's own end (a detachment or the
@@ -4908,9 +4913,10 @@ impl WorkerService {
                         loop {
                             // A stream that is shown the live screen is told what the launch
                             // surface says once it has begun, and again each time that changes. It
-                            // is never told before its first frame that is not a gap. The wake is
-                            // cleared first, so a change that lands during the build builds again.
-                            if shown && view_due && opened {
+                            // is never told before its first frame that is not a gap, nor inside a
+                            // screen it is installing. The wake is cleared first, so a change
+                            // that lands during the build builds again.
+                            if shown && view_due && opened && !installing {
                                 view_due = false;
                                 #[cfg(feature = "testing")]
                                 view_stall.stand();
@@ -5018,6 +5024,17 @@ impl WorkerService {
                                 // it holds. The event names the type it is published under, so there
                                 // is one place that decides that rather than one per variant.
                                 OutputDelivery::Projection { event, .. } => {
+                                    // A screen is installed from its reset to the row page that
+                                    // says no more follow, which is decided here, before the frame
+                                    // is encoded, so that a frame that is skipped cannot leave the
+                                    // stream inside a screen.
+                                    match event.as_ref() {
+                                        ProjectionEvent::Reset(_) => installing = true,
+                                        ProjectionEvent::Rows(page) if !page.more => {
+                                            installing = false;
+                                        }
+                                        _ => {}
+                                    }
                                     let frame = match event.as_ref() {
                                         ProjectionEvent::Reset(reset) => notification(
                                             &stream_id,
