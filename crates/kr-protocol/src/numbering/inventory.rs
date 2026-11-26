@@ -1746,6 +1746,28 @@ mod tests {
             .sum::<usize>()
     }
 
+    /// A field that may be absent is declared with the integer type and null together: the reader
+    /// finds it as a plain integer, and a field of another type that may be null is not found.
+    #[test]
+    fn a_field_that_may_be_null_is_found_as_a_plain_integer() {
+        let schema = serde_json::json!({
+            "$defs": {
+                "Sample": {
+                    "properties": {
+                        "maybe": { "type": ["integer", "null"] },
+                        "text": { "type": ["string", "null"] },
+                        "plain": { "type": "integer" }
+                    }
+                }
+            }
+        });
+        let found = numbered_fields(&schema);
+        assert_eq!(
+            found.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Sample.maybe", "Sample.plain"]
+        );
+    }
+
     /// KR-REQ-10.49: the reader finds every field the schema declares with the plain integer type,
     /// counted another way: a new field of that type that the reader misses fails here.
     #[test]
