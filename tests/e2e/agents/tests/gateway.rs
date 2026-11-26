@@ -99,6 +99,7 @@ use std::time::{Duration, Instant};
 use kr_e2e_agents::account::{KEY_SCAN_VARIABLE, Ledger, run_files_holding};
 use kr_e2e_agents::build::{self, Account, Build, InstallSwitch, Probe};
 use kr_e2e_agents::entry;
+use kr_e2e_agents::forced_removal;
 use kr_e2e_agents::held::{
     Absent, Audit, CONFIG_DIRECTORY, HeldKeys, ISOLATION_UNPROVEN, NEWER_CONFIG_DIRECTORY,
     PersonGuard, PersonPlan, Recorded, RunScan, Stop, absent_paths, absent_paths_in, audit_turns,
@@ -5533,11 +5534,25 @@ fn gateway_a_process_started_after_an_upgrade_keeps_the_first_its_own_build_and_
                             .expect("the newer build was placed"),
                     );
                     // One charged turn, typed in the first session after the upgrade, so that the
-                    // approval it asks is traffic that did not exist before: a command that makes
-                    // no pipe and is declined, so the case shows the declined resource and the
-                    // closed dialog and never that a command did not run.
+                    // approval it asks is traffic that did not exist before. The agent asks only
+                    // for a command it flags itself or that the model asks to run outside the
+                    // sandbox: a forced removal is the command it flags whatever the model does,
+                    // so the case types the removal of one name that the work folder does not
+                    // hold. The device declines, so the case shows the declined resource and the
+                    // closed dialog, and nothing is removed.
                     let mark = mark();
-                    let command = format!("echo {mark}");
+                    let removal = forced_removal::removal(ctx.run.root(), &ctx.run.work(), &mark)
+                        .unwrap_or_else(|why| panic!("no turn is charged: {why}"));
+                    let command = removal.command.clone();
+                    let configured = real
+                        .configured
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    forced_removal::placed_policy(&configured)
+                        .unwrap_or_else(|why| panic!("no turn is charged: {why}"));
+                    let work_before = forced_removal::listing(&ctx.run.work())
+                        .unwrap_or_else(|why| panic!("no turn is charged: {why}"));
                     assert!(
                         real.account
                             .approval
@@ -5553,13 +5568,7 @@ fn gateway_a_process_started_after_an_upgrade_keeps_the_first_its_own_build_and_
                         command.len()
                     );
                     real.charge(&ctx.run, "6b", "an approval-gated command");
-                    session.person.composes(
-                        &format!(
-                            "({mark}) Use your shell tool to run exactly this command and nothing \
-                             else: {command}"
-                        ),
-                        &mark,
-                    );
+                    session.person.composes(&removal.line, &mark);
                     let _ = session.person.dialog_names(&real.account, &command);
                     // Each observation is a result, asserted here before the step that depends
                     // on it.
@@ -5614,6 +5623,15 @@ fn gateway_a_process_started_after_an_upgrade_keeps_the_first_its_own_build_and_
                         |binding| binding.turn_id.0.is_none() && unsuspended(binding),
                     );
                     assert!(ended.is_ok(), "the turn ends: {ended:?}");
+                    // The declined removal ran nothing: the work folder holds what it held.
+                    let work_after =
+                        forced_removal::listing(&ctx.run.work()).unwrap_or_else(|why| {
+                            panic!("the work folder is read after the turn: {why}")
+                        });
+                    assert_eq!(
+                        work_after, work_before,
+                        "the work folder's listing is what it was before the turn"
+                    );
                     (answered, fresh, Some(command))
                 }
                 (Route::StandIn, None) => panic!("the stand-in route holds the first approval"),

@@ -84,6 +84,8 @@ pub mod detect;
 #[cfg(unix)]
 pub mod entry;
 #[cfg(unix)]
+pub mod forced_removal;
+#[cfg(unix)]
 pub mod held;
 #[cfg(unix)]
 pub mod keychain;
