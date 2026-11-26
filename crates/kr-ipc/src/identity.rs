@@ -287,17 +287,28 @@ pub fn controlling_terminal(pid: u32) -> Result<Option<u32>> {
     platform::controlling_terminal(pid)
 }
 
-/// A group or session number that a read of a process's entry gave: from `1` to the largest signed
-/// 32-bit number, the range of a process number.
+/// A group or session number that a read gave: from `1` to the largest signed 32-bit number, the
+/// range of a process number.
 ///
-/// Only this module makes one, from what the kernel printed, so no caller and no test outside it
-/// can make a group or session of `0` or one above that range.
+/// Only this crate makes one, and only through this module's range check, from what the kernel
+/// printed in a process's entry or answered to a call about the caller's own numbers (a test can
+/// hand that call's answer in as a raw number under the `testing` feature). So no caller and no
+/// test outside the crate can make a group or session of `0` or one above that range.
 #[derive(Clone, Copy, Debug)]
 pub struct ProcessSetNumber(u32);
 
 impl ProcessSetNumber {
     /// The number, when it is from `1` to the largest signed 32-bit number.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    ///
+    /// The caller's own numbers (the `testing` feature) are read on every unix target, iOS the one
+    /// that has no other reader of a group or session, so this and the two readers of a raw number
+    /// below are present there as well.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        all(unix, feature = "testing")
+    ))]
     const fn new(value: u32) -> Option<Self> {
         if value >= 1 && value <= i32::MAX.cast_unsigned() {
             Some(Self(value))
@@ -342,9 +353,10 @@ impl ProcessSetNumber {
 pub enum ProcessSetReading {
     /// A group or session number the read gave, in the range of a process number.
     Number(ProcessSetNumber),
-    /// The kernel printed `0`: no process number here names the group or session. On Linux it lies
-    /// outside the process namespace of the `/proc` that was read, or is the kernel's own, as for a
-    /// kernel thread; on macOS it is the kernel's own `0`.
+    /// The kernel gave `0`: no process number here names the group or session. In a process's
+    /// entry on Linux it lies outside the process namespace of the `/proc` that was read, or is the
+    /// kernel's own, as for a kernel thread; a call such as `getpgid` answers `0` for a group that
+    /// the caller's own namespace does not name; on macOS it is the kernel's own `0`.
     OutsideNamespace,
     /// The read gave no number: the process is gone or refused, its entry is missing a field or
     /// holds one that is negative, out of range or malformed, or the platform names none.
@@ -385,7 +397,12 @@ impl ProcessSetReading {
 
     /// Reads a number as the kernel prints it for a group or session: `0` is the kernel's `0`, and
     /// one above the range of a process number is no group or session at all.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        all(unix, feature = "testing")
+    ))]
     fn from_unsigned(value: u32) -> Self {
         match value {
             0 => Self::OutsideNamespace,
@@ -393,9 +410,16 @@ impl ProcessSetReading {
         }
     }
 
-    /// Reads a number the kernel prints as signed: a negative number is no group or session.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn from_signed(value: i32) -> Self {
+    /// Reads a number that the kernel prints or a call returns as signed: a negative number, such
+    /// as the `-1` of a failed call, is no group or session.
+    ///
+    /// The caller's own numbers are classified through this, in this crate and nowhere else.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        all(unix, feature = "testing")
+    ))]
+    pub(crate) fn from_signed(value: i32) -> Self {
         u32::try_from(value).map_or(Self::Unreadable, Self::from_unsigned)
     }
 }

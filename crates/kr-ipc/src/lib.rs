@@ -26,6 +26,9 @@
 //! | [`verify`] | The rendezvous, the challenge answer and the controller generation token |
 //! | [`error`] | The failures above, each mapped to one stable protocol error code |
 //!
+//! On unix, `signal` so far holds only the caller's own group, session and parent, which the
+//! `testing` feature reaches.
+//!
 //! The `testing` feature adds `testing::TempHost`, a disposable host tree the other host
 //! crates build their tests on.
 //!
@@ -78,8 +81,12 @@ pub mod install;
 pub mod listen;
 #[cfg(windows)]
 pub mod memory_limit;
+#[cfg(all(unix, feature = "testing"))]
+mod own_numbers;
 pub mod paths;
 pub mod peer;
+#[cfg(unix)]
+pub mod signal;
 pub mod starter;
 #[cfg(feature = "testing")]
 pub mod testing;
