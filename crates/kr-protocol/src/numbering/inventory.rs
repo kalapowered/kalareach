@@ -986,7 +986,7 @@ pub const TABLE: &[Group] = &[
     // worker-unread
     Group {
         class: Class::Pending(
-            "a worker sequence, source generation, projection cursor or window revision whose use by a device is not yet read (instance-list sequences, terminal row numbers): the worker numbering work re-finds its use and gives it a row",
+            "a worker sequence, source generation or window revision whose use by a device is not yet read (instance-list sequences, window revisions): the worker numbering work re-finds its use and gives it a row",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &[
@@ -1484,7 +1484,7 @@ mod tests {
         for group in TABLE {
             match group.class {
                 Class::Kept { reason, readers } => {
-                    assert!(group.owner.is_none(), "a kept number has no builder");
+                    assert!(group.owner.is_none(), "a kept number has no owner");
                     assert!(
                         !reason.is_empty() && !readers.is_empty(),
                         "{:?}",
