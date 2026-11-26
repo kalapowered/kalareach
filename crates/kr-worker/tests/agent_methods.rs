@@ -495,6 +495,109 @@ fn kr_req_23_39_an_agent_read_names_the_instance_carries_its_evidence_and_report
     assert!(elsewhere.is_err());
 }
 
+/// The history scope of a grant that reaches back to `bound_ms`, or reaches no retained history
+/// when that is `None`.
+fn history_from(bound_ms: Option<u64>, live_screen: bool) -> kr_protocol::grant::HistoryScope {
+    kr_protocol::grant::HistoryScope {
+        lower_bound_ms: Nullable(bound_ms.map(TimestampMs::new)),
+        include_live_screen: live_screen,
+        named_questions: kr_protocol::scalars::CanonicalSet::from_iter([]),
+        named_approvals: kr_protocol::scalars::CanonicalSet::from_iter([]),
+    }
+}
+
+/// How many entries an `agent.snapshot` read under `scope` says it withheld, over a history that
+/// holds one entry at each of `observed_ms`.
+fn told_as_withheld(
+    scope: kr_worker::history_filter::ViewerScope,
+    observed_ms: &[u64],
+) -> (usize, u64) {
+    let broker = agent_broker();
+    for (index, at_ms) in observed_ms.iter().enumerate() {
+        broker
+            .observe(
+                instance(),
+                "message",
+                &format!("entry {index}"),
+                TimestampMs::new(*at_ms),
+            )
+            .expect("observed");
+    }
+    let answer = broker
+        .agent_snapshot(
+            &AgentSnapshotParams {
+                subject: subject(session(), instance()),
+                from_node: Nullable::null(),
+            },
+            &kr_worker::history_filter::HistoryFilter::new(scope),
+            kr_protocol::limits::MAX_CONTROL_FRAME_LEN,
+        )
+        .expect("the read succeeds");
+    (answer.entries.len(), answer.withheld_entries.get())
+}
+
+/// A device whose history is bounded is told how many entries the policy withheld
+/// inside its history, and not how many the bound withheld, which would say how much history
+/// there is from before the bound. The grant here carries no `session.view`, so the policy
+/// withholds what lies inside the bound: one entry is told of, and the two before the bound are
+/// not. The control is the owner, who reaches every entry and is told none were withheld.
+#[test]
+fn a_bounded_device_is_told_only_what_the_policy_withheld_inside_its_history() {
+    let without_session_view = kr_worker::history_filter::ViewerScope::from_history(
+        &history_from(Some(300), false),
+        false,
+    );
+    assert_eq!(
+        told_as_withheld(without_session_view, &[100, 200, 400]),
+        (0, 1),
+        "two entries from before the bound are not told, the one inside it is"
+    );
+    assert_eq!(
+        told_as_withheld(
+            kr_worker::history_filter::ViewerScope::owner(),
+            &[100, 200, 400]
+        ),
+        (3, 0),
+        "the owner reaches every entry"
+    );
+}
+
+/// An entry from before the bound is the bound's whether or not the grant carries
+/// `session.view`, so it is withheld for the bound and is not counted. A device that reads
+/// with `session.view` and one without are told the same of what came before their history.
+#[test]
+fn an_entry_from_before_the_bound_is_not_counted_with_or_without_session_view() {
+    for session_view in [true, false] {
+        let scope = kr_worker::history_filter::ViewerScope::from_history(
+            &history_from(Some(300), false),
+            session_view,
+        );
+        assert_eq!(
+            told_as_withheld(scope, &[100, 200]),
+            (0, 0),
+            "session view {session_view}: what came before the bound is not told"
+        );
+    }
+}
+
+/// A grant that reaches no retained history is told no count
+/// of the entries off its visible screen, because the worker holds no start for it and cannot tell
+/// the entries from before the grant's start from those after it.
+#[test]
+fn a_grant_with_no_retained_history_is_told_no_count_of_what_is_off_its_screen() {
+    for live_screen in [true, false] {
+        let scope = kr_worker::history_filter::ViewerScope::from_history(
+            &history_from(None, live_screen),
+            true,
+        );
+        assert_eq!(
+            told_as_withheld(scope, &[100, 200, 400]),
+            (0, 0),
+            "live screen {live_screen}: nothing is admitted and none of it is counted"
+        );
+    }
+}
+
 /// KR-REQ-23.40 and KR-REQ-12.06: the five agent mutations carry the rights the method registry
 /// names for them, and every one of them refuses a revision that is not the one in force.
 #[tokio::test]

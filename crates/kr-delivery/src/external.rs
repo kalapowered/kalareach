@@ -243,7 +243,15 @@ pub fn compose(
     }
 
     let filtered = filter.filter(Surface::EventPage, candidates);
-    count(Withheld::OutsideHistoryScope, filtered.withheld_entries());
+    // Every run, whatever its reason: this message still tells how many lines the filter left out.
+    count(
+        Withheld::OutsideHistoryScope,
+        filtered
+            .withheld
+            .iter()
+            .map(|run| run.count)
+            .fold(0, u64::saturating_add),
+    );
     let mut kept = filtered.kept;
 
     // A message with no line of any session left in it is this host's own generic alert and the

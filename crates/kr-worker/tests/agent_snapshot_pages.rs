@@ -413,10 +413,10 @@ async fn a_history_that_fits_one_frame_answers_whole_with_no_continuation() {
     }
 }
 
-/// KR-REQ-23.39, the control: a paired device's read, narrowed to its grant's scope, still counts
-/// what the scope withheld before anything is spent on the part: what was said before the moment
-/// the grant reaches back to, larger together than the frame, is withheld and counted, and what
-/// was said since is answered in one part with no continuation.
+/// KR-REQ-23.39, the control: a paired device's read, narrowed to its grant's scope, withholds
+/// before anything is spent on the part: what was said before the moment the grant reaches back
+/// to, larger together than the frame, is withheld and spends nothing, and what was said since is
+/// answered in one part with no continuation. What the bound withheld is not counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_narrowed_part_counts_what_it_withheld_and_spends_nothing_on_it() {
     let host = host().await;
@@ -471,8 +471,9 @@ async fn a_narrowed_part_counts_what_it_withheld_and_spends_nothing_on_it() {
     assert_eq!(said, ["under the grant, first", "under the grant, second"]);
     assert_eq!(
         narrowed.withheld_entries,
-        U64::new(3),
-        "the answer says how much it withheld"
+        U64::new(0),
+        "what the bound withheld is not counted: see \
+         `a_bounded_device_is_told_only_what_the_policy_withheld_inside_its_history`"
     );
     assert!(
         !narrowed.continuation.is_present(),

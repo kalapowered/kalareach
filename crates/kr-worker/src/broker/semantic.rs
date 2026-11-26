@@ -76,6 +76,12 @@ pub const MAX_ENTRY_TEXT_BYTES: usize = 64 * 1024;
 pub trait HistoryFilter {
     /// Returns true when this actor may see the entry at this cursor.
     fn admits(&self, cursor: StreamCursor, entry: &AgentSnapshotEntry) -> bool;
+
+    /// Returns true when an entry that [`Self::admits`] refused is told of in the count of what
+    /// was withheld. A filter by position has no bound to leave out and counts what it refuses.
+    fn is_counted_when_withheld(&self, _cursor: StreamCursor, _entry: &AgentSnapshotEntry) -> bool {
+        true
+    }
 }
 
 /// The shared host-side filter, deciding an entry by the moment it was observed.
@@ -90,6 +96,15 @@ impl HistoryFilter for crate::history_filter::HistoryFilter {
             entry.observed_at.get(),
         )
         .is_ok()
+    }
+
+    /// An entry from before the bound is not counted: the number would say how much history there
+    /// is from before it.
+    fn is_counted_when_withheld(&self, _cursor: StreamCursor, entry: &AgentSnapshotEntry) -> bool {
+        self.reaches(
+            crate::history_filter::Surface::SemanticSnapshot,
+            entry.observed_at.get(),
+        )
     }
 }
 
@@ -119,7 +134,7 @@ pub struct Replay {
     pub continuation: Option<SemanticContinuation>,
     /// True when the range the reader asked for had been evicted.
     pub history_gap: bool,
-    /// How many entries the history filter withheld.
+    /// How many entries the history filter withheld that the actor is told of.
     pub withheld: u64,
     /// The cursor a reader that consumed this part holds, to continue from.
     ///
@@ -489,7 +504,9 @@ impl SemanticLog {
                 continue;
             }
             if !filter.admits(*cursor, entry) {
-                withheld += 1;
+                if filter.is_counted_when_withheld(*cursor, entry) {
+                    withheld += 1;
+                }
                 continue;
             }
             let bytes = encoded_bytes(entry);
@@ -806,9 +823,10 @@ mod tests {
 
     /// The shared filter decides each entry by the moment it was observed, before the entry spends
     /// any of the page's budget: what it withholds before, between and after what it keeps is
-    /// counted on the page that examined it and never paid for, a withheld entry does not advance
-    /// the checkpoint, a continuation names the first kept entry that did not fit, and a page the
-    /// filter withholds wholly is an empty answer that says how much it withheld.
+    /// never paid for, a withheld entry does not advance the checkpoint, a continuation names the
+    /// first kept entry that did not fit, and a page the filter withholds wholly is an empty
+    /// answer. What the bound withheld is not counted: the counted entries are the case
+    /// `a_bounded_device_is_told_only_what_the_policy_withheld_inside_its_history`'s.
     #[test]
     fn the_shared_filter_decides_by_when_an_entry_was_observed_before_the_page_budget() {
         use kr_protocol::grant::HistoryScope;
@@ -853,7 +871,7 @@ mod tests {
 
         let first = whole(&log, None, &filter);
         assert_eq!(nodes(&first), [2]);
-        assert_eq!(first.withheld, 2, "the withheld entries this page examined");
+        assert_eq!(first.withheld, 0, "what the bound withheld is not counted");
         assert_eq!(
             first.consumed,
             StreamCursor::new(2),
@@ -864,12 +882,15 @@ mod tests {
 
         let next = whole(&log, Some(StreamCursor::new(3)), &filter);
         assert_eq!(nodes(&next), [4]);
-        assert_eq!(next.withheld, 1);
+        assert_eq!(next.withheld, 0, "what the bound withheld is not counted");
         assert!(next.continuation.is_none());
 
         let nothing = whole(&log, None, &reaching_back_to(10_000));
         assert!(nothing.entries.is_empty());
-        assert_eq!(nothing.withheld, 5);
+        assert_eq!(
+            nothing.withheld, 0,
+            "what the bound withheld is not counted"
+        );
         assert_eq!(nothing.consumed, StreamCursor::new(0));
         assert!(nothing.continuation.is_none());
     }

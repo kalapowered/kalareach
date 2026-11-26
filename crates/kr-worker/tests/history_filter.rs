@@ -965,3 +965,161 @@ fn a_scope_comes_from_the_grant_and_never_from_a_label() {
     };
     assert!(!ViewerScope::from_grant(&narrowed).reads_files());
 }
+
+/// The date is tested before `session.view`, so an entry from before the bound is
+/// the bound's whether or not the grant carries `session.view`, on every surface. An entry inside
+/// the bound of a grant without `session.view` is the missing right's.
+#[test]
+fn an_entry_from_before_the_bound_is_the_bounds_whether_or_not_the_grant_carries_session_view() {
+    let without = HistoryFilter::new(ViewerScope::from_grant(&grant(
+        scope(Some(CUTOFF_MS), false, &[], &[]),
+        &[ActionRight::FilesRead],
+    )));
+    let with = HistoryFilter::new(ViewerScope::from_grant(&grant(
+        scope(Some(CUTOFF_MS), false, &[], &[]),
+        &[ActionRight::SessionView],
+    )));
+    for surface in Surface::ALL {
+        for filter in [&without, &with] {
+            assert_eq!(
+                filter.admit_at(surface, CUTOFF_MS - 1),
+                Err(WithheldReason::BeforeHistoryBound),
+                "{surface}: an entry from before the bound is the bound's"
+            );
+        }
+        assert_eq!(
+            without.admit_at(surface, CUTOFF_MS),
+            Err(WithheldReason::NoSessionView),
+            "{surface}: an entry inside the bound is the missing right's"
+        );
+    }
+}
+
+/// Whether the host tells a caller how many entries were withheld for `reason`, as the case below
+/// states it. The match has no wildcard, so a reason added later has to be placed here.
+const fn told_as_a_count(reason: WithheldReason) -> bool {
+    match reason {
+        WithheldReason::BeforeHistoryBound
+        | WithheldReason::NoRetainedHistory
+        | WithheldReason::OutsideTheVisibleScreen
+        | WithheldReason::NotNamedByTheGrant => false,
+        WithheldReason::SourceIntervalOutsideScope | WithheldReason::NoSessionView => true,
+    }
+}
+
+/// The neutral reason that hides from a
+/// device why a question or an approval was kept back arises from the three reasons that are not
+/// counted and from nothing else, and it is not counted. The walk covers every shape of scope
+/// that decides differently, every state, and a moment on each side of the bound.
+#[test]
+fn the_neutral_reason_arises_only_from_the_three_that_are_not_counted() {
+    let named_question = question_id(7);
+    let named_approval = approval_resource(7);
+    let not_counted = [
+        WithheldReason::BeforeHistoryBound,
+        WithheldReason::NoRetainedHistory,
+        WithheldReason::OutsideTheVisibleScreen,
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for bound in [None, Some(CUTOFF_MS)] {
+        for live_screen in [false, true] {
+            for actions in [
+                &[ActionRight::SessionView][..],
+                &[ActionRight::FilesRead][..],
+            ] {
+                let filter = HistoryFilter::new(ViewerScope::from_grant(&grant(
+                    scope(bound, live_screen, &[named_question], &[named_approval]),
+                    actions,
+                )));
+                for at_ms in [CUTOFF_MS - 1, CUTOFF_MS] {
+                    let base = filter.admit_at(Surface::LoadedConversation, at_ms);
+                    let mut answers = Vec::new();
+                    for state in [
+                        QuestionState::Pending,
+                        QuestionState::Answered,
+                        QuestionState::Cancelled,
+                        QuestionState::Expired,
+                    ] {
+                        for id in [named_question, question_id(8)] {
+                            answers.push(filter.admit_question(id, at_ms, state));
+                        }
+                    }
+                    for state in [
+                        PendingState::Pending,
+                        PendingState::Claimed,
+                        PendingState::Resolved,
+                        PendingState::Cancelled,
+                        PendingState::Expired,
+                        PendingState::Uncertain,
+                    ] {
+                        for id in [named_approval, approval_resource(8)] {
+                            answers.push(filter.admit_approval(id, at_ms, state));
+                        }
+                    }
+                    for answer in answers {
+                        let Err(reason) = answer else { continue };
+                        seen.insert(reason);
+                        if reason == WithheldReason::NotNamedByTheGrant {
+                            assert!(
+                                matches!(base, Err(from) if not_counted.contains(&from)),
+                                "the neutral reason came from {base:?}"
+                            );
+                        } else {
+                            assert_eq!(Err(reason), base, "any other reason is the entry's own");
+                        }
+                        let run = kr_worker::history_filter::Withheld {
+                            surface: Surface::LoadedConversation,
+                            reason,
+                            count: 1,
+                            earliest_ms: Some(at_ms),
+                            latest_ms: Some(at_ms),
+                        };
+                        let filtered = kr_worker::history_filter::Filtered {
+                            surface: Surface::LoadedConversation,
+                            kept: Vec::<u64>::new(),
+                            withheld: vec![run],
+                        };
+                        assert_eq!(
+                            filtered.withheld_entries(),
+                            u64::from(told_as_a_count(reason)),
+                            "{reason} is counted only where it is told as a count"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        seen.contains(&WithheldReason::NotNamedByTheGrant)
+            && seen.contains(&WithheldReason::NoSessionView),
+        "the walk reaches both reasons the two functions give: {seen:?}"
+    );
+}
+
+/// A grant that reaches no retained history has every entry
+/// withheld, with the reason named in the evidence, and is told no count of them.
+#[test]
+fn a_grant_with_no_retained_history_is_told_no_count_of_what_it_was_kept_from() {
+    for (live_screen, reason) in [
+        (false, WithheldReason::NoRetainedHistory),
+        (true, WithheldReason::OutsideTheVisibleScreen),
+    ] {
+        let filter = HistoryFilter::new(ViewerScope::from_grant(&grant(
+            scope(None, live_screen, &[], &[]),
+            &[ActionRight::SessionView],
+        )));
+        let filtered = filter.filter(Surface::EventPage, retained());
+        assert!(filtered.kept.is_empty());
+        let run = filtered.withheld.first().expect("one reason");
+        assert_eq!(
+            (run.reason, run.count),
+            (reason, 4),
+            "the evidence names it"
+        );
+        assert_eq!(
+            filtered.withheld_entries(),
+            0,
+            "the caller is told no count"
+        );
+    }
+}

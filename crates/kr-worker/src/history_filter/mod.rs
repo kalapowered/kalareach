@@ -134,7 +134,14 @@ pub enum WithheldReason {
     NoRetainedHistory,
     /// It is not the visible screen, and the live-screen exception is all this grant carries.
     OutsideTheVisibleScreen,
-    /// It is a question or approval created before the bound that this grant does not name.
+    /// It is a question or approval that the grant's history does not reach and that the grant
+    /// does not name.
+    ///
+    /// The two admit functions for questions and approvals give this reason in place of exactly
+    /// three: [`Self::BeforeHistoryBound`], [`Self::NoRetainedHistory`] and
+    /// [`Self::OutsideTheVisibleScreen`]. So it hides from a viewer why the decision was kept back,
+    /// and it is not counted. A new source of this reason must be counted, or named in
+    /// [`Self::is_counted`], before it is added.
     NotNamedByTheGrant,
     /// It is derived from an interval that crosses this viewer's scope, and could not be
     /// recomputed inside it.
@@ -154,6 +161,26 @@ impl WithheldReason {
             Self::NotNamedByTheGrant => "not_named_by_the_grant",
             Self::SourceIntervalOutsideScope => "source_interval_outside_scope",
             Self::NoSessionView => "no_session_view",
+        }
+    }
+
+    /// Returns true when a caller is told how many entries were withheld for this reason.
+    ///
+    /// A caller is told how many entries the policy withheld inside the history its grant reaches.
+    /// It is not told how many the history bound withheld, because that number would say how much
+    /// history there is from before the bound. A grant that reaches no retained history is not
+    /// told how many entries lie off its visible screen, for the same reason. The neutral reason
+    /// stands in for those three where a viewer is not told why, so it is not counted either.
+    ///
+    /// The match has no wildcard: a reason added later has to be placed here.
+    #[must_use]
+    pub const fn is_counted(self) -> bool {
+        match self {
+            Self::BeforeHistoryBound
+            | Self::NoRetainedHistory
+            | Self::OutsideTheVisibleScreen
+            | Self::NotNamedByTheGrant => false,
+            Self::SourceIntervalOutsideScope | Self::NoSessionView => true,
         }
     }
 }
@@ -274,11 +301,15 @@ pub struct Filtered<T> {
 }
 
 impl<T> Filtered<T> {
-    /// How many items were kept back, across every reason.
+    /// How many items were kept back for a reason a caller is told of (see
+    /// [`WithheldReason::is_counted`]).
+    ///
+    /// The runs themselves stay in [`Self::withheld`] as evidence, whatever their reason.
     #[must_use]
     pub fn withheld_entries(&self) -> u64 {
         self.withheld
             .iter()
+            .filter(|withheld| withheld.reason.is_counted())
             .map(|withheld| withheld.count)
             .fold(0, u64::saturating_add)
     }
@@ -502,6 +533,16 @@ impl HistoryFilter {
         surface: Surface,
         produced_at_ms: u64,
     ) -> std::result::Result<(), WithheldReason> {
+        // The date comes before the session view, so that what a device is told does not depend on
+        // a right it lacks: content from before its bound is the bound's, whether or not the grant
+        // carries `session.view`. The live-screen exception still reaches the visible screen: what
+        // is on it now is what is being shared, whenever it was printed.
+        if let Some(bound) = self.scope.lower_bound_ms
+            && produced_at_ms < bound
+            && !(self.scope.include_live_screen && surface.is_the_visible_screen())
+        {
+            return Err(WithheldReason::BeforeHistoryBound);
+        }
         if !self.scope.session_view {
             return Err(WithheldReason::NoSessionView);
         }
@@ -520,16 +561,8 @@ impl HistoryFilter {
                     Err(WithheldReason::NoRetainedHistory)
                 }
             }
-            Some(bound) if produced_at_ms >= bound => Ok(()),
-            // Older than the bound. The live-screen exception still reaches the visible screen:
-            // what is on it now is what is being shared, whenever it was printed.
-            Some(_) => {
-                if self.scope.include_live_screen && surface.is_the_visible_screen() {
-                    Ok(())
-                } else {
-                    Err(WithheldReason::BeforeHistoryBound)
-                }
-            }
+            // Inside the bound, or older than it and on the visible screen.
+            Some(_) => Ok(()),
         }
     }
 
@@ -553,6 +586,19 @@ impl HistoryFilter {
             return Some(0);
         }
         self.scope.lower_bound_ms
+    }
+
+    /// Returns true when content produced at `produced_at_ms` lies inside the history this viewer
+    /// reaches on one surface: it is admitted, or it is withheld for a reason a caller is told of
+    /// (see [`WithheldReason::is_counted`]).
+    ///
+    /// A caller that counts what the policy withheld counts only what this says is inside the
+    /// history, so that the number never tells how much lies outside it.
+    #[must_use]
+    pub fn reaches(&self, surface: Surface, produced_at_ms: u64) -> bool {
+        self.admit_at(surface, produced_at_ms)
+            .err()
+            .is_none_or(WithheldReason::is_counted)
     }
 
     /// Filters a run of content for one surface.

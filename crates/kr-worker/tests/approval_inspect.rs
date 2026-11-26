@@ -1277,8 +1277,8 @@ async fn kr_req_23_39_a_device_reads_the_agent_history_its_grants_scope_reaches(
     );
     assert_eq!(
         reached.withheld_entries,
-        U64::new(3),
-        "the answer says how much it withheld"
+        U64::new(0),
+        "what the bound withheld is not counted"
     );
     assert!(!reached.continuation.is_present());
     assert!(!reached.history_gap, "a filtered answer is not an eviction");
@@ -1290,7 +1290,8 @@ async fn kr_req_23_39_a_device_reads_the_agent_history_its_grants_scope_reaches(
         "no retained history reads none of it, the live screen included: {:?}",
         said(&nothing)
     );
-    assert_eq!(nothing.withheld_entries, U64::new(5));
+    // A grant with no retained history is told no count of what lies off its visible screen.
+    assert_eq!(nothing.withheld_entries, U64::new(0));
 
     let narrowed: AgentSnapshotResult = answered(
         exchange(
