@@ -1,7 +1,8 @@
 //! The inventory of the protocol's numbered fields.
 //!
 //! A field is numbered when its type is one of the protocol's counter types, when the schema
-//! declares it with the plain integer type (`integer`, of any width), or when it is a `U64` whose
+//! declares it with the plain integer type (`integer`, of any width, whether it names the type or
+//! a definition that is one), or when it is a `U64` whose
 //! name says it counts or orders something (`revision`, `cursor`, `sequence`, and so on) or is in
 //! [`NAMED_PLAIN_FIELDS`]. Every such field is a place where a host may give a reader a number, and
 //! each has to be given a class by a person: the tool that turns the number back when a reader
@@ -19,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::Domain;
 
@@ -233,6 +234,8 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "HeldShare.display_number",
     "LocalAccess.sequence",
     "LocalAccessAck.sequence",
+    "MethodEntry.version",
+    "MutationRequest.method_version",
     "NamedQuestionPreview.revision",
     "Notification.sequence",
     "PairOwnerView.remaining_confirmations",
@@ -241,8 +244,10 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "QuestionAnswerParams.expected_revision",
     "QuestionCancelParams.expected_revision",
     "QuestionResolveResult.revision",
+    "Receipt.method_version",
     "Receipt.revision",
     "RendezvousMessage.refused.remaining_confirmations",
+    "Request.method_version",
     "SessionSummary.display_number",
     "ShareOffer.display_number",
     "WorkerDescriptor.display_number",
@@ -687,6 +692,19 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["WorkflowAlert.sequence"],
+    },
+    // method-version
+    Group {
+        class: Class::Pending(
+            "the version of a method's schema, which a request names, a receipt echoes and the method table lists: this build implements version 1 only, so it may be a fixed format version like the ones above, or a number a device keeps and a later version could move; which work finds out",
+        ),
+        owner: Some(Owner::Open),
+        fields: &[
+            "MethodEntry.version",
+            "MutationRequest.method_version",
+            "Receipt.method_version",
+            "Request.method_version",
+        ],
     },
     // owner-state-keys
     Group {
@@ -1304,21 +1322,27 @@ pub fn counter_types(schema: &Value) -> BTreeSet<String> {
 
 /// Returns every numbered field of the schema as `Type.member`, with the numbered types it holds.
 ///
-/// A field is found through a reference, an optional value, a list or a map. The members of a
-/// nested object come after the member that holds it, and the variants of an enum are the
-/// enum's own.
+/// A field is found through a reference, an optional value, a list or a map, and a reference to a
+/// definition whose type is an integer is a plain integer, however many definitions it passes
+/// through. The members of a nested object come after the member that holds it, and the variants
+/// of an enum are the enum's own.
 #[must_use]
 pub fn numbered_fields(schema: &Value) -> BTreeMap<String, BTreeSet<String>> {
     let mut found = BTreeMap::new();
     if let Some(Value::Object(definitions)) = schema.get("$defs") {
         for (name, definition) in definitions {
-            collect(definition, name, &mut Vec::new(), &mut found);
+            collect(definition, name, &mut Vec::new(), definitions, &mut found);
         }
     }
     found
 }
 
-fn types_of(schema: &Value, found: &mut BTreeSet<String>) {
+fn types_of(
+    schema: &Value,
+    definitions: &Map<String, Value>,
+    through: &mut Vec<String>,
+    found: &mut BTreeSet<String>,
+) {
     let Value::Object(map) = schema else {
         return;
     };
@@ -1326,6 +1350,17 @@ fn types_of(schema: &Value, found: &mut BTreeSet<String>) {
         && let Some(name) = reference.rsplit('/').next()
     {
         found.insert(name.to_owned());
+        if !through.iter().any(|seen| seen == name)
+            && let Some(definition) = definitions.get(name)
+        {
+            through.push(name.to_owned());
+            let mut behind = BTreeSet::new();
+            types_of(definition, definitions, through, &mut behind);
+            through.pop();
+            if behind.contains(PLAIN_INTEGER) {
+                found.insert(PLAIN_INTEGER.to_owned());
+            }
+        }
     }
     if map.get("pattern").and_then(Value::as_str) == Some(COUNTER_PATTERN) {
         found.insert("U64".to_owned());
@@ -1341,13 +1376,13 @@ fn types_of(schema: &Value, found: &mut BTreeSet<String>) {
     for key in ["anyOf", "oneOf", "allOf", "prefixItems"] {
         if let Some(Value::Array(items)) = map.get(key) {
             for item in items {
-                types_of(item, found);
+                types_of(item, definitions, through, found);
             }
         }
     }
     for key in ["items", "additionalProperties"] {
         if let Some(item) = map.get(key) {
-            types_of(item, found);
+            types_of(item, definitions, through, found);
         }
     }
 }
@@ -1356,6 +1391,7 @@ fn collect(
     node: &Value,
     owner: &str,
     path: &mut Vec<String>,
+    definitions: &Map<String, Value>,
     found: &mut BTreeMap<String, BTreeSet<String>>,
 ) {
     match node {
@@ -1363,7 +1399,7 @@ fn collect(
             if let Some(Value::Object(properties)) = map.get("properties") {
                 for (member, schema) in properties {
                     let mut types = BTreeSet::new();
-                    types_of(schema, &mut types);
+                    types_of(schema, definitions, &mut Vec::new(), &mut types);
                     let mut field = owner.to_owned();
                     for step in path.iter() {
                         field.push('.');
@@ -1391,19 +1427,19 @@ fn collect(
                         if let Value::Object(properties) = value {
                             for (member, schema) in properties {
                                 path.push(member.clone());
-                                collect(schema, owner, path, found);
+                                collect(schema, owner, path, definitions, found);
                                 path.pop();
                             }
                         }
                     }
                     "$defs" => {}
-                    _ => collect(value, owner, path, found),
+                    _ => collect(value, owner, path, definitions, found),
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect(item, owner, path, found);
+                collect(item, owner, path, definitions, found);
             }
         }
         _ => {}
