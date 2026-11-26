@@ -173,6 +173,17 @@ pub const PLAIN_NAME_PARTS: &[&str] = &[
 /// Plain integer fields that count something and have none of those names in theirs.
 pub const NAMED_PLAIN_FIELDS: &[&str] = &["AgentSnapshotEntry.omitted_text_bytes"];
 
+/// The rows whose class is not known and which no numbering work has been assigned. A row leaves
+/// this list only by an edit of it, and a new numbered field cannot enter the table as one of
+/// these without the case that holds the table to the lists failing.
+pub const PENDING_OPEN_ROWS: &[&str] = &[];
+
+/// The rows whose class is not known and which the change-log work finds out.
+pub const PENDING_CHANGE_LOG_ROWS: &[&str] = &[];
+
+/// The rows whose class is not known and which the worker numbering work finds out.
+pub const PENDING_WORKER_ROWS: &[&str] = &[];
+
 /// The sites that are not fields of the schema.
 pub const SITES: &[Site] = &[
     Site {
@@ -1114,6 +1125,48 @@ mod tests {
                         group.fields
                     );
                 }
+            }
+        }
+    }
+
+    /// KR-REQ-10.49: the rows whose class is not known are the rows the three lists name, by
+    /// owner: a row leaves a list only by an edit of the list, and a new numbered field cannot
+    /// enter the table as a pending row, or as one without an owner, without this case failing.
+    #[test]
+    fn the_rows_whose_class_is_not_known_are_the_ones_named() {
+        for (owner, pinned) in [
+            (Owner::Open, PENDING_OPEN_ROWS),
+            (Owner::ChangeLog, PENDING_CHANGE_LOG_ROWS),
+            (Owner::WorkerNumbering, PENDING_WORKER_ROWS),
+        ] {
+            let in_table: BTreeSet<&str> = TABLE
+                .iter()
+                .filter(|group| {
+                    matches!(group.class, Class::Pending(_)) && group.owner == Some(owner)
+                })
+                .flat_map(|group| group.fields.iter().copied())
+                .collect();
+            let named: BTreeSet<&str> = pinned.iter().copied().collect();
+            assert_eq!(named.len(), pinned.len(), "{owner:?}: a row is named twice");
+            assert_eq!(in_table, named, "{owner:?}");
+        }
+        for group in TABLE {
+            if matches!(group.class, Class::Pending(_)) {
+                assert!(
+                    matches!(
+                        group.owner,
+                        Some(Owner::Open | Owner::ChangeLog | Owner::WorkerNumbering)
+                    ),
+                    "{:?}: a pending row has an owner that no list names",
+                    group.fields
+                );
+            }
+            if group.owner == Some(Owner::Open) {
+                assert!(
+                    matches!(group.class, Class::Pending(_)),
+                    "{:?}: a row with no owner is pending",
+                    group.fields
+                );
             }
         }
     }
