@@ -294,6 +294,8 @@ mod tests {
             format!("rm -f {path}\\ x"),
             format!("rm -f {}/../{MARK}", work.display()),
             format!("rm -f {}/./{MARK}", work.display()),
+            format!("rm -f {}//{MARK}", work.display()),
+            format!("rm -f {path}/"),
             format!("rm -f {}", outside.display()),
             format!("rm -f {}", root.display()),
             format!("rm -f {MARK}"),
