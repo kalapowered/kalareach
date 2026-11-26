@@ -368,15 +368,10 @@ pub struct ProcessSetNumber(u32);
 impl ProcessSetNumber {
     /// The number, when it is from `1` to the largest signed 32-bit number.
     ///
-    /// The caller's own numbers (the `testing` feature) are read on every unix target, iOS the one
-    /// that has no other reader of a group or session, so this and the two readers of a raw number
-    /// below are present there as well.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        all(unix, feature = "testing")
-    ))]
+    /// The caller's own numbers are read on every unix target, iOS the one that has no other reader
+    /// of a group or session, so this and the two readers of a raw number below are present there
+    /// as well.
+    #[cfg(unix)]
     const fn new(value: u32) -> Option<Self> {
         if value >= 1 && value <= i32::MAX.cast_unsigned() {
             Some(Self(value))
@@ -466,12 +461,7 @@ impl ProcessSetReading {
 
     /// Reads a number as the kernel prints it for a group or session: `0` is the kernel's `0`, and
     /// one above the range of a process number is no group or session at all.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        all(unix, feature = "testing")
-    ))]
+    #[cfg(unix)]
     fn from_unsigned(value: u32) -> Self {
         match value {
             0 => Self::OutsideNamespace,
@@ -483,11 +473,7 @@ impl ProcessSetReading {
     /// as the `-1` of a failed call, is no group or session.
     ///
     /// The caller's own numbers are classified through this, in this crate and nowhere else.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        all(unix, feature = "testing")
-    ))]
+    #[cfg(unix)]
     pub(crate) fn from_signed(value: i32) -> Self {
         u32::try_from(value).map_or(Self::Unreadable, Self::from_unsigned)
     }
@@ -3967,7 +3953,7 @@ mod tests {
 
     /// What a reading answered, in a form that tests compare: the answer type itself has no
     /// equality, so that two answers of "outside" or two of "unreadable" never read as equal.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(unix)]
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum Said {
         Number(u32),
@@ -3976,7 +3962,7 @@ mod tests {
     }
 
     /// The answer of a reading, in a form that tests compare.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(unix)]
     pub(super) fn said(reading: ProcessSetReading) -> Said {
         match reading {
             ProcessSetReading::Number(number) => Said::Number(number.get()),
@@ -3987,7 +3973,7 @@ mod tests {
 
     /// Only a number from `1` to the largest signed 32-bit number is a group or session number: `0`,
     /// a number above that range and the bit pattern of a negative number are refused.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
     fn a_group_or_session_number_is_made_only_from_one_to_the_signed_maximum() {
         let max = i32::MAX.cast_unsigned();
@@ -4018,7 +4004,7 @@ mod tests {
     /// A group or session number the kernel prints as unsigned (macOS) is a number from `1` to
     /// the largest signed 32-bit number, the kernel's `0` is the kernel's `0`, and a larger one is
     /// no answer, never a number.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
     fn an_unsigned_field_the_kernel_prints_for_a_group_is_read_as_one_of_three_answers() {
         let max = i32::MAX.cast_unsigned();
@@ -4047,7 +4033,7 @@ mod tests {
 
     /// A group or session number above `0` is a number, the kernel's `0` is the kernel's `0`, and
     /// a negative number is no answer, never a large number.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     #[test]
     fn a_signed_number_the_kernel_prints_for_a_group_is_read_as_one_of_three_answers() {
         let max = i32::MAX.cast_unsigned();

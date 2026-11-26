@@ -1,0 +1,598 @@
+//! The text check of the door's recorder program.
+//!
+//! The recorder program (`tests/signal_door.rs`) hands the door closures that record a call and
+//! send nothing. That claim holds only while the program's own text can not send: it names no send
+//! of the platform, no read of the caller's numbers, and no way to make a test that this check
+//! does not see. This file reads the text of the program and of the files it includes, and the
+//! program calls [`text_guard`] first in every test body, so a text that holds a refused thing
+//! fails every case at once.
+//!
+//! The check is lexical. It splits a source into words, punctuation and literals, drops comments
+//! and whitespace, and keeps the contents of a literal only for the one check that reads inside a
+//! string. It refuses what it cannot read, instead of passing it.
+
+use std::sync::OnceLock;
+
+/// The files of the recorder program, by their path from the crate's root: the program, and the
+/// two files it includes. A file the program names that is not here, and a file here that the
+/// program does not hand to the guard, are refused.
+pub const RECORDER_FILES: [&str; 3] = [
+    "tests/signal_door.rs",
+    "tests/support/signal_text.rs",
+    "tests/support/container_facts_door.rs",
+];
+
+/// Whole identifiers that send a signal by a number, or name a send of the platform.
+const SEND_WORDS: [&str; 6] = [
+    "kill_process_group",
+    "kill_current_process_group",
+    "kill_process",
+    "killpg",
+    "sigqueue",
+    "tgkill",
+];
+
+/// The system call numbers of a signal send.
+const SYS_WORDS: [&str; 5] = [
+    "SYS_kill",
+    "SYS_tkill",
+    "SYS_tgkill",
+    "SYS_rt_sigqueueinfo",
+    "SYS_rt_tgsigqueueinfo",
+];
+
+/// The reads of a group or session that only the readers of the caller's numbers may make.
+const READ_WORDS: [&str; 4] = ["getpgid", "getsid", "getpgrp", "tcgetsid"];
+
+/// Words that send a signal when a `use` of the C library names them in its braces. The plain
+/// send word is made in [`plain_send_word`].
+const BRACE_WORDS: [&str; 3] = ["killpg", "sigqueue", "tgkill"];
+
+/// The attribute names that run code before a test is entered.
+const START_UP_ATTRIBUTES: [&str; 4] = ["link_section", "ctor", "dtor", "used"];
+
+/// The attributes a file of the recorder program may use.
+const ALLOWED_ATTRIBUTES: [&str; 7] =
+    ["test", "ignore", "cfg", "allow", "expect", "derive", "path"];
+
+/// The send word that the C library and the signal modules of other crates share. It is made from
+/// two parts, as the command words are, so that this file holds none of them whole.
+fn plain_send_word() -> String {
+    ["k", "ill"].concat()
+}
+
+/// The names of the programs that send a signal by a name: each is made from parts, so that this
+/// file holds none of them whole and its own text passes the check it makes.
+fn command_words() -> Vec<String> {
+    [
+        ["k", "ill"],
+        ["pk", "ill"],
+        ["k", "illall"],
+        ["sk", "ill"],
+        ["tk", "ill"],
+        ["taskk", "ill"],
+    ]
+    .iter()
+    .map(|parts| parts.concat())
+    .collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Kind {
+    Word(String),
+    Punct(char),
+    /// A literal, with its contents.
+    Literal(String),
+}
+
+struct Token {
+    kind: Kind,
+    line: usize,
+}
+
+/// One refused thing: the file, the line and what was found.
+#[derive(Debug)]
+struct Found {
+    file: String,
+    line: usize,
+    word: String,
+}
+
+/// Splits a source into tokens, dropping comments and whitespace.
+fn lex(text: &str) -> Vec<Token> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    let mut line = 1;
+    while at < chars.len() {
+        let c = chars[at];
+        let next = chars.get(at + 1).copied();
+        if c == '\n' {
+            line += 1;
+            at += 1;
+        } else if c.is_whitespace() {
+            at += 1;
+        } else if c == '/' && next == Some('/') {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 0;
+            while at < chars.len() {
+                if chars[at] == '/' && chars.get(at + 1) == Some(&'*') {
+                    depth += 1;
+                    at += 2;
+                } else if chars[at] == '*' && chars.get(at + 1) == Some(&'/') {
+                    depth -= 1;
+                    at += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    if chars[at] == '\n' {
+                        line += 1;
+                    }
+                    at += 1;
+                }
+            }
+        } else if c == '"' {
+            let (begun, started) = (at + 1, line);
+            at = past_string(&chars, begun, &mut line);
+            let contents = chars[begun..at.saturating_sub(1).max(begun)]
+                .iter()
+                .collect();
+            tokens.push(Token {
+                kind: Kind::Literal(contents),
+                line: started,
+            });
+        } else if c == '\'' {
+            if next == Some('\\') {
+                at += 2;
+                while at < chars.len() && chars[at] != '\'' {
+                    at += 1;
+                }
+                at += 1;
+                tokens.push(Token {
+                    kind: Kind::Literal(String::new()),
+                    line,
+                });
+            } else if chars.get(at + 2) == Some(&'\'') {
+                at += 3;
+                tokens.push(Token {
+                    kind: Kind::Literal(String::new()),
+                    line,
+                });
+            } else {
+                tokens.push(Token {
+                    kind: Kind::Punct('\''),
+                    line,
+                });
+                at += 1;
+            }
+        } else if c.is_alphabetic() || c == '_' {
+            let begun = at;
+            while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                at += 1;
+            }
+            let word: String = chars[begun..at].iter().collect();
+            let hashes = chars[at..].iter().take_while(|&&c| c == '#').count();
+            if (word == "r" || word == "br") && chars.get(at + hashes) == Some(&'"') {
+                let (begun, started) = (at + hashes + 1, line);
+                at = past_raw_string(&chars, begun, hashes, &mut line);
+                let contents = chars[begun..at.saturating_sub(1 + hashes).max(begun)]
+                    .iter()
+                    .collect();
+                tokens.push(Token {
+                    kind: Kind::Literal(contents),
+                    line: started,
+                });
+            } else {
+                tokens.push(Token {
+                    kind: Kind::Word(word),
+                    line,
+                });
+            }
+        } else {
+            tokens.push(Token {
+                kind: Kind::Punct(c),
+                line,
+            });
+            at += 1;
+        }
+    }
+    tokens
+}
+
+/// Where a string literal whose contents begin at `at` ends.
+fn past_string(chars: &[char], mut at: usize, line: &mut usize) -> usize {
+    while at < chars.len() {
+        match chars[at] {
+            '\\' => {
+                if chars.get(at + 1) == Some(&'\n') {
+                    *line += 1;
+                }
+                at += 2;
+            }
+            '"' => return at + 1,
+            c => {
+                if c == '\n' {
+                    *line += 1;
+                }
+                at += 1;
+            }
+        }
+    }
+    at
+}
+
+/// Where a raw string literal with `hashes` marks whose contents begin at `at` ends.
+fn past_raw_string(chars: &[char], mut at: usize, hashes: usize, line: &mut usize) -> usize {
+    while at < chars.len() {
+        if chars[at] == '"' && chars[at + 1..].iter().take_while(|&&c| c == '#').count() >= hashes {
+            return at + 1 + hashes;
+        }
+        if chars[at] == '\n' {
+            *line += 1;
+        }
+        at += 1;
+    }
+    at
+}
+
+fn word(tokens: &[Token], at: usize) -> Option<&str> {
+    match tokens.get(at) {
+        Some(Token {
+            kind: Kind::Word(word),
+            ..
+        }) => Some(word),
+        _ => None,
+    }
+}
+
+fn punct(tokens: &[Token], at: usize) -> Option<char> {
+    match tokens.get(at) {
+        Some(Token {
+            kind: Kind::Punct(c),
+            ..
+        }) => Some(*c),
+        _ => None,
+    }
+}
+
+fn literal(tokens: &[Token], at: usize) -> Option<&str> {
+    match tokens.get(at) {
+        Some(Token {
+            kind: Kind::Literal(text),
+            ..
+        }) => Some(text),
+        _ => None,
+    }
+}
+
+/// Whether the words `parts`, joined by `::`, begin at `at`.
+fn run(tokens: &[Token], at: usize, parts: &[&str]) -> bool {
+    let mut next = at;
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            if punct(tokens, next) != Some(':') || punct(tokens, next + 1) != Some(':') {
+                return false;
+            }
+            next += 2;
+        }
+        if word(tokens, next) != Some(part) {
+            return false;
+        }
+        next += 1;
+    }
+    true
+}
+
+/// The directory of a file given by its path from the crate's root.
+fn directory_of(file: &str) -> &str {
+    file.rfind('/').map_or("", |at| &file[..at])
+}
+
+/// The path from the crate's root of `relative`, as the file `file` names it.
+fn resolved(file: &str, relative: &str) -> String {
+    let mut parts: Vec<&str> = directory_of(file)
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    for part in relative.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// Records `what` as found at the token `at` of `file`.
+fn refuse(found: &mut Vec<Found>, file: &str, tokens: &[Token], at: usize, what: String) {
+    found.push(Found {
+        file: file.to_owned(),
+        line: tokens[at].line,
+        word: what,
+    });
+}
+
+/// The words of the rule: a send by a number, a read of a group or session, and a call of the raw
+/// system call that is not the plain form.
+fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
+    let plain = plain_send_word();
+    for at in 0..tokens.len() {
+        let Some(name) = word(tokens, at) else {
+            continue;
+        };
+        if SEND_WORDS.contains(&name) || SYS_WORDS.contains(&name) || READ_WORDS.contains(&name) {
+            refuse(found, file, tokens, at, name.to_owned());
+        }
+        if (name == "libc" || name == "signal") && run(tokens, at, &[name, &plain]) {
+            refuse(found, file, tokens, at, format!("{name}::{plain}"));
+        }
+        if name == "use" && word(tokens, at + 1) == Some("libc") {
+            let mut depth = 0_usize;
+            let mut next = at + 2;
+            while next < tokens.len() && punct(tokens, next) != Some(';') {
+                match punct(tokens, next) {
+                    Some('{') => depth += 1,
+                    Some('}') => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                if depth > 0
+                    && word(tokens, next)
+                        .is_some_and(|inner| inner == plain || BRACE_WORDS.contains(&inner))
+                {
+                    refuse(
+                        found,
+                        file,
+                        tokens,
+                        next,
+                        format!("use libc with {}", word(tokens, next).unwrap_or("")),
+                    );
+                }
+                next += 1;
+            }
+        }
+        if name == "syscall" && punct(tokens, at + 1) == Some('(') {
+            // The first argument is one path and a comma: the name of a system call that is not
+            // a send, in the form `libc::SYS_<name>` or `SYS_<name>`.
+            let mut first = at + 2;
+            if word(tokens, first) == Some("libc") && punct(tokens, first + 1) == Some(':') {
+                first += 3;
+            }
+            let plain_form = word(tokens, first).is_some_and(|argument| {
+                argument.starts_with("SYS_") && !SYS_WORDS.contains(&argument)
+            }) && punct(tokens, first + 1) == Some(',');
+            if !plain_form {
+                refuse(found, file, tokens, at, "syscall".to_owned());
+            }
+        }
+    }
+}
+
+/// What a text of the recorder program may not name: the door's own names, and the send module.
+fn recorder_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
+    for at in 0..tokens.len() {
+        let Some(name) = word(tokens, at) else {
+            continue;
+        };
+        let refused = name == "to_group"
+            || name == "to_process"
+            || run(tokens, at, &["signal", "send"])
+            || run(tokens, at, &["super", "send"]);
+        if refused {
+            found.push(Found {
+                file: file.to_owned(),
+                line: tokens[at].line,
+                word: name.to_owned(),
+            });
+        }
+    }
+}
+
+/// The forms that this check cannot read, and so refuses: a start-up initialiser, a test made by
+/// an attribute or a macro it does not know, a program started by the name of a signalling tool,
+/// and a file that is not in the list.
+fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
+    let commands = command_words();
+    let mut depth = 0_usize;
+    let mut path_named = false;
+    for at in 0..tokens.len() {
+        match &tokens[at].kind {
+            Kind::Punct('{') => depth += 1,
+            Kind::Punct('}') => depth = depth.saturating_sub(1),
+            Kind::Literal(text) => {
+                let named = text
+                    .split(|c: char| c.is_whitespace() || ";&|()".contains(c))
+                    .filter(|part| !part.is_empty())
+                    .filter_map(|part| part.rsplit('/').next())
+                    .find(|part| commands.iter().any(|command| command == part));
+                if let Some(command) = named {
+                    refuse(
+                        found,
+                        file,
+                        tokens,
+                        at,
+                        format!("a command word in a string: {command}"),
+                    );
+                }
+            }
+            Kind::Punct('#') => {
+                let open = if punct(tokens, at + 1) == Some('!') {
+                    at + 2
+                } else {
+                    at + 1
+                };
+                if punct(tokens, open) != Some('[') {
+                    continue;
+                }
+                let mut end = open + 1;
+                let mut nested = 1_usize;
+                while end < tokens.len() {
+                    match punct(tokens, end) {
+                        Some('[') => nested += 1,
+                        Some(']') => {
+                            nested -= 1;
+                            if nested == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                let mut path = Vec::new();
+                let mut next = open + 1;
+                while let Some(segment) = word(tokens, next) {
+                    path.push(segment);
+                    if punct(tokens, next + 1) == Some(':') && punct(tokens, next + 2) == Some(':')
+                    {
+                        next += 3;
+                    } else {
+                        break;
+                    }
+                }
+                let name = path.last().copied().unwrap_or("");
+                for inner in open + 1..end {
+                    if let Some(used) = word(tokens, inner)
+                        && START_UP_ATTRIBUTES.contains(&used)
+                    {
+                        refuse(
+                            found,
+                            file,
+                            tokens,
+                            inner,
+                            format!("a start-up attribute: {used}"),
+                        );
+                    }
+                }
+                if path.first() == Some(&"cfg_attr")
+                    || (name == "test" && path.len() > 1)
+                    || !ALLOWED_ATTRIBUTES.contains(&name)
+                {
+                    refuse(
+                        found,
+                        file,
+                        tokens,
+                        open,
+                        format!("an attribute the check does not know: {}", path.join("::")),
+                    );
+                }
+                if name == "path"
+                    && let Some(relative) = (open + 1..end).find_map(|inner| literal(tokens, inner))
+                {
+                    path_named = true;
+                    reference(file, relative, tokens[open].line, found);
+                }
+            }
+            Kind::Word(name) => {
+                let bang = punct(tokens, at + 1) == Some('!');
+                if name == "macro_rules" && bang {
+                    refuse(found, file, tokens, at, "macro_rules!".to_owned());
+                }
+                let opens = matches!(punct(tokens, at + 2), Some('(' | '[' | '{'));
+                if bang && opens && depth == 0 {
+                    refuse(
+                        found,
+                        file,
+                        tokens,
+                        at,
+                        format!("a macro outside every function: {name}!"),
+                    );
+                }
+                if bang
+                    && ["include", "include_str", "include_bytes"].contains(&name.as_str())
+                    && let Some(relative) = literal(tokens, at + 3)
+                {
+                    reference(file, relative, tokens[at].line, found);
+                }
+                if name == "mod"
+                    && let Some(module) = word(tokens, at + 1)
+                    && punct(tokens, at + 2) == Some(';')
+                {
+                    if !path_named {
+                        reference(file, &format!("{module}.rs"), tokens[at].line, found);
+                    }
+                    path_named = false;
+                }
+            }
+            Kind::Punct(_) => {}
+        }
+    }
+}
+
+/// Refuses a file that `file` names and that is not in the list.
+fn reference(file: &str, relative: &str, line: usize, found: &mut Vec<Found>) {
+    let named = resolved(file, relative);
+    if !RECORDER_FILES.contains(&named.as_str()) {
+        found.push(Found {
+            file: file.to_owned(),
+            line,
+            word: format!("a file that is not in the list: {named}"),
+        });
+    }
+}
+
+/// Everything the check refuses in the recorder program's texts, given as pairs of a file's path
+/// from the crate's root and its text.
+fn scan_recorder(texts: &[(&str, &str)]) -> Vec<Found> {
+    let mut found = Vec::new();
+    for (file, text) in texts {
+        let tokens = lex(text);
+        rule_words(file, &tokens, &mut found);
+        recorder_words(file, &tokens, &mut found);
+        unreadable_forms(file, &tokens, &mut found);
+    }
+    for (index, (file, _)) in texts.iter().enumerate() {
+        if !RECORDER_FILES.contains(file) {
+            found.push(Found {
+                file: (*file).to_owned(),
+                line: 0,
+                word: "a text that is not in the list".to_owned(),
+            });
+        }
+        if texts[..index].iter().any(|(earlier, _)| earlier == file) {
+            found.push(Found {
+                file: (*file).to_owned(),
+                line: 0,
+                word: "a text given twice".to_owned(),
+            });
+        }
+    }
+    for listed in RECORDER_FILES {
+        if !texts.iter().any(|(file, _)| *file == listed) {
+            found.push(Found {
+                file: listed.to_owned(),
+                line: 0,
+                word: "a file of the list that the program did not give".to_owned(),
+            });
+        }
+    }
+    found
+}
+
+/// Checks the texts of the program `program` once for the whole run, and fails every call, the
+/// first and every later one, when they hold a refused thing.
+pub fn text_guard(program: &str, texts: &[(&str, &str)]) {
+    static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
+    let result = RESULT.get_or_init(|| {
+        let found = scan_recorder(texts);
+        match found.first() {
+            None => Ok(()),
+            Some(first) => Err(format!(
+                "the text of {program} holds {} refused things: {}:{}: {}",
+                found.len(),
+                first.file,
+                first.line,
+                first.word
+            )),
+        }
+    });
+    if let Err(message) = result {
+        panic!("{message}");
+    }
+}

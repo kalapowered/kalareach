@@ -18,7 +18,8 @@
 //! the group reads as [`ProcessSetReading::Unreadable`]. The group is still a snapshot: the
 //! parent can change its own group afterwards.
 //!
-//! Only the `testing` feature reaches this module for now, through `kr_ipc::signal::testing`.
+//! The signal door reads its caller's numbers here. The `testing` feature adds `Own::injected` and
+//! reaches this module through `kr_ipc::signal::testing`.
 
 #![expect(
     unsafe_code,
@@ -77,6 +78,7 @@ impl Own {
     /// `group` and `session` are the raw answers of the calls (`0` and `-1` included). `parent` is
     /// `None` for no parent number, or the parent's number as read first, the raw answer of the
     /// call for its group, and the parent's number as read again.
+    #[cfg(feature = "testing")]
     #[must_use]
     pub fn injected(
         process: u32,

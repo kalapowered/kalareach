@@ -26,8 +26,8 @@
 //! | [`verify`] | The rendezvous, the challenge answer and the controller generation token |
 //! | [`error`] | The failures above, each mapped to one stable protocol error code |
 //!
-//! On unix, `signal` so far holds only the caller's own group, session and parent, which the
-//! `testing` feature reaches.
+//! On unix, `signal` is the one door through which the product sends a signal by a number, and
+//! `refusal` holds the typed refusals of that door and of the held send of [`identity`].
 //!
 //! The `testing` feature adds `testing::TempHost`, a disposable host tree the other host
 //! crates build their tests on.
@@ -81,7 +81,7 @@ pub mod install;
 pub mod listen;
 #[cfg(windows)]
 pub mod memory_limit;
-#[cfg(all(unix, feature = "testing"))]
+#[cfg(unix)]
 mod own_numbers;
 pub mod paths;
 pub mod peer;
