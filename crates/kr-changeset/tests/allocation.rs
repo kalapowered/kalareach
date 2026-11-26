@@ -732,3 +732,47 @@ fn the_list_is_built_outside_the_authority_s_hold() {
         "no build ran while the authority was held"
     );
 }
+
+/// The floor a bound reaches is the first version dated at or after it, over versions that the
+/// method dated, and over a change set this host has never heard of.
+#[test]
+fn the_floor_a_bound_reaches_is_the_first_version_dated_at_or_after_it() {
+    let fixture = Fixture::create();
+    let path = ordinary_repository(fixture.work(), "floor");
+    support::write(&path, "README.md", "one\n");
+    let workspace = fixture.workspace("floor");
+    let service = fixture.service();
+    let clock = Arc::new(AtomicU64::new(0));
+    service.inject_clock(Some(Arc::new({
+        let clock = Arc::clone(&clock);
+        move || TimestampMs::new(clock.load(Ordering::SeqCst))
+    })));
+    let mut change_set_id = None;
+    for date in [100, 200, 300] {
+        clock.store(date, Ordering::SeqCst);
+        let record = capture_into(&fixture, workspace, change_set_id, None).expect("a version");
+        change_set_id = Some(record.change_set_id);
+    }
+    let change_set_id = change_set_id.expect("a change set");
+    let floor = |bound: u64| {
+        service
+            .reach_floor(change_set_id, TimestampMs::new(bound))
+            .expect("the floor reads")
+            .map(ChangeSetVersion::get)
+    };
+    assert_eq!(floor(0), Some(1));
+    assert_eq!(floor(150), Some(2));
+    assert_eq!(floor(300), Some(3));
+    assert_eq!(
+        floor(301),
+        None,
+        "no version is dated at or after the bound"
+    );
+    assert_eq!(
+        service
+            .reach_floor(ChangeSetId::new(kr_ipc::new_uuid()), TimestampMs::new(0))
+            .expect("the floor reads"),
+        None,
+        "a change set that is not there reaches nothing"
+    );
+}

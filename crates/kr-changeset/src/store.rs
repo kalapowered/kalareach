@@ -322,6 +322,8 @@ pub struct DatesProbe {
     pub scans: std::sync::atomic::AtomicU64,
     /// How many rows those builds read.
     pub rows_read: std::sync::atomic::AtomicU64,
+    /// How many entries of a list the floor's passes visited.
+    pub floor_steps: std::sync::atomic::AtomicU64,
 }
 
 /// One change set's derived dates, as the store holds them.
@@ -1058,6 +1060,54 @@ impl Store {
             },
         );
         Ok(())
+    }
+
+    /// Returns the lowest version of one change set that a viewer whose history begins at
+    /// `bound` reaches, or nothing when no retained version is that far.
+    ///
+    /// Dates are not assumed to rise with numbers: a version that an earlier release dated before
+    /// a version below it is as far back as the later one. The highest retained version dated
+    /// before `bound` is the last one the viewer's history does not reach, and the floor is the
+    /// lowest retained version above it, so the versions a viewer reaches are a suffix of the
+    /// retained ones for any data. The floor is nothing when the change set has no retained
+    /// version at or after `bound`, when it has no version at all, and when there is no such
+    /// change set.
+    ///
+    /// The answer comes from the change set's dates in one pass over the list. When this store
+    /// holds none, or another writer has moved them, they are built from the rows first, which
+    /// reads every retained version's date behind its two blobs; a caller that holds an authority
+    /// asks before it takes the hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChangeSetError::StoreUnavailable`] when the read fails.
+    pub fn reach_floor(
+        &mut self,
+        change_set_id: ChangeSetId,
+        bound: TimestampMs,
+    ) -> Result<Option<ChangeSetVersion>> {
+        if !self.dates_are_current(change_set_id)? {
+            return Ok(None);
+        }
+        let Some(dates) = self.dates.get(&change_set_id) else {
+            return Ok(None);
+        };
+        let mut floor = None;
+        for &(version, date) in &dates.list {
+            if date < bound.get() {
+                // Everything below this version is out of reach as well.
+                floor = None;
+            } else if floor.is_none() {
+                floor = Some(version);
+            }
+        }
+        #[cfg(feature = "fault-injection")]
+        if let Some(probe) = &self.seams.probe {
+            probe
+                .floor_steps
+                .fetch_add(dates.list.len() as u64, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(floor.map(ChangeSetVersion::new))
     }
 
     /// Takes one deleted version out of its change set's dates, when this store holds them.
@@ -3855,6 +3905,202 @@ mod tests {
         for class in ApplyOutcomeClass::EVERY {
             assert_eq!(outcome_of(outcome_text(*class)), Some(*class));
         }
+    }
+    /// Stores a version as an earlier release did: under the date it is given, whatever the versions
+    /// below it are dated, and with the counter moved on.
+    fn store_as_an_earlier_release_did(
+        store: &mut Store,
+        change_set_id: ChangeSetId,
+        version: u64,
+        date: u64,
+    ) {
+        let row = VersionRow {
+            captured_at_ms: TimestampMs::new(date),
+            ..version_row(change_set_id, version)
+        };
+        let transaction = store.connection.transaction().expect("a transaction");
+        Store::store_version(&transaction, &row, &[]).expect("the version is stored");
+        transaction
+            .execute(
+                "UPDATE change_sets SET next_version = ?2 WHERE change_set_id = ?1",
+                params![uuid_bytes(change_set_id.get()), version as i64 + 1],
+            )
+            .expect("the counter moves on");
+        transaction.commit().expect("the commit");
+    }
+
+    /// The floor as one query over the rows, which is what the pass over the list has to equal.
+    fn floor_by_query(store: &Store, change_set_id: ChangeSetId, bound: u64) -> Option<u64> {
+        store
+            .connection
+            .query_row(
+                "SELECT MIN(version) FROM versions WHERE change_set_id = ?1
+                   AND version > COALESCE((SELECT MAX(version) FROM versions
+                                            WHERE change_set_id = ?1 AND captured_at_ms < ?2), 0)",
+                params![uuid_bytes(change_set_id.get()), bound as i64],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .expect("the query runs")
+            .map(|version| version as u64)
+    }
+
+    fn floor_of(store: &mut Store, change_set_id: ChangeSetId, bound: u64) -> Option<u64> {
+        store
+            .reach_floor(change_set_id, TimestampMs::new(bound))
+            .expect("the floor reads")
+            .map(ChangeSetVersion::get)
+    }
+
+    #[test]
+    fn the_floor_is_the_first_version_above_the_last_one_dated_before_the_bound() {
+        let mut store = store();
+        let change_set_id = change_set(&mut store);
+        assert_eq!(
+            floor_of(&mut store, change_set_id, 0),
+            None,
+            "a change set with no version reaches nothing"
+        );
+        for (version, date) in [(1, 50), (2, 200), (3, 100), (4, 200)] {
+            store_as_an_earlier_release_did(&mut store, change_set_id, version, date);
+        }
+        assert_eq!(
+            floor_of(&mut store, change_set_id, 150),
+            Some(4),
+            "version three is dated before the bound, so the floor is the version above it"
+        );
+        assert_eq!(floor_of(&mut store, change_set_id, 60), Some(2));
+        assert_eq!(
+            floor_of(&mut store, change_set_id, 50),
+            Some(1),
+            "a version dated at the bound is reached"
+        );
+        assert_eq!(floor_of(&mut store, change_set_id, 0), Some(1));
+        assert_eq!(
+            floor_of(&mut store, change_set_id, 201),
+            None,
+            "no version is dated at or after the bound"
+        );
+        assert_eq!(
+            floor_of(&mut store, ChangeSetId::new(kr_ipc::new_uuid()), 0),
+            None,
+            "a change set that is not there reaches nothing"
+        );
+    }
+
+    #[test]
+    fn the_floor_from_the_list_equals_the_query_over_the_rows_as_versions_come_and_go() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut store = store();
+        for round in 0..200 {
+            let change_set_id = change_set(&mut store);
+            let versions = 1 + next() % 12;
+            for version in 1..=versions {
+                store_as_an_earlier_release_did(&mut store, change_set_id, version, next() % 40);
+            }
+            let compare = |store: &mut Store, when: &str| {
+                for bound in 0..=45 {
+                    assert_eq!(
+                        floor_of(store, change_set_id, bound),
+                        floor_by_query(store, change_set_id, bound),
+                        "bound {bound} {when} of change set {round}"
+                    );
+                }
+            };
+            compare(&mut store, "over rows an earlier release wrote");
+            for version in 1..=versions {
+                if next() % 3 == 0 {
+                    store
+                        .delete_version_if_unheld(
+                            change_set_id,
+                            ChangeSetVersion::new(version),
+                            None,
+                        )
+                        .expect("nothing holds it");
+                }
+            }
+            compare(&mut store, "after deletions");
+            for _ in 0..2 {
+                insert(&mut store, change_set_id, &[], None).expect("a version");
+            }
+            compare(&mut store, "after versions were stored by the method");
+        }
+    }
+
+    #[test]
+    fn the_pair_is_read_from_indexes_and_no_blob_is_read() {
+        let store = store();
+        let plan = |sql: &str| -> String {
+            let mut statement = store
+                .connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .expect("the plan is explained");
+            statement
+                .query_map(params![uuid_bytes(kr_ipc::new_uuid())], |row| {
+                    row.get::<_, String>(3)
+                })
+                .expect("the plan runs")
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .expect("the plan reads")
+                .join("; ")
+        };
+        let count = plan("SELECT COUNT(*) FROM versions WHERE change_set_id = ?1");
+        assert!(
+            count.contains("COVERING INDEX"),
+            "the count of retained versions reads the primary key's index alone: {count}"
+        );
+        let counter = plan("SELECT next_version FROM change_sets WHERE change_set_id = ?1");
+        assert!(
+            counter.contains("SEARCH change_sets USING INDEX"),
+            "the counter is one indexed read: {counter}"
+        );
+    }
+
+    #[test]
+    fn a_long_change_set_is_read_once_and_every_later_call_costs_in_proportion_to_its_versions() {
+        let mut store = store();
+        let probe = std::sync::Arc::new(DatesProbe::default());
+        store.set_probe(Some(std::sync::Arc::clone(&probe)));
+        let change_set_id = change_set(&mut store);
+        let load = |counter: &std::sync::atomic::AtomicU64| {
+            counter.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let mut steps = 0;
+        for stored in 1..=2000_u64 {
+            insert(&mut store, change_set_id, &[], None).expect("a version");
+            if [1, 10, 100, 1000, 2000].contains(&stored) {
+                floor_of(&mut store, change_set_id, 0);
+                assert_eq!(
+                    load(&probe.floor_steps) - steps,
+                    stored,
+                    "one floor costs one step for each of the {stored} retained versions"
+                );
+                steps = load(&probe.floor_steps);
+            }
+        }
+        assert_eq!(
+            (load(&probe.scans), load(&probe.rows_read)),
+            (1, 0),
+            "the list was built once, when the change set had no version, and the 2000 inserts \
+             and the floors between them kept it in step without reading a row"
+        );
+
+        // Another writer deletes a version: the one call that follows reads every row left.
+        store
+            .connection
+            .execute("DELETE FROM versions WHERE version = 1", [])
+            .expect("the other writer deletes");
+        floor_of(&mut store, change_set_id, 0);
+        assert_eq!(
+            (load(&probe.scans), load(&probe.rows_read)),
+            (2, 1999),
+            "the list was built again from the rows that are left, once"
+        );
     }
 }
 

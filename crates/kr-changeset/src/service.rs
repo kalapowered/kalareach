@@ -1049,6 +1049,28 @@ impl ChangeSetService {
 
     // ----- reads ---------------------------------------------------------------------------------
 
+    /// Returns the lowest version of one change set that a viewer whose history begins at `bound`
+    /// reaches, or nothing when no retained version is that far, there is no version at all or
+    /// there is no such change set.
+    ///
+    /// Dates are not assumed to rise with numbers: the floor is the lowest retained version above
+    /// the highest one dated before `bound`, so every version from the floor up is dated at or
+    /// after it. The first call about a change set, and the first after another writer changed it,
+    /// reads every retained version's date to build the list the answer comes from; a caller
+    /// that holds an authority of its own asks before it takes the hold, and the call takes this
+    /// service's lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChangeSetError::StoreUnavailable`] when the read fails.
+    pub fn reach_floor(
+        &self,
+        change_set_id: ChangeSetId,
+        bound: TimestampMs,
+    ) -> Result<Option<ChangeSetVersion>> {
+        self.locked()?.reach_floor(change_set_id, bound)
+    }
+
     /// Returns one exact version's record.
     ///
     /// # Errors
