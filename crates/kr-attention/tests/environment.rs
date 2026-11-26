@@ -1055,12 +1055,29 @@ fn a_device_is_shown_what_was_first_seen_at_or_after_its_history_and_a_reminder_
         .expect("the batch is decided");
     assert_eq!(outcome.stale, vec![hidden.key.clone()]);
     assert!(
-        attention.check_revisions(&device(NOON), &ahead).is_err(),
-        "the control: a device shown the item is told it named a revision ahead"
+        attention.check_revisions(&device(0), &ahead).is_err(),
+        "the control: a device whose history reaches every moment, shown the item, is told it named \
+         a revision ahead"
     );
 
+    // The device shown the item names the number it was shown for it.
+    let shown = attention
+        .inbox(&actor("device:phone"), &device(NOON), true)
+        .expect("the store is this owner's")
+        .into_iter()
+        .find(|item| item.key == hidden.key)
+        .expect("the device is shown the first question")
+        .revision;
     let outcome = attention
-        .acknowledge(&actor("device:phone"), &device(NOON), &named, reading(due))
+        .acknowledge(
+            &actor("device:phone"),
+            &device(NOON),
+            &[AttentionItemRevision {
+                key: hidden.key.clone(),
+                revision: shown,
+            }],
+            reading(due),
+        )
         .expect("the batch is decided");
     assert_eq!(outcome.acknowledged, vec![hidden.key]);
 }
