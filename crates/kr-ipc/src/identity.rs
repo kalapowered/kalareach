@@ -124,6 +124,73 @@ pub fn process_start_identity(pid: u32) -> Result<ProcessStartIdentity> {
     }
 }
 
+/// What choosing a process by its number came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chosen<T> {
+    /// The process is running and holds this identity, and `read` read this about it while the
+    /// identity was held.
+    Chosen {
+        /// The identity the process held when it was chosen.
+        identity: ProcessStartIdentity,
+        /// What the read said about the process.
+        read: T,
+    },
+    /// The process was there, and the read gave nothing.
+    NoRead,
+    /// Another process held the number after the read.
+    Changed,
+    /// The process is gone.
+    Gone,
+    /// The system did not answer, for the reason given.
+    Unestablished(String),
+}
+
+/// Chooses the process that holds `pid` now, by the number and the start only, and reads what
+/// `read` asks about it while it is the same process.
+///
+/// Performs no signal operation itself; the closures the caller hands it can do anything.
+#[cfg(not(windows))]
+pub fn choose<T>(pid: u32, read: impl FnOnce() -> Option<T>) -> Chosen<T> {
+    choose_with(pid, query_process, read)
+}
+
+/// Chooses the process that holds `pid` now, by the number and the start only, and reads what
+/// `read` asks about it while it is the same process. On Windows the process is held open across
+/// the read, and the choice is made through that handle.
+///
+/// Performs no signal operation itself; the closures the caller hands it can do anything.
+#[cfg(windows)]
+pub fn choose<T>(pid: u32, read: impl FnOnce() -> Option<T>) -> Chosen<T> {
+    platform::choose_windows(pid, read)
+}
+
+/// [`choose`] with the question about a process put in by the caller: the identity is asked, then
+/// `read` runs, then the identity is asked again, and the process is chosen only when both answers
+/// are one identity. A process that is gone at the first question is not read.
+///
+/// Performs no signal operation itself; the closures the caller hands it can do anything.
+#[cfg(not(windows))]
+pub fn choose_with<T>(
+    pid: u32,
+    mut query: impl FnMut(u32) -> ProcessQuery,
+    read: impl FnOnce() -> Option<T>,
+) -> Chosen<T> {
+    let identity = match query(pid) {
+        ProcessQuery::Present(identity) => identity,
+        ProcessQuery::Gone => return Chosen::Gone,
+        ProcessQuery::CannotEstablish(error) => return Chosen::Unestablished(error.to_string()),
+    };
+    let Some(read) = read() else {
+        return Chosen::NoRead;
+    };
+    match query(pid) {
+        ProcessQuery::Present(again) if again == identity => Chosen::Chosen { identity, read },
+        ProcessQuery::Present(_) => Chosen::Changed,
+        ProcessQuery::Gone => Chosen::Gone,
+        ProcessQuery::CannotEstablish(error) => Chosen::Unestablished(error.to_string()),
+    }
+}
+
 /// Reads one running process's start identity and, from the very same open handle, whatever `read`
 /// asks of it, so that the two describe one process and not two that held an identifier in turn.
 ///
@@ -3187,6 +3254,44 @@ mod platform {
         // whose list grants this account that right alone is still one it can identify.
         let (reading, _) = look(pid, process_times::Rights::Query);
         super::windows_answer(pid, reading, process_times::now())
+    }
+
+    /// Chooses the process that holds `pid`: one opening with the right to ask and to wait gives
+    /// the identity, the same handle says whether the process has exited, and `read` runs with
+    /// the handle still held, so the answer is of one process and not of two that held the
+    /// number in turn. It follows the steps of `running_process_with` and keeps what that
+    /// function folds into one error apart: a process that is gone, one that could not be
+    /// established, one that has ended and one the read gave nothing for.
+    pub(super) fn choose_windows<T>(
+        pid: u32,
+        read: impl FnOnce() -> Option<T>,
+    ) -> super::Chosen<T> {
+        use super::Chosen;
+
+        let (reading, process) = look(pid, process_times::Rights::QueryAndWait);
+        let identity = match super::windows_answer(pid, reading, process_times::now()) {
+            ProcessQuery::Present(identity) => identity,
+            ProcessQuery::Gone => return Chosen::Gone,
+            ProcessQuery::CannotEstablish(error) => {
+                return Chosen::Unestablished(error.to_string());
+            }
+        };
+        let Some(process) = process else {
+            return Chosen::Unestablished(format!("pid {pid} was not kept open"));
+        };
+        match process.has_exited() {
+            Ok(false) => {}
+            Ok(true) => return Chosen::Gone,
+            Err(error) => {
+                return Chosen::Unestablished(format!(
+                    "pid {pid}: whether it has ended could not be read: {error}"
+                ));
+            }
+        }
+        match read() {
+            Some(read) => Chosen::Chosen { identity, read },
+            None => Chosen::NoRead,
+        }
     }
 
     pub(super) fn running_process_with<T>(
