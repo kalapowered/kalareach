@@ -350,6 +350,37 @@ mod tests {
         );
     }
 
+    /// Both forms of an HMAC give what the independent RustCrypto implementation gives, for an empty
+    /// message, a short one and one that runs over several blocks: the function does not change with
+    /// the library that computes it.
+    #[test]
+    fn both_forms_of_an_hmac_equal_the_independent_implementation() {
+        let reference = |key: &[u8; 32], message: &[u8]| -> [u8; 32] {
+            let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key length");
+            mac.update(message);
+            mac.finalize().into_bytes().into()
+        };
+        let counting: [u8; 32] = core::array::from_fn(|index| index as u8);
+        let long: Vec<u8> = (0..300u32).map(|index| (index % 251) as u8).collect();
+        for (what, key, message) in [
+            ("an empty message", counting, Vec::new()),
+            ("a short message", [7; 32], b"message".to_vec()),
+            ("a message of several blocks", [0xff; 32], long),
+        ] {
+            let expected = reference(&key, &message);
+            assert_eq!(
+                hmac_sha256(&SymmetricKey::from_bytes(key), &message).as_bytes(),
+                &expected,
+                "the plain form of {what}"
+            );
+            assert_eq!(
+                hmac_sha256_secret(&key, &message).expose(),
+                &expected,
+                "the secret form of {what}"
+            );
+        }
+    }
+
     #[test]
     fn the_two_recovery_subkeys_differ_and_are_deterministic() {
         let seed = RecoverySeed::generate().expect("a seed");
