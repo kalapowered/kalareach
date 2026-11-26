@@ -406,7 +406,8 @@ fn withheld(result: &VoiceContextResult, reason: &str) -> Option<u64> {
 /// KR-REQ-15.20: the default context carries both halves of a session through one selection: what
 /// the daemon holds of it (its description and its directory) and what its worker holds (the last
 /// twenty semantic messages of its agents, oldest first, and the decisions waiting on a person),
-/// under the requesting device's own history bound, which the shared filter applies and reports.
+/// under the requesting device's own history bound, which the shared filter applies and does not
+/// count: what lies before the bound is kept out without a number.
 ///
 /// Narrower than the specification: a pending decision created before the grant's history bound
 /// stays withheld, though section 10 would admit a current decision the grant names. This case
@@ -470,14 +471,16 @@ async fn the_default_context_carries_both_halves_of_a_session_under_the_devices_
         "{selection:?}"
     );
 
-    // The six entries before the bound were kept out by the shared filter, which says how many,
-    // and the selection's own second check had nothing left to drop.
-    let filter_run = result
-        .withheld
-        .iter()
-        .find(|run| run.reason.contains("bound") && run.reason != OUTSIDE_BOUND)
-        .unwrap_or_else(|| panic!("the shared filter reports what it kept out: {result:?}"));
-    assert_eq!(filter_run.count.get(), 6, "{result:?}");
+    // The six entries before the bound were kept out by the shared filter, which does not say how
+    // many: that number would say how much history there is from before the bound. The selection's
+    // own second check had nothing left to drop.
+    assert!(
+        !result
+            .withheld
+            .iter()
+            .any(|run| run.reason.contains("bound") && run.reason != OUTSIDE_BOUND),
+        "the run the bound withheld is not told: {result:?}"
+    );
     assert_eq!(withheld(&result, OUTSIDE_BOUND), None, "{result:?}");
     assert!(result.provenance.from_ms.get() >= started, "{result:?}");
     world.stop().await;

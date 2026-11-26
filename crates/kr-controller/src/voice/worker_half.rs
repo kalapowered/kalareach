@@ -52,6 +52,16 @@ pub const AT_OR_BEFORE_PRIVACY_CHANGE: &str = "produced at or before privacy mod
 pub const BEFORE_PRIVACY_CHANGE_OR_START: &str =
     "produced before privacy mode last changed or this daemon last started, whichever is later";
 
+/// What the daemon kept out of the context for a reason of its own, with the moment each item
+/// was produced, so that a caller is told only of what its history reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptOut {
+    /// Why the daemon kept the items out.
+    pub reason: &'static str,
+    /// The moment each item was produced.
+    pub produced_at_ms: Vec<u64>,
+}
+
 /// What the daemon read of one session's worker for the default context.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkerHalf {
@@ -61,6 +71,9 @@ pub struct WorkerHalf {
     pub messages: Vec<ContextItem>,
     /// What could not be read, and why, so that a gap is visible rather than silent.
     pub unavailable: Vec<WithheldRun>,
+    /// What the daemon kept out for a reason of its own, to be counted only for a caller whose
+    /// history reaches it.
+    pub kept_out: Vec<KeptOut>,
 }
 
 impl WorkerHalf {
@@ -86,9 +99,10 @@ impl WorkerHalf {
     }
 
     /// Keeps only what was produced after the moment the context may start from
-    /// (`Published::since_ms`), and says how many items that kept out and why: at or before the
-    /// moment privacy mode last changed, or before this daemon's start. A host that has never
-    /// changed privacy mode has no moment to start from.
+    /// (`Published::since_ms`), and records what that kept out and why: at or before the moment
+    /// privacy mode last changed, or before this daemon's start. It records the moment each item
+    /// was produced and not a count, because a caller is told only of the items its history
+    /// reaches. A host that has never changed privacy mode has no moment to start from.
     #[must_use]
     pub fn after(mut self, published: Published) -> Self {
         if published.generation.get() == 0 {
@@ -99,16 +113,20 @@ impl WorkerHalf {
             CutoffSource::PrivacyChange => AT_OR_BEFORE_PRIVACY_CHANGE,
             CutoffSource::Restart => BEFORE_PRIVACY_CHANGE_OR_START,
         };
-        let mut kept_out = 0u64;
+        let mut produced_at_ms = Vec::new();
         for items in [&mut self.decisions, &mut self.messages] {
-            let before = items.len();
-            items.retain(|item| item.produced_at_ms > boundary);
-            kept_out += (before - items.len()) as u64;
+            items.retain(|item| {
+                let kept = item.produced_at_ms > boundary;
+                if !kept {
+                    produced_at_ms.push(item.produced_at_ms);
+                }
+                kept
+            });
         }
-        if kept_out > 0 {
-            self.unavailable.push(WithheldRun {
-                reason: reason.to_owned(),
-                count: kept_out,
+        if !produced_at_ms.is_empty() {
+            self.kept_out.push(KeptOut {
+                reason,
+                produced_at_ms,
             });
         }
         self
@@ -232,37 +250,42 @@ mod tests {
             decisions: vec![ContextItem::new("d", 50)],
             messages: vec![ContextItem::new("m1", 100), ContextItem::new("m2", 101)],
             unavailable: Vec::new(),
+            kept_out: Vec::new(),
         }
     }
 
-    /// What was produced at or before the moment privacy mode last changed is kept out and counted
-    /// with that moment's reason, and what was produced at the moment itself is kept out with it.
+    /// What was produced at or before the moment privacy mode last changed is kept out and recorded
+    /// with that moment's reason and the moment each item was produced, and what was produced at
+    /// the moment itself is kept out with it. The run is not in `unavailable`: a caller is told of
+    /// it only as far as its history reaches.
     #[test]
     fn what_was_produced_at_or_before_a_privacy_change_is_kept_out_and_counted_as_that() {
         let kept = held().after(published(100, CutoffSource::PrivacyChange));
         assert_eq!(kept.messages, vec![ContextItem::new("m2", 101)]);
         assert!(kept.decisions.is_empty());
+        assert!(kept.unavailable.is_empty());
         assert_eq!(
-            kept.unavailable,
-            vec![WithheldRun {
-                reason: AT_OR_BEFORE_PRIVACY_CHANGE.to_owned(),
-                count: 2
+            kept.kept_out,
+            vec![KeptOut {
+                reason: AT_OR_BEFORE_PRIVACY_CHANGE,
+                produced_at_ms: vec![50, 100],
             }]
         );
     }
 
-    /// What was produced before a start that is not a privacy change is kept out and counted with
+    /// What was produced before a start that is not a privacy change is kept out and recorded with
     /// the reason that names the start, and an item at the moment itself is kept out as well.
     #[test]
     fn what_was_produced_before_a_restart_is_kept_out_and_counted_as_that() {
         let kept = held().after(published(100, CutoffSource::Restart));
         assert_eq!(kept.messages, vec![ContextItem::new("m2", 101)]);
         assert!(kept.decisions.is_empty());
+        assert!(kept.unavailable.is_empty());
         assert_eq!(
-            kept.unavailable,
-            vec![WithheldRun {
-                reason: BEFORE_PRIVACY_CHANGE_OR_START.to_owned(),
-                count: 2
+            kept.kept_out,
+            vec![KeptOut {
+                reason: BEFORE_PRIVACY_CHANGE_OR_START,
+                produced_at_ms: vec![50, 100],
             }]
         );
     }
@@ -279,7 +302,7 @@ mod tests {
         assert_eq!(half.clone().after(never), half);
     }
 
-    /// Nothing is counted when nothing is kept out, whichever moment the line is drawn at.
+    /// Nothing is recorded when nothing is kept out, whichever moment the line is drawn at.
     #[test]
     fn nothing_is_counted_when_nothing_is_kept_out() {
         let kept = held().after(published(10, CutoffSource::PrivacyChange));

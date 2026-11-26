@@ -20,6 +20,7 @@ use kr_voice::seams::{
 use kr_worker::history_filter::{HistoryFilter, Surface, Timed, ViewerScope};
 
 use crate::privacy::Published;
+use crate::voice::KeptOut;
 
 /// What this host can say about one session, before any filtering.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +45,9 @@ pub struct SessionSnapshot {
     pub resources: Vec<String>,
     /// What this host could not read at all, so a gap is visible rather than silent.
     pub unavailable: Vec<WithheldRun>,
+    /// What this host kept out for a reason of its own, with the moment each item was produced:
+    /// a caller is told of it only as far as its history reaches.
+    pub kept_out: Vec<KeptOut>,
 }
 
 impl SessionSnapshot {
@@ -55,6 +59,7 @@ impl SessionSnapshot {
         self.pending_decisions = half.decisions;
         self.recent_messages = half.messages;
         self.unavailable.extend(half.unavailable);
+        self.kept_out.extend(half.kept_out);
         self
     }
 }
@@ -90,6 +95,7 @@ pub fn snapshot_of(summary: &SessionSummary, session_id: SessionId) -> SessionSn
             reason: "this host cannot say when the foreground last changed".to_owned(),
             count: 1,
         }],
+        kept_out: Vec::new(),
     }
 }
 
@@ -241,7 +247,13 @@ fn admit(
     withheld: &mut Vec<WithheldRun>,
 ) -> Vec<ContextItem> {
     let filtered = filter.filter(Surface::VoiceContext, items.into_iter().map(Placed));
-    for run in &filtered.withheld {
+    // What the history bound withheld, and what a grant with no retained history was kept from,
+    // is not told: a number would say how much lies outside the history the grant reaches.
+    for run in filtered
+        .withheld
+        .iter()
+        .filter(|run| run.reason.is_counted())
+    {
         withheld.push(WithheldRun {
             reason: run.reason.to_string(),
             count: run.count,
@@ -272,6 +284,21 @@ pub fn filtered(snapshot: SessionSnapshot, grant: &Grant) -> GatheredContext {
     // a role, a label, a capability or the host owner's own authority.
     let filter = HistoryFilter::new(scope_of(grant));
     let mut withheld = snapshot.unavailable.clone();
+    // What this host kept out for a reason of its own is told only as far as the caller's history
+    // reaches: the owner and a grant that reaches every moment are told all of it.
+    for run in &snapshot.kept_out {
+        let reached = run
+            .produced_at_ms
+            .iter()
+            .filter(|at| filter.reaches(Surface::VoiceContext, **at))
+            .count() as u64;
+        if reached > 0 {
+            withheld.push(WithheldRun {
+                reason: run.reason.to_owned(),
+                count: reached,
+            });
+        }
+    }
 
     // Selecting a class is a person saying they want it, not authority to read it: each selected
     // item is held to the history bound like any other.
@@ -557,6 +584,113 @@ mod tests {
             text, "session 3 running /bin/zsh",
             "the description a bound admits carries nothing the model wrote"
         );
+    }
+
+    /// The grant of a device with no `session.view` whose history reaches back to `lower_bound_ms`,
+    /// so that the policy withholds what the bound lets through.
+    fn grant_without_session_view(lower_bound_ms: u64) -> Grant {
+        Grant {
+            actions: std::iter::empty().collect(),
+            ..device_grant(lower_bound_ms)
+        }
+    }
+
+    /// KR-REQ-15.20: the run of items the history bound withheld is not in
+    /// `withheld[]`, not present with a count of nothing, and the runs the policy withheld inside
+    /// the history are, with their counts. Of the three messages, two are from before the bound and
+    /// one is inside it, where the grant's missing `session.view` withholds it.
+    #[test]
+    fn the_run_the_history_bound_withheld_is_absent_and_the_policy_runs_are_counted() {
+        let snapshot = SessionSnapshot {
+            recent_messages: vec![
+                ContextItem::new("first, before the bound", 500),
+                ContextItem::new("second, before the bound", 600),
+                ContextItem::new("inside the bound", 2_500),
+            ],
+            ..SessionSnapshot::default()
+        };
+        let gathered = filtered(snapshot, &grant_without_session_view(1_000));
+        assert_eq!(
+            gathered.withheld,
+            vec![WithheldRun {
+                reason: "no_session_view".to_owned(),
+                count: 1
+            }],
+            "the bound's run is not told, and the policy's is"
+        );
+    }
+
+    /// A grant that reaches no retained history is told
+    /// no count of the items that were kept from it, whether or not it includes the live screen.
+    #[test]
+    fn a_grant_with_no_retained_history_is_told_no_count_of_what_was_kept_from_it() {
+        for live_screen in [false, true] {
+            let mut grant = device_grant(0);
+            grant.history.lower_bound_ms = Nullable::null();
+            grant.history.include_live_screen = live_screen;
+            let snapshot = SessionSnapshot {
+                recent_messages: vec![
+                    ContextItem::new("early", 500),
+                    ContextItem::new("late", 2_500),
+                ],
+                ..SessionSnapshot::default()
+            };
+            let gathered = filtered(snapshot, &grant);
+            assert!(gathered.recent_messages.is_empty());
+            assert!(
+                gathered.withheld.is_empty(),
+                "live screen {live_screen}: {:?}",
+                gathered.withheld
+            );
+        }
+    }
+
+    /// Privacy mode last changed at 500, and the worker half holds items
+    /// produced at 100, 200, 400 and 550. The daemon keeps out the first three, and tells each
+    /// caller how many of them its history reaches: a history from 300 reaches the one at 400 and is
+    /// told 1, a history from 450 reaches none and is shown no such run, a history that reaches
+    /// every moment is told all 3, and a grant with no retained history is told no count.
+    #[test]
+    fn the_run_kept_out_for_privacy_counts_only_what_the_callers_history_reaches() {
+        use crate::privacy::{CutoffSource, Published};
+        use kr_worker::privacy::PrivacyGeneration;
+        for (source, reason) in [
+            (
+                CutoffSource::PrivacyChange,
+                crate::voice::AT_OR_BEFORE_PRIVACY_CHANGE,
+            ),
+            (
+                CutoffSource::Restart,
+                crate::voice::BEFORE_PRIVACY_CHANGE_OR_START,
+            ),
+        ] {
+            let told = |grant: &Grant| -> Option<u64> {
+                let half = crate::voice::WorkerHalf {
+                    messages: [100, 200, 400, 550]
+                        .map(|at| ContextItem::new(format!("at {at}"), at))
+                        .to_vec(),
+                    ..crate::voice::WorkerHalf::default()
+                }
+                .after(Published {
+                    generation: PrivacyGeneration::new(1),
+                    private: false,
+                    since_ms: 500,
+                    since_source: source,
+                });
+                let snapshot = SessionSnapshot::default().with_worker_half(half);
+                filtered(snapshot, grant)
+                    .withheld
+                    .iter()
+                    .find(|run| run.reason == reason)
+                    .map(|run| run.count)
+            };
+            assert_eq!(told(&device_grant(300)), Some(1), "{reason}: from 300");
+            assert_eq!(told(&device_grant(450)), None, "{reason}: from 450");
+            assert_eq!(told(&device_grant(0)), Some(3), "{reason}: every moment");
+            let mut none = device_grant(0);
+            none.history.lower_bound_ms = Nullable::null();
+            assert_eq!(told(&none), None, "{reason}: no retained history");
+        }
     }
 
     /// KR-REQ-15.20: what a model wrote of a session is placed at the session's start, because it
