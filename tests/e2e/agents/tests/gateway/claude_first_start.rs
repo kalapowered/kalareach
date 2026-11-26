@@ -533,9 +533,9 @@ impl<'a> Leg<'a> {
     /// # Errors
     ///
     /// Stops, with no key typed, where the question does not show in time, or where it shows with
-    /// no row that starts with the marker or with several. Stops where the marker is not on the answer
-    /// that trusts the folder, after the key that moves it down: no key that confirms has been
-    /// typed.
+    /// no row that starts with the marker or with several. Stops where, after the key that moves the
+    /// marker down, the screen does not show the question with the marker on the answer that trusts
+    /// the folder: no key that confirms has been typed.
     pub(super) fn answers_the_trust_question(&mut self) -> Result<(), Stop> {
         let Some(rows) =
             self.waits_for(self.bounds.screen, |rows| self.trust.shows_the_choice(rows))
@@ -575,14 +575,17 @@ impl<'a> Leg<'a> {
         if !self.trust.marks_the_answer(&rows) {
             self.types("the key that moves the marker down", down.as_bytes());
             if self
-                .waits_for(self.bounds.screen, |rows| self.trust.marks_the_answer(rows))
+                .waits_for(self.bounds.screen, |rows| {
+                    self.trust.shows_the_choice(rows) && self.trust.marks_the_answer(rows)
+                })
                 .is_none()
             {
                 return Err(self.stops(
                     "marker_not_on_the_answer",
                     format!(
-                        "the marker is not on {:?} within {:?} of the key that moves it down, \
-                         and the key that confirms was not typed",
+                        "the screen does not show the question with the marker on {:?} within \
+                         {:?} of the key that moves the marker down, and the key that confirms \
+                         was not typed",
                         self.trust.answer, self.bounds.screen
                     ),
                 ));
@@ -1029,6 +1032,32 @@ fn gateway_claude_first_start_types_no_key_where_two_rows_of_the_question_have_t
                 result.as_ref().err().map(Stop::text)
             );
             serde_json::json!({ "stopped": "several_marker_rows" })
+        },
+    );
+}
+
+/// The question goes off the screen after the key that moves the marker down, and the row of the
+/// answer stays with the marker on it: the leg stops, and types no key that confirms.
+#[test]
+fn gateway_claude_first_start_types_no_confirming_key_where_the_question_goes_after_the_down_key() {
+    on_the_stand_in(
+        "claude-first-start-question-gone-after-down",
+        "exit-first,question-gone-after-down",
+        |ctx, result| {
+            assert_eq!(
+                received(ctx),
+                "1b5b42",
+                "the program was sent the key that moves the marker down and no key that confirms"
+            );
+            assert!(
+                result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|stop| stop.class == "marker_not_on_the_answer"),
+                "the leg stopped with the class marker_not_on_the_answer: {:?}",
+                result.as_ref().err().map(Stop::text)
+            );
+            serde_json::json!({ "stopped": "marker_not_on_the_answer" })
         },
     );
 }

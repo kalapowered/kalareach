@@ -23,6 +23,8 @@
 //!   its answers, as a screen that is drawn in two steps does.
 //! - `no-marker`: no answer of the trust question starts with the marker.
 //! - `two-markers`: every answer of the trust question starts with the marker.
+//! - `question-gone-after-down`: after the down key the screen shows the answers and the marker
+//!   and no question, as a screen that is drawn again in part does.
 //! - `shows-<text>`: the screen that offers a login method also shows `<text>`, as a screen that
 //!   shows a string does.
 //! - `leak`: the next screen names the home directory, the working directory and the mark
@@ -94,7 +96,8 @@ mod stand_in {
                 draw_trust_question_alone();
                 std::thread::sleep(Duration::from_millis(400));
             }
-            draw_trust(marker);
+            let mut moved = false;
+            draw_trust(marker, moved);
             loop {
                 let Some(keys) = next_keys(&mut input) else {
                     return;
@@ -102,7 +105,10 @@ mod stand_in {
                 let mut enter = false;
                 for key in keys {
                     match key {
-                        Key::Down if !has("stuck") => marker = (marker + 1) % ANSWERS.len(),
+                        Key::Down if !has("stuck") => {
+                            marker = (marker + 1) % ANSWERS.len();
+                            moved = true;
+                        }
                         Key::Up if !has("stuck") => {
                             marker = (marker + ANSWERS.len() - 1) % ANSWERS.len();
                         }
@@ -122,7 +128,7 @@ mod stand_in {
                 if enter {
                     break;
                 }
-                draw_trust(marker);
+                draw_trust(marker, moved);
             }
         }
         if has("loading") {
@@ -233,17 +239,22 @@ mod stand_in {
         ]);
     }
 
-    /// Shows the trust question with its marker on answer `marker`.
-    fn draw_trust(marker: usize) {
+    /// Shows the trust question with its marker on answer `marker`; where a down key has `moved`
+    /// the marker and the `question-gone-after-down` variant is on, it shows the answers alone.
+    fn draw_trust(marker: usize, moved: bool) {
         let variants = std::env::var("STAND_IN").unwrap_or_default();
         let has = |name: &str| variants.split(',').any(|variant| variant == name);
         let directory = std::env::current_dir().unwrap_or_default();
         let place = format!(" {}", directory.display());
-        let mut lines = vec![
-            " Accessing workspace:",
-            place.as_str(),
-            " Quick safety check: Is this a project you created or one you trust?",
-        ];
+        let mut lines = if moved && has("question-gone-after-down") {
+            Vec::new()
+        } else {
+            vec![
+                " Accessing workspace:",
+                place.as_str(),
+                " Quick safety check: Is this a project you created or one you trust?",
+            ]
+        };
         let rows: Vec<String> = ANSWERS
             .iter()
             .enumerate()
