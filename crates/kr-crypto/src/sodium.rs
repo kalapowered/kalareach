@@ -61,6 +61,9 @@ pub const KDF_KEY_LEN: usize = 32;
 /// Bytes in a `crypto_kdf` context.
 pub const KDF_CONTEXT_LEN: usize = 8;
 
+/// Bytes in an HMAC-SHA256 tag.
+pub const HMAC_SHA256_LEN: usize = 32;
+
 /// The tag on an ordinary `secretstream` record.
 pub const TAG_MESSAGE: u8 = 0x00;
 /// The tag on the last `secretstream` record of an object.
@@ -578,6 +581,64 @@ pub fn kdf_derive(
     check(code, "crypto_kdf_derive_from_key")
 }
 
+/// The state of one HMAC-SHA256 computation.
+///
+/// libsodium's `init` wipes the key pads it builds, and its `final` wipes the inner digest. What
+/// is left is the two hash states the key was folded into, which are enough to compute a tag
+/// under the key, so the whole state is zeroised when this value is dropped, whether the
+/// computation finished or not.
+struct HmacSha256State(sodium::crypto_auth_hmacsha256_state);
+
+impl Drop for HmacSha256State {
+    fn drop(&mut self) {
+        // SAFETY: the pointer and the size are those of this live, exclusively borrowed value.
+        unsafe {
+            sodium::sodium_memzero((&raw mut self.0).cast(), std::mem::size_of_val(&self.0));
+        }
+    }
+}
+
+fn empty_hash_state() -> sodium::crypto_hash_sha256_state {
+    sodium::crypto_hash_sha256_state {
+        state: [0; 8],
+        count: 0,
+        buf: [0; 64],
+    }
+}
+
+/// Computes `HMAC-SHA256(key, message)` into `tag` with libsodium's own HMAC.
+///
+/// The state it computes in is wiped before this returns, on every path. `key` may be any
+/// length: libsodium hashes a key longer than a block and pads a shorter one, as RFC 2104 does.
+///
+/// # Errors
+///
+/// Returns an error when libsodium is unavailable or reports a failure.
+pub fn hmac_sha256(key: &[u8], message: &[u8], tag: &mut [u8; HMAC_SHA256_LEN]) -> Result<()> {
+    initialise()?;
+    let mut state = HmacSha256State(sodium::crypto_auth_hmacsha256_state {
+        ictx: empty_hash_state(),
+        octx: empty_hash_state(),
+    });
+    // SAFETY: the state is a live, exclusively borrowed value of the library's own type, and the
+    // key pointer and length come from the same slice.
+    let code =
+        unsafe { sodium::crypto_auth_hmacsha256_init(&raw mut state.0, key.as_ptr(), key.len()) };
+    check(code, "crypto_auth_hmacsha256_init")?;
+    // SAFETY: the message pointer and length come from the same slice, and the state is live.
+    let code = unsafe {
+        sodium::crypto_auth_hmacsha256_update(
+            &raw mut state.0,
+            message.as_ptr(),
+            message.len() as libc_ulonglong,
+        )
+    };
+    check(code, "crypto_auth_hmacsha256_update")?;
+    // SAFETY: the tag buffer is the verified tag length, which is what `final` writes.
+    let code = unsafe { sodium::crypto_auth_hmacsha256_final(&raw mut state.0, tag.as_mut_ptr()) };
+    check(code, "crypto_auth_hmacsha256_final")
+}
+
 /// A `secretstream` encryption state.
 ///
 /// The state holds the stream key, so it is zeroised when it is dropped.
@@ -965,6 +1026,41 @@ mod tests {
                     ..
                 })
             ));
+        }
+    }
+
+    /// RFC 4231 test cases 1, 2, 6 and 7: a key shorter than a block, a four-byte key, and a key
+    /// longer than a block with a message that is shorter and longer than one.
+    #[test]
+    fn hmac_sha256_matches_the_rfc_4231_vectors() {
+        let long_key = [0xaa; 131];
+        let cases: [(&[u8], &[u8], &str); 4] = [
+            (
+                &[0x0b; 20],
+                b"Hi There",
+                "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+            ),
+            (
+                b"Jefe",
+                b"what do ya want for nothing?",
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            ),
+            (
+                &long_key,
+                b"Test Using Larger Than Block-Size Key - Hash Key First",
+                "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+            ),
+            (
+                &long_key,
+                b"This is a test using a larger than block-size key and a larger than block-size \
+                  data. The key needs to be hashed before being used by the HMAC algorithm.",
+                "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+            ),
+        ];
+        for (key, message, expected) in cases {
+            let mut tag = [0u8; HMAC_SHA256_LEN];
+            hmac_sha256(key, message, &mut tag).expect("a tag");
+            assert_eq!(hex::encode(tag), expected);
         }
     }
 }

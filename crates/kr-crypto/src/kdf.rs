@@ -53,32 +53,46 @@ pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<SymmetricKey>
     Ok(key)
 }
 
+/// Computes `HMAC-SHA256(key, message)` with libsodium's own HMAC and hands the digest to `take`.
+///
+/// The derivation of a numbering key, an offset and a token all compute their HMAC here. The key is
+/// read in place and never copied by this crate. libsodium wipes the key pads it builds and its
+/// inner digest, and the state it computes in is wiped before this returns. The digest is in a
+/// buffer of this function while `take` reads it, and the buffer is wiped when `take` returns.
+///
+/// What outlives the call is what `take` returns. A digest that `take` moves into a value by
+/// value may also leave a copy in a stack slot that Rust does not wipe, which is the standing limit
+/// of every array this crate wraps in a [`Secret`].
+pub(crate) fn hmac_sha256_with<T>(
+    key: &[u8; 32],
+    message: &[u8],
+    take: impl FnOnce(&[u8; 32]) -> T,
+) -> T {
+    let mut digest = [0u8; 32];
+    sodium::hmac_sha256(key, message, &mut digest)
+        .expect("libsodium computes an HMAC once it is initialised");
+    let taken = take(&digest);
+    sodium::memzero(&mut digest);
+    taken
+}
+
 /// Computes `HMAC-SHA256(key, message)`.
+///
+/// The tag is the returned value and does not wipe itself. Nothing else of the computation
+/// outlives the call: see [`hmac_sha256_with`].
 #[must_use]
 pub fn hmac_sha256(key: &SymmetricKey, message: &[u8]) -> Mac256 {
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(key.expose()).expect("HMAC accepts any key length");
-    mac.update(message);
-    Mac256::from_bytes(mac.finalize().into_bytes().into())
+    hmac_sha256_with(key.expose(), message, |digest| Mac256::from_bytes(*digest))
 }
 
 /// Computes `HMAC-SHA256(key, message)` as a secret, for a digest that is itself a key.
 ///
-/// The digest never exists as a copyable value that prints its bytes: it goes into a [`Secret`],
-/// which is wiped when it is dropped. The two buffers it passes through on the way are wiped
-/// through libsodium, which the compiler may not elide, before they leave scope. The key is taken
-/// as its holder has it, so no copy of it is made here.
+/// The digest goes into a [`Secret`], which is wiped when it is dropped and prints nothing. No
+/// other value of the computation outlives the call, apart from the stack copy that returning the
+/// secret by value may leave: see [`hmac_sha256_with`].
 #[must_use]
 pub fn hmac_sha256_secret(key: &[u8; 32], message: &[u8]) -> SymmetricKey {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(message);
-    let mut output = mac.finalize().into_bytes();
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(&output);
-    sodium::memzero(&mut output);
-    let secret = Secret::from_bytes(digest);
-    sodium::memzero(&mut digest);
-    secret
+    hmac_sha256_with(key, message, |digest| Secret::from_bytes(*digest))
 }
 
 /// Verifies `HMAC-SHA256(key, message)` against `tag` in constant time.

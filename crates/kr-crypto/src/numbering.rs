@@ -12,7 +12,7 @@
 use kr_protocol::ids::SessionId;
 use kr_protocol::numbering::{Domain, OFFSET_FLOOR};
 
-use crate::kdf::{hmac_sha256, hmac_sha256_secret};
+use crate::kdf::{hmac_sha256_secret, hmac_sha256_with};
 use crate::secret::SymmetricKey;
 
 /// How many bytes a numbering key, and the secret one is drawn from, is.
@@ -111,7 +111,7 @@ pub fn offset(key: &NumberingKey, domain: Domain) -> u64 {
     let mut message = b"kr-attention/offset/".to_vec();
     message.extend_from_slice(domain.label().as_bytes());
     message.extend_from_slice(b"/1");
-    draw(hmac_sha256(&key.0, &message).as_bytes())
+    hmac_sha256_with(key.0.expose(), &message, draw)
 }
 
 /// Returns the token that stands for `value` of `subject` in `domain` under `key`.
@@ -125,7 +125,7 @@ pub fn token(key: &NumberingKey, domain: Domain, subject: &Subject, value: u64) 
     message.extend_from_slice(b"/1");
     subject.write_to(&mut message);
     message.extend_from_slice(&value.to_be_bytes());
-    draw(hmac_sha256(&key.0, &message).as_bytes())
+    hmac_sha256_with(key.0.expose(), &message, draw)
 }
 
 #[cfg(test)]
