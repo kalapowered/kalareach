@@ -193,6 +193,67 @@ mod tests {
         );
     }
 
+    /// KR-REQ-10.49: the numbers one fixed secret gives for one subject and one moment are these, in
+    /// every release. A device that keeps a number it was shown and a later daemon must agree on
+    /// what that number was, so a change of the label a key is drawn under, of how a subject is
+    /// written into the message or of the draw moves every number shown. These literals are a
+    /// promise from the first release that ships them: a change of any of them is a change of what
+    /// every device is shown, and is made on purpose or not at all.
+    #[test]
+    fn the_numbers_of_one_fixed_secret_subject_and_moment_never_change() {
+        let secret: [u8; KEY_BYTES] = (0..32)
+            .collect::<Vec<u8>>()
+            .try_into()
+            .expect("thirty-two bytes");
+        let session_id = SessionId::new(Uuid::from_bytes([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ]));
+        let subject = Subject::session(session_id);
+        assert_eq!(
+            subject,
+            Subject::new("session", b"00112233-4455-6677-8899-aabbccddeeff".to_vec()),
+            "a session is written as its hyphenated text"
+        );
+        let key = NumberingKey::derive(&secret, &subject, 1_700_000_000_000);
+        assert_eq!(
+            hex::encode(key.expose()),
+            "f8bb0b9e26505908a289491cc5ce7ddfb84933c3a7c9bef57317147371fb7415"
+        );
+        let offsets = [
+            (Domain::Output, 1_225_248_918_091_831_871),
+            (Domain::Node, 1_647_719_037_390_055_587),
+            (Domain::ResourceSequence, 1_805_323_038_277_448_299),
+            (Domain::Attachment, 1_535_730_042_013_527_237),
+            (Domain::Generation, 1_921_871_832_211_242_148),
+            (Domain::Snapshot, 1_461_880_284_863_741_837),
+            (Domain::ProjectionGeneration, 1_392_124_132_412_527_009),
+            (Domain::Capability, 2_015_486_269_977_079_979),
+            (Domain::Binding, 1_181_076_164_114_362_671),
+            (Domain::Revision, 2_055_556_607_570_229_908),
+            (Domain::TurnVersion, 1_299_212_178_950_415_162),
+            (Domain::Geometry, 1_349_748_341_919_740_951),
+            (Domain::InputLease, 2_272_924_190_239_872_255),
+            (Domain::VisitCursor, 1_582_033_944_860_824_186),
+        ];
+        assert_eq!(
+            offsets
+                .iter()
+                .map(|(domain, _)| *domain)
+                .collect::<Vec<_>>(),
+            Domain::ALL,
+            "every domain has its offset here, in order"
+        );
+        for (domain, expected) in offsets {
+            assert_eq!(offset(&key, domain), expected, "{domain:?}");
+        }
+        let item = Subject::new("item", b"item-7".to_vec());
+        assert_eq!(
+            token(&key, Domain::Revision, &item, 41),
+            1_925_312_827_629_607_433
+        );
+    }
+
     /// KR-REQ-10.49: every offset is in the range no sequence's position reaches, for every domain.
     #[test]
     fn every_offset_is_in_the_range_no_position_reaches() {
