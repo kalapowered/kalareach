@@ -14,6 +14,7 @@
 //!   it planned has been confirmed. A crash before that leaves the apply open, and recovery
 //!   settles it as an interrupted apply with exactly the paths whose state is known.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use kr_protocol::changeset::{
@@ -205,7 +206,7 @@ pub struct ApplyRow {
 /// Every transaction that commits an effect of this service runs inside such a hold: the claim
 /// ([`Store::claim_action`]), the clone identity a capture fixes
 /// ([`Store::record_clone_repository`]), a new change set and its version
-/// ([`Store::insert_change_set`], [`Store::insert_version`]), a materialisation
+/// ([`Store::insert_change_set`], [`Store::insert_next_version`]), a materialisation
 /// ([`Store::insert_materialisation`]), an apply's journal ([`Store::begin_apply`]) and a deletion
 /// ([`Store::delete_version_if_unheld`]). A claim taken under authority that has since gone
 /// carries nothing through to an effect: each effect is held again, around itself.
@@ -310,11 +311,100 @@ pub enum RetainedOutcome {
     },
 }
 
+/// Counts of what the store's derived dates have done.
+///
+/// Compiled with the fault-injection feature, so a test can tell a list that was kept in step from
+/// one that was built again. Nothing in the service sets it.
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Default)]
+pub struct DatesProbe {
+    /// How many times a change set's list was built from its rows.
+    pub scans: std::sync::atomic::AtomicU64,
+    /// How many rows those builds read.
+    pub rows_read: std::sync::atomic::AtomicU64,
+}
+
+/// One change set's derived dates, as the store holds them.
+///
+/// Compiled with the fault-injection feature, so a test can compare the list with the rows.
+#[cfg(feature = "fault-injection")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatesSnapshot {
+    /// The counter the list was built at, moved on by every version stored since.
+    pub next_version: u64,
+    /// How many versions the list holds.
+    pub retained: u64,
+    /// Every retained version with its date, by version.
+    pub list: Vec<(u64, u64)>,
+}
+
+/// How many times one call to store the next version builds the dates of its change set again,
+/// after another writer's commit moved them, before it gives the call up.
+const ALLOCATION_ATTEMPTS: usize = 4;
+
+/// The retained versions of one change set with their dates.
+///
+/// Built from the rows in one snapshot, outside any authority hold, and kept in step with them by
+/// every version this store stores and deletes. The two numbers it was built at tell a later call
+/// whether a writer this store does not know of has stored or deleted a version since.
+#[derive(Debug)]
+struct Dates {
+    /// The counter the list was built at, moved on by every version stored since.
+    next_version: u64,
+    /// How many versions the change set has, which is how long the list is.
+    retained: u64,
+    /// The latest date any retained version has, or 0 when there is none.
+    latest: u64,
+    /// Every retained version with its date, by version.
+    list: Vec<(u64, u64)>,
+}
+
+/// What one attempt to store the next version of a change set came to.
+enum Attempt {
+    /// The version was stored, under this number and with this date.
+    Stored { number: u64, date: u64 },
+    /// The change set's counter or count was not what its dates were built at, so nothing was
+    /// written.
+    Moved,
+}
+
+/// What a test sets in the store to act where a version is dated, numbered and stored.
+///
+/// Compiled with the fault-injection feature; nothing in the service sets it.
+#[cfg(feature = "fault-injection")]
+#[derive(Default)]
+struct StoreSeams {
+    /// The moments versions are dated by, in place of the wall clock.
+    clock: Option<std::sync::Arc<dyn Fn() -> TimestampMs + Send + Sync>>,
+    /// Runs after a change set's dates are current and before the transaction that stores the
+    /// next version opens.
+    between: Option<Box<dyn FnMut() + Send>>,
+    /// What the dates have done.
+    probe: Option<std::sync::Arc<DatesProbe>>,
+}
+
+#[cfg(feature = "fault-injection")]
+impl std::fmt::Debug for StoreSeams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoreSeams")
+            .field("clock", &self.clock.is_some())
+            .field("between", &self.between.is_some())
+            .field("probe", &self.probe.is_some())
+            .finish()
+    }
+}
+
 /// The change-set journal of one environment.
 #[derive(Debug)]
 pub struct Store {
     connection: Connection,
     environment_id: EnvironmentId,
+    /// The retained versions and dates of each change set this store has stored a version of or
+    /// been asked the floor of, kept in step with the rows.
+    dates: HashMap<ChangeSetId, Dates>,
+    #[cfg(feature = "fault-injection")]
+    seams: StoreSeams,
 }
 
 impl Store {
@@ -354,6 +444,9 @@ impl Store {
         let mut store = Self {
             connection,
             environment_id,
+            dates: HashMap::new(),
+            #[cfg(feature = "fault-injection")]
+            seams: StoreSeams::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -691,66 +784,337 @@ impl Store {
             .map_err(ChangeSetError::store)
     }
 
-    /// Records one version and the objects it references, in one transaction.
+    /// Gives a new version of one change set its number and its date, and stores it with the
+    /// objects it references, in one transaction.
     ///
-    /// The version and its object references commit together, so a version whose row exists always
-    /// has the references that keep its blobs from being collected.
+    /// The number, the date and the row are decided and written together, so no number is taken
+    /// without its row and no version is dated by a clock read before another version was stored:
+    /// a version's date is the clock's reading inside the transaction, or the latest date a
+    /// retained version has when that is later, so the dates of the retained versions never fall
+    /// as their numbers rise. A call that fails stores nothing and takes no number: the next call
+    /// takes the same one.
+    ///
+    /// `build` makes the row from the number and the date. It runs inside the transaction, after
+    /// the authority is held, so it does only what needs both: the cut of a record to the entries
+    /// it holds, its fixed fields and its encoding.
+    ///
+    /// The change set's retained dates are read before the transaction opens, outside the hold
+    /// that `admitted` takes; inside it only the counter and the count are read, and a pair that
+    /// another writer moved since ends the attempt with nothing written. The dates are then built
+    /// again and the call tries again, up to four times in all.
     ///
     /// # Errors
     ///
-    /// Returns whatever `admitted` answers a withdrawn authority with, and
-    /// [`ChangeSetError::StoreUnavailable`] when the write fails.
-    pub fn insert_version(
+    /// Returns [`ChangeSetError::UnknownVersion`] when there is no such change set or the version
+    /// names a parent that is not there, whatever `admitted` answers a withdrawn authority with,
+    /// whatever `build` returns, and [`ChangeSetError::StoreUnavailable`] when the write fails,
+    /// the counter would overflow or every attempt found the dates moved.
+    pub fn insert_next_version(
         &mut self,
-        row: &VersionRow,
+        change_set_id: ChangeSetId,
         objects: &[Digest256],
         admitted: Option<&dyn StillAdmitted>,
-    ) -> Result<()> {
-        // The version **is** a capture's effect, and everything between the claim and this point
-        // reads a whole working tree. The authority is held around the transaction that commits
-        // the version, so a capture whose authority ran out while it read records nothing.
-        self.write_held(admitted, |transaction| {
-            // A version that is derived from another names it, and a version whose parent is gone
-            // cannot say where it came from. The parent is required inside this transaction, so a
-            // deletion that ran while this one was being built refuses it rather than leaving a
-            // reference to something that is not there.
-            if let Some(parent) = row.derived_from {
-                Self::require_version(transaction, row.change_set_id, parent)?;
+        mut build: impl FnMut(ChangeSetVersion, TimestampMs) -> Result<VersionRow>,
+    ) -> Result<ChangeSetVersion> {
+        for _ in 0..ALLOCATION_ATTEMPTS {
+            if !self.dates_are_current(change_set_id)? {
+                return Err(ChangeSetError::UnknownVersion {
+                    detail: format!("no change set {change_set_id}").into(),
+                });
             }
+            #[cfg(feature = "fault-injection")]
+            if let Some(between) = self.seams.between.as_mut() {
+                between();
+            }
+            let (expected, latest) = self.dates.get(&change_set_id).map_or((None, 0), |dates| {
+                (Some((dates.next_version, dates.retained)), dates.latest)
+            });
+            #[cfg(feature = "fault-injection")]
+            let clock = self.seams.clock.clone();
+            // The version is **a capture's effect**, and everything before this point reads a whole
+            // working tree. The authority is held around the transaction that commits it, so a
+            // capture whose authority ran out while it read records nothing.
+            let attempt = self.write_held(admitted, |transaction| {
+                let Some(pair) = Self::read_pair(transaction, change_set_id)? else {
+                    return Err(ChangeSetError::UnknownVersion {
+                        detail: format!("no change set {change_set_id}").into(),
+                    });
+                };
+                if Some(pair) != expected {
+                    return Ok(Attempt::Moved);
+                }
+                let number = pair.0;
+                let following = i64::try_from(number)
+                    .ok()
+                    .and_then(|counter| counter.checked_add(1))
+                    .ok_or_else(|| ChangeSetError::StoreUnavailable {
+                        detail: "this change set has handed out every version number there is"
+                            .into(),
+                    })?;
+                #[cfg(feature = "fault-injection")]
+                let now = clock.as_ref().map_or_else(kr_ipc::now_ms, |clock| clock());
+                #[cfg(not(feature = "fault-injection"))]
+                let now = kr_ipc::now_ms();
+                let date = TimestampMs::new(now.get().max(latest));
+                let version = ChangeSetVersion::new(number);
+                let row = build(version, date)?;
+                if row.change_set_id != change_set_id
+                    || row.version != version
+                    || row.captured_at_ms != date
+                {
+                    return Err(ChangeSetError::StoreUnavailable {
+                        detail: "the version this change set built does not carry the number and \
+                                 the date it was given"
+                            .into(),
+                    });
+                }
+                transaction
+                    .execute(
+                        "UPDATE change_sets SET next_version = ?2 WHERE change_set_id = ?1",
+                        params![uuid_bytes(change_set_id.get()), following],
+                    )
+                    .map_err(ChangeSetError::store)?;
+                Self::store_version(transaction, &row, objects)?;
+                Ok(Attempt::Stored {
+                    number,
+                    date: date.get(),
+                })
+            });
+            match attempt {
+                Ok(Attempt::Stored { number, date }) => {
+                    if let Some(dates) = self.dates.get_mut(&change_set_id) {
+                        dates.list.push((number, date));
+                        dates.next_version = number + 1;
+                        dates.retained += 1;
+                        dates.latest = dates.latest.max(date);
+                    }
+                    return Ok(ChangeSetVersion::new(number));
+                }
+                Ok(Attempt::Moved) => {
+                    self.dates.remove(&change_set_id);
+                }
+                Err(error) => {
+                    // A write that failed left the rows as they were, but nothing of it is
+                    // trusted: the next call builds the dates from the rows again.
+                    self.dates.remove(&change_set_id);
+                    return Err(error);
+                }
+            }
+        }
+        Err(ChangeSetError::StoreUnavailable {
+            detail: "another writer changed this change set four times while its new version was \
+                     being stored; nothing was stored; try again"
+                .into(),
+        })
+    }
+
+    /// Writes one version row and the object references that keep its blobs from being
+    /// collected, inside the caller's transaction.
+    fn store_version(
+        transaction: &Transaction<'_>,
+        row: &VersionRow,
+        objects: &[Digest256],
+    ) -> Result<()> {
+        // A version that is derived from another names it, and a version whose parent is gone
+        // cannot say where it came from. The parent is required inside this transaction, so a
+        // deletion that ran while this one was being built refuses it rather than leaving a
+        // reference to something that is not there.
+        if let Some(parent) = row.derived_from {
+            Self::require_version(transaction, row.change_set_id, parent)?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO versions
+                   (change_set_id, version, content_digest, consistency, base_revision,
+                    derived_from, record, manifest, captured_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    uuid_bytes(row.change_set_id.get()),
+                    row.version.get() as i64,
+                    row.content_digest.as_bytes().to_vec(),
+                    consistency_text(row.consistency),
+                    row.base_revision,
+                    row.derived_from.map(|version| version.get() as i64),
+                    row.record,
+                    row.manifest,
+                    row.captured_at_ms.get() as i64,
+                ],
+            )
+            .map_err(ChangeSetError::store)?;
+        for digest in objects {
             transaction
                 .execute(
-                    "INSERT INTO versions
-                       (change_set_id, version, content_digest, consistency, base_revision,
-                        derived_from, record, manifest, captured_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    "INSERT OR IGNORE INTO version_objects
+                       (change_set_id, version, object_digest)
+                     VALUES (?1, ?2, ?3)",
                     params![
                         uuid_bytes(row.change_set_id.get()),
                         row.version.get() as i64,
-                        row.content_digest.as_bytes().to_vec(),
-                        consistency_text(row.consistency),
-                        row.base_revision,
-                        row.derived_from.map(|version| version.get() as i64),
-                        row.record,
-                        row.manifest,
-                        row.captured_at_ms.get() as i64,
+                        digest.as_bytes().to_vec(),
                     ],
                 )
                 .map_err(ChangeSetError::store)?;
-            for digest in objects {
-                transaction
-                    .execute(
-                        "INSERT OR IGNORE INTO version_objects
-                           (change_set_id, version, object_digest)
-                         VALUES (?1, ?2, ?3)",
-                        params![
-                            uuid_bytes(row.change_set_id.get()),
-                            row.version.get() as i64,
-                            digest.as_bytes().to_vec(),
-                        ],
-                    )
-                    .map_err(ChangeSetError::store)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one change set's counter and its count of retained versions.
+    ///
+    /// The count is read from the primary key's own index, so no record or manifest is read.
+    /// Returns nothing when there is no such change set.
+    fn read_pair(
+        connection: &Connection,
+        change_set_id: ChangeSetId,
+    ) -> Result<Option<(u64, u64)>> {
+        let key = uuid_bytes(change_set_id.get());
+        let Some(counter) = connection
+            .query_row(
+                "SELECT next_version FROM change_sets WHERE change_set_id = ?1",
+                params![key],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(ChangeSetError::store)?
+        else {
+            return Ok(None);
+        };
+        let retained: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM versions WHERE change_set_id = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .map_err(ChangeSetError::store)?;
+        Ok(Some((counter_of(counter)?, counter_of(retained)?)))
+    }
+
+    /// Makes the dates of one change set current: keeps the list this store holds when the
+    /// counter and the count are what it was built at, and builds it again from the rows when not.
+    ///
+    /// Returns false when there is no such change set. The build reads every retained version's
+    /// date, behind its two blobs, so it runs here and nowhere an authority is held.
+    fn dates_are_current(&mut self, change_set_id: ChangeSetId) -> Result<bool> {
+        let Some(pair) = Self::read_pair(&self.connection, change_set_id)? else {
+            return Ok(false);
+        };
+        let kept = self
+            .dates
+            .get(&change_set_id)
+            .is_some_and(|dates| (dates.next_version, dates.retained) == pair);
+        if !kept {
+            self.build_dates(change_set_id)?;
+        }
+        Ok(true)
+    }
+
+    /// Builds the dates of one change set from its rows, the counter and the count read with
+    /// them in one snapshot.
+    fn build_dates(&mut self, change_set_id: ChangeSetId) -> Result<()> {
+        let snapshot = self
+            .connection
+            .transaction()
+            .map_err(ChangeSetError::store)?;
+        let Some((next_version, retained)) = Self::read_pair(&snapshot, change_set_id)? else {
+            return Err(ChangeSetError::UnknownVersion {
+                detail: format!("no change set {change_set_id}").into(),
+            });
+        };
+        let list = {
+            let mut statement = snapshot
+                .prepare(
+                    "SELECT version, captured_at_ms FROM versions
+                       WHERE change_set_id = ?1 ORDER BY version",
+                )
+                .map_err(ChangeSetError::store)?;
+            statement
+                .query_map(params![uuid_bytes(change_set_id.get())], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(ChangeSetError::store)?
+                .map(|row| {
+                    let (version, date) = row.map_err(ChangeSetError::store)?;
+                    Ok((counter_of(version)?, counter_of(date)?))
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        snapshot.commit().map_err(ChangeSetError::store)?;
+        #[cfg(feature = "fault-injection")]
+        if let Some(probe) = &self.seams.probe {
+            probe
+                .scans
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            probe
+                .rows_read
+                .fetch_add(list.len() as u64, std::sync::atomic::Ordering::SeqCst);
+        }
+        let latest = list.iter().map(|&(_, date)| date).max().unwrap_or(0);
+        self.dates.insert(
+            change_set_id,
+            Dates {
+                next_version,
+                retained,
+                latest,
+                list,
+            },
+        );
+        Ok(())
+    }
+
+    /// Takes one deleted version out of its change set's dates, when this store holds them.
+    fn forget_version(&mut self, change_set_id: ChangeSetId, version: ChangeSetVersion) {
+        let Some(dates) = self.dates.get_mut(&change_set_id) else {
+            return;
+        };
+        if let Ok(position) = dates
+            .list
+            .binary_search_by_key(&version.get(), |&(number, _)| number)
+        {
+            let (_, date) = dates.list.remove(position);
+            dates.retained = dates.retained.saturating_sub(1);
+            if date == dates.latest {
+                dates.latest = dates.list.iter().map(|&(_, date)| date).max().unwrap_or(0);
             }
-            Ok(())
+        }
+    }
+
+    /// Sets the clock versions are dated by, or puts the wall clock back.
+    ///
+    /// Compiled with the fault-injection feature. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn set_clock(
+        &mut self,
+        clock: Option<std::sync::Arc<dyn Fn() -> TimestampMs + Send + Sync>>,
+    ) {
+        self.seams.clock = clock;
+    }
+
+    /// Sets what runs after a change set's dates are current and before the transaction that
+    /// stores the next version opens.
+    ///
+    /// Compiled with the fault-injection feature. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn set_between(&mut self, between: Option<Box<dyn FnMut() + Send>>) {
+        self.seams.between = between;
+    }
+
+    /// Sets the counts of what the dates have done.
+    ///
+    /// Compiled with the fault-injection feature. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn set_probe(&mut self, probe: Option<std::sync::Arc<DatesProbe>>) {
+        self.seams.probe = probe;
+    }
+
+    /// Returns the dates this store holds for one change set, when it holds them.
+    ///
+    /// Compiled with the fault-injection feature, so a test can compare them with the rows.
+    #[cfg(feature = "fault-injection")]
+    #[must_use]
+    pub fn dates_snapshot(&self, change_set_id: ChangeSetId) -> Option<DatesSnapshot> {
+        self.dates.get(&change_set_id).map(|dates| DatesSnapshot {
+            next_version: dates.next_version,
+            retained: dates.retained,
+            list: dates.list.clone(),
         })
     }
 
@@ -860,57 +1224,6 @@ impl Store {
             )
             .optional()
             .map_err(ChangeSetError::store)
-    }
-
-    /// Takes the next version number one change set hands out, and moves it on.
-    ///
-    /// Durable and monotonic: the number is written before the version that uses it exists, so a
-    /// capture that then fails leaves a gap rather than a number a later capture reuses, and two
-    /// captures of one change set never choose the same one. A version reference therefore names
-    /// one piece of work for as long as the change set exists, which is what an immutable
-    /// identified version means.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ChangeSetError::UnknownVersion`] when there is no such change set, and
-    /// [`ChangeSetError::StoreUnavailable`] when the write fails or the counter would overflow.
-    pub fn reserve_version(
-        &mut self,
-        change_set_id: ChangeSetId,
-        admitted: Option<&dyn StillAdmitted>,
-    ) -> Result<ChangeSetVersion> {
-        // Handing out a number changes what this store holds, so it is held under the authority
-        // its capture arrived under like every other effect. A number this host hands out and
-        // then does not use is invisible — the counter only goes up — but the write itself is one
-        // a withdrawn authority must not make.
-        let current = self.write_held(admitted, |transaction| {
-            let current: i64 = transaction
-                .query_row(
-                    "SELECT next_version FROM change_sets WHERE change_set_id = ?1",
-                    params![uuid_bytes(change_set_id.get())],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(ChangeSetError::store)?
-                .ok_or_else(|| ChangeSetError::UnknownVersion {
-                    detail: format!("no change set {change_set_id}").into(),
-                })?;
-            let next = current
-                .checked_add(1)
-                .ok_or_else(|| ChangeSetError::StoreUnavailable {
-                    detail: "this change set has handed out every version number there is".into(),
-                })?;
-            transaction
-                .execute(
-                    "UPDATE change_sets SET next_version = ?2 WHERE change_set_id = ?1",
-                    params![uuid_bytes(change_set_id.get()), next],
-                )
-                .map_err(ChangeSetError::store)?;
-            Ok(current)
-        })?;
-        Ok(ChangeSetVersion::new(
-            u64::try_from(current).map_err(ChangeSetError::store)?,
-        ))
     }
 
     /// Returns one version.
@@ -1154,7 +1467,9 @@ impl Store {
                     .map_err(ChangeSetError::store)?;
             }
             Ok(())
-        })
+        })?;
+        self.forget_version(change_set_id, version);
+        Ok(())
     }
 
     // ----- materialisations and results ---------------------------------------------------------
@@ -2520,6 +2835,13 @@ fn pair(
     }
 }
 
+/// Reads a stored counter, count or date as the unsigned number it is.
+fn counter_of(value: i64) -> Result<u64> {
+    u64::try_from(value).map_err(|_| ChangeSetError::StoreUnavailable {
+        detail: "a counter, a count or a date this store holds is negative".into(),
+    })
+}
+
 fn uuid_bytes(value: Uuid) -> Vec<u8> {
     value.as_bytes().to_vec()
 }
@@ -2749,6 +3071,22 @@ mod tests {
         }
     }
 
+    /// Stores the next version of a change set, a row of the helper above under the number and
+    /// the date it is given.
+    fn insert(
+        store: &mut Store,
+        change_set_id: ChangeSetId,
+        objects: &[Digest256],
+        admitted: Option<&dyn StillAdmitted>,
+    ) -> Result<ChangeSetVersion> {
+        store.insert_next_version(change_set_id, objects, admitted, |version, date| {
+            Ok(VersionRow {
+                captured_at_ms: date,
+                ..version_row(change_set_id, version.get())
+            })
+        })
+    }
+
     /// An admission that answers whatever the test tells it to, and counts the questions.
     #[derive(Debug)]
     struct Authority {
@@ -2932,9 +3270,7 @@ mod tests {
         // out while it waited for this lock.
         let mut store = store();
         let change_set_id = change_set(&mut store);
-        store
-            .insert_version(&version_row(change_set_id, 1), &[], None)
-            .expect("the version is recorded");
+        insert(&mut store, change_set_id, &[], None).expect("the version is recorded");
         let authority = Authority::new(true);
         authority.withdraw();
 
@@ -3002,9 +3338,7 @@ mod tests {
             before: std::sync::atomic::AtomicBool::new(false),
             after: std::sync::atomic::AtomicBool::new(false),
         };
-        store
-            .insert_version(&version_row(change_set_id, 1), &[], Some(&watching))
-            .expect("the version is recorded");
+        insert(&mut store, change_set_id, &[], Some(&watching)).expect("the version is recorded");
         assert!(
             watching.before.load(std::sync::atomic::Ordering::SeqCst),
             "the effect had not committed when the hold began"
@@ -3022,9 +3356,7 @@ mod tests {
         // stops the effect and leaves the store exactly as it was.
         let mut store = store();
         let change_set_id = change_set(&mut store);
-        store
-            .insert_version(&version_row(change_set_id, 1), &[], None)
-            .expect("the version the effects below name");
+        insert(&mut store, change_set_id, &[], None).expect("the version the effects below name");
         let authority = Authority::new(true);
         authority.withdraw();
 
@@ -3048,8 +3380,7 @@ mod tests {
             "no change set was committed"
         );
 
-        let refusal = store
-            .insert_version(&version_row(change_set_id, 2), &[], Some(&authority))
+        let refusal = insert(&mut store, change_set_id, &[], Some(&authority))
             .expect_err("a version nothing admits is refused");
         assert_eq!(refusal.code(), ErrorCode::PermissionDenied);
         assert_eq!(
@@ -3128,38 +3459,36 @@ mod tests {
         let mut store = store();
         let change_set_id = change_set(&mut store);
         assert_eq!(store.latest_version(change_set_id).expect("a read"), None);
-        let first = version_row(change_set_id, 1);
-        store
-            .insert_version(&first, &[first.content_digest], None)
-            .expect("the first version");
-        let second = version_row(change_set_id, 2);
-        store
-            .insert_version(&second, &[second.content_digest], None)
-            .expect("the second version");
+        let first = insert(
+            &mut store,
+            change_set_id,
+            &[version_row(change_set_id, 1).content_digest],
+            None,
+        )
+        .expect("the first version");
+        assert_eq!(first, ChangeSetVersion::new(1));
+        let before = store
+            .version(change_set_id, first)
+            .expect("a read")
+            .expect("version one is there");
+        let second = insert(
+            &mut store,
+            change_set_id,
+            &[version_row(change_set_id, 2).content_digest],
+            None,
+        )
+        .expect("the second version");
+        assert_eq!(second, ChangeSetVersion::new(2));
         assert_eq!(
             store.latest_version(change_set_id).expect("a read"),
-            Some(ChangeSetVersion::new(2))
+            Some(second)
         );
-        let read = store
-            .version(change_set_id, ChangeSetVersion::new(1))
+        let after = store
+            .version(change_set_id, first)
             .expect("a read")
             .expect("version one is still there");
-        assert_eq!(read, first, "version one is exactly what it was");
+        assert_eq!(after, before, "version one is exactly what it was");
         assert_eq!(store.versions(change_set_id).expect("a read").len(), 2);
-    }
-
-    #[test]
-    fn a_version_number_cannot_be_written_twice() {
-        let mut store = store();
-        let change_set_id = change_set(&mut store);
-        let row = version_row(change_set_id, 1);
-        store
-            .insert_version(&row, &[], None)
-            .expect("the first write succeeds");
-        assert!(
-            store.insert_version(&row, &[], None).is_err(),
-            "a second write of the same version is refused by the key"
-        );
     }
 
     #[test]
@@ -3168,9 +3497,7 @@ mod tests {
         let mut store = store();
         let action_id = ActionId::new(kr_ipc::new_uuid());
         let change_set_id = change_set(&mut store);
-        store
-            .insert_version(&version_row(change_set_id, 1), &[], None)
-            .expect("a version");
+        insert(&mut store, change_set_id, &[], None).expect("a version");
         store
             .begin_apply(
                 &ApplyRow {
@@ -3276,8 +3603,7 @@ mod tests {
         let mut store = store();
         let action_id = ActionId::new(kr_ipc::new_uuid());
         let change_set_id = change_set(&mut store);
-        let row = version_row(change_set_id, 1);
-        store.insert_version(&row, &[], None).expect("a version");
+        insert(&mut store, change_set_id, &[], None).expect("a version");
         store
             .begin_apply(
                 &ApplyRow {
@@ -3348,8 +3674,7 @@ mod tests {
         // materialisation and the evidence reference that names it commit together.
         let mut store = store();
         let change_set_id = change_set(&mut store);
-        let row = version_row(change_set_id, 1);
-        store.insert_version(&row, &[], None).expect("a version");
+        insert(&mut store, change_set_id, &[], None).expect("a version");
         let materialisation_id = MaterialisationId::new(kr_ipc::new_uuid());
         store
             .insert_materialisation(

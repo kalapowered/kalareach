@@ -124,6 +124,17 @@ impl Fixture {
         .expect("the project journal opens")
     }
 
+    /// Opens a second connection to the change-set journal of this host, so a test can write to it
+    /// as another process would.
+    #[must_use]
+    pub fn changeset_journal(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(
+            ChangeSetService::root_of(&self.host.environment())
+                .join(kr_changeset::store::STORE_FILE_NAME),
+        )
+        .expect("the change-set journal opens")
+    }
+
     /// Returns the environment this host owns.
     #[must_use]
     pub fn environment_id(&self) -> kr_protocol::ids::EnvironmentId {

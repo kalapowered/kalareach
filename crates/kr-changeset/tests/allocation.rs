@@ -21,6 +21,7 @@ use kr_changeset::binding;
 use kr_changeset::capture::CaptureRequest;
 use kr_changeset::materialise::{self, Outputs, RunReport};
 use kr_changeset::service::CaptureOrder;
+use kr_changeset::store::{DatesProbe, DatesSnapshot, StillAdmitted};
 use kr_changeset::{ChangeSetError, ChangeSetService};
 use kr_protocol::changeset::{
     ChangeSetVersionRecord, ExecutionReceipt, FileGrant, MaterialisationPurpose, OutputReference,
@@ -28,6 +29,7 @@ use kr_protocol::changeset::{
 };
 use kr_protocol::ids::{ChangeSetId, ChangeSetVersion, WorkspaceId};
 use kr_protocol::scalars::{Nullable, TimestampMs, U64};
+use rusqlite::{Connection, params};
 
 use support::{Fixture, include_everything, ordinary_repository, provenance, reference};
 
@@ -85,6 +87,17 @@ fn capture_into(
     change_set_id: Option<ChangeSetId>,
     derived_from: Option<VersionRef>,
 ) -> kr_changeset::Result<ChangeSetVersionRecord> {
+    capture_held_by(fixture, workspace_id, change_set_id, derived_from, None)
+}
+
+/// Captures one version under an authority that is asked inside the transaction that stores it.
+fn capture_held_by(
+    fixture: &Fixture,
+    workspace_id: WorkspaceId,
+    change_set_id: Option<ChangeSetId>,
+    derived_from: Option<VersionRef>,
+    admitted: Option<&dyn StillAdmitted>,
+) -> kr_changeset::Result<ChangeSetVersionRecord> {
     let policy = include_everything();
     let grant = FileGrant::default();
     let order = CaptureOrder {
@@ -103,7 +116,7 @@ fn capture_into(
             derived_from: Nullable(derived_from),
             ..provenance()
         },
-        admitted: None,
+        admitted,
         caller: None,
     };
     fixture.service().capture(&order).map(|(record, _)| record)
@@ -420,4 +433,302 @@ fn a_capture_the_store_refuses_takes_no_number_in_any_order() {
 #[test]
 fn dates_follow_numbers_when_the_newest_version_is_deleted_between_calls() {
     explore(Variant::DeletingTheNewest);
+}
+
+/// The retained versions of a change set with their dates, and the counter, as a reader sees them.
+fn rows_of(fixture: &Fixture, change_set_id: ChangeSetId) -> DatesSnapshot {
+    let service = fixture.service();
+    let list: Vec<(u64, u64)> = service
+        .versions(change_set_id)
+        .expect("the versions read")
+        .iter()
+        .map(|summary| (summary.version.get(), summary.captured_at_ms.get()))
+        .collect();
+    DatesSnapshot {
+        next_version: service
+            .counter(change_set_id)
+            .expect("the counter reads")
+            .expect("the change set is there"),
+        retained: list.len() as u64,
+        list,
+    }
+}
+
+/// Asserts that the store holds the list of dates of a change set and that it equals the rows.
+fn the_list_is_the_rows(fixture: &Fixture, change_set_id: ChangeSetId, when: &str) {
+    assert_eq!(
+        fixture
+            .service()
+            .dates_snapshot(change_set_id)
+            .expect("the list reads"),
+        Some(rows_of(fixture, change_set_id)),
+        "the list of dates equals the rows {when}"
+    );
+}
+
+/// Asserts that the store holds no list of dates of a change set, or one that equals the rows.
+fn the_list_is_the_rows_or_none(fixture: &Fixture, change_set_id: ChangeSetId, when: &str) {
+    if let Some(list) = fixture
+        .service()
+        .dates_snapshot(change_set_id)
+        .expect("the list reads")
+    {
+        assert_eq!(
+            list,
+            rows_of(fixture, change_set_id),
+            "a list that is kept equals the rows {when}"
+        );
+    }
+}
+
+/// What a second connection does that moves a change set's counter and its count: it stores a
+/// copy of one version under the next number and moves the counter on.
+fn another_writer_stores_a_copy(journal: &Connection, change_set_id: ChangeSetId, copy_of: u64) {
+    let key = change_set_id.get().as_bytes().to_vec();
+    let number: i64 = journal
+        .query_row(
+            "SELECT next_version FROM change_sets WHERE change_set_id = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .expect("the counter reads");
+    journal
+        .execute(
+            "INSERT INTO versions
+               (change_set_id, version, content_digest, consistency, base_revision,
+                derived_from, record, manifest, captured_at_ms)
+             SELECT change_set_id, ?2, content_digest, consistency, base_revision,
+                    derived_from, record, manifest, captured_at_ms
+               FROM versions WHERE change_set_id = ?1 AND version = ?3",
+            params![key, number, copy_of as i64],
+        )
+        .expect("a copy is stored");
+    journal
+        .execute(
+            "UPDATE change_sets SET next_version = ?2 WHERE change_set_id = ?1",
+            params![key, number + 1],
+        )
+        .expect("the counter moves on");
+}
+
+/// A change set with one version, in a host whose service counts what its dates do.
+fn a_change_set_with_one_version(
+    name: &str,
+) -> (Fixture, WorkspaceId, ChangeSetId, Arc<DatesProbe>) {
+    let fixture = Fixture::create();
+    let path = ordinary_repository(fixture.work(), name);
+    support::write(&path, "README.md", "one\n");
+    let workspace = fixture.workspace(name);
+    let probe = Arc::new(DatesProbe::default());
+    fixture.service().inject_probe(Some(Arc::clone(&probe)));
+    let first = capture_into(&fixture, workspace, None, None).expect("a first version");
+    (fixture, workspace, first.change_set_id, probe)
+}
+
+/// The derived list of a change set's dates equals its rows after every insert, failure and
+/// delete.
+#[test]
+fn the_derived_dates_equal_the_rows_after_every_insert_failure_and_delete() {
+    let (fixture, workspace, change_set_id, _probe) = a_change_set_with_one_version("equal");
+    let service = fixture.service();
+    the_list_is_the_rows(&fixture, change_set_id, "after the first version");
+    for round in 2..=4 {
+        capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
+        the_list_is_the_rows(&fixture, change_set_id, &format!("after version {round}"));
+    }
+
+    capture_into(
+        &fixture,
+        workspace,
+        Some(change_set_id),
+        Some(a_version_that_is_not_there(change_set_id)),
+    )
+    .expect_err("a version derived from nothing is refused");
+    the_list_is_the_rows_or_none(&fixture, change_set_id, "after a refused insert");
+    service.fail_next_record();
+    capture_into(&fixture, workspace, Some(change_set_id), None)
+        .expect_err("a version whose record is not built is refused");
+    the_list_is_the_rows_or_none(&fixture, change_set_id, "after a refused record");
+    capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
+    the_list_is_the_rows(&fixture, change_set_id, "after the version that follows");
+
+    service
+        .delete_version(change_set_id, ChangeSetVersion::new(5), None)
+        .expect("nothing holds the newest");
+    the_list_is_the_rows(&fixture, change_set_id, "after the newest is deleted");
+    service
+        .delete_version(change_set_id, ChangeSetVersion::new(1), None)
+        .expect("nothing holds the oldest");
+    the_list_is_the_rows(&fixture, change_set_id, "after the oldest is deleted");
+}
+
+/// A write through another connection makes the next call build the list again, and only that.
+#[test]
+fn a_second_connection_s_write_makes_the_next_call_rebuild_the_list() {
+    let (fixture, workspace, change_set_id, probe) = a_change_set_with_one_version("second");
+    capture_into(&fixture, workspace, Some(change_set_id), None).expect("a second version");
+    assert_eq!(
+        probe.scans.load(Ordering::SeqCst),
+        1,
+        "the list was built when the change set was first used, and the inserts kept it in step"
+    );
+
+    // Another writer deletes a version: the count moves and the counter does not.
+    let journal = fixture.changeset_journal();
+    let key = change_set_id.get().as_bytes().to_vec();
+    for statement in [
+        "DELETE FROM version_objects WHERE change_set_id = ?1 AND version = 1",
+        "DELETE FROM versions WHERE change_set_id = ?1 AND version = 1",
+    ] {
+        journal
+            .execute(statement, params![key])
+            .expect("the other writer deletes");
+    }
+    capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
+    assert_eq!(probe.scans.load(Ordering::SeqCst), 2, "the delete was seen");
+    the_list_is_the_rows(&fixture, change_set_id, "after the rebuild");
+
+    // Another writer stores a version: the counter and the count both move.
+    another_writer_stores_a_copy(&journal, change_set_id, 2);
+    let next = capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
+    assert_eq!(probe.scans.load(Ordering::SeqCst), 3, "the insert was seen");
+    assert_eq!(
+        next.version.get(),
+        5,
+        "the number the other writer took is not handed out again"
+    );
+    the_list_is_the_rows(&fixture, change_set_id, "after the second rebuild");
+}
+
+/// A pair that moves between the build of the list and the transaction ends the attempt with
+/// nothing written, and the call goes again and commits.
+#[test]
+fn a_pair_that_moves_before_the_transaction_ends_the_attempt_and_the_call_goes_again() {
+    let (fixture, workspace, change_set_id, probe) = a_change_set_with_one_version("moves");
+    let tries = Arc::new(AtomicU64::new(0));
+    fixture.service().inject_between(Some(Box::new({
+        let (tries, journal) = (Arc::clone(&tries), fixture.changeset_journal());
+        move || {
+            if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                another_writer_stores_a_copy(&journal, change_set_id, 1);
+            }
+        }
+    })));
+    let stored = capture_into(&fixture, workspace, Some(change_set_id), None)
+        .expect("the call goes again and commits");
+    assert_eq!(
+        tries.load(Ordering::SeqCst),
+        2,
+        "the first attempt met a moved pair and the second committed"
+    );
+    assert_eq!(
+        probe.scans.load(Ordering::SeqCst),
+        2,
+        "the list was built when the change set was first used and again after the pair moved"
+    );
+    assert_eq!(
+        stored.version.get(),
+        3,
+        "the number the other writer took is not handed out again"
+    );
+    the_list_is_the_rows(&fixture, change_set_id, "after the retry");
+}
+
+/// A call that finds the pair moved on every attempt is refused, and stores nothing.
+#[test]
+fn a_call_that_finds_the_pair_moved_every_time_is_refused_and_stores_nothing() {
+    let (fixture, workspace, change_set_id, _probe) = a_change_set_with_one_version("refused");
+    let tries = Arc::new(AtomicU64::new(0));
+    fixture.service().inject_between(Some(Box::new({
+        let (tries, journal) = (Arc::clone(&tries), fixture.changeset_journal());
+        move || {
+            tries.fetch_add(1, Ordering::SeqCst);
+            another_writer_stores_a_copy(&journal, change_set_id, 1);
+        }
+    })));
+    let refusal = capture_into(&fixture, workspace, Some(change_set_id), None)
+        .expect_err("a call whose pair never holds still is refused");
+    assert_eq!(tries.load(Ordering::SeqCst), 4, "the call tried four times");
+    assert!(
+        matches!(refusal, ChangeSetError::StoreUnavailable { .. }),
+        "the refusal says the store was not available to the call: {refusal}"
+    );
+    let rows = rows_of(&fixture, change_set_id);
+    assert_eq!(
+        rows.retained, 5,
+        "the first version and the four copies the other writer stored: nothing of this call"
+    );
+    assert_eq!(
+        rows.next_version, 6,
+        "the counter is one above the highest number stored"
+    );
+
+    fixture.service().inject_between(None);
+    let next = capture_into(&fixture, workspace, Some(change_set_id), None)
+        .expect("the call that finds the pair still");
+    assert_eq!(next.version.get(), 6);
+}
+
+/// What the list asks of the authority a call arrived under: nothing runs inside its hold.
+struct Watch {
+    probe: Arc<DatesProbe>,
+    holds: AtomicU64,
+    builds_inside: AtomicU64,
+}
+
+impl StillAdmitted for Watch {
+    fn hold(
+        &self,
+        effect: &mut dyn FnMut() -> kr_changeset::Result<()>,
+    ) -> kr_changeset::Result<()> {
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        let before = self.probe.scans.load(Ordering::SeqCst);
+        let outcome = effect();
+        self.builds_inside.fetch_add(
+            self.probe.scans.load(Ordering::SeqCst) - before,
+            Ordering::SeqCst,
+        );
+        outcome
+    }
+}
+
+/// The list is built outside the authority's hold, before the transaction opens.
+#[test]
+fn the_list_is_built_outside_the_authority_s_hold() {
+    let (fixture, workspace, change_set_id, probe) = a_change_set_with_one_version("outside");
+    let watch = Watch {
+        probe: Arc::clone(&probe),
+        holds: AtomicU64::new(0),
+        builds_inside: AtomicU64::new(0),
+    };
+    capture_held_by(&fixture, workspace, Some(change_set_id), None, Some(&watch))
+        .expect("a version under an authority");
+
+    // Another writer deletes a version, so the call that follows has to build the list again.
+    let journal = fixture.changeset_journal();
+    let key = change_set_id.get().as_bytes().to_vec();
+    for statement in [
+        "DELETE FROM version_objects WHERE change_set_id = ?1 AND version = 1",
+        "DELETE FROM versions WHERE change_set_id = ?1 AND version = 1",
+    ] {
+        journal
+            .execute(statement, params![key])
+            .expect("the other writer deletes");
+    }
+    capture_held_by(&fixture, workspace, Some(change_set_id), None, Some(&watch))
+        .expect("a version under an authority");
+    assert_eq!(
+        probe.scans.load(Ordering::SeqCst),
+        2,
+        "the list was built, and built again after the other writer's delete"
+    );
+    assert!(
+        watch.holds.load(Ordering::SeqCst) >= 2,
+        "each call held the authority around its writes"
+    );
+    assert_eq!(
+        watch.builds_inside.load(Ordering::SeqCst),
+        0,
+        "no build ran while the authority was held"
+    );
 }

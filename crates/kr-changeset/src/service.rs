@@ -25,8 +25,9 @@ use kr_ipc::paths::EnvironmentPaths;
 use kr_project::store::RetainedRow;
 use kr_project::{OpenedRepository, ProjectService};
 use kr_protocol::changeset::{
-    ChangeSetVersionRecord, ChangeSetVersionSummary, EvidenceKind, EvidenceReference, Exclusion,
-    MAX_CHANGESET_ENTRIES, Provenance, SourceConsistency, VersionRef,
+    CaptureCount, CapturedPath, ChangeSetVersionRecord, ChangeSetVersionSummary, EvidenceKind,
+    EvidenceReference, Exclusion, MAX_CHANGESET_ENTRIES, Provenance, SourceConsistency,
+    TreeSummary, VersionRef,
 };
 use kr_protocol::ids::{
     ChangeSetId, ChangeSetVersion, EnvironmentId, GrantId, ProjectRepositoryId, SessionId,
@@ -171,6 +172,29 @@ impl std::fmt::Debug for VersionHook {
             .debug_struct("VersionHook")
             .field("set", &self.0.get().is_some())
             .finish()
+    }
+}
+
+/// What a record carries that needs neither the number nor the date of its version.
+///
+/// Collected before the transaction that gives a version both, so that the transaction itself only
+/// cuts the changes to the entries a record holds, writes the fixed fields and encodes.
+struct Gathered {
+    /// Every change of the manifest, before the cut to the entries a record holds.
+    changes: Vec<CapturedPath>,
+    /// What the whole tree held.
+    summary: TreeSummary,
+    /// How many paths of each class the tree held.
+    counts: Vec<CaptureCount>,
+}
+
+impl Gathered {
+    fn of(manifest: &Manifest) -> Self {
+        Self {
+            changes: manifest.changes().into_iter().cloned().collect(),
+            summary: manifest.summary(),
+            counts: manifest.counts(),
+        }
     }
 }
 
@@ -387,6 +411,9 @@ impl ChangeSetService {
     /// between the moments two captures read it. Nothing in the service sets it.
     #[cfg(feature = "fault-injection")]
     pub fn inject_clock(&self, clock: Option<Arc<dyn Fn() -> TimestampMs + Send + Sync>>) {
+        if let Ok(mut store) = self.store.lock() {
+            store.set_clock(clock.clone());
+        }
         if let Ok(mut seams) = self.allocation.lock() {
             seams.clock = clock;
         }
@@ -425,6 +452,44 @@ impl ChangeSetService {
     #[cfg(feature = "fault-injection")]
     pub fn counter(&self, change_set_id: ChangeSetId) -> Result<Option<u64>> {
         self.locked()?.next_version(change_set_id)
+    }
+
+    /// Counts what the store's derived dates do, or stops counting.
+    ///
+    /// Compiled with the fault-injection feature, so a test can tell a list that was kept in step
+    /// from one that was built again. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn inject_probe(&self, probe: Option<Arc<crate::store::DatesProbe>>) {
+        if let Ok(mut store) = self.store.lock() {
+            store.set_probe(probe);
+        }
+    }
+
+    /// Runs something after a change set's dates are current and before the transaction that
+    /// stores its next version opens.
+    ///
+    /// Compiled with the fault-injection feature, so a test can write through another connection
+    /// at the one moment the dates can be moved under a call. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn inject_between(&self, between: Option<Box<dyn FnMut() + Send>>) {
+        if let Ok(mut store) = self.store.lock() {
+            store.set_between(between);
+        }
+    }
+
+    /// Returns the dates the store holds for one change set, when it holds them.
+    ///
+    /// Compiled with the fault-injection feature, so a test can compare them with the rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChangeSetError::StoreUnavailable`] when the store was left poisoned.
+    #[cfg(feature = "fault-injection")]
+    pub fn dates_snapshot(
+        &self,
+        change_set_id: ChangeSetId,
+    ) -> Result<Option<crate::store::DatesSnapshot>> {
+        Ok(self.locked()?.dates_snapshot(change_set_id))
     }
 
     /// Reads the clock a version is dated by.
@@ -818,11 +883,6 @@ impl ChangeSetService {
         let opened = repository.identity();
         let repository_identity = kr_project::identity::wire_identity(opened.git_dir);
         let worktree_identity = kr_project::identity::wire_identity(opened.work_tree);
-        // The number is taken from a counter that only goes up, so a number a deleted version
-        // used is never handed out again and two captures never choose the same one.
-        let version = self
-            .locked()?
-            .reserve_version(change_set_id, order.admitted)?;
         // Two different facts, recorded apart: what the caller said about its own work, and
         // whether a reservation actually held this workspace still for the read. Only the second
         // decides the class, and a reader is owed both.
@@ -855,40 +915,53 @@ impl ChangeSetService {
             },
             &captured.manifest,
         );
-        let record = self.build_record(
+        // What needs neither the number nor the date is made before the transaction that gives the
+        // version both: the manifest's encoding and every change the record is then cut from.
+        let mut manifest_bytes = encode_stored(&captured.manifest)?;
+        let gathered = Gathered::of(&captured.manifest);
+        let derived_from = order
+            .provenance
+            .derived_from
+            .0
+            .map(|reference| reference.version);
+        let mut stored = None;
+        let version = self.locked()?.insert_next_version(
             change_set_id,
-            version,
-            digest,
-            &label,
-            &resolved,
-            repository_identity,
-            worktree_identity,
-            &captured,
-            policy,
-            order.provenance.clone(),
-            now,
-        );
-        let manifest_bytes = encode_stored(&captured.manifest)?;
-        let record_bytes = self.encode_record(&record)?;
-        self.locked()?.insert_version(
-            &VersionRow {
-                change_set_id,
-                version,
-                content_digest: digest,
-                consistency: captured.consistency,
-                base_revision: captured.base_revision.clone(),
-                derived_from: order
-                    .provenance
-                    .derived_from
-                    .0
-                    .map(|reference| reference.version),
-                record: record_bytes,
-                manifest: manifest_bytes,
-                captured_at_ms: now,
-            },
             &captured.objects,
             order.admitted,
+            |version, captured_at_ms| {
+                let record = self.build_record(
+                    change_set_id,
+                    version,
+                    digest,
+                    &label,
+                    &resolved,
+                    repository_identity,
+                    worktree_identity,
+                    &captured,
+                    &gathered,
+                    policy.clone(),
+                    order.provenance.clone(),
+                    captured_at_ms,
+                );
+                let row = VersionRow {
+                    change_set_id,
+                    version,
+                    content_digest: digest,
+                    consistency: captured.consistency,
+                    base_revision: captured.base_revision.clone(),
+                    derived_from,
+                    record: self.encode_record(&record)?,
+                    manifest: std::mem::take(&mut manifest_bytes),
+                    captured_at_ms,
+                };
+                stored = Some(record);
+                Ok(row)
+            },
         )?;
+        let record = stored.ok_or_else(|| ChangeSetError::StoreUnavailable {
+            detail: "the record of the version just stored was not built".into(),
+        })?;
         self.version_recorded();
         let mut pinned = false;
         if order.pin {
@@ -925,12 +998,12 @@ impl ChangeSetService {
         repository_identity: FilesystemIdentity,
         worktree_identity: FilesystemIdentity,
         captured: &crate::capture::Captured,
+        gathered: &Gathered,
         policy: kr_protocol::changeset::CapturePolicy,
         provenance: Provenance,
-        now: TimestampMs,
+        captured_at_ms: TimestampMs,
     ) -> ChangeSetVersionRecord {
-        let changes: Vec<_> = captured.manifest.changes().into_iter().cloned().collect();
-        let omitted_changes = changes.len().saturating_sub(MAX_CHANGESET_ENTRIES);
+        let omitted_changes = gathered.changes.len().saturating_sub(MAX_CHANGESET_ENTRIES);
         let omitted_exclusions = captured
             .manifest
             .exclusions
@@ -952,9 +1025,14 @@ impl ChangeSetService {
             consistency_detail: captured.consistency_detail.clone(),
             policy,
             provenance,
-            summary: captured.manifest.summary(),
-            counts: captured.manifest.counts(),
-            changes: changes.into_iter().take(MAX_CHANGESET_ENTRIES).collect(),
+            summary: gathered.summary,
+            counts: gathered.counts.clone(),
+            changes: gathered
+                .changes
+                .iter()
+                .take(MAX_CHANGESET_ENTRIES)
+                .cloned()
+                .collect(),
             omitted_changes: U64::new(omitted_changes as u64),
             exclusions: captured
                 .manifest
@@ -965,7 +1043,7 @@ impl ChangeSetService {
                 .collect::<Vec<Exclusion>>(),
             omitted_exclusions: U64::new(omitted_exclusions as u64),
             limitations: crate::version::limitations(),
-            captured_at_ms: now,
+            captured_at_ms,
         }
     }
 
@@ -1124,13 +1202,6 @@ impl ChangeSetService {
         consistency_detail: String,
         admitted: Option<&dyn crate::store::StillAdmitted>,
     ) -> Result<ChangeSetVersionRecord> {
-        let now = self.now();
-        self.park();
-        // From the same counter a capture takes its number from, so a derived version never
-        // collides with one and never reuses a number a deleted version used.
-        let version = self
-            .locked()?
-            .reserve_version(from.change_set_id, admitted)?;
         let mut included = from.policy.grant.included_paths.clone();
         included.sort();
         let mut excluded = from.policy.grant.excluded_paths.clone();
@@ -1158,59 +1229,81 @@ impl ChangeSetService {
             },
             manifest,
         );
-        let changes: Vec<_> = manifest.changes().into_iter().cloned().collect();
-        let omitted_changes = changes.len().saturating_sub(MAX_CHANGESET_ENTRIES);
-        let record = ChangeSetVersionRecord {
-            change_set_id: from.change_set_id,
-            version,
-            content_digest: digest,
-            label: from.label.clone(),
-            environment_id: self.environment_id,
-            project_repository_id: from.project_repository_id,
-            workspace_id: from.workspace_id,
-            repository_identity: from.repository_identity,
-            worktree_identity: from.worktree_identity,
-            base_revision: from.base_revision.clone(),
-            base_reference: from.base_reference.clone(),
-            consistency,
-            consistency_detail,
-            policy,
-            provenance,
-            summary: manifest.summary(),
-            counts: manifest.counts(),
-            changes: changes.into_iter().take(MAX_CHANGESET_ENTRIES).collect(),
-            omitted_changes: U64::new(omitted_changes as u64),
-            exclusions: manifest
-                .exclusions
-                .iter()
-                .take(MAX_CHANGESET_ENTRIES)
-                .cloned()
-                .collect(),
-            omitted_exclusions: U64::new(
-                manifest
-                    .exclusions
-                    .len()
-                    .saturating_sub(MAX_CHANGESET_ENTRIES) as u64,
-            ),
-            limitations: crate::version::limitations(),
-            captured_at_ms: now,
-        };
+        // What needs neither the number nor the date is made before the transaction that gives the
+        // version both.
+        let gathered = Gathered::of(manifest);
         let objects: Vec<_> = crate::capture::distinct_objects(manifest);
-        self.locked()?.insert_version(
-            &VersionRow {
-                change_set_id: from.change_set_id,
-                version,
-                content_digest: digest,
-                consistency,
-                base_revision: from.base_revision.clone(),
-                derived_from: Some(from.version),
-                record: self.encode_record(&record)?,
-                manifest: encode_stored(manifest)?,
-                captured_at_ms: now,
-            },
+        let mut manifest_bytes = encode_stored(manifest)?;
+        let mut stored = None;
+        self.park();
+        // The number comes from the counter a capture takes its number from, in the same kind of
+        // transaction, so a derived version never collides with one and never reuses a number a
+        // deleted version used.
+        self.locked()?.insert_next_version(
+            from.change_set_id,
             &objects,
             admitted,
+            |version, captured_at_ms| {
+                let record = ChangeSetVersionRecord {
+                    change_set_id: from.change_set_id,
+                    version,
+                    content_digest: digest,
+                    label: from.label.clone(),
+                    environment_id: self.environment_id,
+                    project_repository_id: from.project_repository_id,
+                    workspace_id: from.workspace_id,
+                    repository_identity: from.repository_identity,
+                    worktree_identity: from.worktree_identity,
+                    base_revision: from.base_revision.clone(),
+                    base_reference: from.base_reference.clone(),
+                    consistency,
+                    consistency_detail: consistency_detail.clone(),
+                    policy: policy.clone(),
+                    provenance: provenance.clone(),
+                    summary: gathered.summary,
+                    counts: gathered.counts.clone(),
+                    changes: gathered
+                        .changes
+                        .iter()
+                        .take(MAX_CHANGESET_ENTRIES)
+                        .cloned()
+                        .collect(),
+                    omitted_changes: U64::new(
+                        gathered.changes.len().saturating_sub(MAX_CHANGESET_ENTRIES) as u64,
+                    ),
+                    exclusions: manifest
+                        .exclusions
+                        .iter()
+                        .take(MAX_CHANGESET_ENTRIES)
+                        .cloned()
+                        .collect(),
+                    omitted_exclusions: U64::new(
+                        manifest
+                            .exclusions
+                            .len()
+                            .saturating_sub(MAX_CHANGESET_ENTRIES) as u64,
+                    ),
+                    limitations: crate::version::limitations(),
+                    captured_at_ms,
+                };
+                let row = VersionRow {
+                    change_set_id: from.change_set_id,
+                    version,
+                    content_digest: digest,
+                    consistency,
+                    base_revision: from.base_revision.clone(),
+                    derived_from: Some(from.version),
+                    record: self.encode_record(&record)?,
+                    manifest: std::mem::take(&mut manifest_bytes),
+                    captured_at_ms,
+                };
+                stored = Some(record);
+                Ok(row)
+            },
         )?;
+        let record = stored.ok_or_else(|| ChangeSetError::StoreUnavailable {
+            detail: "the record of the version just stored was not built".into(),
+        })?;
         self.version_recorded();
         Ok(record)
     }
