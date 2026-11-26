@@ -6,6 +6,11 @@
 //! or parent, and the others that the sentences of [`Reason`] name. A refusal is a value
 //! ([`Refused`]), and nothing is sent for it.
 //!
+//! A target is a signed 32-bit number, and the door refuses 0 and every negative number first,
+//! before it reads anything. A caller that holds a process number as an unsigned number converts it
+//! with `i32::try_from`: a number above `i32::MAX` has no form here, and its `as` cast is negative
+//! and is refused as too low.
+//!
 //! The checks are in `checks` and the two raw calls are in `send`. The split is a help to a reader
 //! of the code.
 //!

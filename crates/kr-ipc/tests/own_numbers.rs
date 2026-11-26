@@ -196,15 +196,17 @@ fn l1_a_child_in_a_session_of_its_own_reports_its_own_numbers() {
         Some(own.process()),
         "the parent is the process that started the child"
     );
-    assert_ne!(
-        own.group().number(),
-        Some(report.process),
-        "this process's group is not the child's"
+    assert!(
+        own.group()
+            .number()
+            .is_some_and(|group| group != report.process),
+        "this process's group is a number and is not the child's"
     );
-    assert_ne!(
-        own.session().number(),
-        Some(report.process),
-        "this process's session is not the child's"
+    assert!(
+        own.session()
+            .number()
+            .is_some_and(|session| session != report.process),
+        "this process's session is a number and is not the child's"
     );
     assert_eq!(report.group_against_parents_group, Some(false));
 }

@@ -410,8 +410,11 @@ impl ProcessSetNumber {
 /// - A guard, which refuses to act on a group or session that is the caller's, reads the other
 ///   way. It compares through [`ProcessSetReading::same_set_as`], refuses when the answer is "the
 ///   same" and when it is "unknown", and goes on only on "not the same". An unreadable reading, or
-///   two groups outside the namespace, could be the guarded group, so the guard refuses; a group
-///   outside the namespace against a number is known to differ, so the guard goes on.
+///   two groups outside the namespace, could be the guarded group, so the guard refuses. A group
+///   outside the namespace against a number is known to differ, so the guard goes on, but only
+///   when both readings are taken in one process namespace: across two namespaces one group can
+///   read as a number in one and as outside in the other, so where that is not established the
+///   guard treats the answer as unknown and refuses.
 #[derive(Clone, Copy, Debug)]
 pub enum ProcessSetReading {
     /// A group or session number the read gave, in the range of a process number.
@@ -473,6 +476,11 @@ impl ProcessSetReading {
     /// as the `-1` of a failed call, is no group or session.
     ///
     /// The caller's own numbers are classified through this, in this crate and nowhere else.
+    ///
+    /// This classifies what the kernel answered, never a number that a caller holds. A held `0`
+    /// would read as outside the namespace and so differ from every number, while to a send of a
+    /// signal `0` means the caller's own group. A caller that holds a target refuses `0` and every
+    /// negative number before any reading and never turns the target into a reading.
     #[cfg(unix)]
     pub(crate) fn from_signed(value: i32) -> Self {
         u32::try_from(value).map_or(Self::Unreadable, Self::from_unsigned)

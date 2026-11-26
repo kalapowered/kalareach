@@ -427,6 +427,58 @@ fn d20_the_live_forms_refuse_this_process_and_its_group() {
     assert!(calls.borrow().is_empty(), "nothing was sent");
 }
 
+/// A target of 0 is refused first, by both forms and with the door's words, whatever the caller's
+/// own numbers read: to a send of a signal 0 means the caller's own group, and a held 0 is never
+/// turned into a reading.
+#[test]
+fn d23_a_target_of_zero_is_refused_first_by_both_forms() {
+    text_guard();
+    let unreadable = Own::injected(40, -1, -1, Some((17, -1, 17)));
+    let outside = Own::injected(40, 0, 0, Some((17, 0, 17)));
+    for caller in [own(), unreadable, outside] {
+        group_refused(&caller, 0, Reason::TooLow, TOO_LOW);
+        process_refused(&caller, 0, Reason::TooLow, TOO_LOW);
+    }
+}
+
+/// A negative target is refused first, by both forms and with the door's words, whatever the
+/// caller's own numbers read: a negative number to a send of a signal names a group or every
+/// process, and a held one is never turned into a reading.
+#[test]
+fn d24_a_negative_target_is_refused_first_by_both_forms() {
+    text_guard();
+    let unreadable = Own::injected(40, -1, -1, Some((17, -1, 17)));
+    for caller in [own(), unreadable] {
+        for number in [-1, -2, -41, i32::MIN] {
+            group_refused(&caller, number, Reason::TooLow, TOO_LOW);
+            process_refused(&caller, number, Reason::TooLow, TOO_LOW);
+        }
+    }
+}
+
+/// The largest number the door can be given is `i32::MAX`, and it passes: the send is called once
+/// with that number. A process number that a caller holds as an unsigned number and that is above
+/// `i32::MAX` has no form here by `try_from`, and its `as` cast is negative and is refused as too
+/// low.
+#[test]
+fn d25_the_largest_number_the_door_takes_passes_and_a_larger_one_has_no_form() {
+    text_guard();
+    group_passes(&own(), i32::MAX);
+    process_passes(&own(), i32::MAX);
+    let above = i32::MAX.cast_unsigned() + 1;
+    assert!(i32::try_from(above).is_err(), "no door form for {above}");
+    assert!(
+        i32::try_from(u32::MAX).is_err(),
+        "no door form for u32::MAX"
+    );
+    for held in [above, u32::MAX] {
+        let wrapped = held.cast_signed();
+        assert!(wrapped < 0, "the cast of {held} is negative");
+        group_refused(&own(), wrapped, Reason::TooLow, TOO_LOW);
+        process_refused(&own(), wrapped, Reason::TooLow, TOO_LOW);
+    }
+}
+
 /// What a role that has every fact reads, in the tool: the first process is the tool, and the
 /// first process's group and session read 1.
 fn present(role: Role) -> Inputs {
