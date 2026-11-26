@@ -832,11 +832,106 @@ export interface ModalSurfaceOptions {
    * page's body. It is read as the surface goes, so what closes the surface can say where.
    */
   readonly returnTo?: RefObject<HTMLElement | null>
-  /** The parts of the page behind the surface that take no focus, no press and no reader while it is open. */
-  readonly inactive?: readonly RefObject<HTMLElement | null>[]
-  /** Holds the page behind still: a wheel or a touch that is not on the surface moves nothing. */
+  /**
+   * The parts of the page behind the surface that take no focus, no press and no reader while it is
+   * open: the parts named, or `'page'` for all of it. All of it is everything outside the branch the
+   * surface is in: what the surface's own parent holds (the surface and what belongs to it, as its
+   * scrim) stays, and so does the page's announcement region, since what is said to it is still said.
+   * Which parts those are is found as the surface opens, and each goes back to how it was found.
+   */
+  readonly inactive?: readonly RefObject<HTMLElement | null>[] | 'page'
+  /**
+   * Holds the page behind still: a wheel or a touch that is not on the surface moves nothing, and one
+   * on it moves what it holds, as far as that goes. A key that scrolls (Space, Page Up, Page Down,
+   * Home, End, the up and down arrows) does the same, unless the part that has the focus reads it
+   * for itself. Both options last for as long as they are given, which can be shorter than the
+   * surface is mounted.
+   */
   readonly still?: boolean
 }
+
+/** The surfaces that hold a wheel or a touch now, oldest first: only the newest of them holds. */
+const stillSurfaces: HTMLElement[] = []
+
+/**
+ * Every part of the page outside the branch `surface` is in: each other child of each of the
+ * surface's ancestors, below the document's body. The surface's own parent is the branch's
+ * first part, so what it holds besides the surface stays as it is. The page's announcement region
+ * is not one of them.
+ */
+function pageBehind(surface: HTMLElement): HTMLElement[] {
+  const behind: HTMLElement[] = []
+  for (let branch = surface.parentElement; branch !== null && branch !== document.body; branch = branch.parentElement) {
+    for (const part of Array.from(branch.parentElement?.children ?? [])) {
+      if (part === branch || !(part instanceof HTMLElement) || part.hasAttribute('data-announcements')) continue
+      behind.push(part)
+    }
+  }
+  return behind
+}
+
+/**
+ * Whether a wheel turned by (`dx`, `dy`) over `target` moves something inside `surface`: the
+ * nearest part between the two that scrolls that way and has room left in that direction.
+ */
+function movesWithin(surface: HTMLElement, target: Node, dx: number, dy: number): boolean {
+  const across = Math.abs(dx) > Math.abs(dy)
+  const delta = across ? dx : dy
+  if (delta === 0) return false
+  let part: Element | null = target instanceof Element ? target : target.parentElement
+  for (; part !== null; part = part === surface ? null : part.parentElement) {
+    const style = getComputedStyle(part)
+    const overflow = across ? style.overflowX : style.overflowY
+    if (overflow !== 'auto' && overflow !== 'scroll') continue
+    const at = across ? part.scrollLeft : part.scrollTop
+    const room = across ? part.scrollWidth - part.clientWidth : part.scrollHeight - part.clientHeight
+    if (delta < 0 ? at > 0 : at < room - 1) return true
+  }
+  return false
+}
+
+/**
+ * Which way a key scrolls a page: towards its end (1), towards its start (-1), or not at all (0).
+ * Space, Page Up, Page Down, Home, End and the up and down arrows do; the left and right arrows do
+ * too where a page is wider than its window, which the product's pages are not.
+ */
+function scrollWay(event: KeyboardEvent): -1 | 0 | 1 {
+  switch (event.key) {
+    case 'ArrowDown':
+    case 'PageDown':
+    case 'End':
+      return 1
+    case 'ArrowUp':
+    case 'PageUp':
+    case 'Home':
+      return -1
+    case ' ':
+      if (event.ctrlKey || event.metaKey || event.altKey) return 0
+      return event.shiftKey ? -1 : 1
+    default:
+      return 0
+  }
+}
+
+/** The kinds of input that a press takes: they read no scroll key of their own, and Space presses them. */
+const PRESSED_INPUTS = ['button', 'submit', 'reset', 'checkbox', 'image', 'file', 'color']
+
+/** The parts that read these keys for themselves: a field, a choice, a list, a slider, a tab. */
+const KEY_READERS = [
+  `input${PRESSED_INPUTS.map((kind) => `:not([type=${kind}])`).join('')}`,
+  'textarea',
+  'select',
+  '[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only]',
+  '[role=radio],[role=slider],[role=spinbutton],[role=tab],[role=listbox],[role=option],[role=combobox]',
+  '[role=textbox],[role=searchbox],[role=menu],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]',
+  '[role=tree],[role=treeitem],[role=grid],[role=scrollbar]'
+].join(',')
+
+/** The parts that Space presses. A link is not one: Space does not follow it, and scrolls. */
+const SPACE_PRESSES = [
+  'button,summary,[role=button],[role=checkbox],[role=switch]',
+  ...PRESSED_INPUTS.map((kind) => `input[type=${kind}]`)
+].join(',')
 
 /** Whether this web view has the `inert` attribute. Where it has not, the surface's own Tab cycle holds the keyboard. */
 export const INERT_SUPPORTED = typeof HTMLElement !== 'undefined' && 'inert' in HTMLElement.prototype
@@ -866,36 +961,105 @@ export function useModalSurface(
     latest.current = options
   })
 
+  // Where the focus was as the surface came, for it to go back to. It is read ahead of the effects
+  // below: the page that holds the control that had it is made inert next, which takes the focus off it.
+  useEffect(() => {
+    if (!mounted) return
+    restoreFocus.current = document.activeElement as HTMLElement | null
+  }, [mounted])
+
+  // The page behind the surface is held for as long as the options say so, which can be shorter
+  // than the surface is mounted: a surface that is on its way out is not modal, and what the focus
+  // is sent to as it goes has to take it. This effect comes before the focus below, so that what it
+  // holds is let go before the focus goes back to a control that may be one of those parts.
+  const holding = mounted && (options.still === true || options.inactive === 'page' || (options.inactive?.length ?? 0) > 0)
+  useEffect(() => {
+    if (!holding) return
+    const element = surface.current
+    if (!element) return
+    const asked = latest.current
+    const found: { readonly part: HTMLElement; was: boolean }[] = []
+    // A part that the page makes inert or reachable by its own rule while it is held (the sidebar, as
+    // the window changes form) stays inert for as long as it is held, and goes back to what the page
+    // last made it, not to what it was as the surface came.
+    const settle = (records: readonly MutationRecord[]): void => {
+      for (const held of found) {
+        if (!records.some((record) => record.target === held.part)) continue
+        held.was = held.part.inert
+        held.part.inert = true
+      }
+      // The writes above are the surface's own.
+      watch.takeRecords()
+    }
+    const watch: MutationObserver = new MutationObserver((records) => {
+      settle(records)
+    })
+    if (INERT_SUPPORTED) {
+      const behind =
+        asked.inactive === 'page'
+          ? pageBehind(element)
+          : (asked.inactive ?? []).flatMap((part) => (part.current === null ? [] : [part.current]))
+      for (const part of behind) {
+        found.push({ part, was: part.inert })
+        part.inert = true
+        watch.observe(part, { attributes: true, attributeFilter: ['inert'] })
+      }
+    }
+
+    // A wheel or a touch moves what is inside the surface, as far as that goes, and nothing else:
+    // where the surface has no more to scroll that way it moves nothing, so the page behind does not
+    // move, and nothing is taken from the page (a scroll bar is neither added nor removed) that
+    // would make it shift. With two surfaces open the newest holds, and the one under it waits.
+    const hold = (event: WheelEvent | TouchEvent): void => {
+      if (stillSurfaces.at(-1) !== element) return
+      if (!event.cancelable || ('ctrlKey' in event && event.ctrlKey)) return
+      const on = event.target instanceof Node && element.contains(event.target)
+      if (event instanceof WheelEvent) {
+        if (on && event.target instanceof Node && movesWithin(element, event.target, event.deltaX, event.deltaY)) return
+      } else if (on) return
+      event.preventDefault()
+    }
+    // A key that scrolls the page moves nothing either, and `inert` cannot stop it: the window scrolls
+    // whatever has the focus. A key that the focused part reads for itself is its own (a field's
+    // caret, a radio's choice, Space on a button), and one that a scroller inside the surface can
+    // still follow is the scroller's; every other one would go to the page behind, and does not.
+    const keep = (event: KeyboardEvent): void => {
+      if (stillSurfaces.at(-1) !== element) return
+      const way = scrollWay(event)
+      const target = event.target
+      if (way === 0 || !(target instanceof Element)) return
+      if (target.closest(KEY_READERS) !== null) return
+      if (event.key === ' ' && target.closest(SPACE_PRESSES) !== null) return
+      if (element.contains(target) && movesWithin(element, target, 0, way)) return
+      event.preventDefault()
+    }
+    if (asked.still === true) {
+      stillSurfaces.push(element)
+      document.addEventListener('wheel', hold, { passive: false, capture: true })
+      document.addEventListener('touchmove', hold, { passive: false, capture: true })
+      document.addEventListener('keydown', keep, { capture: true })
+    }
+    return () => {
+      document.removeEventListener('wheel', hold, { capture: true })
+      document.removeEventListener('touchmove', hold, { capture: true })
+      document.removeEventListener('keydown', keep, { capture: true })
+      const at = stillSurfaces.lastIndexOf(element)
+      if (at >= 0) stillSurfaces.splice(at, 1)
+      // Each part goes back to how it was found, or to what the page made it since, last first: a
+      // part that was inert for its own reason, as a drawer that is closed, stays inert.
+      settle(watch.takeRecords())
+      watch.disconnect()
+      for (const held of found.reverse()) held.part.inert = held.was
+    }
+  }, [holding, surface])
+
   useEffect(() => {
     if (!mounted) return
     const element = surface.current
     if (!element) return
     const asked = latest.current
-    restoreFocus.current = document.activeElement as HTMLElement | null
     const focusable = () => stopsOf(element)
     ;(asked.firstStop?.() ?? focusable()[0])?.focus()
-    const excluded = (asked.inactive ?? []).flatMap((part) => (part.current === null ? [] : [part.current]))
-    const behind = INERT_SUPPORTED ? excluded : []
-    for (const part of behind) part.inert = true
-
-    // A wheel or a touch moves the surface's own scroll, and nothing else: where the surface has no
-    // more to scroll that way it moves nothing, so the page behind does not move, and nothing is
-    // taken from the page (a scroll bar is neither added nor removed) that would make it shift.
-    const hold = (event: WheelEvent | TouchEvent): void => {
-      if (!event.cancelable || ('ctrlKey' in event && event.ctrlKey)) return
-      const on = event.target instanceof Node && element.contains(event.target)
-      if (on && event instanceof WheelEvent) {
-        const up = event.deltaY < 0 && element.scrollTop > 0
-        const down = event.deltaY > 0 && element.scrollTop + element.clientHeight < element.scrollHeight - 1
-        if (up || down) return
-      }
-      if (on && !(event instanceof WheelEvent)) return
-      event.preventDefault()
-    }
-    if (asked.still === true) {
-      document.addEventListener('wheel', hold, { passive: false, capture: true })
-      document.addEventListener('touchmove', hold, { passive: false, capture: true })
-    }
 
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return
@@ -923,6 +1087,10 @@ export function useModalSurface(
     // back too, so code that does so closes the surface first and puts the focus after the close has
     // taken effect, as a message's action does. A handler that closes the surface and then calls
     // `focus()` in the same turn still meets the listener: the close is committed later.
+    const excluded =
+      asked.inactive === 'page'
+        ? []
+        : (asked.inactive ?? []).flatMap((part) => (part.current === null ? [] : [part.current]))
     const onFocus = (event: FocusEvent): void => {
       const target = event.target
       if (target instanceof Node && excluded.some((part) => part.contains(target))) focusable()[0]?.focus()
@@ -931,9 +1099,6 @@ export function useModalSurface(
     return () => {
       document.removeEventListener('focusin', onFocus)
       document.removeEventListener('keydown', onKey)
-      document.removeEventListener('wheel', hold, { capture: true })
-      document.removeEventListener('touchmove', hold, { capture: true })
-      for (const part of behind) part.inert = false
       const active = document.activeElement
       const lost = active === null || active === document.body
       if (asked.returnTo === undefined) {
@@ -1119,7 +1284,9 @@ export function Sheet({
     }
   }, [open, mounted, place, reduced])
 
-  useModalSurface(sheetRef, mounted, close, { whenGone: focusWhenGone })
+  // The page behind is held while the sheet is open, and let go as it is dismissed: from then on it is
+  // not modal, and what the focus is sent to as the sheet goes is a control of the page.
+  useModalSurface(sheetRef, mounted, close, { whenGone: focusWhenGone, inactive: open ? 'page' : undefined, still: open })
 
   if (!mounted) return null
 
@@ -1185,8 +1352,10 @@ export function Sheet({
     })
   }
 
+  // The scrim and the dialog are one branch of the page, so that the rest of it can be held without
+  // the scrim: a press on it closes the sheet. The layer draws no box and holds no role or name.
   return (
-    <>
+    <div className="sheet-layer">
       <div
         ref={scrimRef}
         className="scrim"
@@ -1304,7 +1473,7 @@ export function Sheet({
         {messageAt === 'foot' ? <div className="toast-dock" ref={dockRef} /> : null}
         {footer ? <footer className="dialog-footer">{footer}</footer> : null}
       </div>
-    </>
+    </div>
   )
 }
 

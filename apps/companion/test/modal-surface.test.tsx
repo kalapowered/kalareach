@@ -1,0 +1,359 @@
+/**
+ * What `useModalSurface` does to the page behind a surface, with more than one surface open and
+ * with a page that already holds some parts inert.
+ *
+ * A web view without layout cannot say how far a part scrolls, so each scroller here is given its
+ * sizes. `jsdom` has no `inert`, so a property that reflects the attribute stands in for it before
+ * the hook's module reads the feature test.
+ */
+
+import { act, cleanup, render } from '@testing-library/react'
+import { useRef, type ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.hoisted(() => {
+  Object.defineProperty(HTMLElement.prototype, 'inert', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute('inert')
+    },
+    set(this: HTMLElement, value: boolean) {
+      this.toggleAttribute('inert', value)
+    }
+  })
+})
+
+import { useModalSurface, type ModalSurfaceOptions } from '../src/components/ui'
+
+afterEach(() => {
+  cleanup()
+})
+
+/** Gives an element the sizes a layout would, since there is none. */
+function sized(element: HTMLElement, scroll: { top: number; height: number; shows: number }): void {
+  element.style.overflowY = 'auto'
+  Object.defineProperty(element, 'scrollHeight', { configurable: true, value: scroll.height })
+  Object.defineProperty(element, 'clientHeight', { configurable: true, value: scroll.shows })
+  Object.defineProperty(element, 'scrollTop', { configurable: true, writable: true, value: scroll.top })
+}
+
+function wheel(target: Element, deltaY: number): boolean {
+  const event = new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true })
+  target.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+/** Presses a key at a part, and says whether the key was cancelled, which is what holds a page still. */
+function press(target: Element, key: string, init: KeyboardEventInit = {}): boolean {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+  target.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+const TOWARDS_THE_END = ['PageDown', 'End', 'ArrowDown', ' '] as const
+const TOWARDS_THE_START = ['PageUp', 'Home', 'ArrowUp'] as const
+
+function Surface({
+  id,
+  open,
+  options,
+  children
+}: {
+  readonly id: string
+  readonly open: boolean
+  readonly options?: ModalSurfaceOptions
+  readonly children?: ReactNode
+}): ReactNode {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useModalSurface(ref, open, () => undefined, options)
+  return open ? (
+    <div ref={ref} data-testid={id} role="dialog" aria-label={id}>
+      <button type="button">{id}</button>
+      {children}
+    </div>
+  ) : null
+}
+
+describe('the parts of the page a surface holds', () => {
+  it('goes back to the value each had, so that a part held for another reason stays held', () => {
+    const closedDrawer = { current: null as HTMLElement | null }
+    const workspace = { current: null as HTMLElement | null }
+    function Page({ open }: { readonly open: boolean }): ReactNode {
+      return (
+        <>
+          <aside
+            ref={(element) => {
+              closedDrawer.current = element
+            }}
+            inert
+          />
+          <div
+            ref={(element) => {
+              workspace.current = element
+            }}
+          />
+          <Surface id="sheet" open={open} options={{ inactive: [closedDrawer, workspace] }} />
+        </>
+      )
+    }
+    const { rerender } = render(<Page open={false} />)
+    expect(closedDrawer.current?.hasAttribute('inert')).toBe(true)
+    expect(workspace.current?.hasAttribute('inert')).toBe(false)
+
+    rerender(<Page open />)
+    expect(closedDrawer.current?.hasAttribute('inert')).toBe(true)
+    expect(workspace.current?.hasAttribute('inert')).toBe(true)
+
+    rerender(<Page open={false} />)
+    expect(workspace.current?.hasAttribute('inert')).toBe(false)
+    // The drawer is closed, which is why it is inert, and the surface that held it for a while gives
+    // it back as it found it.
+    expect(closedDrawer.current?.hasAttribute('inert')).toBe(true)
+  })
+
+  it('keeps a part held while the page changes it, and gives it back as the page last made it', async () => {
+    const sidebar = { current: null as HTMLElement | null }
+    function Page({ narrow, open }: { readonly narrow: boolean; readonly open: boolean }): ReactNode {
+      return (
+        <>
+          <aside
+            ref={(element) => {
+              sidebar.current = element
+            }}
+            inert={narrow}
+          />
+          <Surface id="sheet" open={open} options={{ inactive: [sidebar] }} />
+        </>
+      )
+    }
+    const held = (): boolean | undefined => sidebar.current?.hasAttribute('inert')
+
+    // The window is narrow as the surface opens, and wide as it goes: the sidebar is held, then reachable.
+    const { rerender } = render(<Page narrow open={false} />)
+    rerender(<Page narrow open />)
+    await act(async () => {
+      rerender(<Page narrow={false} open />)
+    })
+    expect(held(), 'the page made it reachable, and the surface still holds it').toBe(true)
+    rerender(<Page narrow={false} open={false} />)
+    expect(held(), 'it is as the page made it').toBe(false)
+
+    // The window is wide as the surface opens, and narrow as it goes: the closed sidebar is inert.
+    rerender(<Page narrow={false} open />)
+    await act(async () => {
+      rerender(<Page narrow open />)
+    })
+    expect(held()).toBe(true)
+    rerender(<Page narrow open={false} />)
+    expect(held(), 'it is as the page made it').toBe(true)
+  })
+
+  it('is all of the page outside the surface’s branch, but the surface’s own layer and the page’s announcements', () => {
+    function Page({ open }: { readonly open: boolean }): ReactNode {
+      return (
+        <div id="root-like">
+          <div data-testid="shell">
+            <header data-testid="bar" />
+            <div data-testid="layer">
+              <div data-testid="scrim" />
+              <Surface id="sheet" open={open} options={{ inactive: 'page', still: open }} />
+            </div>
+            <footer data-testid="foot" />
+          </div>
+          <div data-testid="region" data-announcements="" aria-live="polite" />
+          <div data-testid="elsewhere" />
+        </div>
+      )
+    }
+    const { getByTestId, rerender } = render(<Page open />)
+    const inert = (id: string): boolean => getByTestId(id).hasAttribute('inert')
+    expect(inert('bar')).toBe(true)
+    expect(inert('foot')).toBe(true)
+    expect(inert('elsewhere')).toBe(true)
+    expect(inert('scrim'), 'a press on the surface’s own scrim has to reach it').toBe(false)
+    expect(inert('layer')).toBe(false)
+    expect(inert('shell')).toBe(false)
+    expect(inert('region'), 'what is said to the page is still said').toBe(false)
+
+    rerender(<Page open={false} />)
+    for (const id of ['bar', 'foot', 'elsewhere', 'region']) expect(inert(id)).toBe(false)
+  })
+})
+
+describe('a wheel while a surface is open', () => {
+  it('moves what is inside the surface, as far as it goes, and nothing behind it', () => {
+    function Page(): ReactNode {
+      return (
+        <Surface id="sheet" open options={{ still: true }}>
+          <div data-testid="body">
+            <p data-testid="words">words</p>
+          </div>
+          <header data-testid="header" />
+        </Surface>
+      )
+    }
+    const { getByTestId } = render(<Page />)
+    const body = getByTestId('body')
+    sized(body, { top: 0, height: 500, shows: 200 })
+    expect(wheel(getByTestId('words'), 100), 'the body has room below').toBe(false)
+    expect(wheel(getByTestId('words'), -100), 'the body is at its start').toBe(true)
+    sized(body, { top: 300, height: 500, shows: 200 })
+    expect(wheel(getByTestId('words'), 100), 'the body is at its end').toBe(true)
+    expect(wheel(getByTestId('words'), -100), 'the body has room above').toBe(false)
+    expect(wheel(getByTestId('header'), 100), 'a part with nothing to scroll').toBe(true)
+    expect(wheel(document.body, 100), 'the page behind').toBe(true)
+  })
+
+  it('is held by the surface that is on top and by no other', () => {
+    function Page({ upper }: { readonly upper: boolean }): ReactNode {
+      return (
+        <>
+          <Surface id="lower" open options={{ still: true }}>
+            <div data-testid="lower-body" />
+          </Surface>
+          <Surface id="upper" open={upper} options={{ still: true }}>
+            <div data-testid="upper-body" />
+          </Surface>
+        </>
+      )
+    }
+    const { getByTestId, rerender } = render(<Page upper={false} />)
+    sized(getByTestId('lower-body'), { top: 0, height: 500, shows: 200 })
+    expect(wheel(getByTestId('lower-body'), 100), 'the only surface scrolls its own body').toBe(false)
+
+    rerender(<Page upper />)
+    sized(getByTestId('upper-body'), { top: 0, height: 500, shows: 200 })
+    expect(wheel(getByTestId('upper-body'), 100), 'the surface on top scrolls its own body').toBe(false)
+    expect(wheel(getByTestId('lower-body'), 100), 'the surface under it holds nothing of its own').toBe(true)
+
+    rerender(<Page upper={false} />)
+    expect(wheel(getByTestId('lower-body'), 100), 'it holds again once the one over it has gone').toBe(false)
+  })
+
+  it('lets a wheel go once the surface has gone', () => {
+    const { rerender, container } = render(<Surface id="sheet" open options={{ still: true }} />)
+    expect(wheel(container, 100)).toBe(true)
+    act(() => {
+      rerender(<Surface id="sheet" open={false} options={{ still: true }} />)
+    })
+    expect(wheel(container, 100)).toBe(false)
+  })
+})
+
+describe('a key that scrolls while a surface is open', () => {
+  function Page(): ReactNode {
+    return (
+      <Surface id="sheet" open options={{ still: true }}>
+        <div data-testid="list">
+          <p tabIndex={-1} data-testid="in-list">
+            one
+          </p>
+        </div>
+        <input data-testid="field" type="text" />
+        <textarea data-testid="area" />
+        <select data-testid="select">
+          <option>a</option>
+        </select>
+        <input data-testid="radio" type="radio" />
+        <input data-testid="check" type="checkbox" />
+        <div data-testid="edit" contentEditable="true" />
+        <div role="slider" tabIndex={0} data-testid="slider" />
+        <button type="button" data-testid="button">
+          press
+        </button>
+        <details>
+          <summary data-testid="summary">more</summary>
+        </details>
+        <a href="#there" data-testid="link">
+          link
+        </a>
+        <h2 data-testid="title">title</h2>
+      </Surface>
+    )
+  }
+  const every = [...TOWARDS_THE_END, ...TOWARDS_THE_START]
+
+  it('is the field’s own, the select’s, the choice’s and the slider’s, which read it themselves', () => {
+    const { getByTestId } = render(<Page />)
+    for (const id of ['field', 'area', 'select', 'radio', 'edit', 'slider']) {
+      for (const key of every) expect(press(getByTestId(id), key), `${key} at ${id}`).toBe(false)
+      expect(press(getByTestId(id), ' ', { shiftKey: true }), `Shift+Space at ${id}`).toBe(false)
+    }
+  })
+
+  it('is a press where Space presses the part: a button, a checkbox, a summary', () => {
+    const { getByTestId } = render(<Page />)
+    for (const id of ['button', 'check', 'summary']) {
+      expect(press(getByTestId(id), ' '), `Space at ${id}`).toBe(false)
+      expect(press(getByTestId(id), ' ', { shiftKey: true }), `Shift+Space at ${id}`).toBe(false)
+      // The same part does not read an arrow or a page key, so these would go to the page.
+      for (const key of ['ArrowDown', 'PageDown', 'End', 'ArrowUp', 'PageUp', 'Home']) {
+        expect(press(getByTestId(id), key), `${key} at ${id}`).toBe(true)
+      }
+    }
+  })
+
+  it('is cancelled where nothing in the surface reads it or can follow it, so it never reaches the page', () => {
+    const { getByTestId } = render(<Page />)
+    for (const id of ['title', 'link', 'in-list']) {
+      for (const key of every) expect(press(getByTestId(id), key), `${key} at ${id}`).toBe(true)
+      expect(press(getByTestId(id), ' ', { shiftKey: true }), `Shift+Space at ${id}`).toBe(true)
+    }
+    expect(press(document.body, 'PageDown'), 'with the focus on the page').toBe(true)
+    // Keys that scroll nothing, and Space held with a command key, are no scroll.
+    expect(press(getByTestId('title'), 'a')).toBe(false)
+    expect(press(getByTestId('title'), 'Tab')).toBe(false)
+    expect(press(getByTestId('title'), ' ', { ctrlKey: true })).toBe(false)
+  })
+
+  it('is the scroller’s, inside the surface, as far as it goes, and then nothing moves', () => {
+    const { getByTestId } = render(<Page />)
+    const list = getByTestId('list')
+    const item = getByTestId('in-list')
+    sized(list, { top: 0, height: 500, shows: 200 })
+    for (const key of TOWARDS_THE_END) expect(press(item, key), `${key} with room below`).toBe(false)
+    for (const key of TOWARDS_THE_START) expect(press(item, key), `${key} at the start`).toBe(true)
+    expect(press(item, ' ', { shiftKey: true }), 'Shift+Space at the start').toBe(true)
+
+    sized(list, { top: 300, height: 500, shows: 200 })
+    for (const key of TOWARDS_THE_END) expect(press(item, key), `${key} at the end`).toBe(true)
+    for (const key of TOWARDS_THE_START) expect(press(item, key), `${key} with room above`).toBe(false)
+    expect(press(item, ' ', { shiftKey: true }), 'Shift+Space with room above').toBe(false)
+  })
+
+  it('is held by the surface that is on top and gone with it', () => {
+    function Two({ upper }: { readonly upper: boolean }): ReactNode {
+      return (
+        <>
+          <Surface id="lower" open options={{ still: true }}>
+            <div data-testid="lower-list">
+              <button type="button" data-testid="lower-item">
+                one
+              </button>
+            </div>
+          </Surface>
+          <Surface id="upper" open={upper} options={{ still: true }}>
+            <div data-testid="upper-list">
+              <p tabIndex={-1} data-testid="upper-item">
+                one
+              </p>
+            </div>
+          </Surface>
+        </>
+      )
+    }
+    const { getByTestId, rerender } = render(<Two upper={false} />)
+    sized(getByTestId('lower-list'), { top: 0, height: 500, shows: 200 })
+    expect(press(getByTestId('lower-item'), 'PageDown'), 'the only surface lets its list scroll').toBe(false)
+    rerender(<Two upper />)
+    expect(press(getByTestId('lower-item'), 'PageDown'), 'the surface on top holds the page').toBe(true)
+    sized(getByTestId('upper-list'), { top: 0, height: 500, shows: 200 })
+    expect(press(getByTestId('upper-item'), 'PageDown'), 'the surface on top lets its own list scroll').toBe(false)
+    rerender(<Two upper={false} />)
+    expect(press(getByTestId('lower-item'), 'PageDown'), 'it holds again once the one over it has gone').toBe(false)
+    act(() => {
+      rerender(<Surface id="sheet" open={false} options={{ still: true }} />)
+    })
+    expect(press(document.body, 'PageDown'), 'nothing holds the page once the surface has gone').toBe(false)
+  })
+})

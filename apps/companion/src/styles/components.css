@@ -829,6 +829,11 @@ textarea::placeholder {
  * drag and handed back to a spring on release.
  */
 
+/* The scrim and the dialog of one sheet: a branch of the page that draws no box of its own. */
+.sheet-layer {
+  display: contents;
+}
+
 .scrim {
   position: fixed;
   inset: 0;
