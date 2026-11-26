@@ -237,16 +237,16 @@ fn delete_the_newest(service: &ChangeSetService, change_set_id: ChangeSetId) {
         .last()
         .map(|summary| summary.version)
         .expect("a change set holds a version");
-    if let Err(refusal) = service.delete_version(change_set_id, newest, None) {
-        assert!(
-            matches!(refusal, ChangeSetError::WrongState { .. }),
-            "only a version that something holds is kept: {refusal}"
-        );
+    if let Err(refusal) = service.delete_version(change_set_id, newest, None)
+        && !matches!(refusal, ChangeSetError::WrongState { .. })
+    {
+        panic!("only a version that something holds is kept: {refusal}");
     }
 }
 
-/// Runs every schedule of three calls of one change set, under one variant.
-fn explore(variant: Variant) {
+/// Runs every schedule of three calls of one change set, under one variant, and returns the first
+/// thing that went against the claim, once the schedule it happened in has ended.
+fn explore(variant: Variant) -> Option<String> {
     let fixture = Fixture::create();
     let path = ordinary_repository(fixture.work(), "interleaved");
     support::write(&path, "README.md", "one\n");
@@ -262,6 +262,7 @@ fn explore(variant: Variant) {
     let mut change_set_id = None;
     let mut first = None;
     let mut highest = 0_u64;
+    let mut violation = None;
     for (index, schedule) in schedules().into_iter().enumerate() {
         if index % SCHEDULES_PER_CHANGE_SET == 0 {
             let record =
@@ -374,65 +375,80 @@ fn explore(variant: Variant) {
                 match (failing == Some(call), outcome) {
                     (false, Ok(version)) => highest = highest.max(version),
                     (true, Err(_)) => {}
-                    (failing, outcome) => panic!(
-                        "call {call} of schedule {schedule:?} under {variant:?}: failing {failing}, \
-                         answered {outcome:?}"
-                    ),
+                    (failing, outcome) => {
+                        violation.get_or_insert_with(|| {
+                            format!(
+                                "call {call} of schedule {schedule:?} under {variant:?}: failing \
+                                 {failing}, answered {outcome:?}"
+                            )
+                        });
+                    }
                 }
                 if variant == Variant::DeletingTheNewest {
                     delete_the_newest(service, change_set_id);
                 }
                 let rows = service.versions(change_set_id).expect("the versions read");
-                for pair in rows.windows(2) {
-                    assert!(
-                        pair[0].captured_at_ms <= pair[1].captured_at_ms,
-                        "version {} is dated {} and the version {} above it {}, after step \
-                         {position} of schedule {schedule:?} under {variant:?}",
-                        pair[0].version.get(),
-                        pair[0].captured_at_ms.get(),
-                        pair[1].version.get(),
-                        pair[1].captured_at_ms.get(),
-                    );
+                if let Some(pair) = rows
+                    .windows(2)
+                    .find(|pair| pair[0].captured_at_ms > pair[1].captured_at_ms)
+                {
+                    violation.get_or_insert_with(|| {
+                        format!(
+                            "version {} is dated {} and the version {} above it {}, after step \
+                             {position} of schedule {schedule:?} under {variant:?}",
+                            pair[0].version.get(),
+                            pair[0].captured_at_ms.get(),
+                            pair[1].version.get(),
+                            pair[1].captured_at_ms.get(),
+                        )
+                    });
                 }
-                assert_eq!(
-                    service.counter(change_set_id).expect("the counter reads"),
-                    Some(highest + 1),
-                    "the counter is one above the highest number stored, after step {position} \
-                     of schedule {schedule:?} under {variant:?}"
-                );
+                let counter = service.counter(change_set_id).expect("the counter reads");
+                if counter != Some(highest + 1) {
+                    violation.get_or_insert_with(|| {
+                        format!(
+                            "the counter is {counter:?} and the highest number stored {highest}, \
+                             after step {position} of schedule {schedule:?} under {variant:?}"
+                        )
+                    });
+                }
             }
         });
+        if violation.is_some() {
+            return violation;
+        }
     }
+    None
 }
 
 /// Every order of two captures and a derive, with the clock rising between the steps.
 #[test]
 fn dates_follow_numbers_in_every_order_of_two_captures_and_a_derive() {
-    explore(Variant::Rising);
+    assert_eq!(explore(Variant::Rising), None);
 }
 
 /// The same orders with the clock stepping back at every step.
 #[test]
 fn dates_follow_numbers_when_the_clock_steps_back_at_every_step() {
-    explore(Variant::SteppingBack);
+    assert_eq!(explore(Variant::SteppingBack), None);
 }
 
 /// The same orders with the call held first failing after its number is taken.
 #[test]
 fn a_call_that_fails_to_build_its_record_takes_no_number_in_any_order() {
-    explore(Variant::FailingToBuild);
+    assert_eq!(explore(Variant::FailingToBuild), None);
 }
 
 /// The same orders with the first capture refused by the store for a parent that is not there.
 #[test]
 fn a_capture_the_store_refuses_takes_no_number_in_any_order() {
-    explore(Variant::FailingToStore);
+    assert_eq!(explore(Variant::FailingToStore), None);
 }
 
 /// The same orders with the newest version deleted after each call that commits.
 #[test]
 fn dates_follow_numbers_when_the_newest_version_is_deleted_between_calls() {
-    explore(Variant::DeletingTheNewest);
+    assert_eq!(explore(Variant::DeletingTheNewest), None);
 }
 
 /// The retained versions of a change set with their dates, and the counter, as a reader sees them.
@@ -454,31 +470,19 @@ fn rows_of(fixture: &Fixture, change_set_id: ChangeSetId) -> DatesSnapshot {
     }
 }
 
-/// Asserts that the store holds the list of dates of a change set and that it equals the rows.
-fn the_list_is_the_rows(fixture: &Fixture, change_set_id: ChangeSetId, when: &str) {
-    assert_eq!(
+/// The list of dates the store holds for a change set, when it holds one, and the rows it is
+/// derived from.
+fn list_and_rows(
+    fixture: &Fixture,
+    change_set_id: ChangeSetId,
+) -> (Option<DatesSnapshot>, DatesSnapshot) {
+    (
         fixture
             .service()
             .dates_snapshot(change_set_id)
             .expect("the list reads"),
-        Some(rows_of(fixture, change_set_id)),
-        "the list of dates equals the rows {when}"
-    );
-}
-
-/// Asserts that the store holds no list of dates of a change set, or one that equals the rows.
-fn the_list_is_the_rows_or_none(fixture: &Fixture, change_set_id: ChangeSetId, when: &str) {
-    if let Some(list) = fixture
-        .service()
-        .dates_snapshot(change_set_id)
-        .expect("the list reads")
-    {
-        assert_eq!(
-            list,
-            rows_of(fixture, change_set_id),
-            "a list that is kept equals the rows {when}"
-        );
-    }
+        rows_of(fixture, change_set_id),
+    )
 }
 
 /// What a second connection does that moves a change set's counter and its count: it stores a
@@ -531,10 +535,20 @@ fn a_change_set_with_one_version(
 fn the_derived_dates_equal_the_rows_after_every_insert_failure_and_delete() {
     let (fixture, workspace, change_set_id, _probe) = a_change_set_with_one_version("equal");
     let service = fixture.service();
-    the_list_is_the_rows(&fixture, change_set_id, "after the first version");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert_eq!(
+        list,
+        Some(rows),
+        "the list of dates equals the rows after the first version"
+    );
     for round in 2..=4 {
         capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
-        the_list_is_the_rows(&fixture, change_set_id, &format!("after version {round}"));
+        let (list, rows) = list_and_rows(&fixture, change_set_id);
+        assert_eq!(
+            list,
+            Some(rows),
+            "the list of dates equals the rows after version {round}"
+        );
     }
 
     capture_into(
@@ -544,22 +558,45 @@ fn the_derived_dates_equal_the_rows_after_every_insert_failure_and_delete() {
         Some(a_version_that_is_not_there(change_set_id)),
     )
     .expect_err("a version derived from nothing is refused");
-    the_list_is_the_rows_or_none(&fixture, change_set_id, "after a refused insert");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert!(
+        list.is_none_or(|list| list == rows),
+        "a list that is kept equals the rows after a refused insert"
+    );
     service.fail_next_record();
     capture_into(&fixture, workspace, Some(change_set_id), None)
         .expect_err("a version whose record is not built is refused");
-    the_list_is_the_rows_or_none(&fixture, change_set_id, "after a refused record");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert!(
+        list.is_none_or(|list| list == rows),
+        "a list that is kept equals the rows after a refused record"
+    );
     capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
-    the_list_is_the_rows(&fixture, change_set_id, "after the version that follows");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert_eq!(
+        list,
+        Some(rows),
+        "the list of dates equals the rows after the version that follows"
+    );
 
     service
         .delete_version(change_set_id, ChangeSetVersion::new(5), None)
         .expect("nothing holds the newest");
-    the_list_is_the_rows(&fixture, change_set_id, "after the newest is deleted");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert_eq!(
+        list,
+        Some(rows),
+        "the list of dates equals the rows after the newest is deleted"
+    );
     service
         .delete_version(change_set_id, ChangeSetVersion::new(1), None)
         .expect("nothing holds the oldest");
-    the_list_is_the_rows(&fixture, change_set_id, "after the oldest is deleted");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert_eq!(
+        list,
+        Some(rows),
+        "the list of dates equals the rows after the oldest is deleted"
+    );
 }
 
 /// A write through another connection makes the next call build the list again, and only that.
@@ -586,7 +623,12 @@ fn a_second_connection_s_write_makes_the_next_call_rebuild_the_list() {
     }
     capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
     assert_eq!(probe.scans.load(Ordering::SeqCst), 2, "the delete was seen");
-    the_list_is_the_rows(&fixture, change_set_id, "after the rebuild");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert_eq!(
+        list,
+        Some(rows),
+        "the list of dates equals the rows after the rebuild"
+    );
 
     // Another writer stores a version: the counter and the count both move.
     another_writer_stores_a_copy(&journal, change_set_id, 2);
@@ -597,7 +639,12 @@ fn a_second_connection_s_write_makes_the_next_call_rebuild_the_list() {
         5,
         "the number the other writer took is not handed out again"
     );
-    the_list_is_the_rows(&fixture, change_set_id, "after the second rebuild");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert_eq!(
+        list,
+        Some(rows),
+        "the list of dates equals the rows after the second rebuild"
+    );
 }
 
 /// A pair that moves between the build of the list and the transaction ends the attempt with
@@ -631,7 +678,12 @@ fn a_pair_that_moves_before_the_transaction_ends_the_attempt_and_the_call_goes_a
         3,
         "the number the other writer took is not handed out again"
     );
-    the_list_is_the_rows(&fixture, change_set_id, "after the retry");
+    let (list, rows) = list_and_rows(&fixture, change_set_id);
+    assert_eq!(
+        list,
+        Some(rows),
+        "the list of dates equals the rows after the retry"
+    );
 }
 
 /// A call that finds the pair moved on every attempt is refused, and stores nothing.
