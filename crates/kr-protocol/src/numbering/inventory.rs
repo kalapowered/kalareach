@@ -100,6 +100,9 @@ pub struct Site {
 /// The pattern the schema gives every counter, which is how a numbered type is found.
 pub const COUNTER_PATTERN: &str = "^(0|[1-9][0-9]*)$";
 
+/// The type a schema gives a plain integer field of a fixed width.
+pub const PLAIN_INTEGER: &str = "integer";
+
 /// The types that are counters and are numbered: every field of these types has a row.
 pub const NUMBERED_TYPES: &[&str] = &[
     "AgentBindingRevision",
@@ -1470,5 +1473,79 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    /// KR-REQ-10.49: a field the schema declares with the plain integer type is numbered, whatever
+    /// its name: the reader finds `revision` and `version` fields of that type that have no counter
+    /// type, and fields of that type that are not named like a counter at all.
+    #[test]
+    fn a_field_the_schema_declares_as_a_plain_integer_is_numbered() {
+        let found = numbered_fields(&protocol_schema());
+        for field in [
+            "ConfigurationDocument.revision",
+            "ConfigurationDocument.version",
+            "ProtocolVersion.major",
+            "PairStatus.open.remaining_confirmations",
+            "VoiceStartParams.duration_seconds",
+        ] {
+            assert!(
+                found
+                    .get(field)
+                    .is_some_and(|types| types.contains(PLAIN_INTEGER)),
+                "{field} is not found as a plain integer"
+            );
+        }
+    }
+
+    /// Counts the places where a field's schema declares the integer type, by walking the schema
+    /// and not by the reader: a node of that type that sits below a `properties` entry.
+    fn integer_nodes_below_properties(node: &Value, below: bool) -> usize {
+        let Value::Object(map) = node else {
+            return match node {
+                Value::Array(items) => items
+                    .iter()
+                    .map(|item| integer_nodes_below_properties(item, below))
+                    .sum(),
+                _ => 0,
+            };
+        };
+        let own = usize::from(
+            below
+                && match map.get("type") {
+                    Some(Value::String(name)) => name == "integer",
+                    Some(Value::Array(names)) => names.iter().any(|name| name == "integer"),
+                    _ => false,
+                },
+        );
+        own + map
+            .iter()
+            .map(|(key, value)| match key.as_str() {
+                "$defs" => value.as_object().map_or(0, |definitions| {
+                    definitions
+                        .values()
+                        .map(|definition| integer_nodes_below_properties(definition, false))
+                        .sum()
+                }),
+                "properties" => value.as_object().map_or(0, |properties| {
+                    properties
+                        .values()
+                        .map(|property| integer_nodes_below_properties(property, true))
+                        .sum()
+                }),
+                _ => integer_nodes_below_properties(value, below),
+            })
+            .sum::<usize>()
+    }
+
+    /// KR-REQ-10.49: the reader finds every field the schema declares with the plain integer type,
+    /// counted another way: a new field of that type that the reader misses fails here.
+    #[test]
+    fn every_plain_integer_field_of_the_schema_is_found() {
+        let schema = protocol_schema();
+        let found = numbered_fields(&schema)
+            .values()
+            .filter(|types| types.contains(PLAIN_INTEGER))
+            .count();
+        assert_eq!(found, integer_nodes_below_properties(&schema, false));
     }
 }
