@@ -147,6 +147,20 @@ impl KeySecret {
         numbering::token(&self.numbering_key(subject, bound), domain, subject, value)
     }
 
+    /// Returns the token a reader whose history reaches back to `bound` (milliseconds) is shown for
+    /// `revision` of the item `key` names: the key's form of [`Domain::Revision`], drawn from the
+    /// item's key and the bound, so it is the same on every read, changes with the revision, and says
+    /// nothing of any other item's.
+    #[must_use]
+    pub fn item_token(&self, key: &AttentionKey, revision: u64, bound: u64) -> u64 {
+        self.token(
+            Domain::Revision,
+            &Subject::new("item", key.as_str().as_bytes()),
+            revision,
+            bound,
+        )
+    }
+
     /// Returns the form of `subject` a key carries: a digest under this secret, and nothing else.
     #[must_use]
     pub fn keyable(&self, subject: &str) -> String {

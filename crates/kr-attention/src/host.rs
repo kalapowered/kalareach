@@ -685,7 +685,8 @@ impl Attention {
     /// own, without changing anything.
     ///
     /// A host asks before it dispatches, so a request the store will refuse is a rejection of the
-    /// action rather than an outcome nobody can establish.
+    /// action rather than an outcome nobody can establish. A device whose history has a bound names
+    /// the tokens it was shown, and is never refused for the number it names.
     ///
     /// # Errors
     ///
@@ -697,19 +698,11 @@ impl Attention {
         items: &[AttentionItemRevision],
     ) -> Result<()> {
         self.live()?;
-        for requested in items {
-            if let Some(item) = self.state.engine.item(&requested.key)
-                && self.state.engine.shown_to(viewer, item)
-                && requested.revision.get() > item.revision
-            {
-                return Err(crate::Error::RevisionAhead {
-                    key: requested.key.as_str().to_owned(),
-                    revision: requested.revision.get(),
-                    current: item.revision,
-                });
-            }
-        }
-        Ok(())
+        let requested: Vec<(AttentionKey, u64)> = items
+            .iter()
+            .map(|item| (item.key.clone(), item.revision.get()))
+            .collect();
+        self.state.engine.check_revisions(viewer, &requested)
     }
 
     /// Records one actor's acknowledgement of each item, at the revision the actor saw it.

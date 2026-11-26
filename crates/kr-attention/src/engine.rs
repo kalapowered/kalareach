@@ -243,13 +243,14 @@ impl Item {
         self.session_id.or_else(|| self.origin.session())
     }
 
-    /// Returns this item as the wire type, for one actor.
+    /// Returns this item as the wire type, for one actor, carrying `revision` as the number the
+    /// caller is shown for the item's revision ([`Engine::shown_revision`]).
     ///
     /// The host's own words travel with it. A session's text does not: the wire item's summary is
     /// null here, and whoever serves the item reads the text from [`Text::Record`] when the caller
     /// may be served it.
     #[must_use]
-    pub fn to_wire(&self, acknowledged: bool) -> AttentionItem {
+    pub fn to_wire(&self, acknowledged: bool, revision: u64) -> AttentionItem {
         AttentionItem {
             key: self.key.clone(),
             rule: self.rule,
@@ -269,10 +270,22 @@ impl Item {
             awaiting_delivery: self.pending_handoff.is_some(),
             acknowledged,
             uncertain: self.uncertain,
-            revision: U64::new(self.revision),
+            revision: U64::new(revision),
             automation: Nullable(self.automation.clone()),
         }
     }
+}
+
+/// What a number a caller names for an item's revision stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// The number the caller is shown for the item's current revision.
+    Current,
+    /// A revision past the item's own, which the host never handed out to a caller whose numbers
+    /// are its own.
+    Ahead,
+    /// Any other number: an earlier revision, or one that was never given.
+    Stale,
 }
 
 /// What the engine decided, for the host to act on.
@@ -675,8 +688,12 @@ impl Engine {
             .filter(|item| session.is_none_or(|session_id| item.session() == Some(session_id)))
             .filter_map(|item| {
                 let acknowledged = self.is_acknowledged(actor, item);
-                (include_acknowledged || !acknowledged)
-                    .then(|| (item.to_wire(acknowledged), item.text.record()))
+                (include_acknowledged || !acknowledged).then(|| {
+                    (
+                        item.to_wire(acknowledged, self.shown_revision(viewer, item)),
+                        item.text.record(),
+                    )
+                })
             })
             .collect();
         items.sort_by(|left, right| {
@@ -689,14 +706,83 @@ impl Engine {
         items
     }
 
+    /// The number `viewer` is shown for an item's revision.
+    ///
+    /// The owner and a device whose grant starts at the beginning of time are shown the host's own
+    /// revision. A device whose history has a bound is shown a token of the item's key, its
+    /// revision and the bound ([`crate::key::KeySecret::item_token`]): it changes at each
+    /// occurrence, is unrelated across items, and can be compared for equality and for nothing
+    /// else, so it says nothing of how many revisions the host handed out before the device's
+    /// history began.
+    #[must_use]
+    pub fn shown_revision(&self, viewer: &Viewer<'_>, item: &Item) -> u64 {
+        match viewer.numbering_bound() {
+            None => item.revision,
+            Some(bound) => self.keys.item_token(&item.key, item.revision, bound),
+        }
+    }
+
+    /// What the number `named` stands for as `viewer`'s name for one item's revision.
+    fn standing(&self, viewer: &Viewer<'_>, item: &Item, named: u64) -> Standing {
+        if viewer.numbering_bound().is_some() {
+            // A device with a bound is told nothing of the host's own numbers, so a number that is
+            // not the item's current token is stale however it compares with the item's revision.
+            return if named == self.shown_revision(viewer, item) {
+                Standing::Current
+            } else {
+                Standing::Stale
+            };
+        }
+        match named.cmp(&item.revision) {
+            core::cmp::Ordering::Equal => Standing::Current,
+            core::cmp::Ordering::Greater => Standing::Ahead,
+            core::cmp::Ordering::Less => Standing::Stale,
+        }
+    }
+
+    /// Answers whether an acknowledgement is refused for naming a revision past an item's own,
+    /// without changing anything.
+    ///
+    /// This is the one decision both [`Self::acknowledge`] and a host that asks before it
+    /// dispatches an action act on, so a request is refused at admission exactly when it is
+    /// refused at execution. A revision past an item's own is one the host never handed out to the
+    /// owner or to a device whose grant starts at the beginning of time. A device whose history has
+    /// a bound names tokens, and no number it names is past anything: it is never refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::RevisionAhead`] when a visible item is named at a revision past its
+    /// own by a caller that is shown the host's revisions.
+    pub fn check_revisions(
+        &self,
+        viewer: &Viewer<'_>,
+        requested: &[(AttentionKey, u64)],
+    ) -> crate::Result<()> {
+        for (key, named) in requested {
+            if let Some(item) = self.items.get(key)
+                && self.shown_to(viewer, item)
+                && self.standing(viewer, item, *named) == Standing::Ahead
+            {
+                return Err(crate::Error::RevisionAhead {
+                    key: key.as_str().to_owned(),
+                    revision: *named,
+                    current: item.revision,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Records one actor's acknowledgement of each item, at the revision the actor saw it.
     ///
     /// The whole request is decided before anything is recorded. A revision past an item's own is
-    /// one the host never handed out, and the request is refused whole. Otherwise each item is
-    /// acknowledged when it is still at the revision named and this caller may see it; an item
+    /// one the host never handed out, and the request is refused whole ([`Self::check_revisions`]).
+    /// Otherwise each item is acknowledged when the number named is the one `viewer` is shown for
+    /// the item's current revision ([`Self::shown_revision`]) and this caller may see it; an item
     /// that has moved on, has gone, or is outside the caller's scope is returned as stale and
-    /// nothing is recorded for it, so an acknowledgement never covers work the caller did not see
-    /// and never tells a caller anything about an item it may not see.
+    /// nothing is recorded for it, and so is any other number a caller with a bound names, so an
+    /// acknowledgement never covers work the caller did not see and never tells a caller anything
+    /// about an item it may not see.
     ///
     /// Nothing about the host's own reminders changes. Section 23 makes an acknowledgement affect
     /// only the actor that made it, so one device marking an approval seen does not stop the host
@@ -704,8 +790,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns [`crate::Error::RevisionAhead`] when a visible item is named at a revision past its
-    /// own, and then nothing is recorded.
+    /// Returns [`crate::Error::RevisionAhead`] as [`Self::check_revisions`] does, and then nothing
+    /// is recorded.
     pub fn acknowledge(
         &mut self,
         actor: &ActorId,
@@ -713,25 +799,17 @@ impl Engine {
         viewer: &Viewer<'_>,
         reading: HostReading,
     ) -> crate::Result<(Vec<AttentionKey>, Vec<AttentionKey>)> {
-        for (key, revision) in requested {
-            if let Some(item) = self.items.get(key)
-                && self.shown_to(viewer, item)
-                && *revision > item.revision
-            {
-                return Err(crate::Error::RevisionAhead {
-                    key: key.as_str().to_owned(),
-                    revision: *revision,
-                    current: item.revision,
-                });
-            }
-        }
+        self.check_revisions(viewer, requested)?;
         let mut acknowledged = Vec::new();
         let mut stale = Vec::new();
         for (key, revision) in requested {
             let current = self
                 .items
                 .get(key)
-                .filter(|item| self.shown_to(viewer, item) && item.revision == *revision)
+                .filter(|item| {
+                    self.shown_to(viewer, item)
+                        && self.standing(viewer, item, *revision) == Standing::Current
+                })
                 .map(|item| item.revision);
             match current {
                 Some(revision) => {

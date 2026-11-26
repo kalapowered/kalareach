@@ -128,6 +128,14 @@ impl Viewer<'_> {
         }
     }
 
+    /// The moment, in UTC milliseconds, that the numbers this caller is shown are drawn for, or none
+    /// when it is shown the host's own: the owner and a device whose grant starts at the beginning
+    /// of time are, and any other device's history has a bound that its numbers depend on.
+    #[must_use]
+    pub fn numbering_bound(&self) -> Option<u64> {
+        (!self.reaches_every_moment()).then(|| self.history_from_ms())
+    }
+
     /// Whether this caller's history reaches back to every moment, so that nothing the host
     /// recorded lies outside what it may be shown.
     ///
