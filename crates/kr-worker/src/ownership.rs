@@ -2435,20 +2435,36 @@ fn signal_surviving(
     how: kr_ipc::identity::Stop,
     chosen: impl Fn(&ProcessStartIdentity) -> bool,
 ) {
-    use kr_ipc::identity::Stopped;
-
     for identity in owned.surviving() {
         if !chosen(&identity) {
             continue;
         }
-        match kr_ipc::identity::stop_process(&identity, how) {
-            Stopped::Signalled | Stopped::Gone | Stopped::Unsupported => {}
-            Stopped::Refused(why) | Stopped::Unsafe(why) => owned.note_unestablished(format!(
-                "process {} could not be stopped: {why}",
-                identity.pid.get()
-            )),
+        if let Some(note) =
+            unestablished_note(&identity, kr_ipc::identity::stop_process(&identity, how))
+        {
+            owned.note_unestablished(note);
         }
     }
+}
+
+/// What the closure is told about one process whose stop was answered with `answer`: nothing when
+/// it was signalled, is gone or has no such request, and the reason when it could not be stopped.
+#[cfg(unix)]
+fn unestablished_note(
+    identity: &ProcessStartIdentity,
+    answer: kr_ipc::identity::Stopped,
+) -> Option<String> {
+    use kr_ipc::identity::Stopped;
+
+    let why = match answer {
+        Stopped::Signalled | Stopped::Gone | Stopped::Unsupported => return None,
+        Stopped::Refused(why) | Stopped::Unsafe(why) => why,
+        Stopped::Declined(refused) => refused.to_string(),
+    };
+    Some(format!(
+        "process {} could not be stopped: {why}",
+        identity.pid.get()
+    ))
 }
 
 /// Asks every process the boundary holds to stop.
@@ -2499,6 +2515,42 @@ mod tests {
 
     fn identity(pid: u64) -> ProcessStartIdentity {
         ProcessStartIdentity::new(pid, ProcessStartSource::MacosProcBsdInfo, 1)
+    }
+
+    /// A refusal that the held send itself gives, before any signal, for an identity of this
+    /// process with a start no process has, is named to the closure with its sentence; the other
+    /// answers keep their course. It sends nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_the_held_send_declined_is_named_with_its_sentence() {
+        use kr_ipc::identity::{Stop, Stopped, process_start_identity, stop_process};
+
+        let own = process_start_identity(std::process::id()).expect("this process");
+        let forged = ProcessStartIdentity::new(own.pid.get(), own.source, u64::MAX);
+        let answer = stop_process(&forged, Stop::Kill);
+        assert!(
+            matches!(answer, Stopped::Declined(_)),
+            "the held send declines this process: {answer:?}"
+        );
+        assert_eq!(
+            unestablished_note(&forged, answer),
+            Some(format!(
+                "process {} could not be stopped: refused to signal process {}: it is this \
+                 process itself",
+                own.pid.get(),
+                own.pid.get()
+            ))
+        );
+        assert_eq!(unestablished_note(&forged, Stopped::Signalled), None);
+        assert_eq!(unestablished_note(&forged, Stopped::Gone), None);
+        assert_eq!(unestablished_note(&forged, Stopped::Unsupported), None);
+        assert_eq!(
+            unestablished_note(&forged, Stopped::Unsafe("held".to_owned())),
+            Some(format!(
+                "process {} could not be stopped: held",
+                own.pid.get()
+            ))
+        );
     }
 
     /// The session field of a `/proc/<pid>/stat` line, counted from after the command name's

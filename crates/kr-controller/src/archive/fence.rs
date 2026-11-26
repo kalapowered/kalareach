@@ -181,6 +181,40 @@ fn stop(identity: &ProcessStartIdentity, how: kr_ipc::identity::Stop) -> kr_ipc:
     kr_ipc::identity::stop_process(identity, how)
 }
 
+/// Where a recorded process stands after the request to end, when that answer changes it.
+///
+/// Whether the process is gone is the kernel's word, asked at the next look: a version-bound
+/// signal that finds nothing can be a process that ran a new program in between.
+///
+/// A hold the platform could not take this time is not a refusal: the process stays to be ended,
+/// and a hold that cannot be taken at the end either is the reason it is named as a survivor. A
+/// process the held send declined before any signal stands refused, with the sentence of the
+/// refusal: it is not left pending, and it is not read as ended.
+#[cfg(unix)]
+fn terminate_standing(answer: kr_ipc::identity::Stopped) -> Option<Standing> {
+    use kr_ipc::identity::Stopped;
+
+    match answer {
+        Stopped::Signalled | Stopped::Gone | Stopped::Unsafe(_) | Stopped::Unsupported => None,
+        Stopped::Refused(why) => Some(Standing::Refused(why)),
+        Stopped::Declined(refused) => Some(Standing::Refused(refused.to_string())),
+    }
+}
+
+/// Whether the force reached a recorded process, and where it stands now when the answer changes
+/// it: only a delivered signal forces, and a process the system refused, the platform could not
+/// hold, or the held send declined stands refused.
+fn force_standing(answer: kr_ipc::identity::Stopped) -> (bool, Option<Standing>) {
+    use kr_ipc::identity::Stopped;
+
+    match answer {
+        Stopped::Signalled => (true, None),
+        Stopped::Gone | Stopped::Unsupported => (false, None),
+        Stopped::Refused(why) | Stopped::Unsafe(why) => (false, Some(Standing::Refused(why))),
+        Stopped::Declined(refused) => (false, Some(Standing::Refused(refused.to_string()))),
+    }
+}
+
 impl ArchiveService {
     /// Stops what a crashed session still owned, and reports it.
     ///
@@ -270,21 +304,8 @@ impl ArchiveService {
                 } else {
                     kr_ipc::identity::Stop::Terminate
                 };
-                match stop(&process.identity, request) {
-                    // Whether the process is gone is the kernel's word, asked at the next look:
-                    // a version-bound signal that finds nothing can be a process that ran a new
-                    // program in between.
-                    //
-                    // A hold the platform could not take this time is not a refusal: the process
-                    // stays to be ended, and a hold that cannot be taken at the end either is the
-                    // reason it is named as a survivor.
-                    kr_ipc::identity::Stopped::Signalled
-                    | kr_ipc::identity::Stopped::Gone
-                    | kr_ipc::identity::Stopped::Unsafe(_)
-                    | kr_ipc::identity::Stopped::Unsupported => {}
-                    kr_ipc::identity::Stopped::Refused(why) => {
-                        process.state = Standing::Refused(why);
-                    }
+                if let Some(standing) = terminate_standing(stop(&process.identity, request)) {
+                    process.state = standing;
                 }
             }
         }
@@ -305,16 +326,14 @@ impl ArchiveService {
         let mut forced_job = false;
         for process in &mut tracked {
             if matches!(process.state, Standing::Pending) {
-                match stop(&process.identity, kr_ipc::identity::Stop::Kill) {
-                    kr_ipc::identity::Stopped::Signalled => {
-                        process.forced = true;
-                        forced_job |= cfg!(windows);
-                    }
-                    kr_ipc::identity::Stopped::Gone | kr_ipc::identity::Stopped::Unsupported => {}
-                    kr_ipc::identity::Stopped::Refused(why)
-                    | kr_ipc::identity::Stopped::Unsafe(why) => {
-                        process.state = Standing::Refused(why);
-                    }
+                let (forced, standing) =
+                    force_standing(stop(&process.identity, kr_ipc::identity::Stop::Kill));
+                if forced {
+                    process.forced = true;
+                    forced_job |= cfg!(windows);
+                }
+                if let Some(standing) = standing {
+                    process.state = standing;
                 }
             }
         }
@@ -1040,6 +1059,77 @@ mod tests {
         assert!(matches!(
             read_group_under(root.path(), unit_path, true),
             Holders::None
+        ));
+    }
+}
+
+/// Each hands a real refusal of the held send straight to its pass's function, because the fence's
+/// liveness look answers "ended" for the forged start before either pass.
+#[cfg(test)]
+mod answers {
+    use kr_ipc::identity::{Stop, Stopped, process_start_identity};
+    use kr_protocol::identity::ProcessStartIdentity;
+
+    use super::*;
+
+    /// The refusal the fence's own stop gives, before any signal, for an identity of this process
+    /// with a start no process has, and the sentence it shows.
+    fn declined() -> (Stopped, String) {
+        let own = process_start_identity(std::process::id()).expect("this process");
+        let forged = ProcessStartIdentity::new(own.pid.get(), own.source, u64::MAX);
+        let answer = stop(&forged, Stop::Kill);
+        assert!(
+            matches!(answer, Stopped::Declined(_)),
+            "the held send declines this process: {answer:?}"
+        );
+        (
+            answer,
+            format!(
+                "refused to signal process {}: it is this process itself",
+                own.pid.get()
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_the_held_send_declined_stands_refused_after_the_request_to_end() {
+        let (answer, sentence) = declined();
+        let Some(Standing::Refused(text)) = terminate_standing(answer) else {
+            panic!("a declined process does not stay pending");
+        };
+        assert_eq!(text, sentence);
+        assert!(terminate_standing(Stopped::Signalled).is_none());
+        assert!(terminate_standing(Stopped::Gone).is_none());
+        assert!(terminate_standing(Stopped::Unsafe("held".to_owned())).is_none());
+        assert!(terminate_standing(Stopped::Unsupported).is_none());
+        assert!(matches!(
+            terminate_standing(Stopped::Refused("no".to_owned())),
+            Some(Standing::Refused(why)) if why == "no"
+        ));
+    }
+
+    #[test]
+    fn a_process_the_held_send_declined_is_not_forced_and_stands_refused() {
+        let (answer, sentence) = declined();
+        let (forced, Some(Standing::Refused(text))) = force_standing(answer) else {
+            panic!("a declined process is neither forced nor read as ended");
+        };
+        assert!(!forced);
+        assert_eq!(text, sentence);
+        assert!(matches!(force_standing(Stopped::Signalled), (true, None)));
+        assert!(matches!(force_standing(Stopped::Gone), (false, None)));
+        assert!(matches!(
+            force_standing(Stopped::Unsupported),
+            (false, None)
+        ));
+        assert!(matches!(
+            force_standing(Stopped::Refused("no".to_owned())),
+            (false, Some(Standing::Refused(why))) if why == "no"
+        ));
+        assert!(matches!(
+            force_standing(Stopped::Unsafe("held".to_owned())),
+            (false, Some(Standing::Refused(why))) if why == "held"
         ));
     }
 }

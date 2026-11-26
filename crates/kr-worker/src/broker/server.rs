@@ -483,28 +483,25 @@ impl Server {
     /// the server. Returns whether a signal was delivered: not when the server was already gone,
     /// which delivers nothing and so forces nothing.
     async fn ask(&self, stop: Stop, owned: &dyn Owned) -> bool {
-        match stop_process(&self.identity, stop) {
-            Stopped::Signalled => true,
-            Stopped::Gone | Stopped::Unsupported => false,
-            Stopped::Refused(why) | Stopped::Unsafe(why) => {
-                let mut held = self.child.lock().await;
-                let signalled = held.as_mut().is_some_and(|child| match stop {
-                    Stop::Kill => child.start_kill().is_ok(),
-                    _ => child
-                        .id()
-                        .and_then(|pid| i32::try_from(pid).ok())
-                        .and_then(rustix::process::Pid::from_raw)
-                        .is_some_and(|pid| {
-                            rustix::process::kill_process(pid, rustix::process::Signal::TERM)
-                                .is_ok()
-                        }),
-                });
-                if !signalled {
-                    owned.unsignalled(&self.identity, &why);
-                }
-                signalled
-            }
+        let why = match answered_by_identity(stop_process(&self.identity, stop)) {
+            Ok(signalled) => return signalled,
+            Err(why) => why,
+        };
+        let mut held = self.child.lock().await;
+        let signalled = held.as_mut().is_some_and(|child| match stop {
+            Stop::Kill => child.start_kill().is_ok(),
+            _ => child
+                .id()
+                .and_then(|pid| i32::try_from(pid).ok())
+                .and_then(rustix::process::Pid::from_raw)
+                .is_some_and(|pid| {
+                    rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_ok()
+                }),
+        });
+        if !signalled {
+            owned.unsignalled(&self.identity, &why);
         }
+        signalled
     }
 
     /// Ends the server, and everything the session recorded below it.
@@ -687,13 +684,34 @@ const KILL_ROUNDS: usize = 3;
 /// Signals one process by its identity, and says whether it was signalled; a refusal goes to
 /// `owned`.
 fn signal(process: &ProcessStartIdentity, stop: Stop, owned: &dyn Owned) -> bool {
-    match stop_process(process, stop) {
+    signal_answered(process, stop_process(process, stop), owned)
+}
+
+/// What the held send's answer for one process comes to: whether it was signalled, with a refusal
+/// of any kind passed to `owned`.
+fn signal_answered(process: &ProcessStartIdentity, answer: Stopped, owned: &dyn Owned) -> bool {
+    match answer {
         Stopped::Signalled => true,
         Stopped::Gone | Stopped::Unsupported => false,
         Stopped::Refused(why) | Stopped::Unsafe(why) => {
             owned.unsignalled(process, &why);
             false
         }
+        Stopped::Declined(refused) => {
+            owned.unsignalled(process, &refused.to_string());
+            false
+        }
+    }
+}
+
+/// What the held send's answer for the server comes to: whether a signal was delivered, or why
+/// the child the broker holds is asked instead.
+fn answered_by_identity(answer: Stopped) -> Result<bool, String> {
+    match answer {
+        Stopped::Signalled => Ok(true),
+        Stopped::Gone | Stopped::Unsupported => Ok(false),
+        Stopped::Refused(why) | Stopped::Unsafe(why) => Err(why),
+        Stopped::Declined(refused) => Err(refused.to_string()),
     }
 }
 
@@ -709,5 +727,117 @@ async fn wait_until_ended(
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use kr_ipc::identity::{Stop, Stopped, process_start_identity, stop_process};
+    use kr_protocol::identity::ProcessStartIdentity;
+
+    use super::{Owned, answered_by_identity, signal_answered};
+
+    /// The identity of this process with a start no process has: the answer of the held send is a
+    /// refusal before any signal, and a head that let the number through would still find
+    /// nothing to signal.
+    fn forged() -> ProcessStartIdentity {
+        let own = process_start_identity(std::process::id()).expect("this process");
+        ProcessStartIdentity::new(own.pid.get(), own.source, u64::MAX)
+    }
+
+    /// The refusal the held send itself gives for [`forged`], with the sentence it displays.
+    fn declined(identity: &ProcessStartIdentity) -> (Stopped, String) {
+        let answer = stop_process(identity, Stop::Kill);
+        let Stopped::Declined(refused) = &answer else {
+            panic!("the held send did not decline this process: {answer:?}");
+        };
+        let sentence = format!(
+            "refused to signal process {}: it is this process itself",
+            identity.pid.get()
+        );
+        assert_eq!(refused.to_string(), sentence);
+        (answer, sentence)
+    }
+
+    /// An owner that records what it is told could not be signalled.
+    #[derive(Default)]
+    struct Noted(Mutex<Vec<(u64, String)>>);
+
+    impl Owned for Noted {
+        fn below(&self, _server: &ProcessStartIdentity) -> Vec<ProcessStartIdentity> {
+            Vec::new()
+        }
+
+        fn left(&self, _process: &ProcessStartIdentity) -> bool {
+            false
+        }
+
+        fn forced(&self, _process: &ProcessStartIdentity) {}
+
+        fn unsignalled(&self, process: &ProcessStartIdentity, why: &str) {
+            self.0
+                .lock()
+                .expect("the notes")
+                .push((process.pid.get(), why.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_process_the_held_send_declined_is_noted_with_its_sentence_and_not_counted_signalled() {
+        let identity = forged();
+        let (answer, sentence) = declined(&identity);
+        let owned = Noted::default();
+        assert!(!signal_answered(&identity, answer, &owned));
+        assert_eq!(
+            *owned.0.lock().expect("the notes"),
+            vec![(identity.pid.get(), sentence)]
+        );
+    }
+
+    #[test]
+    fn a_server_the_held_send_declined_is_asked_through_the_child_the_broker_holds() {
+        let identity = forged();
+        let (answer, sentence) = declined(&identity);
+        assert_eq!(answered_by_identity(answer), Err(sentence));
+    }
+
+    #[test]
+    fn the_other_answers_of_the_held_send_keep_their_course() {
+        assert_eq!(answered_by_identity(Stopped::Signalled), Ok(true));
+        assert_eq!(answered_by_identity(Stopped::Gone), Ok(false));
+        assert_eq!(answered_by_identity(Stopped::Unsupported), Ok(false));
+        assert_eq!(
+            answered_by_identity(Stopped::Refused("no".to_owned())),
+            Err("no".to_owned())
+        );
+        assert_eq!(
+            answered_by_identity(Stopped::Unsafe("held".to_owned())),
+            Err("held".to_owned())
+        );
+        let identity = forged();
+        let owned = Noted::default();
+        assert!(signal_answered(&identity, Stopped::Signalled, &owned));
+        assert!(!signal_answered(&identity, Stopped::Gone, &owned));
+        assert!(!signal_answered(&identity, Stopped::Unsupported, &owned));
+        assert!(!signal_answered(
+            &identity,
+            Stopped::Refused("no".to_owned()),
+            &owned
+        ));
+        assert!(!signal_answered(
+            &identity,
+            Stopped::Unsafe("held".to_owned()),
+            &owned
+        ));
+        let noted: Vec<String> = owned
+            .0
+            .lock()
+            .expect("the notes")
+            .iter()
+            .map(|(_, why)| why.clone())
+            .collect();
+        assert_eq!(noted, ["no", "held"]);
     }
 }

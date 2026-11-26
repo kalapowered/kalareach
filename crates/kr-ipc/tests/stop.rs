@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kr_ipc::identity::{
     ProcessState, Stop, Stopped, process_start_identity, process_state, stop_process,
 };
+use kr_ipc::refusal::{Reason, Target};
 use kr_protocol::identity::ProcessStartIdentity;
 
 /// A process that runs until it is ended and, on Unix, ignores terminate and hang-up.
@@ -116,14 +117,51 @@ fn a_process_that_has_ended_is_gone() {
     assert_eq!(stop_process(&identity, Stop::Kill), Stopped::Gone);
 }
 
-#[test]
-fn the_process_asking_is_never_stopped() {
+/// An identity of the given number with a start no process has, in this platform's source. A head
+/// that let the number through would still find no process with that start, and send nothing.
+fn forged(pid: u64) -> ProcessStartIdentity {
     let own = process_start_identity(std::process::id()).expect("this process");
-    assert!(matches!(
-        stop_process(&own, Stop::Kill),
-        Stopped::Refused(_)
-    ));
-    assert_eq!(process_state(&own), ProcessState::Running);
+    ProcessStartIdentity::new(pid, own.source, u64::MAX)
+}
+
+#[test]
+fn a_number_of_one_or_less_is_declined_before_any_signal() {
+    for pid in [0_u64, 1] {
+        let answer = stop_process(&forged(pid), Stop::Kill);
+        let Stopped::Declined(refused) = answer else {
+            panic!("process {pid} was not declined: {answer:?}");
+        };
+        assert_eq!(refused.target(), Target::Process);
+        assert_eq!(
+            refused.number(),
+            i64::try_from(pid).expect("a small number")
+        );
+        assert_eq!(refused.reason(), Reason::TooLow);
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "refused to signal process {pid}: this door does not accept a number of 1 or less"
+            )
+        );
+    }
+}
+
+#[test]
+fn the_process_asking_is_declined_before_any_signal() {
+    let own = std::process::id();
+    let answer = stop_process(&forged(u64::from(own)), Stop::Kill);
+    let Stopped::Declined(refused) = answer else {
+        panic!("this process was not declined: {answer:?}");
+    };
+    assert_eq!(refused.target(), Target::Process);
+    assert_eq!(refused.number(), i64::from(own));
+    assert_eq!(refused.reason(), Reason::ItSelf);
+    assert_eq!(
+        refused.to_string(),
+        format!("refused to signal process {own}: it is this process itself")
+    );
+    let identity = process_start_identity(own).expect("this process");
+    assert_eq!(process_state(&identity), ProcessState::Running);
 }
 
 #[cfg(unix)]

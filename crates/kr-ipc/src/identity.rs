@@ -42,6 +42,7 @@ use kr_protocol::identity::BootIdentitySource;
 use kr_protocol::ids::BootEpoch;
 
 use crate::error::{IpcError, Result};
+use crate::refusal::{Reason, Refused, Target};
 
 /// Reads the identity of the host's current boot.
 ///
@@ -834,6 +835,8 @@ pub enum Stopped {
     Gone,
     /// The system refused to let this process signal that one.
     Refused(String),
+    /// The held send refused this identity before any signal; the reason says why.
+    Declined(Refused),
     /// The recorded process could not be told apart from a stranger by this system, so it was not
     /// signalled: a system that cannot hold a process by more than its number does not get to
     /// signal by the number.
@@ -852,11 +855,24 @@ pub enum Stopped {
 /// on every release the product runs on, and iOS), the process is not signalled at all, and the
 /// answer says so.
 ///
-/// This process is never stopped by it.
+/// A number of 1 or less, and this process, are refused before any signal
+/// ([`Stopped::Declined`]).
 #[must_use]
 pub fn stop_process(identity: &ProcessStartIdentity, stop: Stop) -> Stopped {
-    if identity.pid.get() == u64::from(std::process::id()) {
-        return Stopped::Refused("that is the process asking".to_owned());
+    let pid = identity.pid.get();
+    // Both refusals name a number that fits: it is 1 or less, or it is this process's own.
+    let declined = |reason| {
+        Stopped::Declined(Refused::new(
+            Target::Process,
+            i64::try_from(pid).unwrap_or(i64::MAX),
+            reason,
+        ))
+    };
+    if pid <= 1 {
+        return declined(Reason::TooLow);
+    }
+    if pid == u64::from(std::process::id()) {
+        return declined(Reason::ItSelf);
     }
     platform::stop(identity, stop)
 }
