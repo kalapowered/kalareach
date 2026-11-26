@@ -174,10 +174,734 @@ pub const PLAIN_NAME_PARTS: &[&str] = &[
 pub const NAMED_PLAIN_FIELDS: &[&str] = &["AgentSnapshotEntry.omitted_text_bytes"];
 
 /// The sites that are not fields of the schema.
-pub const SITES: &[Site] = &[];
+pub const SITES: &[Site] = &[
+    Site {
+        file: "crates/kr-controller/src/transfer.rs",
+        needle: "mutation.target.agent_binding_revision",
+        class: Class::Token(Domain::Binding),
+        owner: Owner::WorkerNumbering,
+        note: "the daemon's draft path reads the binding revision the target names and compares it with the draft's own; it keeps the device's own number, so it works with tokens from one key",
+    },
+    Site {
+        file: "crates/kr-controller/src/transfer.rs",
+        needle: "fn prompted_draft",
+        class: Class::Token(Domain::Binding),
+        owner: Owner::WorkerNumbering,
+        note: "the draft a prompt names is read for the binding revision it was made under",
+    },
+    Site {
+        file: "crates/kr-transfer/src/store.rs",
+        needle: "draft.agent_binding_revision != Some(binding_revision)",
+        class: Class::Token(Domain::Binding),
+        owner: Owner::WorkerNumbering,
+        note: "a draft made under another grant's binding revision is refused: the stored number is the device's own, compared with the number the prompt names",
+    },
+];
 
 /// The table: one row group for each class.
-pub const TABLE: &[Group] = &[];
+pub const TABLE: &[Group] = &[
+    // binding
+    Group {
+        class: Class::Token(Domain::Binding),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "ActionTarget.agent_binding_revision",
+            "ActionToken.binding_revision",
+            "ActionTokenClaim.binding_revision",
+            "AgentBindingState.binding_revision",
+            "AgentMutationResult.binding_revision",
+            "AgentMutationTarget.binding_revision",
+            "AgentResourceEvent.binding_revision",
+            "AgentSnapshotEntry.binding_revision",
+            "InstanceCapabilityIdentity.binding_revision",
+            "QuestionSource.agent_binding_revision",
+        ],
+    },
+    // capability
+    Group {
+        class: Class::Token(Domain::Capability),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "CapabilityRecord.revision",
+            "InstanceCapabilityRecord.revision",
+        ],
+    },
+    // evidence
+    Group {
+        class: Class::Kept {
+            reason: "the revision of an installation's capability evidence: it follows the installation's own generation, which no session date reaches",
+            readers: "local callers and paired devices through the plugin capability reads, which the method table marks history_filter not_applicable",
+        },
+        owner: None,
+        fields: &["PluginCapabilityEvidence.revision"],
+    },
+    // attachment
+    Group {
+        class: Class::Offset(Domain::Attachment),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &["AttachmentSummary.ordinal"],
+    },
+    // output
+    Group {
+        class: Class::Offset(Domain::Output),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "EventsSnapshotResult.cursor",
+            "EventsSnapshotResult.oldest_retained_cursor",
+            "EventsSubscribeParams.from_cursor",
+            "EventsSubscribeResult.from_cursor",
+            "EventsSubscribeResult.oldest_retained_cursor",
+            "HistoryGap.from_cursor",
+            "HistoryGap.to_cursor",
+            "HistoryPageParams.from_cursor",
+            "HistoryPageResult.from_cursor",
+            "HistoryPageResult.next_cursor",
+            "HistoryPageResult.oldest_retained_cursor",
+            "HistoryTimesParams.from_cursor",
+            "HistoryTimesParams.to_cursor",
+            "HistoryTimesResult.next_cursor",
+            "OutputEvent.cursor",
+            "OutputTime.from_cursor",
+            "OutputTime.to_cursor",
+            "ProjectionRowPage.output_cursor",
+            "ProjectionSnapshot.output_cursor",
+            "ResyncRequired.cursor",
+            "ResyncRequired.oldest_retained_cursor",
+            "SessionAttachResult.output_cursor",
+        ],
+    },
+    // resource-sequence
+    Group {
+        class: Class::Offset(Domain::ResourceSequence),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "AgentResourceEvent.parent_sequence",
+            "AgentResourceEvent.sequence",
+            "AgentResourceSnapshot.cursor",
+        ],
+    },
+    // generation
+    Group {
+        class: Class::Token(Domain::Generation),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "AgentResourceEvent.stream_generation",
+            "AgentResourceSnapshot.stream_generation",
+        ],
+    },
+    // projection-generation
+    Group {
+        class: Class::Token(Domain::ProjectionGeneration),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "ProjectionDelta.projection_generation",
+            "ProjectionReset.projection_generation",
+            "ProjectionRowPage.projection_generation",
+            "ProjectionSnapshot.projection_generation",
+        ],
+    },
+    // geometry
+    Group {
+        class: Class::Token(Domain::Geometry),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "GeometryState.epoch",
+            "TerminalGeometryTransferParams.expected_geometry_epoch",
+            "TerminalResizeParams.expected_geometry_epoch",
+        ],
+    },
+    // input-lease
+    Group {
+        class: Class::Token(Domain::InputLease),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "AcceptedOrigin.fenced.input_epoch",
+            "EditorBusyEvent.input_epoch",
+            "EditorFence.input_epoch",
+            "InputAck.epoch",
+            "InputAcquireParams.expected_epoch",
+            "InputBarrier.epoch",
+            "InputFrame.epoch",
+            "InputInterruptParams.epoch",
+            "InputLaneReady.epoch",
+            "InputLeaseState.epoch",
+            "InputReleaseParams.epoch",
+            "InputWriteParams.epoch",
+            "LaneCredit.epoch",
+            "LaneEnded.epoch",
+            "LaneWindow.epoch",
+            "RootEofDetachParams.input_epoch",
+        ],
+    },
+    // item-revision
+    Group {
+        class: Class::Token(Domain::Revision),
+        owner: Some(Owner::ItemRevisions),
+        fields: &["AttentionItem.revision", "AttentionItemRevision.revision"],
+    },
+    // acknowledge-revisions
+    Group {
+        class: Class::Kept {
+            reason: "the calling actor's own acknowledgement revision after its own change: it counts what that actor acknowledged, and nobody else's acknowledgements",
+            readers: "the actor that made the acknowledgement, in the answer to it",
+        },
+        owner: None,
+        fields: &[
+            "AttentionAcknowledgeResult.revision",
+            "ReviewAcknowledgeResult.revision",
+            "VisitAcknowledgeResult.revision",
+        ],
+    },
+    // visit-cursor
+    Group {
+        class: Class::Log,
+        owner: Some(Owner::ChangeLog),
+        fields: &[
+            "ChangeSummary.from_cursor",
+            "ChangeSummary.to_cursor",
+            "SemanticChange.cursor",
+            "VisitAcknowledgeParams.acknowledged_cursor",
+            "VisitAcknowledgeResult.acknowledged_cursor",
+            "VisitChangedResult.from_cursor",
+            "VisitChangedResult.to_cursor",
+        ],
+    },
+    // version-input
+    Group {
+        class: Class::Version(VersionForm::Input),
+        owner: Some(Owner::ChangeSetVersions),
+        fields: &[
+            "ChangesetMaterializeParams.version",
+            "ChangesetReadParams.version",
+            "DiffApplyParams.version",
+            "DiffReadParams.version",
+            "RequestReviewParams.version",
+            "ReviewAcknowledgeParams.version",
+            "RunTestsParams.version",
+            "TestReportsParams.version",
+        ],
+    },
+    // version-own
+    Group {
+        class: Class::Version(VersionForm::Own),
+        owner: Some(Owner::ChangeSetVersions),
+        fields: &[
+            "ChangeSetVersionRecord.version",
+            "ChangeSetVersionSummary.version",
+            "NodeOutput.version",
+            "VersionRef.version",
+        ],
+    },
+    // version-echo
+    Group {
+        class: Class::Version(VersionForm::Echo),
+        owner: Some(Owner::ChangeSetVersions),
+        fields: &[
+            "DiffApplyResult.applied_version",
+            "MaterialisationResult.input_version",
+            "NodeOutput.applied_version",
+            "TestReportsResult.version",
+        ],
+    },
+    // version-review
+    Group {
+        class: Class::Version(VersionForm::Review),
+        owner: Some(Owner::ChangeSetVersions),
+        fields: &[
+            "ReviewState.acknowledged_version",
+            "ReviewState.current_version",
+        ],
+    },
+    // version-nullable
+    Group {
+        class: Class::Version(VersionForm::NullableStored),
+        owner: Some(Owner::ChangeSetVersions),
+        fields: &[
+            "ChangeSetVersionSummary.derived_from",
+            "DiffApplyResult.proposal_version",
+            "DiffReadResult.source_version",
+            "MaterialisationResult.derived_output_version",
+            "MaterialisationResult.tested_version",
+            "NodeOutput.proposal_version",
+            "Provenance.derived_from",
+            "RecoveryObjects.after_version",
+            "RecoveryObjects.applied_version",
+            "RecoveryObjects.before_version",
+        ],
+    },
+    // version-required
+    Group {
+        class: Class::Version(VersionForm::RequiredStored),
+        owner: Some(Owner::ChangeSetVersions),
+        fields: &["EvidenceReference.version", "MaterialisationRecord.version"],
+    },
+    // request-id
+    Group {
+        class: Class::Kept {
+            reason: "a request identifier, unique for the lifetime of one connection: the sender picks it and the host gives it back to that sender, so it counts nothing the host recorded",
+            readers: "the connection that sent the request, and the worker the host forwarded it to",
+        },
+        owner: None,
+        fields: &[
+            "AttentionBarrier.request_id",
+            "AttentionBarrierAcknowledged.request_id",
+            "AttentionSourcePage.request_id",
+            "AttentionSourcesRequest.request_id",
+            "AttentionTextAnswer.request_id",
+            "AttentionTextRequest.request_id",
+            "DescriptionFactsPage.request_id",
+            "DescriptionFactsRequest.request_id",
+            "DesktopChecksAnswer.request_id",
+            "DesktopChecksRequest.request_id",
+            "MutationRequest.request_id",
+            "ReceiptResponse.request_id",
+            "Request.request_id",
+            "Response.request_id",
+        ],
+    },
+    // session-epoch
+    Group {
+        class: Class::Kept {
+            reason: "fixed at 1 in protocol version 1 (the type's own text): every session holds the same value, so it counts nothing",
+            readers: "every reader of a session, which sees 1",
+        },
+        owner: None,
+        fields: &[
+            "ActionTarget.session_epoch",
+            "ClosureRecord.session_epoch",
+            "EnvelopePlaintext.session_epoch",
+            "Question.session_epoch",
+            "SessionRef.session_epoch",
+            "SessionSummary.session_epoch",
+            "WorkerDescriptor.session_epoch",
+            "WorkerLaunchSpec.session_epoch",
+            "WorkerVerifyProof.session_epoch",
+        ],
+    },
+    // connection-id
+    Group {
+        class: Class::Kept {
+            reason: "the identifier of one connection into the worker-owned gateway: it names a connection and counts nothing",
+            readers: "the worker and the client that opened that connection",
+        },
+        owner: None,
+        fields: &["DownstreamRequestId.connection"],
+    },
+    // workflow
+    Group {
+        class: Class::Kept {
+            reason: "a workflow's revision or budget generation: the installer chooses the revision and the grant reaches it, and a rearm advances the generation; no session date reaches either",
+            readers: "local callers, paired devices and workflows through the workflow methods (history_filter grant_lower_bound for the reads that return runs and alerts)",
+        },
+        owner: None,
+        fields: &[
+            "AttentionAutomationSubject.workflow.revision",
+            "CausalBudgetSummary.generation",
+            "WorkflowAlert.revision",
+            "WorkflowAlert.sequence",
+            "WorkflowDefinition.revision",
+            "WorkflowDefinitionSummary.revision",
+            "WorkflowEnableParams.revision",
+            "WorkflowEnableResult.revision",
+            "WorkflowInstallParams.revision",
+            "WorkflowInstallResult.revision",
+            "WorkflowPauseParams.revision",
+            "WorkflowPauseResult.revision",
+            "WorkflowReadParams.revision",
+            "WorkflowRearmParams.generation",
+            "WorkflowRearmResult.generation",
+            "WorkflowRunParams.revision",
+            "WorkflowRunResult.revision",
+            "WorkflowRunSummary.revision",
+        ],
+    },
+    // owner-state-keys
+    Group {
+        class: Class::Kept {
+            reason: "a revision, epoch or sequence of the owner's own keys, organisation policy, pairing, synchronised collections, relay, push sender or backup (the type's own text names who advances it): it is recorded outside every session, so no session date reaches it",
+            readers: "the owner and the services; a paired device reads a key revision in the pairing, share and key-update answers addressed to it",
+        },
+        owner: None,
+        fields: &[
+            "ArchiveCheckpoint.backup_generation",
+            "ArchiveDescriptor.backup_generation",
+            "ArchiveManifest.backup_generation",
+            "BackupBundle.write_sequence",
+            "BackupBundlePlace.write_sequence",
+            "BackupWriterRecordPayload.writer_revision",
+            "ClientBundle.device_key_revision",
+            "ClientOffer.device_key_revision",
+            "CollectionKeyRecordPayload.key_epoch",
+            "CollectionKeyRecordPayload.revision",
+            "CollectionKeyWrapContext.key_epoch",
+            "DevicePreviewKeyUpdateParams.revision",
+            "DevicePreviewKeyUpdateResult.revision",
+            "DirectChallenge.device_key_revision",
+            "DirectRedeemProof.device_key_revision",
+            "ExclusiveManagementEvent.sequence",
+            "GenerationCheckpoint.backup_generation",
+            "HostBundle.device_key_revision",
+            "HostSelection.device_key_revision",
+            "KeyWrapContext.backup_generation",
+            "MembershipLeasePayload.key_revision",
+            "MembershipPresentResult.key_revision",
+            "OrganisationEnrolResult.accepted_head",
+            "OrganisationEnrolmentView.accepted_head",
+            "OrganisationEnrolmentView.anchor_revision",
+            "OrganisationEnrolmentView.organisation_policy_revision",
+            "OrganisationPolicyApplyResult.organisation_policy_revision",
+            "OrganisationPolicyPayload.key_revision",
+            "OrganisationPolicyPayload.policy_revision",
+            "PairingSecurityEvent.sequence",
+            "PolicyAuthorityHeadPayload.key_revision",
+            "PolicyAuthorityLinkPayload.key_revision",
+            "PolicyAuthorityLinkPayload.previous_key_revision",
+            "PolicyKeyShown.revision",
+            "PushDeliveryCredential.revision",
+            "PushSenderRecord.revision",
+            "RecoveryBundle.revision",
+            "RelayConsumptionAck.next_sequence",
+            "RelayConsumptionAck.recorded_through",
+            "RelayConsumptionReceipt.lease_revision",
+            "RelayConsumptionReceipt.sequence",
+            "RelayInstanceRegistration.revision",
+            "RelayLease.revision",
+            "RelayLeaseAck.revision",
+            "RelayLeaseRevocation.revision",
+            "RendezvousMessage.bundle.sequence",
+            "TransferControlPlan.to_key_revision",
+        ],
+    },
+    // authority
+    Group {
+        class: Class::Kept {
+            reason: "the host's own authority revision, which only the host issues (the type's own text): it counts changes of grants and policy, none of which is an entry of a session's history",
+            readers: "local callers and paired devices through the grant and device reads (history_filter not_applicable), and the worker in its authority frames",
+        },
+        owner: None,
+        fields: &[
+            "ActorEnvelope.grant_revision",
+            "AuthorityFeedStatus.accepted_revision",
+            "AuthorityRevisionAck.revision",
+            "AuthorityRevisionNotice.revision",
+            "AuthorityRevisionRecord.authority_revision",
+            "AuthorityRevisionRecord.previous_revision",
+            "DeviceListResult.authority_revision",
+            "ForwardedLease.authority_revision",
+            "Grant.authority_revision",
+            "GrantCreateResult.authority_revision",
+            "OrganisationEnrolResult.enrolment_revision",
+            "OrganisationEnrolmentView.enrolment_revision",
+            "OrganisationExclusiveSetResult.authority_revision",
+            "OrganisationRequirement.policy_revision",
+            "RevisionReach.within.since",
+            "RevocationAcknowledgement.authority_revision",
+            "RevocationBarrier.authority_revision",
+            "RevocationResult.authority_revision",
+            "WorkerBarrier.acknowledged_revision",
+        ],
+    },
+    // host-generations
+    Group {
+        class: Class::Kept {
+            reason: "a count of the host's own boots, clock changes, controller starts, connector tables or catalogue resolutions: none is recorded in a session, so no session date reaches it",
+            readers: "local callers, paired devices through the host selection and host info answers, and the worker",
+        },
+        owner: None,
+        fields: &[
+            "ActionWindow.boot_epoch",
+            "ActorEnvelope.controller_generation",
+            "AdmittedPackage.repository_generation",
+            "CataloguePinParams.generation",
+            "CatalogueSummary.generation",
+            "CatalogueSummary.pinned_generation",
+            "CatalogueSyncResult.generation",
+            "ControllerGenerationToken.generation",
+            "DeclarativeTable.table_version",
+            "ForwardedLease.controller_generation",
+            "FrameId.generation",
+            "GenerationAccepted.generation",
+            "HostInfoResult.generation",
+            "HostSelection.boot_epoch",
+            "HostSelection.clock_epoch",
+            "RichMethodTable.table_version",
+            "WorkerLaunchSpec.controller_generation",
+        ],
+    },
+    // layout
+    Group {
+        class: Class::Kept {
+            reason: "a position, size or count inside one payload the caller asked for (a chunk, a byte range, a duration, a number of kept generations): it is not a position in a sequence the host recorded",
+            readers: "the caller that asked for the payload",
+        },
+        owner: None,
+        fields: &[
+            "AgentSnapshotEntry.omitted_text_bytes",
+            "BackupReadParams.offset",
+            "CatalogueBudgets.retained_generations",
+            "CatalogueSyncResult.index_bytes",
+            "ChunkDescriptor.index",
+            "DownloadChunkParams.index",
+            "UploadChunkResult.index",
+            "VoiceDelegateParams.offset_ms",
+        ],
+    },
+    // format-versions
+    Group {
+        class: Class::Kept {
+            reason: "the version of a stored format or of a capability's contract, fixed by the code that wrote it: it counts nothing the host recorded",
+            readers: "whoever reads the archive, the recovery kit, the configuration or the capability record: the owner, and a paired device for the configuration and capability answers",
+        },
+        owner: None,
+        fields: &[
+            "ArchiveDescriptor.version",
+            "ArchiveManifest.schema_version",
+            "CapabilityRecord.version",
+            "EffectiveConfiguration.schema_version",
+            "RecoveryBundle.schema_version",
+            "RecoveryKit.profile_version",
+        ],
+    },
+    // host-config
+    Group {
+        class: Class::Kept {
+            reason: "the revision of a record of the host's own configuration (the applied configuration, the machine group, the saved launch commands), which the owner advances when it changes the record: no session records it",
+            readers: "local callers and paired devices through the configuration reads (history_filter not_applicable)",
+        },
+        owner: None,
+        fields: &[
+            "EffectiveConfiguration.revision",
+            "MachineExpected.revision",
+            "MachineGroup.revision",
+            "ShellLaunchCommandsListResult.revision",
+            "ShellLaunchCommandsRemoveParams.expected_revision",
+            "ShellLaunchCommandsRemoveResult.revision",
+            "ShellLaunchCommandsSaveParams.expected_revision",
+            "ShellLaunchCommandsSaveResult.revision",
+        ],
+    },
+    // desktop-environment
+    Group {
+        class: Class::Kept {
+            reason: "the generation of the desktop's login session, which the platform reports: environment state that no session date reaches",
+            readers: "local callers, paired devices and workflows through the desktop and capability reads",
+        },
+        owner: None,
+        fields: &[
+            "DesktopBinding.login_generation",
+            "DesktopContext.login_generation",
+            "InstanceCapabilityIdentity.desktop_generation",
+        ],
+    },
+    // privacy-generation
+    Group {
+        class: Class::Kept {
+            reason: "the environment's privacy generation (the field's own text): turning privacy mode on and turning it off each advance it, so it counts those two acts and no entry of a session",
+            readers: "local callers and paired devices through the privacy state, and the worker and the daemon in the frames that compare it",
+        },
+        owner: None,
+        fields: &[
+            "AttentionBarrier.generation",
+            "AttentionSourcePage.privacy_generation",
+            "AttentionSourcesRequest.recorded_generation",
+            "AttentionTextAnswer.privacy_generation",
+            "AttentionTextRequest.recorded_generation",
+            "DescriptionFacts.generation",
+            "DescriptionFactsPage.privacy_generation",
+            "DescriptionFactsRequest.generation",
+            "HostPrivacyState.generation",
+            "PrivacyGenerationAck.generation",
+            "PrivacyGenerationNotice.generation",
+            "PrivacyLaunch.generation",
+            "PrivacyReport.generation",
+            "PrivacySession.generation",
+        ],
+    },
+    // worker-statements
+    Group {
+        class: Class::Kept {
+            reason: "a position in the worker's own order of its statements about a session (the daemon applies a statement only when it comes after the last one it applied): the daemon answers a device from its own change log and never with this number",
+            readers: "the worker and the daemon",
+        },
+        owner: None,
+        fields: &[
+            "AttentionApprovalRecord.sequence",
+            "AttentionBarrier.sequence",
+            "AttentionBarrierAcknowledged.sequence",
+            "AttentionHostRecord.sequence",
+            "AttentionQuestionRecord.sequence",
+            "AttentionRecordRef.sequence",
+            "AttentionRecordText.sequence",
+        ],
+    },
+    // shell-counters
+    Group {
+        class: Class::Pending(
+            "the root shell's prompt, working-directory, reader and edit-buffer counters count what the shell did before a device attached: whether a device is ever shown one, and which domain it takes, is the worker numbering work's first step",
+        ),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "CommandBackend.prompt_generation",
+            "EditorFence.prompt_generation",
+            "EditorFence.reader_revision",
+            "EditorState.buffer_revision",
+            "FenceAcknowledgement.cwd_revision",
+            "FenceAcknowledgement.prompt_generation",
+            "FenceAcknowledgement.reader_revision",
+            "LaunchEditor.buffer_revision",
+            "LaunchEditor.cwd_revision",
+            "LaunchEditor.prompt_generation",
+            "RootCommandAcceptedParams.prompt_generation",
+            "RootCommandBlockParams.cwd_revision",
+            "RootCommandBlockParams.prompt_generation",
+            "RootCommandBlockResult.prompt_generation",
+            "RootCommandResolveParams.cwd_revision",
+            "RootCommandResolveParams.prompt_generation",
+            "RootEditorEnterParams.cwd_revision",
+            "RootEditorEnterParams.prompt_generation",
+            "RootEditorEnterParams.reader_revision",
+            "RootEditorFenceParams.prompt_generation",
+            "RootEditorFenceParams.reader_revision",
+            "RootEditorLeaveParams.prompt_generation",
+            "RootEditorLeaveParams.reader_revision",
+            "RootEofDetachParams.prompt_generation",
+            "ShellLaunchParams.expected_buffer_revision",
+            "ShellLaunchParams.expected_prompt_generation",
+            "ShellLaunchResult.buffer_revision",
+            "ShellLaunchResult.prompt_generation",
+        ],
+    },
+    // input-sequence
+    Group {
+        class: Class::Pending(
+            "an input stream's sequence: whether it starts at the writer's own first write or counts writes before the device's lease",
+        ),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "InputAck.accepted_through",
+            "InputAck.sequence",
+            "InputAck.through",
+            "InputFrame.sequence",
+            "InputLeaseState.next_sequence",
+            "InputWriteParams.sequence",
+            "InputWriteResult.sequence",
+        ],
+    },
+    // worker-unread
+    Group {
+        class: Class::Pending(
+            "a worker sequence, source generation, projection cursor or window revision whose use by a device is not yet read (instance-list sequences, terminal row numbers): the worker numbering work re-finds its use and gives it a row",
+        ),
+        owner: Some(Owner::WorkerNumbering),
+        fields: &[
+            "AgentInstanceEvent.sequence",
+            "AgentInstanceList.sequence",
+            "AttachmentViewportResult.window_revision",
+            "DecoderLedgerEntry.source_generation",
+            "PendingResource.source_generation",
+            "ProjectionDelta.base_cursor",
+            "ProjectionDelta.next_cursor",
+            "ProjectionReset.cursor",
+            "ProjectionReset.window_revision",
+            "ProjectionSnapshot.window_revision",
+        ],
+    },
+    // attention-sequences
+    Group {
+        class: Class::Pending(
+            "a position in the session's semantic stream or a log view's source: the daemon clamps a log view's offsets and gives them no domain yet, and it is not read whether the other positions are the attention change log's own cursors",
+        ),
+        owner: Some(Owner::ChangeLog),
+        fields: &[
+            "ActionObservation.source_cursor",
+            "AttentionGap.from_sequence",
+            "AttentionGap.to_sequence",
+            "DescriptionEvent.cursor",
+            "DescriptionProvenance.source_cursor_from",
+            "DescriptionProvenance.source_cursor_to",
+            "LogViewState.source_offset",
+            "RetainedLogView.requested_offset",
+        ],
+    },
+    // question-draft-revisions
+    Group {
+        class: Class::Pending(
+            "a question or draft revision a device echoes to bind an answer or an update: the `revision` domain is for attention items only, and no numbering work is assigned these",
+        ),
+        owner: Some(Owner::Open),
+        fields: &[
+            "AgentDraftAddAttachmentParams.expected_revision",
+            "AnswerRecord.question_revision",
+            "DraftFacts.revision",
+            "DraftRecord.revision",
+            "DraftUpdateParams.expected_revision",
+            "NamedQuestionPreview.revision",
+            "Question.revision",
+            "QuestionAnswerParams.expected_revision",
+            "QuestionCancelParams.expected_revision",
+            "QuestionResolveResult.revision",
+        ],
+    },
+    // display-number
+    Group {
+        class: Class::Pending(
+            "a session alias allocated in increasing order per environment (the type's own text): it counts the sessions the environment created, and no tool is assigned to it",
+        ),
+        owner: Some(Owner::Open),
+        fields: &[
+            "HeldShare.display_number",
+            "SessionSummary.display_number",
+            "ShareOffer.display_number",
+            "WorkerDescriptor.display_number",
+            "WorkerLaunchSpec.display_number",
+        ],
+    },
+    // description-revisions
+    Group {
+        class: Class::Pending(
+            "the revision of a description fact, a description's context or profile, or an observed subject: no tool is assigned to any of these records",
+        ),
+        owner: Some(Owner::Open),
+        fields: &[
+            "ActionObservation.subject_revision",
+            "DescriptionFacts.revision",
+            "DescriptionProvenance.context_revision",
+            "DescriptionProvenance.profile_revision",
+        ],
+    },
+    // receipt-revision
+    Group {
+        class: Class::Pending(
+            "whether a receipt's revision counts the receipt's own updates or the host's receipts",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["Receipt.revision"],
+    },
+    // frame-admission-revision
+    Group {
+        class: Class::Pending(
+            "whether the admission revision a local frame carries is the host authority revision",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["FrameId.revision"],
+    },
+    // notification-sequence
+    Group {
+        class: Class::Pending(
+            "a notification event's position in its stream: whether the stream counts from the host's start or from the subscriber's",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["Notification.sequence"],
+    },
+    // local-access-sequence
+    Group {
+        class: Class::Pending(
+            "a local-access statement's position within the generation that sent it: whether any device is shown it",
+        ),
+        owner: Some(Owner::Open),
+        fields: &["LocalAccess.sequence", "LocalAccessAck.sequence"],
+    },
+];
 
 /// Returns the group that holds `field`, when one does.
 #[must_use]
@@ -219,10 +943,10 @@ fn types_of(schema: &Value, found: &mut BTreeSet<String>) {
     let Value::Object(map) = schema else {
         return;
     };
-    if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
-        if let Some(name) = reference.rsplit('/').next() {
-            found.insert(name.to_owned());
-        }
+    if let Some(reference) = map.get("$ref").and_then(Value::as_str)
+        && let Some(name) = reference.rsplit('/').next()
+    {
+        found.insert(name.to_owned());
     }
     if map.get("pattern").and_then(Value::as_str) == Some(COUNTER_PATTERN) {
         found.insert("U64".to_owned());
