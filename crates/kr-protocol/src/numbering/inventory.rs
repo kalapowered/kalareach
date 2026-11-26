@@ -92,6 +92,11 @@ pub struct Group {
     pub owner: Option<Owner>,
     /// The fields, each as `Type.member`, with the members of a nested object after the type.
     pub fields: &'static [&'static str],
+    /// The types the fields hold in the schema, as the finder reads them: a numbered type,
+    /// `integer` for a plain integer, `U64` for a counter named for what it counts, and the name
+    /// of a definition a field refers to. A member that several variants of an enum share holds
+    /// the types of all of them.
+    pub types: &'static [&'static str],
 }
 
 /// A place in the host's code, outside the generated schema, that keeps or compares a number.
@@ -642,6 +647,7 @@ pub const TABLE: &[Group] = &[
             "InstanceCapabilityIdentity.binding_revision",
             "QuestionSource.agent_binding_revision",
         ],
+        types: &["AgentBindingRevision"],
     },
     // capability
     Group {
@@ -651,6 +657,7 @@ pub const TABLE: &[Group] = &[
             "CapabilityRecord.revision",
             "InstanceCapabilityRecord.revision",
         ],
+        types: &["CapabilityRevision"],
     },
     // evidence
     Group {
@@ -660,12 +667,14 @@ pub const TABLE: &[Group] = &[
         },
         owner: None,
         fields: &["PluginCapabilityEvidence.revision"],
+        types: &["CapabilityRevision"],
     },
     // attachment
     Group {
         class: Class::Offset(Domain::Attachment),
         owner: Some(Owner::WorkerNumbering),
         fields: &["AttachmentSummary.ordinal"],
+        types: &["AttachmentOrdinal"],
     },
     // output
     Group {
@@ -696,6 +705,7 @@ pub const TABLE: &[Group] = &[
             "ResyncRequired.oldest_retained_cursor",
             "SessionAttachResult.output_cursor",
         ],
+        types: &["U64"],
     },
     // resource-sequence
     Group {
@@ -706,6 +716,7 @@ pub const TABLE: &[Group] = &[
             "AgentResourceEvent.sequence",
             "AgentResourceSnapshot.cursor",
         ],
+        types: &["U64"],
     },
     // generation
     Group {
@@ -715,6 +726,7 @@ pub const TABLE: &[Group] = &[
             "AgentResourceEvent.stream_generation",
             "AgentResourceSnapshot.stream_generation",
         ],
+        types: &["U64"],
     },
     // projection-generation
     Group {
@@ -726,6 +738,7 @@ pub const TABLE: &[Group] = &[
             "ProjectionRowPage.projection_generation",
             "ProjectionSnapshot.projection_generation",
         ],
+        types: &["U64"],
     },
     // geometry
     Group {
@@ -736,6 +749,7 @@ pub const TABLE: &[Group] = &[
             "TerminalGeometryTransferParams.expected_geometry_epoch",
             "TerminalResizeParams.expected_geometry_epoch",
         ],
+        types: &["GeometryEpoch"],
     },
     // input-lease
     Group {
@@ -759,6 +773,7 @@ pub const TABLE: &[Group] = &[
             "LaneWindow.epoch",
             "RootEofDetachParams.input_epoch",
         ],
+        types: &["InputLeaseEpoch"],
     },
     // node
     Group {
@@ -769,6 +784,7 @@ pub const TABLE: &[Group] = &[
             "AgentSnapshotParams.from_node",
             "SemanticContinuation.from_node",
         ],
+        types: &["U64"],
     },
     // snapshot
     Group {
@@ -778,12 +794,14 @@ pub const TABLE: &[Group] = &[
             "AgentResourceSnapshot.snapshot_id",
             "AgentResourceSnapshotContinuation.snapshot_id",
         ],
+        types: &["U64"],
     },
     // item-revision
     Group {
         class: Class::Token(Domain::Revision),
         owner: Some(Owner::ItemRevisions),
         fields: &["AttentionItem.revision", "AttentionItemRevision.revision"],
+        types: &["U64"],
     },
     // acknowledge-revisions
     Group {
@@ -797,6 +815,7 @@ pub const TABLE: &[Group] = &[
             "ReviewAcknowledgeResult.revision",
             "VisitAcknowledgeResult.revision",
         ],
+        types: &["U64"],
     },
     // visit-cursor
     Group {
@@ -811,6 +830,7 @@ pub const TABLE: &[Group] = &[
             "VisitChangedResult.from_cursor",
             "VisitChangedResult.to_cursor",
         ],
+        types: &["U64"],
     },
     // version-input
     Group {
@@ -826,6 +846,7 @@ pub const TABLE: &[Group] = &[
             "RunTestsParams.version",
             "TestReportsParams.version",
         ],
+        types: &["ChangeSetVersion", "U64", "VersionRef"],
     },
     // version-own
     Group {
@@ -837,6 +858,7 @@ pub const TABLE: &[Group] = &[
             "NodeOutput.version",
             "VersionRef.version",
         ],
+        types: &["ChangeSetVersion", "VersionRef"],
     },
     // version-echo
     Group {
@@ -848,6 +870,7 @@ pub const TABLE: &[Group] = &[
             "NodeOutput.applied_version",
             "TestReportsResult.version",
         ],
+        types: &["VersionRef"],
     },
     // version-review
     Group {
@@ -857,6 +880,7 @@ pub const TABLE: &[Group] = &[
             "ReviewState.acknowledged_version",
             "ReviewState.current_version",
         ],
+        types: &["U64"],
     },
     // version-nullable
     Group {
@@ -874,12 +898,14 @@ pub const TABLE: &[Group] = &[
             "RecoveryObjects.applied_version",
             "RecoveryObjects.before_version",
         ],
+        types: &["VersionRef"],
     },
     // version-required
     Group {
         class: Class::Version(VersionForm::RequiredStored),
         owner: Some(Owner::ChangeSetVersions),
         fields: &["EvidenceReference.version", "MaterialisationRecord.version"],
+        types: &["VersionRef"],
     },
     // request-id
     Group {
@@ -904,6 +930,7 @@ pub const TABLE: &[Group] = &[
             "Request.request_id",
             "Response.request_id",
         ],
+        types: &["RequestId"],
     },
     // session-epoch
     Group {
@@ -923,6 +950,7 @@ pub const TABLE: &[Group] = &[
             "WorkerLaunchSpec.session_epoch",
             "WorkerVerifyProof.session_epoch",
         ],
+        types: &["SessionEpoch"],
     },
     // workflow
     Group {
@@ -950,6 +978,7 @@ pub const TABLE: &[Group] = &[
             "WorkflowRunResult.revision",
             "WorkflowRunSummary.revision",
         ],
+        types: &["U64"],
     },
     // workflow-alert-sequence
     Group {
@@ -958,6 +987,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["WorkflowAlert.sequence"],
+        types: &["U64"],
     },
     // method-version
     Group {
@@ -971,6 +1001,7 @@ pub const TABLE: &[Group] = &[
             "Receipt.method_version",
             "Request.method_version",
         ],
+        types: &["MethodVersion", "integer"],
     },
     // omission-counts
     Group {
@@ -982,6 +1013,7 @@ pub const TABLE: &[Group] = &[
             "AgentSnapshotResult.withheld_entries",
             "VoiceWithheld.count",
         ],
+        types: &["U64"],
     },
     // owner-state-keys
     Group {
@@ -1039,6 +1071,22 @@ pub const TABLE: &[Group] = &[
             "RendezvousMessage.bundle.sequence",
             "TransferControlPlan.to_key_revision",
         ],
+        types: &[
+            "BackupGeneration",
+            "BackupWriterRevision",
+            "DeviceKeyRevision",
+            "OrganisationPolicyRevision",
+            "PairingEventSequence",
+            "PairingSequence",
+            "PolicyKeyRevision",
+            "PushSenderRevision",
+            "RelayLeaseRevision",
+            "RelayReceiptSequence",
+            "RelayRegistrationRevision",
+            "SyncKeyEpoch",
+            "SyncKeyRecordRevision",
+            "U64",
+        ],
     },
     // authority
     Group {
@@ -1068,6 +1116,7 @@ pub const TABLE: &[Group] = &[
             "RevocationResult.authority_revision",
             "WorkerBarrier.acknowledged_revision",
         ],
+        types: &["AuthorityRevision"],
     },
     // host-generations
     Group {
@@ -1095,6 +1144,13 @@ pub const TABLE: &[Group] = &[
             "RichMethodTable.table_version",
             "WorkerLaunchSpec.controller_generation",
         ],
+        types: &[
+            "BootEpoch",
+            "ClockEpoch",
+            "ControllerGeneration",
+            "MethodTableVersion",
+            "RepositoryGeneration",
+        ],
     },
     // layout
     Group {
@@ -1114,6 +1170,7 @@ pub const TABLE: &[Group] = &[
             "UploadChunkResult.index",
             "VoiceDelegateParams.offset_ms",
         ],
+        types: &["U64"],
     },
     // format-versions
     Group {
@@ -1137,6 +1194,7 @@ pub const TABLE: &[Group] = &[
             "RecoveryBundle.schema_version",
             "RecoveryKit.profile_version",
         ],
+        types: &["U64", "integer"],
     },
     // host-config
     Group {
@@ -1156,6 +1214,7 @@ pub const TABLE: &[Group] = &[
             "ShellLaunchCommandsSaveParams.expected_revision",
             "ShellLaunchCommandsSaveResult.revision",
         ],
+        types: &["U64", "integer"],
     },
     // desktop-environment
     Group {
@@ -1169,6 +1228,7 @@ pub const TABLE: &[Group] = &[
             "DesktopContext.login_generation",
             "InstanceCapabilityIdentity.desktop_generation",
         ],
+        types: &["U64"],
     },
     // privacy-generation
     Group {
@@ -1193,6 +1253,7 @@ pub const TABLE: &[Group] = &[
             "PrivacyReport.generation",
             "PrivacySession.generation",
         ],
+        types: &["U64"],
     },
     // worker-statements
     Group {
@@ -1216,6 +1277,7 @@ pub const TABLE: &[Group] = &[
             "AttentionSourcesRequest.host_events_after",
             "AttentionSourcesRequest.questions_after",
         ],
+        types: &["U64"],
     },
     // gateway-connection
     Group {
@@ -1224,6 +1286,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &["DownstreamRequestId.connection"],
+        types: &["GatewayConnectionId"],
     },
     // shell-counters
     Group {
@@ -1261,6 +1324,12 @@ pub const TABLE: &[Group] = &[
             "ShellLaunchResult.buffer_revision",
             "ShellLaunchResult.prompt_generation",
         ],
+        types: &[
+            "CwdRevision",
+            "EditorBufferRevision",
+            "PromptGeneration",
+            "ReaderRevision",
+        ],
     },
     // input-sequence
     Group {
@@ -1277,6 +1346,7 @@ pub const TABLE: &[Group] = &[
             "InputWriteParams.sequence",
             "InputWriteResult.sequence",
         ],
+        types: &["InputSequence"],
     },
     // worker-unread
     Group {
@@ -1294,6 +1364,7 @@ pub const TABLE: &[Group] = &[
             "ProjectionReset.window_revision",
             "ProjectionSnapshot.window_revision",
         ],
+        types: &["SourceGeneration", "U64"],
     },
     // projection-cursors
     Group {
@@ -1306,6 +1377,7 @@ pub const TABLE: &[Group] = &[
             "ProjectionDelta.next_cursor",
             "ProjectionReset.cursor",
         ],
+        types: &["U64"],
     },
     // terminal-rows
     Group {
@@ -1325,6 +1397,7 @@ pub const TABLE: &[Group] = &[
             "ViewportPosition.line",
             "ViewportPosition.row",
         ],
+        types: &["U64"],
     },
     // attention-sequences
     Group {
@@ -1342,6 +1415,7 @@ pub const TABLE: &[Group] = &[
             "LogViewState.source_offset",
             "RetainedLogView.requested_offset",
         ],
+        types: &["U64"],
     },
     // question-draft-revisions
     Group {
@@ -1361,6 +1435,7 @@ pub const TABLE: &[Group] = &[
             "QuestionCancelParams.expected_revision",
             "QuestionResolveResult.revision",
         ],
+        types: &["DraftRevision", "QuestionRevision"],
     },
     // display-number
     Group {
@@ -1375,6 +1450,7 @@ pub const TABLE: &[Group] = &[
             "WorkerDescriptor.display_number",
             "WorkerLaunchSpec.display_number",
         ],
+        types: &["DisplayNumber"],
     },
     // description-revisions
     Group {
@@ -1389,6 +1465,7 @@ pub const TABLE: &[Group] = &[
             "DescriptionProvenance.context_revision",
             "DescriptionProvenance.profile_revision",
         ],
+        types: &["U64"],
     },
     // receipt-revision
     Group {
@@ -1397,6 +1474,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["Receipt.revision"],
+        types: &["U64"],
     },
     // frame-admission-revision
     Group {
@@ -1405,6 +1483,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["FrameId.revision", "FrameId.round"],
+        types: &["U64"],
     },
     // notification-sequence
     Group {
@@ -1413,6 +1492,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["Notification.sequence"],
+        types: &["EventSequence"],
     },
     // local-access-sequence
     Group {
@@ -1421,6 +1501,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["LocalAccess.sequence", "LocalAccessAck.sequence"],
+        types: &["U64"],
     },
     // device-codes
     Group {
@@ -1441,6 +1522,7 @@ pub const TABLE: &[Group] = &[
             "Rgb.green",
             "Rgb.red",
         ],
+        types: &["integer"],
     },
     // limits-and-budgets
     Group {
@@ -1473,6 +1555,7 @@ pub const TABLE: &[Group] = &[
             "VoiceSessionDescriptor.heartbeat_seconds",
             "VoiceStartParams.duration_seconds",
         ],
+        types: &["integer"],
     },
     // message-parts
     Group {
@@ -1488,6 +1571,7 @@ pub const TABLE: &[Group] = &[
             "PluginAdmissionsAck.part",
             "PluginAdmissionsAck.parts",
         ],
+        types: &["integer"],
     },
     // own-launch-number
     Group {
@@ -1501,6 +1585,7 @@ pub const TABLE: &[Group] = &[
             "InputBarrier.launch",
             "LaneLaunch.launch",
         ],
+        types: &["integer"],
     },
     // host-selection-counts
     Group {
@@ -1513,6 +1598,7 @@ pub const TABLE: &[Group] = &[
             "VoiceContextSelection.secrets_stripped",
             "VoicePrepareResult.message_count",
         ],
+        types: &["integer"],
     },
     // omitted-paths
     Group {
@@ -1522,6 +1608,7 @@ pub const TABLE: &[Group] = &[
         },
         owner: None,
         fields: &["ChangeSetVersionRecord.omitted_changes"],
+        types: &["U64"],
     },
     // authority-counts
     Group {
@@ -1530,6 +1617,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["AuthorityFeedStatus.unacknowledged_records"],
+        types: &["integer"],
     },
     Group {
         class: Class::Pending(
@@ -1537,6 +1625,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["AuthorityRevisionNotice.evidence_from"],
+        types: &["integer"],
     },
     Group {
         class: Class::Pending(
@@ -1548,6 +1637,7 @@ pub const TABLE: &[Group] = &[
             "PairStatus.open.remaining_confirmations",
             "RendezvousMessage.refused.remaining_confirmations",
         ],
+        types: &["integer"],
     },
     Group {
         class: Class::Pending(
@@ -1555,6 +1645,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::Open),
         fields: &["AttentionItem.occurrences"],
+        types: &["U64"],
     },
     Group {
         class: Class::Pending(
@@ -1562,6 +1653,7 @@ pub const TABLE: &[Group] = &[
         ),
         owner: Some(Owner::ChangeLog),
         fields: &["AttentionReadResult.dropped"],
+        types: &["U64"],
     },
     Group {
         class: Class::Pending(
@@ -1574,6 +1666,7 @@ pub const TABLE: &[Group] = &[
             "LaneCredit.frames",
             "LaneWindow.frames",
         ],
+        types: &["integer"],
     },
 ];
 
@@ -1860,6 +1953,40 @@ mod tests {
         );
     }
 
+    /// KR-REQ-10.49: the types a row's field holds are the types its group lists, and the group
+    /// lists no type that none of its fields holds: a variant that gives a member of a row another
+    /// numbered type, under the same name, leaves that member in the class it was given for the
+    /// old type until a person says what it is.
+    #[test]
+    fn every_row_holds_the_types_of_its_group() {
+        let found = numbered_fields(&protocol_schema());
+        for group in TABLE {
+            let listed: BTreeSet<&str> = group.types.iter().copied().collect();
+            assert_eq!(listed.len(), group.types.len(), "{:?}", group.fields);
+            let mut held = BTreeSet::new();
+            for field in group.fields {
+                let Some(types) = found.get(*field) else {
+                    continue;
+                };
+                let outside: Vec<_> = types
+                    .iter()
+                    .filter(|name| !listed.contains(name.as_str()))
+                    .collect();
+                assert!(
+                    outside.is_empty(),
+                    "{field} holds {outside:?}, which its group does not list: {:?}",
+                    group.types
+                );
+                held.extend(types.iter().map(String::as_str));
+            }
+            assert_eq!(
+                held, listed,
+                "{:?}: a type listed that no field of the group holds",
+                group.fields
+            );
+        }
+    }
+
     /// Every row says what it is: a number that is kept gives its reason and its readers, a number
     /// that is not known yet says what is not known and which work finds out, and a number that
     /// gets a tool has the work that builds it.
@@ -1953,12 +2080,21 @@ mod tests {
             .filter(|(_, group)| matches!(group.class, Class::Version(_)))
             .map(|(field, _)| field)
             .collect();
-        // A review's versions are plain integers, and carry the form of a review.
-        let reviews: BTreeSet<&str> = rows()
-            .into_iter()
-            .filter(|(_, group)| matches!(group.class, Class::Version(VersionForm::Review)))
-            .map(|(field, _)| field)
-            .collect();
+        // A review's versions are `U64` fields named for a version, and carry the form of a
+        // review. They are named here and not read from the table, so that a row that leaves the
+        // form leaves one side of the comparison and not both.
+        let reviews: BTreeSet<&str> = [
+            "ReviewState.acknowledged_version",
+            "ReviewState.current_version",
+        ]
+        .into();
+        for field in &reviews {
+            assert_eq!(
+                found.get(*field),
+                Some(&BTreeSet::from([WIDE_COUNTER.to_owned()])),
+                "{field} is a `U64` named for a version"
+            );
+        }
         let expected: BTreeSet<&str> = versioned
             .iter()
             .copied()
