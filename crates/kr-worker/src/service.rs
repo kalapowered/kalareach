@@ -12722,11 +12722,13 @@ impl WorkerService {
         // refuses the batch.
         self.check_local_dispatch(facts, Method::InputWrite, caller)?;
         let (result, pump) = {
-            let mut acquisition = self.runtime.trace().acquisition(Site::InputAcceptance);
             // The input domain and nothing else: whatever the session is busy with, this write
-            // does not wait for it.
-            let mut input = self.runtime.input().lock();
-            acquisition.held();
+            // does not wait for it. The guard owns the span of the hold and ends it where the
+            // lock is let go.
+            let mut input = self
+                .runtime
+                .input()
+                .lock_traced(self.runtime.trace().acquisition(Site::InputAcceptance));
             // Inside the domain, where the lease, the fence and the validated revision are: a
             // forwarded batch can wait here while the controller installs a newer authority
             // revision or the grant behind it runs out, and what the domain decides is what
@@ -12772,7 +12774,8 @@ impl WorkerService {
                     .lane
                     .map(|lane| crate::input_lane::LaneFrame { lane, request_id }),
             )?;
-            acquisition.deadline(input.paste_deadline());
+            let deadline = input.paste_deadline();
+            input.note_deadline(deadline);
             // Handed to the writer while the domain is still held, so two writers cannot
             // interleave their batches after releasing the lock.
             let owes = !owed.is_empty();

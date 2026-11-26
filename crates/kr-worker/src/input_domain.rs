@@ -21,20 +21,21 @@
 //! writer's gate. The session may be held while this is taken; this is never held while the session
 //! is taken. Nothing is done under this lock that waits: no disk call, no journal or ledger commit,
 //! no process call, no `await`, and no wait for another lock except these, each held for an instant
-//! by a holder that takes nothing else: the writer's gate (one non-blocking write), the input
-//! lane's queue mutex, and the locks of the `watch` that announces a change of the launch view.
-//! The one exception is the input lane's bind (`service/input_lane.rs`): it holds the authority
+//! by a holder that takes nothing else: the writer's gate (one non-blocking write) and the input
+//! lane's queue mutex. The one exception is the input lane's bind (`service/input_lane.rs`): it holds the authority
 //! lock and then this and, inside its hold, waits for the connection registry and the parent's
 //! attachment list; those two come after this in the order, and nothing that holds either takes
 //! this, the session or the authority lock. The record of an owed revision (`owe_fence`) holds the
 //! authority lock and then takes this, as the bind does. The launch view never holds this and a
 //! connection's attachment list together: it builds what this gives in one hold, lets it go, and
 //! then asks the list. A connection's attachment list may be taken with this let go, as a
-//! keystroke does before it takes this. The notice that the view moved is a `watch` sender:
-//! `send_replace` takes the sender's value lock for an instant under this lock, no receiver
-//! borrows the value, and a receiver's `changed()` takes the waiter list's lock for an instant when
-//! it registers or is dropped; none of these locks is held across a wait, and none takes another
-//! lock.
+//! keystroke does before it takes this. The notice that the view moved is a `watch` sender, and it
+//! is sent after this lock is let go: the hold that changed what the view reads decides, under the
+//! lock, that a notice is owed, and the guard sends it once its fields have ended, with the lock
+//! released and the hold's span stamped. The value is `()`: a receiver learns that the version
+//! moved and reads the view from the domain in a hold of its own, and no receiver borrows the
+//! value, so a notice that comes late or twice costs a read and puts no older value over a newer
+//! one.
 //!
 //! # What waits for the session
 //!
@@ -91,6 +92,7 @@ use crate::session::{
     MAX_PENDING_REPLY_BYTES, MAX_PENDING_REPLY_FRAMES, MAX_QUEUED_INPUT_BYTES,
     MAX_QUEUED_INPUT_FRAMES, PasteTransition,
 };
+use crate::trace::Acquisition;
 use kr_term::lane::DrainBudget;
 
 /// What a release, a detach or a launch is refused with when the typing its position names has not
@@ -132,7 +134,8 @@ pub struct InputShared {
     pump: Arc<tokio::sync::Notify>,
     /// What the worker holds for the terminal, which the pump reads without the domain's lock.
     room: Arc<InputRoom>,
-    /// Woken at the end of each hold that changed what the launch view reads. It carries no value.
+    /// Woken after each hold that changed what the launch view reads, with the lock let go. It
+    /// carries no value.
     views: tokio::sync::watch::Sender<()>,
     /// How many times a read of the launch view found the domain held and waited for it.
     #[cfg(feature = "testing")]
@@ -181,6 +184,19 @@ impl InputShared {
                 .expect("the input domain is not poisoned"),
             &self.views,
         )
+    }
+
+    /// Takes the input domain as [`Self::lock`] does and gives the guard the span of the hold.
+    ///
+    /// The span records that the lock was held when this returns, and ends at the instant the lock
+    /// is let go: after the work of the hold, and before the notice that the view moved is sent.
+    /// Everything another thread can wait for therefore lies inside the span, and the notice,
+    /// which waits for nobody, lies outside it.
+    pub(crate) fn lock_traced<'a>(&'a self, mut span: Acquisition<'a>) -> InputGuard<'a> {
+        let mut guard = self.lock();
+        span.held();
+        guard.trace.0 = Some(span);
+        guard
     }
 
     /// Takes the input domain to read the launch view. Where this host's own tests are built in,
@@ -376,14 +392,89 @@ pub fn assert_not_held(what: &str) {
 #[cfg(not(debug_assertions))]
 pub const fn assert_not_held(_what: &str) {}
 
+/// The span of a hold, which ends where the lock was let go.
+#[derive(Debug)]
+struct Span<'a>(Option<Acquisition<'a>>);
+
+impl Drop for Span<'_> {
+    fn drop(&mut self) {
+        if let Some(span) = self.0.take() {
+            span.end();
+        }
+        #[cfg(test)]
+        probe::at("stamp");
+    }
+}
+
+/// The notice that what the launch view reads has moved: owed by the hold that moved it, and sent
+/// when the lock is no longer held.
+#[derive(Debug)]
+struct ViewNotice<'a> {
+    views: &'a tokio::sync::watch::Sender<()>,
+    owed: bool,
+}
+
+impl ViewNotice<'_> {
+    /// Wakes the watch. The value is `()`: the version is the whole message.
+    fn send(&mut self) {
+        #[cfg(test)]
+        probe::at("wake");
+        self.views.send_replace(());
+        self.owed = false;
+    }
+}
+
+impl Drop for ViewNotice<'_> {
+    fn drop(&mut self) {
+        if self.owed && !std::thread::panicking() {
+            self.send();
+        }
+    }
+}
+
+/// What a test sees at the two turns that follow the lock's release.
+#[cfg(test)]
+mod probe {
+    use std::cell::RefCell;
+
+    type Probe = Box<dyn Fn(&'static str)>;
+
+    thread_local! {
+        static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
+    }
+
+    /// Calls the probe of this thread, if it has one, at the named turn.
+    pub(super) fn at(turn: &'static str) {
+        PROBE.with(|probe| {
+            if let Some(probe) = probe.borrow().as_ref() {
+                probe(turn);
+            }
+        });
+    }
+
+    /// Sets the probe of this thread, or takes it away.
+    pub(super) fn set(probe: Option<Probe>) {
+        PROBE.with(|slot| *slot.borrow_mut() = probe);
+    }
+}
+
 /// The input domain, taken.
+///
+/// After [`Drop::drop`] has run the work of the hold, the fields end in the order they are
+/// declared, and the order is the design: the lock is let go first, then the span of the hold is
+/// stamped, then the notice that the view moved is sent. The span therefore ends at the last
+/// instant another thread can wait for, and the notice, which nobody waits for, comes after it
+/// with nothing held. Do not reorder the three.
 #[derive(Debug)]
 pub struct InputGuard<'a> {
     guard: MutexGuard<'a, InputDomain>,
+    /// The span of the hold, where the site that took it gave one to be stamped.
+    trace: Span<'a>,
+    /// The notice, owed when the hold changed what the launch view reads.
+    notice: ViewNotice<'a>,
     /// Whether the hold took the domain mutably, which is the only way it can change what the
     /// launch view reads.
     mutated: bool,
-    views: &'a tokio::sync::watch::Sender<()>,
 }
 
 impl<'a> InputGuard<'a> {
@@ -392,8 +483,16 @@ impl<'a> InputGuard<'a> {
         HELD.with(|held| held.set(held.get() + 1));
         Self {
             guard,
+            trace: Span(None),
+            notice: ViewNotice { views, owed: false },
             mutated: false,
-            views,
+        }
+    }
+
+    /// Adds the recogniser's deadline, as an instant, to the span of the hold.
+    pub(crate) fn note_deadline(&mut self, deadline: Option<Instant>) {
+        if let Some(span) = self.trace.0.as_mut() {
+            span.deadline(deadline);
         }
     }
 }
@@ -410,8 +509,9 @@ impl Drop for InputGuard<'_> {
         if self.guard.writer.room.topup().take() {
             self.guard.top_up_taken();
         }
-        // A hold that took the domain mutably may have changed what the launch view reads. The
-        // notice does not wait, and nothing is told while the thread unwinds.
+        // A hold that took the domain mutably may have changed what the launch view reads. Whether
+        // it did is decided here, under the lock, and the notice is owed from this point: the guard's
+        // fields send it once the lock is let go. Nothing is told while the thread unwinds.
         if self.mutated && !std::thread::panicking() {
             let key = (
                 self.guard.state(),
@@ -421,7 +521,7 @@ impl Drop for InputGuard<'_> {
             if self.guard.last_view.as_ref() != Some(&key) {
                 self.guard.last_view = Some(key);
                 self.guard.view_epoch += 1;
-                self.views.send_replace(());
+                self.notice.owed = true;
             }
         }
         #[cfg(debug_assertions)]
@@ -3208,6 +3308,45 @@ mod tests {
             shared.view_waits(),
             1,
             "a read that did not wait was counted"
+        );
+    }
+
+    /// The span of a hold ends where the lock is let go, and the notice that the view moved is sent
+    /// after that: at the end of the span the domain is free, at the notice it is free, and the
+    /// span ends first. The recorded span runs from the lock's being held to its being let go.
+    #[test]
+    fn the_span_of_a_hold_ends_when_the_lock_is_let_go_and_the_wake_follows() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let shared = shared();
+        let trace = crate::trace::LockTrace::shared();
+        trace.arm();
+        let turns = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&turns);
+        let domain = Arc::clone(&shared);
+        probe::set(Some(Box::new(move |turn| {
+            seen.borrow_mut()
+                .push((turn, domain.domain.try_lock().is_ok()));
+        })));
+        {
+            let mut input =
+                shared.lock_traced(trace.acquisition(crate::trace::Site::InputAcceptance));
+            input.acquire(AttachmentId::new(kr_ipc::new_uuid()), a_connection());
+        }
+        probe::set(None);
+        assert_eq!(
+            *turns.borrow(),
+            [("stamp", true), ("wake", true)],
+            "the span ends with the domain free, and then the notice is sent with it free"
+        );
+        let recording = trace.recording();
+        let [event] = recording.events.as_slice() else {
+            panic!("one span was recorded: {recording:?}");
+        };
+        assert!(
+            event.begun <= event.held && event.held <= event.released,
+            "the span began to wait, held the domain and let go of it in that order: {event:?}"
         );
     }
 }

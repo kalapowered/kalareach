@@ -1790,9 +1790,7 @@ impl SessionRuntime {
         let task = tokio::spawn(async move {
             loop {
                 let deadline = {
-                    let mut acquisition = timer_trace.acquisition(Site::TimerLook);
-                    let input = timer_domain.lock();
-                    acquisition.held();
+                    let input = timer_domain.lock_traced(timer_trace.acquisition(Site::TimerLook));
                     input.paste_deadline()
                 };
                 match deadline {
@@ -1806,9 +1804,8 @@ impl SessionRuntime {
                         timer_trace.timer_woke(deadline);
                         #[cfg(feature = "testing")]
                         timer_pauses.at_timer_deadline().await;
-                        let mut acquisition = timer_trace.acquisition(Site::TimerForward);
-                        let mut input = timer_domain.lock();
-                        acquisition.held();
+                        let mut input =
+                            timer_domain.lock_traced(timer_trace.acquisition(Site::TimerForward));
                         let (expired, owed) = input.expire_paste_prefix(Instant::now());
                         let steps_owed = !owed.is_empty();
                         input.owe(owed);
