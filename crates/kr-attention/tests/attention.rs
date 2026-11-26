@@ -6267,3 +6267,91 @@ fn attention_restored_from_an_older_copy_can_hand_a_returning_item_a_revision_an
         "the old token acknowledges it"
     );
 }
+
+/// A device whose history has a bound that names a number past the one it was shown, for an item it
+/// is shown and for one it is not, is answered stale and not refused, and the answer is the same
+/// for an item outside its history as for a key the host never held: nothing is recorded for the
+/// device's actor, no item changes, and the owner's record of the items is what it was. So the
+/// number tells the device nothing of an item outside its history and changes nothing of one.
+#[test]
+fn a_bounded_device_that_names_a_number_ahead_of_what_it_was_shown_learns_and_changes_nothing() {
+    let mut attention = engine();
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    attention
+        .apply(&approval(2, 50, "req-hidden"), reading(0))
+        .expect("the store records the decision");
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let device = device_from(&admits_one, NOON + 90);
+    let phone = actor("device:phone");
+    let (shown_key, hidden_key) = (
+        req_key(&attention, "req-1"),
+        req_key(&attention, "req-hidden"),
+    );
+    let never_raised = req_key(&attention, "req-never");
+    assert_eq!(shown_to_phone(&attention, 90).len(), 1, "only the first");
+    let before = whole_inbox(&attention);
+    let (shown_revision, hidden_revision) = (
+        host_revision(&attention, &shown_key),
+        host_revision(&attention, &hidden_key),
+    );
+    let shown = shown_number(&attention, 90, &shown_key);
+
+    let past_what_it_was_shown = [
+        shown.wrapping_add(1),
+        shown_revision + 100,
+        hidden_revision + 1,
+        u64::MAX >> 4,
+    ];
+    let mut answers = Vec::new();
+    for key in [&shown_key, &hidden_key, &never_raised] {
+        for named in past_what_it_was_shown {
+            let request = [naming(key, named)];
+            attention
+                .check_revisions(&device, &request)
+                .expect("a number ahead of what the device was shown is not refused at admission");
+            let answer = attention
+                .acknowledge(&phone, &device, &request, reading(1_000))
+                .expect("and is not refused at execution");
+            assert!(answer.acknowledged.is_empty(), "{key:?} {named}");
+            assert_eq!(answer.stale, vec![key.clone()], "{named}");
+            assert_eq!(answer.revision, U64::new(0), "nothing was recorded");
+            answers.push((
+                key == &shown_key,
+                answer.acknowledged.len(),
+                answer.stale.len(),
+            ));
+        }
+    }
+    let outside: BTreeSet<_> = answers
+        .iter()
+        .filter(|(shown, ..)| !shown)
+        .map(|(_, taken, stale)| (*taken, *stale))
+        .collect();
+    assert_eq!(
+        outside.len(),
+        1,
+        "an item outside the device's history is answered as a key the host never held"
+    );
+
+    assert_eq!(
+        attention
+            .revision(&phone)
+            .expect("the store is this owner's"),
+        0,
+        "the device's actor has acknowledged nothing"
+    );
+    assert_eq!(
+        attention
+            .inbox(&phone, &Viewer::Owner, false)
+            .expect("the store is this owner's")
+            .len(),
+        2,
+        "the owner's record holds both items outstanding for the device's actor"
+    );
+    assert_eq!(whole_inbox(&attention), before, "no item changed");
+    assert_eq!(host_revision(&attention, &shown_key), shown_revision);
+    assert_eq!(host_revision(&attention, &hidden_key), hidden_revision);
+    assert_eq!(shown_number(&attention, 90, &shown_key), shown);
+}
