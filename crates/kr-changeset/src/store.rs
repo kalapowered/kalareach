@@ -754,6 +754,33 @@ impl Store {
         })
     }
 
+    /// Returns the next version number one change set hands out, or nothing when there is no such
+    /// change set.
+    ///
+    /// Compiled with the fault-injection feature, so a test can read the counter itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChangeSetError::StoreUnavailable`] when the read fails or the stored counter is
+    /// not one.
+    #[cfg(feature = "fault-injection")]
+    pub fn next_version(&self, change_set_id: ChangeSetId) -> Result<Option<u64>> {
+        self.connection
+            .query_row(
+                "SELECT next_version FROM change_sets WHERE change_set_id = ?1",
+                params![uuid_bytes(change_set_id.get())],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(ChangeSetError::store)?
+            .map(|value| {
+                u64::try_from(value).map_err(|_| ChangeSetError::StoreUnavailable {
+                    detail: "the counter this store holds is not a counter".into(),
+                })
+            })
+            .transpose()
+    }
+
     /// Returns the highest version number one change set has, or nothing when it has none.
     ///
     /// # Errors

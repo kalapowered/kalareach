@@ -174,6 +174,32 @@ impl std::fmt::Debug for VersionHook {
     }
 }
 
+/// What a test sets to act where a version is dated, numbered and stored.
+///
+/// Compiled with the fault-injection feature; nothing in the service sets it.
+#[cfg(feature = "fault-injection")]
+#[derive(Default)]
+struct AllocationSeams {
+    /// The moments versions are dated by, in place of the wall clock.
+    clock: Option<Arc<dyn Fn() -> TimestampMs + Send + Sync>>,
+    /// Runs where a capture or a derive is about to take its number and its date.
+    parked: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Makes the next record this service encodes fail.
+    record_fault: bool,
+}
+
+#[cfg(feature = "fault-injection")]
+impl std::fmt::Debug for AllocationSeams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AllocationSeams")
+            .field("clock", &self.clock.is_some())
+            .field("parked", &self.parked.is_some())
+            .field("record_fault", &self.record_fault)
+            .finish()
+    }
+}
+
 /// The change-set service of one environment.
 #[derive(Debug)]
 pub struct ChangeSetService {
@@ -187,6 +213,10 @@ pub struct ChangeSetService {
     /// where a crash would stop it. Nothing in production sets it.
     #[cfg(feature = "fault-injection")]
     fault: Mutex<Option<crate::apply::Fault>>,
+    /// What a test sets to act where a version is dated, numbered and stored. Nothing in
+    /// production sets it.
+    #[cfg(feature = "fault-injection")]
+    allocation: Mutex<AllocationSeams>,
 }
 
 impl ChangeSetService {
@@ -216,6 +246,8 @@ impl ChangeSetService {
             version_hook: VersionHook::default(),
             #[cfg(feature = "fault-injection")]
             fault: Mutex::new(None),
+            #[cfg(feature = "fault-injection")]
+            allocation: Mutex::new(AllocationSeams::default()),
         })
     }
 
@@ -347,6 +379,100 @@ impl ChangeSetService {
     #[cfg(feature = "fault-injection")]
     pub(crate) fn fault(&self) -> Option<crate::apply::Fault> {
         self.fault.lock().ok().and_then(|held| held.clone())
+    }
+
+    /// Dates versions by a clock of the test's own, or by the wall clock again.
+    ///
+    /// Compiled with the fault-injection feature, so a test can step the clock back and forward
+    /// between the moments two captures read it. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn inject_clock(&self, clock: Option<Arc<dyn Fn() -> TimestampMs + Send + Sync>>) {
+        if let Ok(mut seams) = self.allocation.lock() {
+            seams.clock = clock;
+        }
+    }
+
+    /// Runs something where a capture or a derive is about to take its number and its date.
+    ///
+    /// Compiled with the fault-injection feature, so a test can hold one call there while others
+    /// run to their end. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn inject_park(&self, park: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Ok(mut seams) = self.allocation.lock() {
+            seams.parked = park;
+        }
+    }
+
+    /// Makes the next record this service encodes fail, once.
+    ///
+    /// Compiled with the fault-injection feature, so a test can fail a capture or a derive after
+    /// its number is taken. Nothing in the service sets it.
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_next_record(&self) {
+        if let Ok(mut seams) = self.allocation.lock() {
+            seams.record_fault = true;
+        }
+    }
+
+    /// Returns the next version number one change set hands out, or nothing when there is no
+    /// such change set.
+    ///
+    /// Compiled with the fault-injection feature, so a test can read the counter itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChangeSetError::StoreUnavailable`] when the read fails.
+    #[cfg(feature = "fault-injection")]
+    pub fn counter(&self, change_set_id: ChangeSetId) -> Result<Option<u64>> {
+        self.locked()?.next_version(change_set_id)
+    }
+
+    /// Reads the clock a version is dated by.
+    fn now(&self) -> TimestampMs {
+        #[cfg(feature = "fault-injection")]
+        {
+            let clock = self
+                .allocation
+                .lock()
+                .ok()
+                .and_then(|seams| seams.clock.clone());
+            if let Some(clock) = clock {
+                return clock();
+            }
+        }
+        kr_ipc::now_ms()
+    }
+
+    /// Where a capture or a derive is about to take its number and its date.
+    fn park(&self) {
+        #[cfg(feature = "fault-injection")]
+        {
+            let park = self
+                .allocation
+                .lock()
+                .ok()
+                .and_then(|seams| seams.parked.clone());
+            if let Some(park) = park {
+                park();
+            }
+        }
+    }
+
+    /// Encodes the record of a version this service is about to store.
+    fn encode_record(&self, record: &ChangeSetVersionRecord) -> Result<Vec<u8>> {
+        #[cfg(feature = "fault-injection")]
+        {
+            let failing = self
+                .allocation
+                .lock()
+                .is_ok_and(|mut seams| std::mem::take(&mut seams.record_fault));
+            if failing {
+                return Err(ChangeSetError::StoreUnavailable {
+                    detail: "the record of this version could not be encoded".into(),
+                });
+            }
+        }
+        encode_stored(record)
     }
 
     pub(crate) fn locked(&self) -> Result<MutexGuard<'_, Store>> {
@@ -650,7 +776,8 @@ impl ChangeSetService {
             &order.request,
             &quiet,
         )?;
-        let now = kr_ipc::now_ms();
+        let now = self.now();
+        self.park();
         let (change_set_id, label) = {
             let mut store = self.locked()?;
             match order.change_set_id {
@@ -742,7 +869,7 @@ impl ChangeSetService {
             now,
         );
         let manifest_bytes = encode_stored(&captured.manifest)?;
-        let record_bytes = encode_stored(&record)?;
+        let record_bytes = self.encode_record(&record)?;
         self.locked()?.insert_version(
             &VersionRow {
                 change_set_id,
@@ -997,7 +1124,8 @@ impl ChangeSetService {
         consistency_detail: String,
         admitted: Option<&dyn crate::store::StillAdmitted>,
     ) -> Result<ChangeSetVersionRecord> {
-        let now = kr_ipc::now_ms();
+        let now = self.now();
+        self.park();
         // From the same counter a capture takes its number from, so a derived version never
         // collides with one and never reuses a number a deleted version used.
         let version = self
@@ -1076,7 +1204,7 @@ impl ChangeSetService {
                 consistency,
                 base_revision: from.base_revision.clone(),
                 derived_from: Some(from.version),
-                record: encode_stored(&record)?,
+                record: self.encode_record(&record)?,
                 manifest: encode_stored(manifest)?,
                 captured_at_ms: now,
             },
