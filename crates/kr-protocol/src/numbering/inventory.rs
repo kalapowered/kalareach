@@ -1696,6 +1696,10 @@ mod tests {
             "ProtocolVersion.major",
             "PairStatus.open.remaining_confirmations",
             "VoiceStartParams.duration_seconds",
+            "MethodEntry.version",
+            "MutationRequest.method_version",
+            "Receipt.method_version",
+            "Request.method_version",
         ] {
             assert!(
                 found
@@ -1706,25 +1710,69 @@ mod tests {
         }
     }
 
+    /// Whether a schema node declares the integer type.
+    fn declares_integer(node: &Value) -> bool {
+        match node.get("type") {
+            Some(Value::String(name)) => name == "integer",
+            Some(Value::Array(names)) => names.iter().any(|name| name == "integer"),
+            _ => false,
+        }
+    }
+
+    /// The names of the definitions that are an integer: the ones that declare the type, and the ones
+    /// that are only a reference to one of those, by name and not by following the reader's way.
+    fn integer_definitions(schema: &Value) -> BTreeSet<String> {
+        let Some(Value::Object(definitions)) = schema.get("$defs") else {
+            return BTreeSet::new();
+        };
+        let mut names: BTreeSet<String> = definitions
+            .iter()
+            .filter(|(_, definition)| declares_integer(definition))
+            .map(|(name, _)| name.clone())
+            .collect();
+        loop {
+            let before = names.len();
+            for (name, definition) in definitions {
+                let only_a_reference = definition.as_object().is_some_and(|map| map.len() == 1);
+                let target = definition
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|reference| reference.rsplit('/').next());
+                if only_a_reference && target.is_some_and(|target| names.contains(target)) {
+                    names.insert(name.clone());
+                }
+            }
+            if names.len() == before {
+                return names;
+            }
+        }
+    }
+
     /// Counts the places where a field's schema declares the integer type, by walking the schema
-    /// and not by the reader: a node of that type that sits below a `properties` entry.
-    fn integer_nodes_below_properties(node: &Value, below: bool) -> usize {
+    /// and not by the reader: a node of that type that sits below a `properties` entry, and a
+    /// reference below one to a definition that is an integer.
+    fn integer_nodes_below_properties(
+        node: &Value,
+        below: bool,
+        integers: &BTreeSet<String>,
+    ) -> usize {
         let Value::Object(map) = node else {
             return match node {
                 Value::Array(items) => items
                     .iter()
-                    .map(|item| integer_nodes_below_properties(item, below))
+                    .map(|item| integer_nodes_below_properties(item, below, integers))
                     .sum(),
                 _ => 0,
             };
         };
         let own = usize::from(
             below
-                && match map.get("type") {
-                    Some(Value::String(name)) => name == "integer",
-                    Some(Value::Array(names)) => names.iter().any(|name| name == "integer"),
-                    _ => false,
-                },
+                && (declares_integer(node)
+                    || map
+                        .get("$ref")
+                        .and_then(Value::as_str)
+                        .and_then(|reference| reference.rsplit('/').next())
+                        .is_some_and(|name| integers.contains(name))),
         );
         own + map
             .iter()
@@ -1732,18 +1780,70 @@ mod tests {
                 "$defs" => value.as_object().map_or(0, |definitions| {
                     definitions
                         .values()
-                        .map(|definition| integer_nodes_below_properties(definition, false))
+                        .map(|definition| {
+                            integer_nodes_below_properties(definition, false, integers)
+                        })
                         .sum()
                 }),
                 "properties" => value.as_object().map_or(0, |properties| {
                     properties
                         .values()
-                        .map(|property| integer_nodes_below_properties(property, true))
+                        .map(|property| integer_nodes_below_properties(property, true, integers))
                         .sum()
                 }),
-                _ => integer_nodes_below_properties(value, below),
+                _ => integer_nodes_below_properties(value, below, integers),
             })
             .sum::<usize>()
+    }
+
+    /// KR-REQ-10.49: a reference to a definition whose type is an integer is found, in each place a
+    /// field's type can stand: a property, a property that may be null, a reference through
+    /// another definition, a variant's member, a map's value and a tuple's item. A place the reader
+    /// misses fails here, and so does one the independent count misses and the reader finds.
+    #[test]
+    fn a_reference_to_an_integer_definition_is_found_wherever_it_stands() {
+        let version = || serde_json::json!({ "$ref": "#/$defs/Version" });
+        let schema = serde_json::json!({
+            "$defs": {
+                "Version": { "type": "integer", "minimum": 0 },
+                "Alias": { "$ref": "#/$defs/Version" },
+                "Name": { "type": "string" },
+                "Sample": {
+                    "properties": {
+                        "plain": version(),
+                        "maybe": { "anyOf": [version(), { "type": "null" }] },
+                        "aliased": { "$ref": "#/$defs/Alias" },
+                        "map": { "type": "object", "additionalProperties": version() },
+                        "pair": { "type": "array", "prefixItems": [version()] },
+                        "text": { "$ref": "#/$defs/Name" }
+                    }
+                },
+                "Choice": {
+                    "oneOf": [{
+                        "type": "object",
+                        "properties": { "kind": { "const": "a" }, "count": version() }
+                    }]
+                }
+            }
+        });
+        let found = numbered_fields(&schema);
+        assert_eq!(
+            found.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "Choice.count",
+                "Sample.aliased",
+                "Sample.map",
+                "Sample.maybe",
+                "Sample.pair",
+                "Sample.plain"
+            ]
+        );
+        assert!(found.values().all(|types| types.contains(PLAIN_INTEGER)));
+        assert_eq!(
+            integer_nodes_below_properties(&schema, false, &integer_definitions(&schema)),
+            found.len(),
+            "the independent count finds as many places as the reader finds fields"
+        );
     }
 
     /// A field that may be absent is declared with the integer type and null together: the reader
@@ -1777,6 +1877,9 @@ mod tests {
             .values()
             .filter(|types| types.contains(PLAIN_INTEGER))
             .count();
-        assert_eq!(found, integer_nodes_below_properties(&schema, false));
+        assert_eq!(
+            found,
+            integer_nodes_below_properties(&schema, false, &integer_definitions(&schema))
+        );
     }
 }
