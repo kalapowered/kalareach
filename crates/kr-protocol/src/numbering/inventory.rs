@@ -108,8 +108,8 @@ pub struct Site {
     pub needle: &'static str,
     /// What is done with the number there.
     pub class: Class,
-    /// The work that builds it.
-    pub owner: Owner,
+    /// The work that builds the tool for it, or none for a number that is kept.
+    pub owner: Option<Owner>,
     /// What the place does.
     pub note: &'static str,
 }
@@ -599,21 +599,21 @@ pub const SITES: &[Site] = &[
         file: "crates/kr-controller/src/transfer.rs",
         needle: "mutation.target.agent_binding_revision",
         class: Class::Token(Domain::Binding),
-        owner: Owner::WorkerNumbering,
+        owner: Some(Owner::WorkerNumbering),
         note: "the daemon's draft path reads the binding revision the target names and compares it with the draft's own; it keeps the device's own number, so it works with tokens from one key",
     },
     Site {
         file: "crates/kr-controller/src/transfer.rs",
         needle: "fn prompted_draft",
         class: Class::Token(Domain::Binding),
-        owner: Owner::WorkerNumbering,
+        owner: Some(Owner::WorkerNumbering),
         note: "the draft a prompt names is read for the binding revision it was made under",
     },
     Site {
         file: "crates/kr-transfer/src/store.rs",
         needle: "draft.agent_binding_revision != Some(binding_revision)",
         class: Class::Token(Domain::Binding),
-        owner: Owner::WorkerNumbering,
+        owner: Some(Owner::WorkerNumbering),
         note: "a draft made under another grant's binding revision is refused: the stored number is the device's own, compared with the number the prompt names",
     },
 ];
@@ -1859,6 +1859,24 @@ mod tests {
     use super::*;
     use crate::schema::protocol_schema;
 
+    /// What is missing from a site's class or owner, if anything. A number that gets a tool, or
+    /// whose class is not known, names the work that builds it; a number that is kept names its
+    /// reason and its readers and has no owner.
+    fn site_problem(site: &Site) -> Option<&'static str> {
+        match (site.class, site.owner) {
+            (Class::Kept { .. }, Some(_)) => Some("a kept number has no owner"),
+            (Class::Kept { reason, readers }, None) if reason.is_empty() || readers.is_empty() => {
+                Some("a kept number names its reason and its readers")
+            }
+            (Class::Kept { .. }, None) => None,
+            (_, None) => Some("a number that gets a tool names the work that builds it"),
+            (Class::Pending(""), Some(_)) => {
+                Some("a number whose class is not known says what is not known")
+            }
+            (_, Some(_)) => None,
+        }
+    }
+
     fn rows() -> Vec<(&'static str, &'static Group)> {
         TABLE
             .iter()
@@ -2166,8 +2184,61 @@ mod tests {
                 site.file,
                 site.needle
             );
-            assert_eq!(site.class, Class::Token(Domain::Binding), "{}", site.file);
+            assert_eq!(site_problem(site), None, "{}", site.file);
+            if let Class::Token(domain) = site.class {
+                assert_eq!(domain, Domain::Binding, "{}", site.file);
+            }
         }
+    }
+
+    /// KR-REQ-10.49: a site says what its class needs, as a row does: a number that gets a tool
+    /// names the work that builds it, and a number that is kept names its reason and has no owner.
+    #[test]
+    fn every_site_names_what_its_class_needs() {
+        for site in SITES {
+            assert_eq!(site_problem(site), None, "{}", site.file);
+        }
+        let site = |class, owner| Site {
+            file: "crates/kr-protocol/src/numbering/inventory.rs",
+            needle: "pub struct Site",
+            class,
+            owner,
+            note: "a case's own site",
+        };
+        let kept = |reason, readers| Class::Kept { reason, readers };
+        assert_eq!(
+            site_problem(&site(kept("a reason", "a reader"), None)),
+            None,
+            "a kept site names its reason and has no owner"
+        );
+        assert!(
+            site_problem(&site(
+                kept("a reason", "a reader"),
+                Some(Owner::ItemRevisions)
+            ))
+            .is_some(),
+            "a kept site has no owner"
+        );
+        assert!(
+            site_problem(&site(kept("", "a reader"), None)).is_some(),
+            "a kept site names its reason"
+        );
+        assert!(
+            site_problem(&site(kept("a reason", ""), None)).is_some(),
+            "a kept site names its readers"
+        );
+        assert_eq!(
+            site_problem(&site(
+                Class::Token(Domain::Binding),
+                Some(Owner::WorkerNumbering)
+            )),
+            None,
+            "a token site names its domain and the work that builds it"
+        );
+        assert!(
+            site_problem(&site(Class::Token(Domain::Binding), None)).is_some(),
+            "a token site names the work that builds it"
+        );
     }
 
     /// KR-REQ-10.49: the agent snapshot's `from_node` and the nodes it counts over are in the node
