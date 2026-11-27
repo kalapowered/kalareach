@@ -30,9 +30,10 @@ upgrade-suite = []
 # account's own launchd, and the service definition carries the run's asking to the daemon it
 # starts. A test run's stand-in service manager replaces `launchctl` for the command line and for the
 # desktop reader it shares with the daemon, which is why the feature reaches the controller's, and
-# through it the worker crate's. It compiles to nothing without this feature, and no shipped build
-# enables it.
-testing = ["kr-ipc/testing", "kr-controller/testing"]
+# through it the worker crate's, and it turns on the seam of the security library's start, which
+# lets a case fail one `kr`'s start. It compiles to nothing without this feature, and no shipped
+# build enables it.
+testing = ["kr-ipc/testing", "kr-controller/testing", "kr-crypto/testing"]
 
 [[test]]
 name = "upgrade"

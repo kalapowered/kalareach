@@ -48,6 +48,7 @@
 //! | [`envelope`] | Mailbox envelopes |
 //! | [`archive`] | Backup objects, key wraps, signed manifests and recovery bundles |
 //! | [`backup`] | The backup producer: staging, sealing one generation and opening it |
+//! | [`start`] | The one start of the library, made first by every program that uses it |
 //!
 //! # Example
 //!
@@ -107,6 +108,7 @@ pub mod sealed;
 pub mod secret;
 pub mod sign;
 mod sodium;
+pub mod start;
 pub mod store;
 pub mod stream;
 pub mod vectors;

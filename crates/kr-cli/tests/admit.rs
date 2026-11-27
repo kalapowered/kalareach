@@ -1054,3 +1054,159 @@ fn a_state_directory_whose_access_list_lets_another_account_in_is_refused_withou
         said(&again)
     );
 }
+
+/// The variable that names the program image whose start of its security library fails.
+const DOWN: &str = "KR_TEST_CRYPTO_DOWN";
+
+/// The words of the failed start, as `kr` writes them on standard error.
+const FAILED_START: &str = "cannot start its security library";
+
+impl Home {
+    /// Runs `program` with the start of the library failed for the file `down`: the variable names
+    /// the file, so one `kr` of the test fails and every other starts as it does.
+    fn run_failing_for(&self, down: &Path, program: &Path, arguments: &[&str]) -> Output {
+        let image = std::fs::canonicalize(down).expect("the file whose start fails");
+        let child = self
+            .command(program, arguments)
+            .env(DOWN, image)
+            .spawn()
+            .unwrap_or_else(|error| panic!("{} did not start: {error}", program.display()));
+        finish_within(child, Duration::from_secs(300))
+    }
+}
+
+/// KR-REQ-26.03: a copy of a release that is being removed says so and does not say that its
+/// library cannot start, where it cannot: the release's hold comes first.
+#[test]
+fn a_release_being_removed_is_refused_before_the_library_is_asked() {
+    let home = Home::new();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    home.store
+        .create_directories()
+        .expect("the store's directories");
+    std::fs::write(home.store.record(), an_empty_record()).expect("the store's record");
+    let removing = home.store.trash().join(format!("{}-leaving", one.name()));
+    one.write(&removing);
+    let program = kr(&removing);
+
+    let refused = home.run_failing_for(&program, &program, &["host", "versions"]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_ne!(refused.status.code(), Some(69), "{}", said(&refused));
+    assert!(
+        said(&refused).contains("is being removed from this host"),
+        "{}",
+        said(&refused)
+    );
+    assert!(!said(&refused).contains(FAILED_START), "{}", said(&refused));
+}
+
+/// KR-REQ-26.03: a package manager's copy whose library cannot start hands `host versions`, `host
+/// rollback` and `doctor` to the store's copy of the release that is current, which answers, and
+/// admits nothing: the handover comes first.
+#[test]
+fn a_prefix_copy_whose_library_cannot_start_hands_the_recovery_commands_to_the_store() {
+    let home = Home::new();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let first = home.prefix("Cellar", &one);
+    assert!(home.first_command(&kr(&first)).0.status.success());
+    let second = home.prefix("Cellar", &two);
+    let program = kr(&second);
+
+    let listed = home.run_failing_for(&program, &program, &["--json", "host", "versions"]);
+    assert!(listed.status.success(), "{}", said(&listed));
+    let versions: Value = serde_json::from_slice(&listed.stdout).expect("one document");
+    assert_eq!(versions["releases"][0]["release"], one.name().as_str());
+
+    let rolled = home.run_failing_for(&program, &program, &["host", "rollback"]);
+    assert_ne!(rolled.status.code(), Some(69), "{}", said(&rolled));
+    assert!(
+        said(&rolled).contains("no release it was on before"),
+        "{}",
+        said(&rolled)
+    );
+
+    // The store's copy has no host to ask, and says so: it is that copy that answered.
+    let doctor = home.run_failing_for(&program, &program, &["doctor"]);
+    assert_ne!(doctor.status.code(), Some(69), "{}", said(&doctor));
+    assert!(!said(&doctor).contains(FAILED_START), "{}", said(&doctor));
+
+    assert_eq!(
+        home.store.current().expect("reads"),
+        Some(one.name().clone())
+    );
+    assert!(
+        !home.store.release_directory(two.name()).exists(),
+        "the prefix copy admitted nothing"
+    );
+}
+
+/// KR-REQ-26.03: every other command of a package manager's copy whose library cannot start is
+/// stopped before the copy is admitted: no store is made for a host that has none, and a store that
+/// has a release is not given the copy's.
+#[test]
+fn a_prefix_copy_whose_library_cannot_start_admits_nothing() {
+    let home = Home::new();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+
+    // No store at all.
+    let first = home.prefix("Cellar", &one);
+    let program = kr(&first);
+    for arguments in [&["host", "paths"][..], &["new"], &["host", "install"]] {
+        let stopped = home.run_failing_for(&program, &program, arguments);
+        assert_eq!(
+            stopped.status.code(),
+            Some(69),
+            "{arguments:?}: {}",
+            said(&stopped)
+        );
+        assert!(said(&stopped).contains(FAILED_START), "{}", said(&stopped));
+    }
+    assert!(!home.store.is_store(), "no store was made");
+
+    // A store whose current release is the first, and a newer copy in the prefix.
+    assert!(home.first_command(&program).0.status.success());
+    let second = home.prefix("Cellar", &two);
+    let newer = kr(&second);
+    let installer = kr_cli::update::installer(&home.store).expect("reads");
+    for arguments in [&["host", "paths"][..], &["new"], &["host", "install"]] {
+        let stopped = home.run_failing_for(&newer, &newer, arguments);
+        assert_eq!(
+            stopped.status.code(),
+            Some(69),
+            "{arguments:?}: {}",
+            said(&stopped)
+        );
+    }
+    assert_eq!(
+        home.store.current().expect("reads"),
+        Some(one.name().clone())
+    );
+    assert!(
+        !home.store.release_directory(two.name()).exists(),
+        "the newer copy was not admitted"
+    );
+    assert_eq!(
+        kr_cli::update::installer(&home.store).expect("reads"),
+        installer
+    );
+}
+
+/// KR-REQ-26.03: a package manager's copy whose store has no current release to hand over to runs as
+/// itself, and the check applies to it.
+#[test]
+fn a_prefix_copy_with_no_current_release_in_the_store_checks_its_own_library() {
+    let home = Home::new();
+    home.store
+        .create_directories()
+        .expect("the store's directories");
+    std::fs::write(home.store.record(), an_empty_record()).expect("the store's record");
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let tree = home.prefix("Cellar", &one);
+    let program = kr(&tree);
+
+    let stopped = home.run_failing_for(&program, &program, &["host", "versions"]);
+    assert_eq!(stopped.status.code(), Some(69), "{}", said(&stopped));
+    assert!(said(&stopped).contains(FAILED_START), "{}", said(&stopped));
+}

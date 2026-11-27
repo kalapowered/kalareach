@@ -79,6 +79,8 @@ static INITIALISED: OnceLock<Result<()>> = OnceLock::new();
 /// [`CryptoError::LibraryMismatch`] when a length the wrapper relies on differs from the length
 /// the linked library reports.
 pub fn initialise() -> Result<()> {
+    #[cfg(feature = "testing")]
+    crate::start::seam::count();
     INITIALISED.get_or_init(run_initialise).clone()
 }
 

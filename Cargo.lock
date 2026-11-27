@@ -4703,6 +4703,7 @@ dependencies = [
  "hmac 0.13.0",
  "keyring",
  "kr-cbor",
+ "kr-crypto",
  "kr-flush",
  "kr-protocol",
  "libc",
