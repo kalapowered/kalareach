@@ -1751,6 +1751,17 @@ async fn a_daemon_that_does_not_start_after_the_switch_keeps_the_update_for_the_
         message.contains("ended with exit code 1 before it answered"),
         "{said}"
     );
+    // The commands are named as what to run, and none is said to start or to go back; where to get
+    // help when `kr` itself cannot run the command comes last.
+    assert!(
+        message.ends_with(&format!(
+            "; try kr host update --archive of that release to start it again, or kr host \
+             rollback to go back to {}; if kr itself cannot run the command, get help at \
+             reach.kala.to/support",
+            one.name()
+        )),
+        "{said}"
+    );
     assert_eq!(
         host.store.current().expect("reads"),
         Some(two.name().clone())
@@ -1766,11 +1777,21 @@ async fn a_daemon_that_does_not_start_after_the_switch_keeps_the_update_for_the_
     // A second run that meets the same failure keeps the update as well.
     let (output, said) = host.update_whose_daemons_fail(&archive);
     assert_eq!(output.status.code(), Some(1), "{said}");
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
     assert!(
-        said["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("an update an earlier run left part way is not settled yet"),
+        message.starts_with(
+            "an update an earlier run left part way is not settled yet: a control daemon it \
+             stopped did not start again: "
+        ),
+        "{said}"
+    );
+    assert!(
+        message.ends_with(&format!(
+            "; try kr host update --archive of the release now current to start it again, or kr \
+             host rollback to go back to {}; if kr itself cannot run the command, get help at \
+             reach.kala.to/support",
+            one.name()
+        )),
         "{said}"
     );
     assert_eq!(host.record()["update"]["state"], "switched");
@@ -8057,7 +8078,7 @@ async fn a_rollback_after_three_failed_updates_goes_back_to_the_last_release_tha
         said["message"]
             .as_str()
             .unwrap_or_default()
-            .contains(&format!("kr host rollback goes back to {}", one.name()))
+            .contains(&format!("kr host rollback to go back to {}", one.name()))
     };
     assert!(
         names_one(&last),
@@ -8143,7 +8164,7 @@ async fn a_failed_update_does_not_name_a_release_a_rollback_would_refuse() {
         !said["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("kr host rollback goes back to"),
+            .contains("kr host rollback to go back to"),
         "the release a rollback would take, four, is newer than three: {said}"
     );
     let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
@@ -8192,7 +8213,7 @@ async fn an_update_after_a_chain_leaves_the_release_that_ran_as_the_one_to_go_ba
         said["message"]
             .as_str()
             .unwrap_or_default()
-            .contains(&format!("kr host rollback goes back to {}", one.name())),
+            .contains(&format!("kr host rollback to go back to {}", one.name())),
         "the failure names the release that ran: {said}"
     );
 
@@ -8375,7 +8396,7 @@ async fn a_rollback_goes_on_past_a_rescue_whose_own_daemon_did_not_start() {
         said["message"]
             .as_str()
             .unwrap_or_default()
-            .contains(&format!("kr host rollback goes back to {}", zero.name())),
+            .contains(&format!("kr host rollback to go back to {}", zero.name())),
         "the failure names the release that ran: {said}"
     );
     assert_eq!(

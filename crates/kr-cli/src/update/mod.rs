@@ -2109,14 +2109,15 @@ async fn hand_over(
         // there.
         let goes_back = match &went_back_to {
             Some(source) => shown!(
-                ", and kr host rollback goes back to {}",
+                ", or kr host rollback to go back to {}",
                 crate::shown::release(source)
             ),
             None => Shown::said(""),
         };
         CliError::Other(shown!(
             "this host's current release is {} now, and a control daemon the update stopped did \
-             not start from it: {}; kr host update --archive of that release starts it again{}",
+             not start from it: {}; try kr host update --archive of that release to start it \
+             again{}; if kr itself cannot run the command, get help at reach.kala.to/support",
             crate::shown::release(&target.release),
             failed.said(),
             goes_back
@@ -2192,7 +2193,8 @@ async fn undo(store: &Store, record: &mut Record, ended_by: CliError) -> CliErro
             // the release now current starts again.
             let how = match record.update.as_ref() {
                 Some(update) if update.abandoned.is_some() => shown!(
-                    "kr host update --archive of {}, the release now current, starts it again",
+                    "try kr host update --archive of {}, the release now current, to start it \
+                     again; if kr itself cannot run the command, get help at reach.kala.to/support",
                     crate::shown::release(&update.source)
                 ),
                 _ => shown!(
@@ -2788,25 +2790,27 @@ async fn recover(store: &Store, record: &mut Record) -> Result<Recovered> {
 /// current, before anything else. Where it did, only `kr host update --archive` of the release now
 /// current starts it: any other run asks, and starts none.
 fn left_part_way(why: &Shown, switched: bool, back_to: Option<&ReleaseName>) -> CliError {
-    let how = if switched {
+    if switched {
         let back = match back_to {
             Some(source) => shown!(
-                ", while kr host rollback goes back to {}",
+                ", or kr host rollback to go back to {}",
                 crate::shown::release(source)
             ),
             None => Shown::said(""),
         };
-        shown!(
-            "kr host update --archive of the release now current starts it again{}",
+        return CliError::Other(shown!(
+            "an update an earlier run left part way is not settled yet: a control daemon it \
+             stopped did not start again: {}; try kr host update --archive of the release now \
+             current to start it again{}; if kr itself cannot run the command, get help at \
+             reach.kala.to/support",
+            why.clone(),
             back
-        )
-    } else {
-        shown!("{} starts it again before anything else", RUN_AGAIN)
-    };
+        ));
+    }
     CliError::Other(shown!(
         "an update an earlier run left part way is not settled yet: a control daemon it stopped \
-         did not start again, and {}: {}",
-        how,
+         did not start again, and {} starts it again before anything else: {}",
+        RUN_AGAIN,
         why.clone()
     ))
 }
