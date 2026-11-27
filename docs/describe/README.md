@@ -530,7 +530,7 @@ revision, at which context revision, over which cursor interval and when.
 
 Voice context carries what the daemon holds of a session. Each part has its own moment, because a grant's history bound is checked against the moment a thing was produced.
 
-What a model wrote of a session is placed at the session's start, since it summarises the session from there. It is carried apart from the description and labelled as a local model's text, which may be wrong. A grant whose history begins after the session started is not shown it, and the filter counts what it held back. A grant with no lower bound reaches from its own start, and a session whose start is not known is shown none of it. Beside a pin the model's text is not read at all: the pinned name goes into the description instead.
+What a model wrote of a session is placed at the session's start, since it summarises the session from there. It is carried apart from the description and labelled as a local model's text, which may be wrong. A grant whose history begins after the session started is not shown it, and nothing says that it was held back. A grant with no lower bound reaches from its own start, and a session whose start is not known is shown none of it. Beside a pin the model's text is not read at all: the pinned name goes into the description instead.
 
 The directory and the program the host observed carry the moment it observed them. That is the first time the host saw each one as it now stands. A page that repeats what the host holds moves nothing, and a change starts the moment again for that field alone. Until the host has observed a directory, the working directory is the one the session started in, stamped when it started, and the foreground is reported as unavailable.
 
