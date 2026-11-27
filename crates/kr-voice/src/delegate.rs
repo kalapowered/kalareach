@@ -1452,7 +1452,7 @@ impl Coordinator {
                     heartbeat_seconds: HOST_HEARTBEAT_SECONDS,
                 },
                 _published: Some(Published {
-                    provider: Arc::clone(&provider),
+                    provider: Arc::clone(provider),
                     call_id: own.call_id.clone(),
                 }),
                 call_id: own.call_id,

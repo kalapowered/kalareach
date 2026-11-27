@@ -478,10 +478,7 @@ async fn an_own_key_start_whose_outcome_is_unknown_keeps_the_devices_hold() {
 
     let named = phone.start_as(action).await;
     assert!(
-        !named
-            .as_ref()
-            .err()
-            .is_some_and(|error| in_the_holds_words(error)),
+        !named.as_ref().err().is_some_and(in_the_holds_words),
         "a start naming the standing action passes the hold: {named:?}"
     );
     daemon.host.stop().await;
