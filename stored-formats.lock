@@ -609,11 +609,11 @@
           "kind": "sqlite_table",
           "table": "schema_version"
         },
-        "version": 25,
+        "version": 27,
         "migrates_from": 1,
-        "reads_through": 26
+        "reads_through": 28
       },
-      "digest": "a295a7c6929a94eb69a597d80c32949db7dd8bed77e8d148138939da99f11562",
+      "digest": "231ae04ec57173bd24fa76dc6fd28fd6b12a9673f640997d8174de2e770a04b5",
       "kept": [
         "SessionCreateParams",
         "ClosureRecord",
@@ -650,6 +650,9 @@
         "PairingSecurityEvent",
         "OwnerConfirmationRequest",
         "OwnerConfirmationProof",
+        "PresenceAssertion",
+        "words of presence signer algorithm and application",
+        "PresenceSignerDeclaration",
         "StoredPolicy, StoredFeed, StoredEnrolment, StoredBinding, StoredLeaseRecord, StoredRevocation, StoredRemoval (crates/kr-controller/src/grants/durable.rs)",
         "StoredCommitment (crates/kr-controller/src/net/invitations.rs)",
         "KeyDeclaration (crates/kr-controller/src/net/devices.rs)",

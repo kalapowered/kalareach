@@ -582,6 +582,18 @@ pub fn table() -> Vec<Store> {
                 protocol::<pairing::OwnerConfirmationRequest>("OwnerConfirmationRequest"),
                 protocol::<pairing::OwnerConfirmationProof>("OwnerConfirmationProof"),
                 protocol::<pairing::PresenceAssertion>("PresenceAssertion"),
+                // What the signer table's reader matches in its text columns: the key algorithm
+                // and the application exactly, and the declaration whose label rule it applies.
+                Kept::Words(
+                    "presence signer algorithm and application",
+                    vec![
+                        pairing::SecurityKeyAlgorithm::SkSshEd25519
+                            .as_str()
+                            .to_owned(),
+                        pairing::PRESENCE_APPLICATION.to_owned(),
+                    ],
+                ),
+                protocol::<pairing::PresenceSignerDeclaration>("PresenceSignerDeclaration"),
                 Kept::Source(
                     "crates/kr-controller/src/grants/durable.rs",
                     &[
