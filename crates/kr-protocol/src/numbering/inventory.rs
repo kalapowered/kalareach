@@ -143,6 +143,10 @@ pub const ALLOWED_ROOTS: &[(&str, &str)] = &[
         "the frames of an authorised control stream: the daemon and a worker read the variants that hold the description facts and the local-access statements on their own connections, and the proxy relays only responses and notifications to a device",
     ),
     (
+        "description_event",
+        "one semantic event of a session, which the worker records in its description facts: the daemon reads the events inside the facts on its descriptions connection to the worker, and no device is sent the event itself",
+    ),
+    (
         "description_facts",
         "the worker's description facts: the daemon reads them on its descriptions connection to the worker, which the worker checks, and no device is sent them",
     ),
@@ -1488,7 +1492,11 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "counters of the worker's description facts, between the worker and the daemon: the daemon reads the revision once and asks for the facts after it, the frames that hold them travel only on the daemon's descriptions connection, which the worker checks and refuses without naming a number, and the event cursor drives duplicate drop and order and reaches a device only inside a description's provenance, under that row's rule",
             readers: "the daemon's description link; no device reads these rows from the host",
-            unread_holders: &["DescriptionFacts", "DescriptionFactsRequest"],
+            unread_holders: &[
+                "DescriptionEvent",
+                "DescriptionFacts",
+                "DescriptionFactsRequest",
+            ],
         },
         owner: None,
         fields: &[
@@ -2267,8 +2275,9 @@ mod tests {
     }
 
     /// KR-REQ-10.49: the types that a group names as held by no device's reading are reached by no
-    /// root of the schema outside the allowed roots, however many references lie between, and the
-    /// allowed list holds only roots that reach such a type, each with its reason.
+    /// root of the schema outside the allowed roots, however many references lie between, every row
+    /// of such a group is held by one of its listed types, and the allowed list holds only roots
+    /// that reach such a type, each with its reason.
     #[test]
     fn a_number_no_device_reads_is_reached_by_no_root_outside_the_allowed_ones() {
         let reach = roots_reach(&protocol_schema());
@@ -2277,6 +2286,15 @@ mod tests {
             let Class::Kept { unread_holders, .. } = group.class else {
                 continue;
             };
+            if !unread_holders.is_empty() {
+                for field in group.fields {
+                    let holder = field.split('.').next().unwrap_or_default();
+                    assert!(
+                        unread_holders.contains(&holder),
+                        "{field} is a row of a group that names its unread holders, and {holder} is not one of them"
+                    );
+                }
+            }
             for holder in unread_holders {
                 assert!(
                     group
