@@ -259,13 +259,30 @@ fn has_ended(program: rustix::process::Pid, step: &str) -> bool {
     }
 }
 
+/// The number of the group that a step's program leads, from the program's own number, or why that
+/// number cannot name one. The program is started as the leader of a group of its own, so its
+/// number names the group. A signal to a group is sent to the negative of its number, so 1 would
+/// reach every process the account may signal; 0 is no group, and a number that does not fit the
+/// call's type is not one either. A group is signalled only by a number this returns.
+fn group_of(program: u32) -> Result<rustix::process::Pid, String> {
+    match i32::try_from(program)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        Some(group) if group.as_raw_pid() > 1 => Ok(group),
+        _ => Err(format!(
+            "{program} is not the number of a process that leads a group of its own"
+        )),
+    }
+}
+
 /// Ends the group a step's program leads, collects the program and waits for the output that is
 /// still open to close, each within `END_BOUND`. It returns how the program ended and what could
 /// not be done, which is nothing when the group is gone. It runs on every path, the clean end of
 /// the program too, so that nothing the step started outlives the step.
 ///
-/// The signal goes to that group alone. Its number is the identifier of the child this call
-/// holds, which names the group for as long as the child is not collected, and nothing has
+/// The signal goes to that group alone. Its number is what `group_of` gave back for the child this
+/// call holds, which names the group for as long as the child is not collected, and nothing has
 /// collected it; no number is read from text.
 fn end_group(
     child: &mut std::process::Child,
@@ -334,13 +351,11 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
         .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|error| panic!("{step}: the program does not start: {error}"));
-    let group = rustix::process::Pid::from_child(&child);
-    // The typed identifier is never zero. This also refuses one and a negative number, which a
-    // signal to a group would send to everyone or to a group that is not this step's.
-    assert!(
-        group.as_raw_pid() > 1,
-        "{step}: the program has the identifier of a process of its own"
-    );
+    let group = group_of(child.id()).unwrap_or_else(|refusal| {
+        // No signal goes to a group; the program is ended through its own handle.
+        let _ = child.kill();
+        panic!("{step}: {refusal}")
+    });
     let mut streams = [
         (drain(child.stdout.take().expect("a piped output")), None),
         (
@@ -1673,6 +1688,24 @@ fn a_step_that_ends_cleanly_leaves_no_descendant_to_write_late() {
     assert!(
         !late.exists(),
         "a descendant of the step that ended at 0 was still running after the step returned"
+    );
+}
+
+/// A group is signalled only by the number that `group_of` gives back: 0, 1 and a number that does
+/// not fit the signal call's type give none, and a number above 1 is the group's. This case
+/// signals nothing and starts no process, so it runs wherever the file does.
+#[test]
+fn a_program_number_that_would_signal_every_process_is_not_taken_for_a_group() {
+    for number in [0, 1, 2_147_483_648, u32::MAX] {
+        assert!(
+            group_of(number).is_err(),
+            "{number} was taken for the number of a group of its own"
+        );
+    }
+    assert_eq!(
+        group_of(2).map(|group| group.as_raw_pid()),
+        Ok(2),
+        "the smallest number above 1 is refused"
     );
 }
 
