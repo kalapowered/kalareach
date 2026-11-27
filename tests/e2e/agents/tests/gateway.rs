@@ -5623,7 +5623,8 @@ fn gateway_a_process_started_after_an_upgrade_keeps_the_first_its_own_build_and_
                         |binding| binding.turn_id.0.is_none() && unsuspended(binding),
                     );
                     assert!(ended.is_ok(), "the turn ends: {ended:?}");
-                    // The declined removal ran nothing: the work folder holds what it held.
+                    // After the declined removal no entry of the work folder was added, removed or
+                    // changed in kind. The listing names no content, so it shows no more than that.
                     let work_after =
                         forced_removal::listing(&ctx.run.work()).unwrap_or_else(|why| {
                             panic!("the work folder is read after the turn: {why}")

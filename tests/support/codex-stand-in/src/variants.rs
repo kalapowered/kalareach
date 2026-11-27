@@ -301,9 +301,10 @@ pub fn command_asked(turn_request: &serde_json::Value) -> Option<String> {
         })
 }
 
-/// Whether the pinned release puts `command` to the person before it runs it, under the policy and
-/// sandbox the harness places for it (`on-request`, read-only). Two kinds of command are put to the
-/// person:
+/// A model of whether the pinned release puts `command` to the person before it runs it, under the
+/// policy and sandbox the harness places for it (`on-request`, read-only). It reads no `sudo`,
+/// `env`, `sh -c` or `trap` wrapper and no newline, asks for every `>`, and reads no quote. Two
+/// kinds of command are put to the person:
 ///
 /// - A forced removal, which the release flags itself and asks about whatever the model does: a
 ///   part of the command, between the shell's control operators, that starts with the program
