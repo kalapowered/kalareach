@@ -558,7 +558,9 @@ class LossAndReturn(unittest.TestCase):
 
     def test_a_draft_bound_after_the_limit_is_refused(self):
         # Each read of the screen takes 3 s: the one that finds the draft bound began before the limit and ended after it.
-        said = self.stops(bound_in_place_after=None, list_row_after=100, reopen_bind_after=177.5, read_takes=3)
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(bound_in_place_after=None, list_row_after=100, reopen_bind_after=177.5, read_takes=3)
+        said = str(stopped.exception)
         self.assertIn("after the 180 s limit", said)
 
     def test_a_reopen_that_ends_after_the_limit_leaves_no_time_for_the_last_wait(self):
@@ -572,36 +574,48 @@ class LossAndReturn(unittest.TestCase):
         self.assertIn("session 1 in the list after the networks' return", said)
 
     def test_airplane_mode_that_the_command_refused_is_not_a_loss(self):
-        said = self.stops(enable_code=1)
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(enable_code=1)
+        said = str(stopped.exception)
         self.assertIn("airplane mode was not switched on: the command ended with 1", said)
 
     def test_a_network_that_airplane_mode_leaves_up_is_taken_away_by_the_radios_own_commands(self):
         # The image keeps its Wi-Fi network up in airplane mode: the leg switches the Wi-Fi radio and the mobile data off,
-        # sees no network and no default network, and switches both on again after airplane mode is off.
-        said = self.completes(stays_in_airplane=True)
-        self.assertIn("after airplane mode and the Wi-Fi and mobile data radios were switched off", said)
+        # sees no network and no default network, and switches both on again after airplane mode is off. The commands are
+        # read first, so that a leg that stops for want of one of them is told by that command.
+        ended = ""
+        try:
+            said = self.leg(stays_in_airplane=True)
+        except SystemExit as stopped:
+            said, ended = self.printed.getvalue(), str(stopped)
         commands = self.last_phone.commands
         for each in ("shell svc wifi disable", "shell svc data disable", "shell svc wifi enable", "shell svc data enable"):
-            self.assertIn(each, commands)
+            self.assertIn(each, commands, f"the leg stopped: {ended}")
         off, on = commands.index("shell svc wifi disable"), commands.index("shell svc wifi enable")
         airplane_off = commands.index("shell cmd connectivity airplane-mode disable")
         self.assertLess(off, airplane_off)
         self.assertLess(airplane_off, on)
         self.assertLess(airplane_off, commands.index("shell svc data enable"))
+        self.assertEqual(ended, "", "the leg stopped")
+        self.assertIn("after airplane mode and the Wi-Fi and mobile data radios were switched off", said)
 
     def test_a_network_that_stays_after_airplane_mode_and_the_radios_switched_off_is_not_a_loss(self):
         said = self.stops(stays_in_airplane=True, radios_work=False)
         self.assertIn("the phone still holds networks ['WIFI'] (default 102) 30 s after airplane mode was switched on and the radios were switched off", said)
 
     def test_the_hook_that_keeps_the_networks_up_switches_no_radio_either(self):
-        said = self.stops("networks-stay-up", stays_in_airplane=True)
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg("networks-stay-up", stays_in_airplane=True)
+        said = str(stopped.exception)
         self.assertIn("the phone still holds networks ['WIFI'] (default 102) 30 s after airplane mode was switched on", said)
         self.assertNotIn("radios were switched off", said)
         self.assertNotIn("shell svc wifi disable", self.last_phone.commands)
 
     def test_networks_that_are_back_when_the_words_show_are_not_a_loss(self):
         # They were gone when the command ended and came back before the words were read.
-        said = self.stops(flap_back_after=0.2)
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(flap_back_after=0.2)
+        said = str(stopped.exception)
         self.assertIn("the phone holds a network again while it says it lost its host", said)
 
     def test_the_radios_are_put_back_with_airplane_mode_off_first(self):
@@ -619,7 +633,9 @@ class LossAndReturn(unittest.TestCase):
         )
 
     def test_airplane_mode_that_cannot_be_switched_off_ends_the_leg(self):
-        said = self.stops(disable_code=1)
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(disable_code=1)
+        said = str(stopped.exception)
         self.assertIn("airplane mode was not switched off: the command ended with 1", said)
 
     def test_a_failed_read_of_the_networks_while_airplane_mode_is_on_is_not_a_loss(self):
@@ -662,7 +678,9 @@ class LossAndReturn(unittest.TestCase):
         self.assertNotIn("not a new one", said)
 
     def test_a_phone_that_says_applied_while_the_answer_is_held_stops_the_leg(self):
-        said = self.stops(applied_at_once=True)
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(applied_at_once=True)
+        said = str(stopped.exception)
         self.assertIn("the phone says an action was applied while the host's answer was held", said)
 
     def test_a_screen_that_shows_nothing_of_the_session_is_no_evidence_that_applied_is_away(self):
@@ -670,7 +688,9 @@ class LossAndReturn(unittest.TestCase):
         self.assertIn("the session's screen could not be read while the host's answer was held", said)
 
     def test_a_host_answer_that_is_never_released_leaves_applied_away(self):
-        said = self.stops("answer-stays-held")
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg("answer-stays-held")
+        said = str(stopped.exception)
         self.assertIn("the phone to say the send is applied once the host's answer was released", said)
 
     def test_applied_comes_once_the_answer_is_released_and_the_line_says_so(self):
@@ -691,11 +711,16 @@ class LossAndReturn(unittest.TestCase):
 
     def test_a_hold_that_runs_past_its_limit_stops_the_leg_with_its_own_sentence(self):
         # The picture of the held screen takes 2.5 s on this phone: the hold, with the picture inside it, is just past 5 s.
-        said = self.stops(shot_takes=2.5)
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(shot_takes=2.5)
+        said = str(stopped.exception)
         self.assertRegex(said, r"the host's answer was held 5\.\d s from the press of Send to the release, longer than the 5 s limit of the hold")
 
     def test_a_hold_just_inside_its_limit_passes(self):
-        said = self.completes(shot_takes=1.5)
+        try:
+            said = self.leg(shot_takes=1.5)
+        except SystemExit as stopped:
+            self.fail(f"the leg stopped: {stopped}")
         held = float(re.search(r"the host's answer was held (\d+\.\d) s from the press", said).group(1))
         self.assertGreater(held, 4.0)
         self.assertLessEqual(held, pairing.HELD_LIMIT)
@@ -711,7 +736,10 @@ class LossAndReturn(unittest.TestCase):
 
     def test_slow_reads_of_the_screen_still_keep_the_hold_inside_its_limit(self):
         # Each read of the screen takes 2 s: one read fits before the picture, and the hold is kept inside its limit.
-        said = self.completes(read_takes=2, host_takes=0.5)
+        try:
+            said = self.leg(read_takes=2, host_takes=0.5)
+        except SystemExit as stopped:
+            self.fail(f"the leg stopped: {stopped}")
         held = float(re.search(r"the host's answer was held (\d+\.\d) s", said).group(1))
         self.assertLessEqual(held, pairing.HELD_LIMIT)
 
@@ -722,7 +750,8 @@ class LossAndReturn(unittest.TestCase):
     def test_the_cards_words_are_printed_at_the_release_and_5_15_and_60_s_after_it(self):
         # The host's answer is released and the card turns to "Outcome unknown" 12 s later, and stays so.
         words = ((0, "Sent, waiting for the host"), (12, "Outcome unknown"))
-        self.stops(after_release=words)
+        with contextlib.suppress(SystemExit):
+            self.leg(after_release=words)
         said = self.printed.getvalue()
         samples = [each for each in said.splitlines() if "card sample at" in each]
         self.assertEqual([re.search(r"card sample at (\d+) s", each).group(1) for each in samples], ["0", "5", "15", "60"], said)
