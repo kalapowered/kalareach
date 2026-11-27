@@ -381,7 +381,18 @@ fn explore(variant: Variant) -> (usize, Option<String>) {
                     .join()
                     .expect("the call did not panic");
                 match (failing == Some(call), outcome) {
-                    (false, Ok(version)) => highest = highest.max(version),
+                    (false, Ok(version)) => {
+                        if version != highest + 1 {
+                            violation.get_or_insert_with(|| {
+                                format!(
+                                    "call {call} of schedule {schedule:?} under {variant:?} took \
+                                     number {version} and the highest number handed out was \
+                                     {highest}"
+                                )
+                            });
+                        }
+                        highest = highest.max(version);
+                    }
                     (true, Err(_)) => {}
                     (failing, outcome) => {
                         violation.get_or_insert_with(|| {
@@ -619,6 +630,15 @@ fn a_second_connection_s_write_makes_the_next_call_rebuild_the_list() {
         "the list was built when the change set was first used, and the inserts kept it in step"
     );
 
+    // A call reaches this point once for each attempt it makes, after the list is made current.
+    let attempts = Arc::new(AtomicU64::new(0));
+    fixture.service().inject_between(Some(Box::new({
+        let attempts = Arc::clone(&attempts);
+        move || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+        }
+    })));
+
     // Another writer deletes a version: the count moves and the counter does not.
     let journal = fixture.changeset_journal();
     let key = change_set_id.get().as_bytes().to_vec();
@@ -632,6 +652,11 @@ fn a_second_connection_s_write_makes_the_next_call_rebuild_the_list() {
     }
     capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
     assert_eq!(probe.scans.load(Ordering::SeqCst), 2, "the delete was seen");
+    assert_eq!(
+        attempts.swap(0, Ordering::SeqCst),
+        1,
+        "the delete was seen before the transaction opened, so the call took one attempt"
+    );
     let (list, rows) = list_and_rows(&fixture, change_set_id);
     assert_eq!(
         list,
@@ -643,6 +668,11 @@ fn a_second_connection_s_write_makes_the_next_call_rebuild_the_list() {
     another_writer_stores_a_copy(&journal, change_set_id, 2);
     let next = capture_into(&fixture, workspace, Some(change_set_id), None).expect("a version");
     assert_eq!(probe.scans.load(Ordering::SeqCst), 3, "the insert was seen");
+    assert_eq!(
+        attempts.swap(0, Ordering::SeqCst),
+        1,
+        "the insert was seen before the transaction opened, so the call took one attempt"
+    );
     assert_eq!(
         next.version.get(),
         5,
