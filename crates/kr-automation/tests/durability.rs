@@ -173,6 +173,48 @@ fn a_journal_from_another_schema_version_is_refused() {
     assert!(error.to_string().contains("schema version"), "{error}");
 }
 
+/// A journal at the version before this build's is opened, comes forward by the version alone and
+/// keeps the rows it held.
+#[test]
+fn a_journal_at_version_seven_comes_to_version_eight_and_keeps_its_rows() {
+    let directory = tempfile::tempdir().expect("a journal directory");
+    let path = directory
+        .path()
+        .join(kr_automation::store::WORKFLOW_DB_NAME);
+    drop(WorkflowStore::open(directory.path()).expect("a new journal"));
+    {
+        let connection = rusqlite::Connection::open(&path).expect("the journal opens");
+        connection
+            .execute(
+                "INSERT INTO action_records
+                     (actor_id, action_id, method, payload_digest, error_code, error_detail,
+                      recorded_at_ms)
+                 VALUES ('actor', 'action', 'method', x'00', 'code', 'kept', 1)",
+                [],
+            )
+            .expect("a row the journal keeps");
+        connection
+            .pragma_update(None, "user_version", 7_u32)
+            .expect("the version before");
+    }
+
+    drop(WorkflowStore::open(directory.path()).expect("a journal at version 7 opens"));
+
+    let connection = rusqlite::Connection::open(&path).expect("the journal opens");
+    let version: u32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version");
+    assert_eq!(version, 8, "comes to version 8");
+    let kept: String = connection
+        .query_row(
+            "SELECT error_detail FROM action_records WHERE action_id = 'action'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the row is still there");
+    assert_eq!(kept, "kept", "and keeps its rows");
+}
+
 /// A revision filter selects one revision, and a run of another workflow is not shown with it.
 #[test]
 fn read_answers_about_the_revision_it_was_asked_about() {
@@ -830,7 +872,7 @@ fn a_version_6_journal_comes_forward_without_the_variables_its_definitions_carri
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("the version");
         assert_eq!(version, kr_automation::store::WORKFLOW_SCHEMA_VERSION);
-        assert_eq!(version, 7, "{mode}");
+        assert_eq!(version, 8, "{mode}");
         drop(connection);
         assert!(
             WorkflowStore::open(directory.path()).is_ok(),

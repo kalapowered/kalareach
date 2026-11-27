@@ -52,7 +52,7 @@ pub const DATABASE_FILE: &str = "catalogue.sqlite3";
 ///
 /// It covers the tables and every value the catalogue keeps in them. A change to either raises it,
 /// and the stored-format lock (`stored-formats.lock`) fails until it has been raised.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The oldest format this build opens. A database that records none, as every one written before
 /// the version was recorded does, reads as `0` and is the format this build writes.
@@ -1974,6 +1974,33 @@ mod tests {
             "a database of a later format is refused"
         );
         assert_eq!(recorded(&path), SCHEMA_VERSION + 1, "and is left as it was");
+    }
+
+    /// A database at format 1 is opened, comes forward to format 2 by the version alone, and keeps
+    /// the rows it held.
+    #[test]
+    fn a_database_at_format_one_comes_to_format_two_and_keeps_its_rows() {
+        let root = tempfile::tempdir().expect("a directory");
+        let path = root.path().join(DATABASE_FILE);
+        drop(Db::open(root.path()).expect("a new database"));
+        let connection = Connection::open(&path).expect("opens");
+        connection
+            .execute(
+                "INSERT INTO settings (name, value) VALUES ('kept', 'as it was')",
+                [],
+            )
+            .expect("keeps a row");
+        connection
+            .pragma_update(None, "user_version", 1)
+            .expect("sets the file back to format 1");
+        drop(connection);
+
+        let db = Db::open(root.path()).expect("a database at format 1 opens");
+        assert_eq!(recorded(&path), 2, "and comes to format 2");
+        let kept = db
+            .read(|records| records.setting("kept"))
+            .expect("reads the row");
+        assert_eq!(kept.as_deref(), Some("as it was"), "and keeps its rows");
     }
 }
 

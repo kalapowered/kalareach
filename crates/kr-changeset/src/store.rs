@@ -37,11 +37,14 @@ use crate::error::{ChangeSetError, Result};
 /// the directory each path was staged through, the object this host created at that name, and the
 /// object it wrote inside it. It also holds every row of an apply's progress to that apply's own
 /// header. An earlier store holds none of that, and the rows it does hold cannot answer any of it,
-/// so this build refuses it rather than reading around what is missing.
-pub const SCHEMA_VERSION: i64 = 3;
+/// so this build refuses it rather than reading around what is missing. Version 4 is version 3
+/// whose recorded refusals may name one more code: no table, column or row changes, and no program
+/// of this release records that code.
+pub const SCHEMA_VERSION: i64 = 4;
 
-/// The oldest schema version this build opens: it reads no other, and refuses an earlier one.
-pub const OLDEST_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
+/// The oldest schema version this build opens: it brings a store at that version to this build's
+/// by the version alone, and refuses an earlier one.
+pub const OLDEST_SCHEMA_VERSION: i64 = 3;
 
 /// The directory, under the environment's state directory, that this service owns.
 pub const CHANGESETS_DIRECTORY: &str = "changesets";
@@ -543,7 +546,7 @@ impl Store {
                     .into(),
                 });
             }
-            Some(version) if version < SCHEMA_VERSION => {
+            Some(version) if version < OLDEST_SCHEMA_VERSION => {
                 // An earlier format, refused at the door rather than opened and found wanting
                 // later: the tables an earlier build made have none of the columns this one
                 // writes, and the records it stored cannot answer what this build reads out of
@@ -552,17 +555,28 @@ impl Store {
                 return Err(ChangeSetError::StoreUnavailable {
                     detail: format!(
                         "this change-set store was written in storage format {version} and this \
-                         build reads {SCHEMA_VERSION}. What it holds cannot be read in this \
-                         format and there is no way to bring it forward: take this environment's \
+                         build reads {OLDEST_SCHEMA_VERSION} to {SCHEMA_VERSION}. What it holds \
+                         cannot be read in this format and there is no way to bring it forward: \
+                         take this environment's \
                          {CHANGESETS_DIRECTORY} directory away, keeping a copy if anything in it \
                          still matters, and capture again"
                     )
                     .into(),
                 });
             }
-            Some(_) => {
+            Some(version) if version == SCHEMA_VERSION => {
                 // Already this format. The row says what the tables above hold, so there is
                 // nothing to write.
+            }
+            Some(_) => {
+                // The format before this one, whose tables are this one's: the version is the
+                // whole of the step.
+                transaction
+                    .execute(
+                        "UPDATE schema_version SET version = ?1",
+                        params![SCHEMA_VERSION],
+                    )
+                    .map_err(ChangeSetError::store)?;
             }
             None => {
                 transaction
@@ -3379,6 +3393,44 @@ mod tests {
     }
 
     #[test]
+    fn a_store_at_format_three_comes_to_format_four_and_keeps_its_rows() {
+        let temporary = tempfile::TempDir::new().expect("a directory on the internal disk");
+        let path = temporary.path().join("changesets.sqlite");
+        let environment_id = EnvironmentId::new(kr_ipc::new_uuid());
+        drop(Store::open(&path, environment_id).expect("a store"));
+        let connection = Connection::open(&path).expect("the fixture opens the store");
+        connection
+            .execute(
+                "INSERT INTO clone_repositories (workspace_id, git_dir, recorded_at_ms)
+                 VALUES (x'01', 'kept', 1)",
+                [],
+            )
+            .expect("a row the store keeps");
+        connection
+            .execute("UPDATE schema_version SET version = 3", [])
+            .expect("the fixture puts it back to format 3");
+        drop(connection);
+
+        drop(Store::open(&path, environment_id).expect("a store at format 3 opens"));
+
+        let connection = Connection::open(&path).expect("the fixture opens the store");
+        let recorded: i64 = connection
+            .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .expect("the row reads");
+        assert_eq!(recorded, 4, "comes to format 4");
+        let kept: String = connection
+            .query_row(
+                "SELECT git_dir FROM clone_repositories WHERE workspace_id = x'01'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the row is still there");
+        assert_eq!(kept, "kept", "and keeps its rows");
+    }
+
+    #[test]
     fn a_store_an_earlier_format_wrote_is_refused_and_says_what_to_do() {
         // The staging record and the reservation a version's policy records are both new columns,
         // and `CREATE TABLE IF NOT EXISTS` adds neither to tables an earlier build made. A store
@@ -3393,7 +3445,7 @@ mod tests {
         }
         // Every earlier format, not only the first: a store written by the build before this one
         // has tables this build's own statements would read columns out of that are not there.
-        for earlier in 1..SCHEMA_VERSION {
+        for earlier in 1..OLDEST_SCHEMA_VERSION {
             let connection = Connection::open(&path).expect("the fixture opens the store");
             connection
                 .execute("UPDATE schema_version SET version = ?1", params![earlier])

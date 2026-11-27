@@ -12512,8 +12512,8 @@ const COMMAND_WRITTEN: &[&str] = &[
 ///   command off. A `kr` of another store takes its own store's lock, which does not hold this one's
 ///   update off either.
 ///
-/// The records it leaves exposed are the eight whose floor stays. The configuration document is not
-/// among them: the limit is accepted for it ([`ACCEPTED_FOR_CONFIGURATION`]).
+/// The records it leaves exposed are the seven whose floor stays. The configuration document and the
+/// merge plan are not among them: the limit is accepted for each ([`ACCEPTED_LIMITS`]).
 const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
     what: "a kr outside an installed release takes no lock, and a state root names no store",
     exposes: &[
@@ -12521,25 +12521,27 @@ const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
         "controller-service",
         "desktop-host-login",
         "kept-answers",
-        "machine-merge-plan",
         "shell-entries",
         "terminal-preference",
         "terminal-profiles",
     ],
 }];
 
-/// The limits accepted for the configuration document, in the words the documents state them in:
+/// The limits accepted for the configuration document and for the machine merge plan, in the words
+/// the documents state them in:
 ///
 /// - a `kr` outside an installed release, or of another store, can write the document into a host on
 ///   any release, at its own version;
 /// - a control daemon in an environment the update could not reach keeps its release, and after a
-///   rollback it can write the document at that release's version.
+///   rollback it can write the document at that release's version;
+/// - a `kr` outside an installed release can write the merge plan at its own format after an
+///   update's check, and a release before the one that writes format 2 then refuses the file.
 ///
 /// The gaps the check had (a root no daemon recorded, a document a later daemon with other
 /// variables would read) are closed: a command registers the roots and the document it writes
 /// before it writes, and the check reads every one. What stays open there is a document a person
 /// writes by hand where no program recorded a path.
-const ACCEPTED_FOR_CONFIGURATION: [AcceptedLimit; 2] = [
+const ACCEPTED_LIMITS: [AcceptedLimit; 3] = [
     AcceptedLimit {
         what: "a kr outside an installed release, or of another store, takes no lock of this store",
         record: "configuration",
@@ -12563,6 +12565,16 @@ const ACCEPTED_FOR_CONFIGURATION: [AcceptedLimit; 2] = [
             the host is updated again. This rests on every raise of the document also raising the \
             registry, which ends rollback across the release once its daemon runs; configuration \
             levels, which raise no registry, remove that premise.",
+    },
+    AcceptedLimit {
+        what: "a kr outside an installed release takes no lock, and can write the merge plan at its own format",
+        record: "machine-merge-plan",
+        statement: "A `kr` outside an installed release (a development build, or an unpacked \
+            archive) takes no writers' lock, so it can write the merge plan at format 2 after an \
+            update's check and before its switch. A release before the one that writes format 2 \
+            then refuses the file with \"the merge plan this client keeps cannot be read\" and reads \
+            nothing of it: a refusal, never a misreading. The person selects the environments \
+            again once the file is moved aside.",
     },
 ];
 
@@ -12657,8 +12669,8 @@ fn broken_by_command_written_records(
 /// rollback left running can write one after it. The writers' lock holds the commands of an installed
 /// release off, and a record of the release `current` names listed at another version is not
 /// written. Each way a record gets past the lock has one ruling for each record it exposes:
-/// - a `kr` outside an installed release is open for the six records whose floor stays, and
-///   accepted for the configuration document;
+/// - a `kr` outside an installed release is open for the seven records whose floor stays, and
+///   accepted for the configuration document and the merge plan;
 /// - a root no daemon of the store recorded, and a document a daemon started later with other
 ///   variables would read, are closed for every record: a command registers the roots and the
 ///   document it writes before it writes, and the check reads every one of them;
@@ -12682,7 +12694,7 @@ fn broken_by_command_written_records(
 /// - a base that holds the writers' lock and the registration.
 ///
 /// A line of `OPEN_GAPS` goes when its gap is closed for the record, or the limit is accepted for it
-/// and stated in `ACCEPTED_FOR_CONFIGURATION` and in `docs/host/updates.md`, in the change that
+/// and stated in `ACCEPTED_LIMITS` and in `docs/host/updates.md`, in the change that
 /// rules it.
 #[cfg(unix)]
 #[test]
@@ -12737,15 +12749,16 @@ fn no_record_a_command_writes_is_raised_past_what_every_listed_release_reads_whi
     // Every record has one ruling for the way a `kr` outside the lock gets past it: open, or a limit
     // accepted and stated. Deleting a gap's line does not let a record pass its floor unruled.
     assert_eq!(
-        unruled_command_written_records(&OPEN_GAPS, &ACCEPTED_FOR_CONFIGURATION),
+        unruled_command_written_records(&OPEN_GAPS, &ACCEPTED_LIMITS),
         Vec::<&str>::new(),
         "a record passes its floor only with a ruling for the way a kr outside the lock reaches it: \
-         state the limit in ACCEPTED_FOR_CONFIGURATION or keep the record in OPEN_GAPS"
+         state the limit in ACCEPTED_LIMITS or keep the record in OPEN_GAPS"
     );
-    for limit in &ACCEPTED_FOR_CONFIGURATION {
+    for limit in &ACCEPTED_LIMITS {
         assert!(
-            limit.record == "configuration" && !limit.statement.is_empty(),
-            "{}: a limit is accepted for the configuration document only, and stated",
+            matches!(limit.record, "configuration" | "machine-merge-plan")
+                && !limit.statement.is_empty(),
+            "{}: a limit is accepted for the configuration document and the merge plan only, and stated",
             limit.what
         );
     }
@@ -12836,7 +12849,13 @@ fn the_gate_on_command_written_records_refuses_what_it_is_for() {
         unruled_command_written_records(&[], &[limit("configuration")]).len(),
         COMMAND_WRITTEN.len() - 1
     );
-    assert!(unruled_command_written_records(&OPEN_GAPS, &[limit("configuration")]).is_empty());
+    assert!(
+        unruled_command_written_records(
+            &OPEN_GAPS,
+            &[limit("configuration"), limit("machine-merge-plan")]
+        )
+        .is_empty()
+    );
     assert_eq!(
         unruled_command_written_records(&several, &[]).len(),
         COMMAND_WRITTEN.len() - 2

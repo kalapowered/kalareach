@@ -113,11 +113,13 @@ const PLAN_FILE: &str = "machine-merge-plan";
 
 /// The format of the plan this build writes, recorded in it as `version`. A plan an earlier build
 /// wrote states none and is read as format 0, which differs from this format in the member alone,
-/// and is written as this format the next time it is saved.
+/// and is written as this format the next time it is saved. Format 2 is format 1 whose recorded
+/// step failures may name one more code: a plan at format 1 is read as it is and written as format 2
+/// the next time it is saved, and no program of this release records that code.
 ///
 /// Remove the reading of a plan that states no version once no supported upgrade starts from one
 /// written before the format was recorded.
-pub const PLAN_FORMAT: u32 = 1;
+pub const PLAN_FORMAT: u32 = 2;
 
 /// The merge plan, as a release's manifest lists it and at the format this build writes it.
 pub const WRITTEN: Written = Written::new("machine-merge-plan", PLAN_FORMAT as u64);
@@ -1840,10 +1842,29 @@ mod tests {
             PLAN_FORMAT
         );
 
+        // As the build before this one kept it: format 1, read as it is and kept in this format
+        // the next time it is saved.
+        rewrite(Some(1));
+        let before = load(paths).expect("reads").expect("a plan is kept");
+        assert_eq!(before.version, 1);
+        save(paths, &before).expect("saves");
+        assert_eq!(
+            load(paths).expect("reads").expect("kept").version,
+            2,
+            "a plan at format 1 is kept as format 2"
+        );
+
+        // As a release after this one kept it: refused with the sentence that tells the person
+        // what to do, and nothing of it is read.
         rewrite(Some(i128::from(PLAN_FORMAT) + 1));
+        let Err(refused) = load(paths) else {
+            panic!("a later release's plan is not read as this one's");
+        };
+        let said = kr_client::shown::Said::said(&refused).to_string();
         assert!(
-            load(paths).is_err(),
-            "a later release's plan is not read as this one's"
+            said.contains("the merge plan this client keeps cannot be read")
+                && said.contains("the owner selects the environments again"),
+            "{said}"
         );
     }
 

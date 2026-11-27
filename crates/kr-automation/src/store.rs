@@ -60,8 +60,13 @@ pub const WORKFLOW_DB_NAME: &str = "workflows.db";
 /// per-grant rates count, a run that waits for a slot as pending, the ceilings a chain inherited,
 /// the descendants an exhausted chain refused, which an authorised rearm continues it from, and
 /// the depth each generation of a chain began at. Version 7 stores no environment variable in a
-/// create node: a definition that carried any came forward from version 6 without them.
-pub const WORKFLOW_SCHEMA_VERSION: u32 = 7;
+/// create node: a definition that carried any came forward from version 6 without them. Version 8
+/// is version 7 whose recorded refusals may name one more code: no table, column or row changes,
+/// and no program of this release records that code.
+pub const WORKFLOW_SCHEMA_VERSION: u32 = 8;
+
+/// The version whose journals [`WorkflowStore::open`] brings to this build's by the version alone.
+const SCHEMA_BEFORE_ONE_MORE_CODE: u32 = 7;
 
 /// The version whose journals [`WorkflowStore::open`] brings forward to this build's.
 const SCHEMA_WITH_VARIABLES: u32 = 6;
@@ -2455,7 +2460,9 @@ impl WorkflowStore {
             |row| row.get(0),
         )?;
 
-        if !empty && found != WORKFLOW_SCHEMA_VERSION {
+        // A journal at the version before holds the tables of this one: the statements below find
+        // them made, and the version written at the end is the whole of its step.
+        if !empty && found != WORKFLOW_SCHEMA_VERSION && found != SCHEMA_BEFORE_ONE_MORE_CODE {
             return Err(AutomationError::InvalidArgument(format!(
                 "the workflow journal at {} was written to schema version {found}, and this build \
                  reads version {WORKFLOW_SCHEMA_VERSION}",

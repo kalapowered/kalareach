@@ -68,7 +68,7 @@ fn reading_through(entry: ReleaseStore, through: u32) -> ReleaseStore {
 #[must_use]
 pub fn known() -> Vec<Known> {
     use kr_protocol::{
-        account, attention, automation, changeset, error, identity, sharing, skill, transfer,
+        account, attention, automation, changeset, identity, sharing, skill, transfer,
     };
 
     let source = |store, name, file, pinned| Known {
@@ -265,8 +265,8 @@ pub fn known() -> Vec<Known> {
             &[("crates/kr-transfer/src/store.rs", "SnapshotState")],
             "49e5f3b705b933016657462dba3bf9a0971954b08a67e97fd03f28385b0517af",
         ),
-        // The answers the changesets store keeps as the bytes a method answered, and the code a
-        // refused action keeps. Nothing the store declares holds them yet.
+        // The answers the changesets store keeps as the bytes a method answered. Nothing the store
+        // declares holds them yet.
         known_protocol::<changeset::ChangesetCaptureResult>(
             "changesets",
             "ChangesetCaptureResult",
@@ -282,24 +282,12 @@ pub fn known() -> Vec<Known> {
             "DiffApplyResult",
             "abc53b830959780d6135382f1285f66ca4884f25549b1f3394f08e4cccce4087",
         ),
-        known_protocol::<error::ErrorCode>(
-            "changesets",
-            "ErrorCode",
-            "1adf42bfb02be22cdba273eadccfff60f55bf8bac135c476a56678a211e3f353",
-        ),
         // The answer of a draft a device ended, which the transfers store keeps in `actions.result`
         // as the bytes the method answered, beside the answers its own declaration lists.
         known_protocol::<transfer::DraftDiscardResult>(
             "transfers",
             "DraftDiscardResult",
             "da7f26b9971c4e3450b20922b3573827c5bffd47956665dd06ab3d9ddb647e78",
-        ),
-        // The code a refused workflow action keeps in `action_records.error_code`, read back as the
-        // code it names.
-        known_protocol::<error::ErrorCode>(
-            "workflows",
-            "ErrorCode",
-            "1adf42bfb02be22cdba273eadccfff60f55bf8bac135c476a56678a211e3f353",
         ),
         // The parameters of the nodes a stored workflow holds, which admission decodes at each
         // admission. The store declares the rest of them.
@@ -334,12 +322,6 @@ pub fn known() -> Vec<Known> {
             "crates/kr-shell-integration/src/contract/qualification.rs",
             "f26c63cc6c6c50b9cc71b44e302a694c66a91fd6159d7b18e45b518a1409b4bd",
         ),
-        // A merge's recorded steps.
-        known_protocol::<error::ErrorCode>(
-            "machine-merge-plan",
-            "ErrorCode",
-            "1adf42bfb02be22cdba273eadccfff60f55bf8bac135c476a56678a211e3f353",
-        ),
     ]
 }
 
@@ -352,13 +334,11 @@ pub fn known() -> Vec<Known> {
 pub fn kept_without_a_holder() -> Vec<(&'static str, &'static str)> {
     vec![
         // The answers a stored action result holds, which `actions.result` keeps as the bytes the
-        // method answered, and the code a refused action keeps in `actions.error_code`.
+        // method answered.
         ("changesets", "ChangesetCaptureResult"),
         ("changesets", "ChangesetMaterializeResult"),
         ("changesets", "DiffApplyResult"),
-        ("changesets", "ErrorCode"),
         ("transfers", "DraftDiscardResult"),
-        ("workflows", "ErrorCode"),
         // The parameters of a stored workflow's node, which admission decodes at each admission.
         ("workflows", "ChangesetMaterializeParams"),
         // Goes with the apply node's line in `known`.
@@ -973,6 +953,9 @@ pub fn table() -> Vec<Store> {
             owned: Vec::new(),
             kept: vec![
                 protocol::<automation::WorkflowDefinition>("WorkflowDefinition"),
+                // The code a refused workflow action keeps in `action_records.error_code`, read back as
+                // the code it names.
+                protocol::<error::ErrorCode>("ErrorCode"),
                 protocol::<automation::NodeOutput>("NodeOutput"),
                 protocol::<automation::WorkflowInstallResult>("WorkflowInstallResult"),
                 protocol::<automation::WorkflowEnableResult>("WorkflowEnableResult"),
@@ -1063,6 +1046,8 @@ pub fn table() -> Vec<Store> {
             }],
             kept: vec![
                 protocol::<changeset::ChangeSetVersionRecord>("ChangeSetVersionRecord"),
+                // The code a refused action keeps in `actions.error_code`.
+                protocol::<error::ErrorCode>("ErrorCode"),
                 protocol::<changeset::MaterialisationRecord>("MaterialisationRecord"),
                 protocol::<changeset::MaterialisationResult>("MaterialisationResult"),
                 protocol::<changeset::CapturedPath>("CapturedPath"),
@@ -1508,6 +1493,8 @@ pub fn table() -> Vec<Store> {
             owned: Vec::new(),
             kept: vec![
                 protocol::<kr_protocol::machine::MachineGroup>("MachineGroup"),
+                // The code a merge's recorded step failure names.
+                protocol::<error::ErrorCode>("ErrorCode"),
                 protocol::<kr_protocol::machine::MachineExpected>("MachineExpected"),
                 protocol::<kr_protocol::envelope::MutationRequest>("MutationRequest"),
                 protocol::<kr_protocol::identity::EnvironmentEnrolment>("EnvironmentEnrolment"),
