@@ -568,10 +568,7 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "ProjectedRow.row",
     "ProjectedViewport.screen_top_row",
     "ProjectedViewport.top_row",
-    "ProjectionDelta.base_cursor",
-    "ProjectionDelta.next_cursor",
     "ProjectionDelta.oldest_retained_row",
-    "ProjectionReset.cursor",
     "ProjectionReset.window_revision",
     "ProjectionRowPage.oldest_retained_row",
     "ProjectionSnapshot.oldest_retained_row",
@@ -705,6 +702,9 @@ pub const TABLE: &[Group] = &[
             "OutputEvent.cursor",
             "OutputTime.from_cursor",
             "OutputTime.to_cursor",
+            "ProjectionDelta.base_cursor",
+            "ProjectionDelta.next_cursor",
+            "ProjectionReset.cursor",
             "ProjectionRowPage.output_cursor",
             "ProjectionSnapshot.output_cursor",
             "ResyncRequired.cursor",
@@ -1356,7 +1356,7 @@ pub const TABLE: &[Group] = &[
     // input-sequence
     Group {
         class: Class::Pending(
-            "an input stream's sequence: whether it starts at the writer's own first write or counts writes before the device's lease",
+            "an input stream's sequence: the worker's input lease sets the next sequence to nought when the lease is taken, released or given up by a detach, and accepts a write only at that number from the holder at that epoch, so it counts the accepted writes of one holder in one lease; whether a reader that is not the holder may see every write it counts, and which domain it takes, is not read",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &[
@@ -1387,19 +1387,6 @@ pub const TABLE: &[Group] = &[
             "ProjectionSnapshot.window_revision",
         ],
         types: &["SourceGeneration", "U64"],
-    },
-    // projection-cursors
-    Group {
-        class: Class::Pending(
-            "the cursor of a projection update or reset, which a client compares with `ProjectionSnapshot.output_cursor`, decided as an output offset: the worker numbering work reads where the projection's batches take their cursors from and gives these rows the same class, or says why they differ",
-        ),
-        owner: Some(Owner::WorkerNumbering),
-        fields: &[
-            "ProjectionDelta.base_cursor",
-            "ProjectionDelta.next_cursor",
-            "ProjectionReset.cursor",
-        ],
-        types: &["U64"],
     },
     // terminal-rows
     Group {
@@ -1438,7 +1425,7 @@ pub const TABLE: &[Group] = &[
     // receipt-revision
     Group {
         class: Class::Pending(
-            "whether a receipt's revision counts the receipt's own updates or the host's receipts",
+            "a receipt's revision: it starts at one when the worker's journal accepts the receipt and rises by one at each update of that receipt, so it counts the receipt's own updates and not the host's receipts; whether every reader of a receipt is shown each update it counts is not read",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &["Receipt.revision"],
