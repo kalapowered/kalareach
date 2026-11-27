@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use source_scan::{Kind, Token, functions, in_test_items, tokens};
+use source_scan::{Kind, Reading, Token, functions, parsed};
 
 /// Names that make a call when a `(` follows and no `.` stands before them.
 const CALLS: [&str; 10] = [
@@ -106,9 +106,9 @@ struct Seen {
 /// The sites of `text`, a file called `file`; every call in it counts as test code when `test_file`
 /// says that only a test build reads the file.
 fn sites_in(file: &str, text: &str, test_file: bool) -> BTreeMap<Site, Seen> {
-    let tokens = tokens(file, text);
-    let in_tests = in_test_items(&tokens);
-    let stands_in = functions(&tokens);
+    let reading = parsed(file, text);
+    let (tokens, in_tests) = (&reading.tokens, &reading.in_test);
+    let stands_in = functions(tokens);
     // The token ranges between the parentheses of each `.pre_exec(` call whose argument is a
     // closure written there (`|..|`, `||`, `move |..|` or `move ||`): only the body of that closure
     // runs in the child. An argument that is a block, a name or another expression runs in the
@@ -126,7 +126,7 @@ fn sites_in(file: &str, text: &str, test_file: bool) -> BTreeMap<Site, Seen> {
                 && tokens.get(at + 1).is_some_and(|next| next.is_punct('('))
                 && tokens.get(head).is_some_and(|next| next.is_punct('|'))
         })
-        .map(|(at, _)| (at + 1, source_scan::closing(&tokens, at + 1)))
+        .map(|(at, _)| (at + 1, source_scan::closing(tokens, at + 1)))
         .collect();
     let mut found = BTreeMap::new();
     for (at, token) in tokens.iter().enumerate() {
@@ -373,13 +373,13 @@ fn reach_of(root: &Path) -> Result<Reach, String> {
 /// module adds its name to the directory). A path attribute that is not a plain `path = ".."` or
 /// stands inside an inline module or a block, and a followed plain module that stands inside a
 /// block or is not one file, are errors, since the file they name can not be told from the text.
-fn declared(file: &Path, outside: bool, tokens: &[Token]) -> Result<Vec<(PathBuf, bool)>, String> {
+fn declared(file: &Path, outside: bool, reading: &Reading) -> Result<Vec<(PathBuf, bool)>, String> {
     let directory = file.parent().ok_or("a source file has no directory")?;
     let stem = file
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or_default();
-    let in_tests = in_test_items(tokens);
+    let (tokens, in_tests) = (&reading.tokens, &reading.in_test);
     let mut found = Vec::new();
     // The brackets open at the token: the name of the inline module that a brace opens, or none for
     // any other brace.
@@ -534,7 +534,7 @@ fn scanned_files(reach: &Reach) -> Result<Vec<(PathBuf, bool)>, String> {
     while let Some((file, outside)) = pending.pop() {
         let text = std::fs::read_to_string(&file)
             .map_err(|error| format!("{} does not read: {error}", file.display()))?;
-        let read = tokens(&file.to_string_lossy(), &text);
+        let read = parsed(&file.to_string_lossy(), &text);
         for (named, in_a_test_item) in declared(&file, outside, &read)? {
             let named = canonicalised(&named)?;
             edges.push((file.clone(), named.clone(), in_a_test_item));
@@ -1010,7 +1010,7 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
     // The module declarations: a path attribute is followed, a plain module only in a file outside
     // the directories read whole, and a form that cannot be told is refused.
     let script = Path::new("/r/crates/a/build.rs");
-    let named = |text: &str, outside: bool| declared(script, outside, &tokens("build.rs", text));
+    let named = |text: &str, outside: bool| declared(script, outside, &parsed("build.rs", text));
     let guard = Ok(vec![(PathBuf::from("/r/crates/a/build/guard.rs"), false)]);
     assert_eq!(
         named("#[path = \"build/guard.rs\"] mod guard;", true),
@@ -1058,7 +1058,7 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
     );
     assert!(error("fn a() { mod x; }", true).contains("inside a block"));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let from_source = |text: &str| declared(&source.join("lib.rs"), true, &tokens("lib.rs", text));
+    let from_source = |text: &str| declared(&source.join("lib.rs"), true, &parsed("lib.rs", text));
     assert_eq!(
         from_source("mod signal;"),
         Ok(vec![(source.join("signal/mod.rs"), false)]),
@@ -1072,7 +1072,7 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
     // A plain module in an item that only a test build compiles is followed in a file inside the
     // directories read whole too, and the file is named as read by a test build.
     let in_source =
-        |name: &str, text: &str| declared(&source.join(name), false, &tokens(name, text));
+        |name: &str, text: &str| declared(&source.join(name), false, &parsed(name, text));
     assert_eq!(
         in_source("lib.rs", "#[cfg(test)] mod signal;"),
         Ok(vec![(source.join("signal/mod.rs"), true)])
@@ -1317,6 +1317,152 @@ fn a_test_attribute_marks_only_the_code_that_it_owns() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The owner of a test attribute is test code from its first token to its last, and no more: its
+/// own outer attributes and its closing semicolon or brace are in, the next token is out. Each
+/// condition that holds only in a test build counts, and no other does. Each sample says, for each
+/// function that holds a call of `setsid`, whether the call is test code.
+#[test]
+fn a_test_attribute_owns_the_whole_of_its_code_and_no_more() {
+    let (test, product) = (true, false);
+    let samples: [(&str, &[(&str, bool)]); 20] = [
+        (
+            "impl S { #[cfg(test)] fn member() { setsid(); } fn after() { setsid(); } }",
+            &[("member", test), ("after", product)],
+        ),
+        (
+            "trait T { #[cfg(test)] fn member() { setsid(); } fn after() { setsid(); } }",
+            &[("member", test), ("after", product)],
+        ),
+        ("#![cfg(test)]\nfn a() { setsid(); }", &[("a", test)]),
+        (
+            "mod m { #![cfg(test)] fn inside() { setsid(); } }\nfn after() { setsid(); }",
+            &[("inside", test), ("after", product)],
+        ),
+        ("fn a() { #![cfg(test)] setsid(); }", &[("a", product)]),
+        (
+            "impl S { fn a() { #![cfg(test)] setsid(); } }",
+            &[("a", product)],
+        ),
+        (
+            "#[cfg(all(unix, test))] fn a() { setsid(); }",
+            &[("a", test)],
+        ),
+        (
+            "#[cfg(any(test, unix))] fn a() { setsid(); }",
+            &[("a", product)],
+        ),
+        ("#[cfg(not(test))] fn a() { setsid(); }", &[("a", product)]),
+        (
+            "#[cfg(feature = \"testing\")] fn a() { setsid(); }",
+            &[("a", product)],
+        ),
+        ("#[cfg(r#test)] fn a() { setsid(); }", &[("a", product)]),
+        ("#[cfg[test]] fn a() { setsid(); }", &[("a", product)]),
+        (
+            "#[cfg(all(all(test, unix), unix))] fn a() { setsid(); }",
+            &[("a", product)],
+        ),
+        (
+            "#[cfg_attr(test, allow(dead_code))] fn a() { setsid(); }",
+            &[("a", product)],
+        ),
+        (
+            "#[cfg(unix)] #[cfg(test)] fn a() { setsid(); }",
+            &[("a", test)],
+        ),
+        // The last token of a range, and the first token after it.
+        (
+            "#[cfg(test)] fn a() { setsid() }\nfn b() { setsid() }",
+            &[("a", test), ("b", product)],
+        ),
+        (
+            "#[cfg(test)] fn a() { setsid(); } #[cfg(test)] fn b() { setsid(); } fn c() { setsid(); }",
+            &[("a", test), ("b", test), ("c", product)],
+        ),
+        (
+            "fn outer() { #[cfg(test)] fn inner() { setsid(); } setsid(); }",
+            &[("inner", test), ("outer", product)],
+        ),
+        // A call in macro tokens has the class of the range it stands in.
+        (
+            "#[cfg(test)] fn a() { m!(setsid()); } fn b() { m!(setsid()); }",
+            &[("a", test), ("b", product)],
+        ),
+        (
+            "#[cfg(test)] m! { fn c() { setsid(); } }\nfn d() { setsid(); }",
+            &[("c", test), ("d", product)],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (text, functions) in samples {
+        let sites = sites_in("x.rs", text, false);
+        for (function, test_code) in functions {
+            let key = (
+                "x.rs".to_owned(),
+                (*function).to_owned(),
+                "setsid".to_owned(),
+            );
+            let want = if *test_code { (0, 1) } else { (1, 0) };
+            let got = sites.get(&key).map(|seen| (seen.count, seen.in_tests));
+            if got != Some(want) {
+                wrong.push(format!(
+                    "{text}: {function} is {got:?}, and should be {want:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The reader refuses, with a reason that names the form, each place where a module or a `path`
+/// attribute stands in tokens that are not parsed or where a `path` attribute stands on no plain
+/// module declaration, and it counts each `include!` call. Each other form is quiet.
+#[test]
+fn the_reader_refuses_each_form_that_it_cannot_place_and_counts_each_include() {
+    let refused = [
+        "#[make_module(#[path = \"../shared/live.rs\"] mod live;)] struct S;",
+        "m! { mod live; }",
+        "macro_rules! m { ($name:ident) => { mod $name; } }",
+        "m!(#[path = \"x.rs\"] struct S;);",
+        "macro m() { mod live; }",
+        "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[path = \"a.rs\"] fn f() {} mod other;",
+        "#[path = \"a.rs\"] #[path = \"b.rs\"] mod x;",
+        "#[path = concat!(\"a\", \".rs\")] mod x;",
+        "#[path = \"a.rs\"] mod x { }",
+        "mod m { #[path = \"a.rs\"] mod x; }",
+        "fn f() { #[path = \"a.rs\"] mod x; }",
+    ];
+    for text in refused {
+        let reading = source_scan::read_file(text).expect(text);
+        assert!(!reading.refusals.is_empty(), "{text} is not refused");
+    }
+    let quiet = [
+        "mod x;",
+        "#[path = \"a.rs\"] mod x;",
+        "#[cfg(test)] mod tests;",
+        "m!(module(1)); fn f() { let mod_name = 1; }",
+        "include_str!(\"x.txt\");",
+    ];
+    for text in quiet {
+        let reading = source_scan::read_file(text).expect(text);
+        assert!(
+            reading.refusals.is_empty(),
+            "{text}: {:?}",
+            reading.refusals
+        );
+        assert!(reading.includes.is_empty(), "{text}");
+    }
+    for text in [
+        "include!(\"x.rs\");",
+        "std::include!(\"x.rs\");",
+        "fn f() { include!(\"x.rs\"); }",
+    ] {
+        let reading = source_scan::read_file(text).expect(text);
+        assert_eq!(reading.includes, [1], "{text}");
+    }
 }
 
 /// The reader that the scans share refuses each text that it cannot read, with a reason of its own

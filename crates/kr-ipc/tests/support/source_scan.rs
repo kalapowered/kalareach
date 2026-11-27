@@ -1,25 +1,37 @@
-//! Rust source read as tokens, for the programs that scan the product's text and the text of the
-//! signal door's recorder program.
+//! Rust source read as tokens and as a tree, for the programs that scan the product's text and the
+//! text of the signal door's recorder program.
 //!
-//! The reading is the lexer crate's own (`proc_macro2`, the lexer that procedural macros use), and
-//! this file lexes nothing by hand. Comments and whitespace are gone; a group is its two brackets
-//! and what stands between them; a name, a keyword and a number are each a word (a raw identifier
-//! `r#name` is the word `name`, and a number is its source text); a string, byte string, C string,
-//! character or byte literal is one literal that holds its decoded value (escapes and line joins
-//! read, a raw string as written, no terminating NUL of a C string); a doc comment is the
-//! attribute `#[doc = ".."]` that the lexer makes of it. Each token knows the line it stands on, and
-//! each word knows the function it stands in.
+//! The reading is the lexer crate's own (`proc_macro2`, the lexer that procedural macros use) and the
+//! syntax crate's (`syn`), and this file lexes and parses nothing by hand. Comments and whitespace
+//! are gone; a group is its two brackets and what stands between them; a name, a keyword and a
+//! number are each a word (a raw identifier `r#name` is the word `name`, and a number is its source
+//! text); a string, byte string, C string, character or byte literal is one literal that holds its
+//! decoded value (escapes and line joins read, a raw string as written, no terminating NUL of a C
+//! string); a doc comment is the attribute `#[doc = ".."]` that the lexer makes of it. Each token
+//! knows the line and the column it stands on, and each word knows the function it stands in.
+//!
+//! [`read_file`] lexes a text once and reads it twice: the tokens, and the tree that `syn` makes of
+//! the same stream, so the spans of the tree are the spans of the tokens. From the tree it takes
+//! which tokens stand in code that only a test build compiles, and the module declarations. The
+//! tree decides that by the OWNER of a `#[cfg(test)]` attribute: an item, or a member of an impl or
+//! a trait, that carries the attribute is test code from its first token to its last; a file or an
+//! inline module that carries it as an inner attribute is test code as a whole. An attribute on a
+//! field, a variant, a parameter, an argument, a pattern, a match arm, a statement or an expression
+//! marks nothing, and its text counts as product code. Where this file cannot know, the code is
+//! product code; where it cannot read a form, the reading fails by the file's name.
 //!
 //! The reading fails closed. A text that does not lex, a leading shebang line or dash line (the
-//! compiler skips them and the lexer does not), a group with no visible bracket and a literal that
-//! the syntax crate cannot decode into a known kind are each an error of [`read_tokens`], and
-//! [`tokens`] panics on it: no error is an empty list or a skipped file. [`in_test_items`] marks the
-//! tokens of the items that only a test build compiles; a scan reads them like the others.
+//! compiler skips them and the lexer does not), a group with no visible bracket, a literal that the
+//! syntax crate cannot decode into a known kind and a text that does not parse as a Rust file are
+//! each an error, and [`parsed`] panics on it: no error is an empty list or a skipped file.
 
 use std::path::Path;
 
-use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, LineColumn, Literal, TokenStream, TokenTree};
 use syn::ext::IdentExt;
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+use syn::{AttrStyle, Attribute, Expr, ImplItem, Item, Lit, MacroDelimiter, Meta, TraitItem};
 
 /// What a token is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,11 +44,12 @@ pub enum Kind {
     Literal(String),
 }
 
-/// A token and the line it stands on.
+/// A token and the line and the column it stands on.
 #[derive(Clone, Debug)]
 pub struct Token {
     pub kind: Kind,
     pub line: usize,
+    pub column: usize,
 }
 
 impl Token {
@@ -81,6 +94,9 @@ pub const INVISIBLE_GROUP: &str = "a group with no visible bracket";
 /// The error of a literal that the syntax crate does not decode into a kind that this file knows
 /// (the lexer reads `(/*ERROR*/)` as one literal, for instance).
 pub const UNKNOWN_LITERAL: &str = "a literal of a kind this reading does not know";
+/// The start of the error of a text that lexes and does not parse as a Rust file.
+#[allow(dead_code)]
+pub const NOT_PARSED: &str = "a text that does not parse as a Rust file";
 
 /// The token for a literal: its decoded value for the kinds that hold text, its source text for a
 /// number, and an error for any other kind.
@@ -115,38 +131,53 @@ fn walk(stream: TokenStream, found: &mut Vec<Token>) -> Result<(), &'static str>
                     Delimiter::Bracket => ('[', ']'),
                     Delimiter::None => return Err(INVISIBLE_GROUP),
                 };
+                let start = group.span_open().start();
                 found.push(Token {
                     kind: Kind::Punct(open),
-                    line: group.span_open().start().line,
+                    line: start.line,
+                    column: start.column,
                 });
                 walk(group.stream(), found)?;
+                let end = group.span_close().start();
                 found.push(Token {
                     kind: Kind::Punct(close),
-                    line: group.span_close().start().line,
+                    line: end.line,
+                    column: end.column,
                 });
             }
-            TokenTree::Ident(ident) => found.push(Token {
-                kind: Kind::Word(ident.unraw().to_string()),
-                line: ident.span().start().line,
-            }),
-            TokenTree::Punct(punct) => found.push(Token {
-                kind: Kind::Punct(punct.as_char()),
-                line: punct.span().start().line,
-            }),
-            TokenTree::Literal(literal) => found.push(Token {
-                kind: literal_token(&literal)?,
-                line: literal.span().start().line,
-            }),
+            TokenTree::Ident(ident) => {
+                let start = ident.span().start();
+                found.push(Token {
+                    kind: Kind::Word(ident.unraw().to_string()),
+                    line: start.line,
+                    column: start.column,
+                });
+            }
+            TokenTree::Punct(punct) => {
+                let start = punct.span().start();
+                found.push(Token {
+                    kind: Kind::Punct(punct.as_char()),
+                    line: start.line,
+                    column: start.column,
+                });
+            }
+            TokenTree::Literal(literal) => {
+                let start = literal.span().start();
+                found.push(Token {
+                    kind: literal_token(&literal)?,
+                    line: start.line,
+                    column: start.column,
+                });
+            }
         }
     }
     Ok(())
 }
 
-/// Reads `text` as tokens, or says why it will not: see the errors above. The lexer itself may
-/// also panic on a text, which fails the case that reads it.
-pub fn read_tokens(text: &str) -> Result<Vec<Token>, &'static str> {
-    // The lexer drops a byte order mark; the compiler then drops a shebang line, which the lexer
-    // reads as tokens, so the checks are made on the text after the mark.
+/// The stream of `text`, or the reason that it is not read. The lexer drops a byte order mark; the
+/// compiler then drops a shebang line, which the lexer reads as tokens, so the checks are made on
+/// the text after the mark.
+fn lex(text: &str) -> Result<TokenStream, &'static str> {
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     if body
         .strip_prefix("#!")
@@ -157,13 +188,407 @@ pub fn read_tokens(text: &str) -> Result<Vec<Token>, &'static str> {
     if body.trim_start().starts_with('-') {
         return Err(DASH_LINE);
     }
-    flatten(body.parse().map_err(|_| NOT_LEXED)?)
+    body.parse().map_err(|_| NOT_LEXED)
 }
 
-/// The tokens of `text`, the source of the file called `file`; a text that cannot be read fails
+/// Reads `text` as tokens, or says why it will not: see the errors above. The lexer itself may
+/// also panic on a text, which fails the case that reads it. A text that is a fragment of a file
+/// (no item, no parse) is read this way; a scan that includes this file may not use it.
+#[allow(dead_code)]
+pub fn read_tokens(text: &str) -> Result<Vec<Token>, &'static str> {
+    flatten(lex(text)?)
+}
+
+/// A line and a column, as the lexer counts them.
+type Place = (usize, usize);
+
+fn place_of(position: LineColumn) -> Place {
+    (position.line, position.column)
+}
+
+/// A module declaration `mod name;`, with no body, of a file.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModDecl {
+    /// The module's name (a raw identifier without its prefix).
+    pub name: String,
+    /// The literal of the `path` attribute that stands on it and is exactly `path = ".."`, when
+    /// the attribute stands outside every inline module and every block.
+    pub path: Option<String>,
+    /// The names of the inline modules around the declaration, outermost first.
+    pub nested: Vec<String>,
+    /// Whether the declaration stands inside a block (a function body, a closure).
+    pub in_block: bool,
+    /// The line of the `mod` keyword.
+    pub line: usize,
+    /// Whether the declaration stands in code that only a test build compiles.
+    pub in_test: bool,
+}
+
+/// What [`read_file`] reads of a file.
+#[allow(dead_code)]
+#[derive(Debug)]
+pub struct Reading {
+    /// The tokens of the file.
+    pub tokens: Vec<Token>,
+    /// For each token, whether it stands in code that only a test build compiles.
+    pub in_test: Vec<bool>,
+    /// Each module declaration with no body.
+    pub modules: Vec<ModDecl>,
+    /// How many attributes `path` (and conditional attributes that name `path`) the file holds.
+    pub paths: usize,
+    /// The line of each `include!` call.
+    pub includes: Vec<usize>,
+    /// Each form that makes a file or a module that this reading can not place, in words.
+    pub refusals: Vec<String>,
+}
+
+/// Whether the tokens of a `cfg` condition hold only in a test build: `test`, or `all(..)` with
+/// `test` among its members. The words are compared as the lexer spells them, so a raw identifier
+/// `r#test` is no `test`.
+fn only_in_test_builds(condition: TokenStream) -> bool {
+    let trees: Vec<TokenTree> = condition.into_iter().collect();
+    match trees.as_slice() {
+        [TokenTree::Ident(only)] => only == "test",
+        [TokenTree::Ident(head), TokenTree::Group(group)]
+            if head == "all" && group.delimiter() == Delimiter::Parenthesis =>
+        {
+            let mut member: Vec<TokenTree> = Vec::new();
+            let mut found = false;
+            for tree in group.stream() {
+                match tree {
+                    TokenTree::Punct(comma) if comma.as_char() == ',' => {
+                        found |= is_test_word(&member);
+                        member.clear();
+                    }
+                    other => member.push(other),
+                }
+            }
+            found || is_test_word(&member)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `member` is exactly the word `test`.
+fn is_test_word(member: &[TokenTree]) -> bool {
+    matches!(member, [TokenTree::Ident(only)] if only == "test")
+}
+
+/// Whether `attribute` is `cfg(..)` with round brackets and a condition that holds only in a test
+/// build.
+fn test_only(attribute: &Attribute) -> bool {
+    match &attribute.meta {
+        Meta::List(list) => {
+            list.path.is_ident("cfg")
+                && matches!(list.delimiter, MacroDelimiter::Paren(_))
+                && only_in_test_builds(list.tokens.clone())
+        }
+        _ => false,
+    }
+}
+
+/// Whether the word `word` stands anywhere in `stream`, in a group too.
+fn names_word(stream: TokenStream, word: &str) -> bool {
+    stream.into_iter().any(|tree| match tree {
+        TokenTree::Ident(found) => found == word,
+        TokenTree::Group(group) => names_word(group.stream(), word),
+        _ => false,
+    })
+}
+
+/// The literal of the attribute `path = ".."`, when it is exactly that form.
+fn path_literal(attribute: &Attribute) -> Option<String> {
+    match &attribute.meta {
+        Meta::NameValue(pair) => match &pair.value {
+            Expr::Lit(expression) => match &expression.lit {
+                Lit::Str(text) => Some(text.value()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The walk over the tree: the ranges of the code that only a test build compiles, and the module
+/// declarations.
+#[derive(Default)]
+struct Walker {
+    /// Whether an inner attribute at the top of the file marks all of it.
+    whole: bool,
+    /// The first and the end place of each node that a test-only attribute owns.
+    ranges: Vec<(Place, Place)>,
+    /// Each declaration and the place of its `mod` keyword.
+    found: Vec<(ModDecl, Place)>,
+    /// The inline modules around the node being walked.
+    nested: Vec<String>,
+    /// The blocks around the node being walked.
+    blocks: usize,
+    /// The attributes that name `path`.
+    paths: usize,
+    /// The ones among them that stand as `path = ".."` on a plain declaration.
+    accepted: usize,
+    includes: Vec<usize>,
+    refusals: Vec<String>,
+}
+
+impl Walker {
+    /// Marks the whole of `node` when one of its OUTER attributes `attributes` is test-only.
+    fn mark<T: Spanned>(&mut self, attributes: &[Attribute], node: &T) {
+        if attributes
+            .iter()
+            .any(|attribute| matches!(attribute.style, AttrStyle::Outer) && test_only(attribute))
+        {
+            self.mark_all(node);
+        }
+    }
+
+    /// Marks the whole of `node`.
+    fn mark_all<T: Spanned>(&mut self, node: &T) {
+        let span = node.span();
+        self.ranges
+            .push((place_of(span.start()), place_of(span.end())));
+    }
+
+    /// Refuses the module and `path` forms in a token stream that this reading does not parse: a
+    /// macro's input, the list of an attribute and a node that the syntax crate keeps unparsed.
+    fn unparsed(&mut self, stream: TokenStream) {
+        let trees: Vec<TokenTree> = stream.into_iter().collect();
+        for (at, tree) in trees.iter().enumerate() {
+            let next = trees.get(at + 1);
+            match tree {
+                TokenTree::Group(group) => self.unparsed(group.stream()),
+                TokenTree::Ident(word)
+                    if word == "mod"
+                        && (matches!(next, Some(TokenTree::Ident(_)))
+                            || matches!(next, Some(TokenTree::Punct(mark)) if mark.as_char() == '$')) =>
+                {
+                    self.refusals.push(format!(
+                        "line {}: a module declaration inside tokens that are not parsed",
+                        word.span().start().line
+                    ));
+                }
+                TokenTree::Punct(mark)
+                    if mark.as_char() == '#'
+                        && matches!(next, Some(TokenTree::Group(group))
+                            if group.delimiter() == Delimiter::Bracket
+                                && names_word(group.stream().into_iter().take(1).collect(), "path")) =>
+                {
+                    self.refusals.push(format!(
+                        "line {}: a path attribute inside tokens that are not parsed",
+                        mark.span().start().line
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The reading, once the walk is done: the marks of each token and the declarations, and the
+    /// accounting of the `path` attributes.
+    fn finish(mut self, tokens: Vec<Token>) -> Result<Reading, String> {
+        if self.paths != self.accepted {
+            self.refusals.push(format!(
+                "{} path attribute(s) that are not exactly `path = \"..\"` on a plain `mod x;` outside a block and an inline module",
+                self.paths - self.accepted.min(self.paths)
+            ));
+        }
+        let places: Vec<Place> = tokens
+            .iter()
+            .map(|token| (token.line, token.column))
+            .collect();
+        let mut in_test = vec![self.whole; tokens.len()];
+        for (start, end) in &self.ranges {
+            let first = places.partition_point(|place| place < start);
+            let last = places.partition_point(|place| place < end);
+            if places.get(first) != Some(start) {
+                return Err(format!(
+                    "a node starts at line {} column {}, where no token starts",
+                    start.0, start.1
+                ));
+            }
+            in_test[first..last].fill(true);
+        }
+        let mut modules = Vec::new();
+        for (mut declaration, place) in self.found {
+            let at = places.binary_search(&place).map_err(|_| {
+                format!(
+                    "a module declaration at line {} column {} is at no token",
+                    place.0, place.1
+                )
+            })?;
+            declaration.in_test = in_test[at];
+            modules.push(declaration);
+        }
+        Ok(Reading {
+            tokens,
+            in_test,
+            modules,
+            paths: self.paths,
+            includes: self.includes,
+            refusals: self.refusals,
+        })
+    }
+}
+
+impl<'ast> Visit<'ast> for Walker {
+    fn visit_file(&mut self, file: &'ast syn::File) {
+        if file
+            .attrs
+            .iter()
+            .any(|attribute| matches!(attribute.style, AttrStyle::Inner(_)) && test_only(attribute))
+        {
+            self.whole = true;
+        }
+        syn::visit::visit_file(self, file);
+    }
+
+    // The node kinds are not exhaustive, and a kind that is not listed has no attributes here:
+    // its text counts as product code.
+    fn visit_item(&mut self, item: &'ast Item) {
+        let attributes: &[Attribute] = match item {
+            Item::Const(inner) => &inner.attrs,
+            Item::Enum(inner) => &inner.attrs,
+            Item::ExternCrate(inner) => &inner.attrs,
+            Item::Fn(inner) => &inner.attrs,
+            Item::ForeignMod(inner) => &inner.attrs,
+            Item::Impl(inner) => &inner.attrs,
+            Item::Macro(inner) => &inner.attrs,
+            Item::Mod(inner) => &inner.attrs,
+            Item::Static(inner) => &inner.attrs,
+            Item::Struct(inner) => &inner.attrs,
+            Item::Trait(inner) => &inner.attrs,
+            Item::TraitAlias(inner) => &inner.attrs,
+            Item::Type(inner) => &inner.attrs,
+            Item::Union(inner) => &inner.attrs,
+            Item::Use(inner) => &inner.attrs,
+            _ => &[],
+        };
+        self.mark(attributes, item);
+        syn::visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        let attributes: &[Attribute] = match item {
+            ImplItem::Const(inner) => &inner.attrs,
+            ImplItem::Fn(inner) => &inner.attrs,
+            ImplItem::Type(inner) => &inner.attrs,
+            ImplItem::Macro(inner) => &inner.attrs,
+            _ => &[],
+        };
+        self.mark(attributes, item);
+        syn::visit::visit_impl_item(self, item);
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        let attributes: &[Attribute] = match item {
+            TraitItem::Const(inner) => &inner.attrs,
+            TraitItem::Fn(inner) => &inner.attrs,
+            TraitItem::Type(inner) => &inner.attrs,
+            TraitItem::Macro(inner) => &inner.attrs,
+            _ => &[],
+        };
+        self.mark(attributes, item);
+        syn::visit::visit_trait_item(self, item);
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let name = module.ident.unraw().to_string();
+        if module.content.is_some() {
+            if module.attrs.iter().any(|attribute| {
+                matches!(attribute.style, AttrStyle::Inner(_)) && test_only(attribute)
+            }) {
+                self.mark_all(module);
+            }
+            self.nested.push(name);
+            syn::visit::visit_item_mod(self, module);
+            self.nested.pop();
+            return;
+        }
+        let outer: Vec<&Attribute> = module
+            .attrs
+            .iter()
+            .filter(|attribute| {
+                matches!(attribute.style, AttrStyle::Outer) && attribute.path().is_ident("path")
+            })
+            .collect();
+        let path = match outer.as_slice() {
+            [only] if self.nested.is_empty() && self.blocks == 0 => path_literal(only),
+            _ => None,
+        };
+        if path.is_some() {
+            self.accepted += 1;
+        }
+        let place = place_of(module.mod_token.span.start());
+        self.found.push((
+            ModDecl {
+                name,
+                path,
+                nested: self.nested.clone(),
+                in_block: self.blocks > 0,
+                line: place.0,
+                in_test: false,
+            },
+            place,
+        ));
+        syn::visit::visit_item_mod(self, module);
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.blocks += 1;
+        syn::visit::visit_block(self, block);
+        self.blocks -= 1;
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        if call
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "include")
+        {
+            self.includes.push(call.path.span().start().line);
+        }
+        syn::visit::visit_macro(self, call);
+    }
+
+    fn visit_attribute(&mut self, attribute: &'ast Attribute) {
+        if attribute.path().is_ident("path") {
+            self.paths += 1;
+        } else if attribute.path().is_ident("cfg_attr")
+            && let Meta::List(list) = &attribute.meta
+            && names_word(list.tokens.clone(), "path")
+        {
+            self.paths += 1;
+        }
+        syn::visit::visit_attribute(self, attribute);
+    }
+
+    fn visit_token_stream(&mut self, stream: &'ast TokenStream) {
+        self.unparsed(stream.clone());
+    }
+}
+
+/// Reads `text`, the source of one file, as tokens and as a tree, or says why it will not. The
+/// checks of [`lex`] are made first, the text is lexed once, and the same stream is flattened to
+/// the tokens and parsed to the tree, so each node's spans are the spans of its tokens.
+#[allow(dead_code)]
+pub fn read_file(text: &str) -> Result<Reading, String> {
+    let stream = lex(text).map_err(str::to_owned)?;
+    let tokens = flatten(stream.clone()).map_err(str::to_owned)?;
+    let file: syn::File = syn::parse2(stream)
+        .map_err(|error| format!("{NOT_PARSED}: {error}, line {}", error.span().start().line))?;
+    let mut walker = Walker::default();
+    walker.visit_file(&file);
+    walker.finish(tokens)
+}
+
+/// The reading of `text`, the source of the file called `file`; a text that cannot be read fails
 /// the case with the file's name and the reason.
-pub fn tokens(file: &str, text: &str) -> Vec<Token> {
-    read_tokens(text).unwrap_or_else(|reason| panic!("{file} is not read: {reason}"))
+#[allow(dead_code)]
+pub fn parsed(file: &str, text: &str) -> Reading {
+    read_file(text).unwrap_or_else(|reason| panic!("{file} is not read: {reason}"))
 }
 
 /// The index of the token that closes the bracket that `tokens[open]` opens, or the end.
@@ -182,79 +607,6 @@ pub fn closing(tokens: &[Token], open: usize) -> usize {
         }
     }
     tokens.len()
-}
-
-/// Whether the expression of a `cfg` attribute is true only in a test build: `test`, or `all(..)`
-/// with `test` among its members.
-fn only_in_test_builds(expression: &[Token]) -> bool {
-    match expression {
-        [only] => only.is_word("test"),
-        [head, open, inner @ .., close]
-            if head.is_word("all") && open.is_punct('(') && close.is_punct(')') =>
-        {
-            let mut members: Vec<Vec<&Token>> = vec![Vec::new()];
-            let mut depth = 0_usize;
-            for token in inner {
-                match token.kind {
-                    Kind::Punct('(' | '[' | '{') => depth += 1,
-                    Kind::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
-                    Kind::Punct(',') if depth == 0 => {
-                        members.push(Vec::new());
-                        continue;
-                    }
-                    _ => {}
-                }
-                if let Some(last) = members.last_mut() {
-                    last.push(token);
-                }
-            }
-            members
-                .iter()
-                .any(|member| matches!(member.as_slice(), [one] if one.is_word("test")))
-        }
-        _ => false,
-    }
-}
-
-/// For each token of `all`, whether it stands in an item that only a test build compiles: the
-/// attribute `#[cfg(test)]` or `#[cfg(all(test, ..))]`, the attributes after it, and the item that
-/// follows, to its closing brace or its semicolon.
-pub fn in_test_items(all: &[Token]) -> Vec<bool> {
-    let mut marked = vec![false; all.len()];
-    let mut at = 0;
-    while at < all.len() {
-        let opens = all[at].is_punct('#')
-            && all.get(at + 1).is_some_and(|token| token.is_punct('['))
-            && all.get(at + 2).is_some_and(|token| token.is_word("cfg"))
-            && all.get(at + 3).is_some_and(|token| token.is_punct('('));
-        let expression_end = if opens { closing(all, at + 3) } else { 0 };
-        if !opens || !only_in_test_builds(&all[at + 4..expression_end]) {
-            at += 1;
-            continue;
-        }
-        let start = at;
-        // The attribute ends at the `]` after the parenthesis.
-        at = expression_end + 2;
-        // More attributes may stand between this one and the item.
-        while all.get(at).is_some_and(|token| token.is_punct('#')) {
-            at = closing(all, at + 1) + 1;
-        }
-        // The item ends at a semicolon, or at the brace that closes its body.
-        while at < all.len() {
-            if all[at].is_punct(';') {
-                at += 1;
-                break;
-            }
-            if all[at].is_punct('{') {
-                at = closing(all, at) + 1;
-                break;
-            }
-            at += 1;
-        }
-        let end = at.min(all.len());
-        marked[start..end].fill(true);
-    }
-    marked
 }
 
 /// For each token, the name of the function whose body it stands in, or none.
@@ -303,7 +655,7 @@ pub fn functions(tokens: &[Token]) -> Vec<Option<String>> {
 }
 
 /// Every `.rs` file under `directory`, as a path, in a fixed order; a directory or an entry that
-/// does not read is an error, so that no file is skipped.
+/// does not read (a link to an absent file among them) is an error, so that no file is skipped.
 pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     let mut found = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
@@ -314,7 +666,9 @@ pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>, String> {
             let path = entry
                 .map_err(|error| format!("an entry of {} does not read: {error}", next.display()))?
                 .path();
-            if path.is_dir() {
+            let kind = std::fs::metadata(&path)
+                .map_err(|error| format!("the entry {} does not read: {error}", path.display()))?;
+            if kind.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 found.push(path);

@@ -25,7 +25,7 @@ mod source_scan;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use source_scan::{Kind, Token, closing, functions, in_test_items, tokens};
+use source_scan::{Kind, Token, closing, functions, parsed};
 
 /// The words that name a call which can send a signal to a number, when a `(` follows.
 const CALLS: [&str; 8] = [
@@ -118,9 +118,9 @@ fn arguments(tokens: &[Token], open: usize) -> Vec<Vec<String>> {
 
 /// The calls of the family in `text`, a file called `file`, the ones in test items marked.
 fn family_calls(file: &str, text: &str) -> Vec<Found> {
-    let tokens = tokens(file, text);
-    let in_tests = in_test_items(&tokens);
-    let stands_in = functions(&tokens);
+    let reading = parsed(file, text);
+    let (tokens, in_tests) = (&reading.tokens, &reading.in_test);
+    let stands_in = functions(tokens);
     let mut found = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
         let Some(word) = token.word() else {
@@ -150,7 +150,7 @@ fn family_calls(file: &str, text: &str) -> Vec<Found> {
             continue;
         };
         let last_argument = open
-            .and_then(|open| arguments(&tokens, open).pop())
+            .and_then(|open| arguments(tokens, open).pop())
             .unwrap_or_default();
         found.push(Found {
             file: file.to_owned(),
@@ -238,15 +238,15 @@ fn problems(files: &[(String, String)], listed: &[(&str, &str, &str, usize)]) ->
         }
     }
     for (file, text) in files.iter().filter(|(file, _)| file == QUESTIONS.0) {
-        let tokens = tokens(file, text);
-        let in_tests = in_test_items(&tokens);
+        let reading = parsed(file, text);
+        let (tokens, in_tests) = (&reading.tokens, &reading.in_test);
         let Some(at) = tokens.windows(2).enumerate().position(|(at, pair)| {
             !in_tests[at] && pair[0].is_word("fn") && pair[1].is_word(QUESTIONS.1)
         }) else {
             wrong.push(format!("{file} has no function {}", QUESTIONS.1));
             continue;
         };
-        let parameters = arguments(&tokens, at + 2);
+        let parameters = arguments(tokens, at + 2);
         if parameters.len() != 1 || parameters.concat().iter().any(|word| word == "Signal") {
             wrong.push(format!(
                 "{file}: {} takes {} parameters and must take one number and no signal",
