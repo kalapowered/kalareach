@@ -323,6 +323,49 @@ fn listed_sample(
     problems(&files, listed)
 }
 
+/// A `#[cfg(test)]` attribute marks the code that it owns: an item, or a member of an impl or a
+/// trait. On any other node its text counts as product code, and so does the code after that
+/// node. Each sample holds one send in the function `target` and says whether it is test code.
+#[test]
+fn a_test_attribute_marks_only_the_code_that_it_owns() {
+    let samples = [
+        (
+            "struct S { #[cfg(test)] f: u8 }\nimpl S { fn target() { killpg(1, 2); } }",
+            false,
+        ),
+        ("#[cfg(test)] fn target(a: [u8; 4]) { killpg(1, 2); }", true),
+        (
+            "fn target(#[cfg(test)] a: [u8; 4]) { killpg(1, 2); }",
+            false,
+        ),
+        ("fn target(#[cfg(test)] a: u8) { killpg(1, 2); }", false),
+        (
+            "fn target() { let s = S { #[cfg(test)] a: killpg(1, 2), b: 1 }; }",
+            false,
+        ),
+        (
+            "fn target(x: u8) { match x { #[cfg(test)] 0 => killpg(1, 2), _ => {} } }",
+            false,
+        ),
+        ("fn target() { #[cfg(test)] killpg(1, 2); }", false),
+        (
+            "#[cfg_attr(feature = \"testing\", cfg(test))] fn target() { killpg(1, 2); }",
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (text, test_code) in samples {
+        let found = family_calls("x.rs", text);
+        if found.len() != 1 || found[0].in_test != test_code {
+            wrong.push(format!(
+                "{text}: {} calls found, and the sample says test code is {test_code}",
+                found.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The pinned text passes, and each change that the case exists to refuse is refused: a zero that
 /// became a name, another number or a typed number, a signal argument, a sixth call anywhere else,
 /// a call that moved or was removed. A call that stands in a comment, in a string or in a test item

@@ -1114,6 +1114,12 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
             .expect_err("block")
             .contains("inside a block")
     );
+    // A test attribute on a field does not make the module after it a test module.
+    assert_eq!(
+        from_source("struct S { #[cfg(test)] f: u8 }\nmod signal;"),
+        Ok(vec![(source.join("signal/mod.rs"), false)]),
+        "a module after a field that carries a test attribute is a product module"
+    );
 }
 
 /// Each form the scan reads is read on a sample, and each form it leaves out is left out.
@@ -1261,6 +1267,56 @@ fn z() { setsid(); }
         (0, 2, 0),
         "every call of a file that only a test build reads is test code"
     );
+}
+
+/// A `#[cfg(test)]` attribute marks the code that it owns: an item, or a member of an impl or a
+/// trait. On any other node (a field, a parameter, a struct-literal field, a match arm, a
+/// statement) its text counts as product code, and so does the code after that node. Each sample
+/// holds one call of `setsid` in the function `target` and says whether the scan counts it as test
+/// code.
+#[test]
+fn a_test_attribute_marks_only_the_code_that_it_owns() {
+    let samples = [
+        // A field, then an impl that holds a call.
+        (
+            "struct S { #[cfg(test)] f: u8 }\nimpl S { fn target() { setsid(); } }",
+            false,
+        ),
+        // A function that owns the attribute, with an array type in its parameters.
+        ("#[cfg(test)] fn target(a: [u8; 4]) { setsid(); }", true),
+        // The attribute on a parameter with an array type, then the body.
+        ("fn target(#[cfg(test)] a: [u8; 4]) { setsid(); }", false),
+        ("fn target(#[cfg(test)] a: u8) { setsid(); }", false),
+        // A struct-literal field and a match arm hold the call themselves.
+        (
+            "fn target() { let s = S { #[cfg(test)] a: setsid(), b: 1 }; }",
+            false,
+        ),
+        (
+            "fn target(x: u8) { match x { #[cfg(test)] 0 => setsid(), _ => {} } }",
+            false,
+        ),
+        // A statement.
+        ("fn target() { #[cfg(test)] setsid(); }", false),
+        // A conditional attribute is not a test attribute.
+        (
+            "#[cfg_attr(feature = \"testing\", cfg(test))] fn target() { setsid(); }",
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (text, test_code) in samples {
+        let sites = sites_in("x.rs", text, false);
+        let seen = sites[&("x.rs".to_owned(), "target".to_owned(), "setsid".to_owned())];
+        let want = if test_code { (0, 1) } else { (1, 0) };
+        if (seen.count, seen.in_tests) != want {
+            wrong.push(format!(
+                "{text}: product {}, test {}, and the sample says test code is {test_code}",
+                seen.count, seen.in_tests
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The reader that the scans share refuses each text that it cannot read, with a reason of its own
