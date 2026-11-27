@@ -17,8 +17,8 @@
 #                  the door. A new row of this class needs a person's decision.
 #   child-only     runs in a forked child before its exec, or sets a child's group there; the
 #                  process that made the child keeps its own group and session. A setsid, setpgid,
-#                  setpgrp or login_tty call of this class must stand inside a `.pre_exec(` call:
-#                  the scan checks that.
+#                  setpgrp or login_tty call of this class must stand inside the closure that is
+#                  written as the argument of a `.pre_exec(` call: the scan checks that.
 #   terminal-only  sets the foreground group or the controlling terminal of a terminal; it changes
 #                  neither the group nor the session of any process.
 #

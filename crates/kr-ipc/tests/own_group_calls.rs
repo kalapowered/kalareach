@@ -3,8 +3,9 @@
 //! The signal door compares a number with the group and the session of the process that calls it,
 //! and sends a moment later. That holds only while no call changes the process's own group or
 //! session between the two. This program holds the list of every place in the product's source that
-//! makes such a call (`own_group_calls.txt`) against the source. It reads the list of workspace
-//! members in the root manifest and the `src` directory of each member that is not under `tests`:
+//! makes such a call (`own_group_calls.txt`) against the source. It reads the key `members` of the
+//! table `[workspace]` in the root manifest, as TOML, and the `src` directory of each member that
+//! is not under `tests` (a glob among the members, or a manifest without the key, fails):
 //! the crates under `crates`, the companion application and its native platform and preview
 //! crates. Each call of the names below is found, and a call that has no row, or a row that has no
 //! call, fails the case until the roster says what the call is and when it runs.
@@ -12,15 +13,21 @@
 //! What this holds, and what it does not. It holds the set of sites, keyed by file, function and
 //! name, with a count, and the class of each. A call that can change the caller's own group or
 //! session (`setsid`, `setpgid`, `setpgrp`, `login_tty`) with the class `child-only` must stand
-//! inside the parentheses of a `.pre_exec(` call.
+//! inside the body of a closure that is written as the argument of a `.pre_exec(` call (`|..|`,
+//! `||`, `move |..|` or `move ||`), since only that body runs in the child. A call in another form
+//! of argument (a block that evaluates to a closure, a name) counts as outside, and fails the row.
 //!
 //! The limits, in one list. It reads names in source, so it does not see: a call that a dependency
 //! makes, or that a macro of a dependency expands to; a raw system call; a name made from parts, or
 //! brought in under another name (`use .. as ..`); a call through a function pointer or in
 //! parentheses; a bare `fork(` or `daemon(`, since the product has functions of those names of its
 //! own; a second caller of a wrapper (a row counts the calls inside the wrapper, not the calls of
-//! the wrapper); the order of calls, and WHEN each runs, which a person's read decides; a crate
-//! outside the workspace. It does not read a call that only a test build compiles in (an item
+//! the wrapper); the order of calls, and WHEN each runs, which a person's read decides (a call in
+//! the child's closure that a condition skips, or in a closure inside it that nothing calls, still
+//! counts as in the child); a closure that is bound to a name before the `.pre_exec(` call and
+//! passed by that name (its calls run in the child, but count as outside, so the scan refuses them
+//! in the safe direction and the code is written with the closure in the call); a crate outside
+//! the workspace. It does not read a call that only a test build compiles in (an item
 //! after `#[cfg(test)]`), anything under a member's `tests`, `benches` or `examples`, nor the
 //! members under the repository's `tests` directory, the stand-ins and test programs, which are
 //! not linked with the door.
@@ -74,7 +81,7 @@ struct Seen {
     count: usize,
     /// The line of the first.
     line: usize,
-    /// How many of the calls of a name in [`GROUP_CHANGERS`] stand outside every `.pre_exec(` call.
+    /// How many of the calls of a name in [`GROUP_CHANGERS`] stand outside the closure of every `.pre_exec(` call.
     outside: usize,
 }
 
@@ -82,16 +89,22 @@ struct Seen {
 fn sites_in(file: &str, text: &str) -> BTreeMap<Site, Seen> {
     let tokens = product_tokens(text);
     let stands_in = functions(&tokens);
-    // The token ranges between the parentheses of each `.pre_exec(` call.
+    // The token ranges between the parentheses of each `.pre_exec(` call whose argument is a
+    // closure written there (`|..|`, `||`, `move |..|` or `move ||`): only the body of that closure
+    // runs in the child. An argument that is a block, a name or another expression runs in the
+    // parent, or somewhere this scan cannot tell, so a call in it counts as outside.
     let closures: Vec<(usize, usize)> = tokens
         .iter()
         .enumerate()
         .filter(|(at, token)| {
+            let head =
+                at + 2 + usize::from(tokens.get(at + 2).is_some_and(|next| next.is_word("move")));
             token.is_word("pre_exec")
                 && at
                     .checked_sub(1)
                     .is_some_and(|back| tokens[back].is_punct('.'))
                 && tokens.get(at + 1).is_some_and(|next| next.is_punct('('))
+                && tokens.get(head).is_some_and(|next| next.is_punct('|'))
         })
         .map(|(at, _)| (at + 1, source_scan::closing(&tokens, at + 1)))
         .collect();
@@ -133,21 +146,37 @@ fn sites_in(file: &str, text: &str) -> BTreeMap<Site, Seen> {
     found
 }
 
-/// The paths that the list of workspace members in the root manifest `manifest` names, in order.
-fn members(manifest: &str) -> Vec<String> {
-    let Some(start) = manifest.find("members") else {
-        return Vec::new();
-    };
-    let rest = &manifest[start..];
-    let (Some(open), Some(close)) = (rest.find('['), rest.find(']')) else {
-        return Vec::new();
-    };
-    rest[open + 1..close]
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_owned)
-        .collect()
+/// The paths that the key `members` of the table `[workspace]` in the root manifest `manifest`
+/// names, in order. The manifest is read as TOML, so no other key that holds those letters
+/// (`default-members`, the key of another table), no comment and no string elsewhere is read. A
+/// manifest that is not TOML, one without that key, an entry that is not a string and a glob are
+/// errors: this scan does not expand a glob, and a member that it cannot read must not be skipped.
+fn members(manifest: &str) -> Result<Vec<String>, String> {
+    let table: toml::Table = manifest
+        .parse()
+        .map_err(|error| format!("the root manifest is not TOML: {error}"))?;
+    let list = table
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|workspace| workspace.get("members"))
+        .and_then(toml::Value::as_array)
+        .ok_or("the root manifest has no `members` list in its `[workspace]` table")?;
+    let mut found = Vec::new();
+    for entry in list {
+        let Some(member) = entry.as_str() else {
+            return Err(format!("a workspace member is not a string: {entry}"));
+        };
+        if member.contains(['*', '?', '[']) {
+            return Err(format!(
+                "the workspace member {member} is a glob, which this scan does not expand"
+            ));
+        }
+        found.push(member.to_owned());
+    }
+    if found.is_empty() {
+        return Err("the workspace names no member".to_owned());
+    }
+    Ok(found)
 }
 
 /// The directories whose source is product code: the `src` directory of each workspace member that
@@ -156,7 +185,7 @@ fn product_directories(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml"))
         .map_err(|error| format!("the root manifest does not read: {error}"))?;
     let mut found = Vec::new();
-    for member in members(&manifest) {
+    for member in members(&manifest)? {
         if member.starts_with("tests/") {
             continue;
         }
@@ -295,7 +324,7 @@ fn problems(found: &BTreeMap<Site, Seen>, roster: &Roster) -> Vec<String> {
                 }
                 if class == "child-only" && outside > 0 {
                     wrong.push(format!(
-                        "{} calls {} {outside} times in {} outside a `.pre_exec(` call, and the row says child-only",
+                        "{} calls {} {outside} times in {} outside the closure of a `.pre_exec(` call, and the row says child-only",
                         site.0, site.2, site.1
                     ));
                 }
@@ -386,8 +415,73 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
         "no member under tests is read: {names:?}"
     );
     let sample = "[workspace]\nresolver = \"3\"\nmembers = [\n    \"apps/a\",\n    \"crates/b\",\n    \"tests/c\",\n]\n\n[workspace.package]\nname = \"x\"\n";
-    assert_eq!(members(sample), ["apps/a", "crates/b", "tests/c"]);
-    assert!(members("[package]\nname = \"x\"\n").is_empty());
+    assert_eq!(
+        members(sample),
+        Ok(vec![
+            "apps/a".to_owned(),
+            "crates/b".to_owned(),
+            "tests/c".to_owned()
+        ])
+    );
+    // Only the key `members` of the table `[workspace]` is read.
+    let listed =
+        |text: &str| members(text).map_err(|error| error.chars().take(60).collect::<String>());
+    let right = Ok(vec!["crates/right".to_owned(), "crates/more".to_owned()]);
+    assert_eq!(
+        listed(
+            "[workspace]\ndefault-members = [\"crates/wrong\"]\nmembers = [\"crates/right\", \"crates/more\"]\n"
+        ),
+        right,
+        "an earlier default-members array"
+    );
+    assert_eq!(
+        listed(
+            "# the members of the workspace: [\"crates/wrong\"]\n[workspace]\nmembers = [\"crates/right\", \"crates/more\"]\n"
+        ),
+        right,
+        "an earlier comment that holds the word, with a quoted array"
+    );
+    assert_eq!(
+        listed(
+            "[workspace]\nmembers = [\n    \"crates/right\", # [\"crates/wrong\"]\n    \"crates/more\",\n]\n"
+        ),
+        right,
+        "a comment inside the array"
+    );
+    assert_eq!(
+        listed(
+            "[package.metadata]\nmembers = [\"crates/wrong\"]\n[workspace]\nmembers = [\"crates/right\", \"crates/more\"]\n"
+        ),
+        right,
+        "the key of another table before the workspace"
+    );
+    assert_eq!(
+        listed("workspace.members = [\"crates/right\", \"crates/more\"]\n"),
+        right,
+        "the dotted key"
+    );
+    // What it refuses: a glob, a duplicate key, a manifest without the key, an entry that is not a
+    // string, an empty list.
+    for (text, what) in [
+        ("[workspace]\nmembers = [\"crates/*\"]\n", "is a glob"),
+        (
+            "[workspace]\nmembers = [\"crates/a\"]\nmembers = [\"crates/b\"]\n",
+            "is not TOML",
+        ),
+        ("[package]\nname = \"x\"\n", "has no `members` list"),
+        (
+            "[workspace]\ndefault-members = [\"crates/a\"]\n",
+            "has no `members` list",
+        ),
+        ("[workspace]\nmembers = [1]\n", "is not a string"),
+        ("[workspace]\nmembers = []\n", "names no member"),
+    ] {
+        let error = members(text).expect_err(text);
+        assert!(
+            error.contains(what),
+            "`{text}` is refused with `{what}`, not `{error}`"
+        );
+    }
 }
 
 /// Each form the scan reads is read on a sample, and each form it leaves out is left out.
@@ -408,6 +502,9 @@ fn p() { ioctl_tiocsctty(fd); ioctl_tiocspgrp(fd, group); forkpty(); login_tty(f
 fn q() { let a = TIOCSPGRP; let b = TIOCNOTTY; }
 fn r(command: &mut Command) { unsafe { command.pre_exec(|| { rustix::process::setsid()?; Ok(()) }) }; }
 fn s(command: &mut Command) { rustix::process::setsid(); unsafe { command.pre_exec(|| Ok(())) }; }
+fn t(command: &mut Command) { unsafe { command.pre_exec({ rustix::process::setsid()?; || Ok(()) }) }; }
+fn u(command: &mut Command) { unsafe { command.pre_exec(move || { rustix::process::setsid()?; Ok(()) }) }; }
+fn v(command: &mut Command) { let child = || { rustix::process::setsid() }; unsafe { command.pre_exec(child) }; }
 #[cfg(test)]
 mod tests { fn g() { setsid(); } }
 #[cfg(all(test, unix))]
@@ -442,6 +539,12 @@ fn k() { setpgid(0, 0); }
         ("r", "setsid"),
         ("s", "pre_exec"),
         ("s", "setsid"),
+        ("t", "pre_exec"),
+        ("t", "setsid"),
+        ("u", "pre_exec"),
+        ("u", "setsid"),
+        ("v", "pre_exec"),
+        ("v", "setsid"),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -471,10 +574,25 @@ fn k() { setpgid(0, 0); }
     assert_eq!(
         seen("a", "setsid").outside,
         1,
-        "outside every pre_exec call"
+        "outside the closure of every pre_exec call"
     );
     assert_eq!(seen("r", "setsid").outside, 0, "inside a pre_exec call");
     assert_eq!(seen("s", "setsid").outside, 1, "beside a pre_exec call");
+    assert_eq!(
+        seen("t", "setsid").outside,
+        1,
+        "in a block argument that runs in the parent and only evaluates to a closure"
+    );
+    assert_eq!(
+        seen("u", "setsid").outside,
+        0,
+        "in the body of a move closure that is the argument"
+    );
+    assert_eq!(
+        seen("v", "setsid").outside,
+        1,
+        "in a closure bound to a name before the call: refused in the safe direction"
+    );
 }
 
 /// Each refusal of the comparison is shown on a sample roster: a call with no row, a row with no
@@ -532,7 +650,7 @@ fn each_refusal_of_the_roster_is_shown_on_a_sample() {
     assert!(
         problems(&found, &outside)
             .iter()
-            .any(|line| line.contains("outside a `.pre_exec(` call")),
+            .any(|line| line.contains("outside the closure of a `.pre_exec(` call")),
         "a child-only call that stands outside every pre_exec call is refused"
     );
     let inside = sites_in(
