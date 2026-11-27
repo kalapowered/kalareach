@@ -14,9 +14,10 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
@@ -979,20 +980,35 @@ fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() 
         }
     };
     let mut started = Started::new(&person, &scratch, &project, &group, 5);
-    let (done, wait) = mpsc::channel();
-    let granting = thread::spawn(move || {
-        let outcome = started.grant(&group, &mut nothing);
-        done.send(
-            outcome
-                .map(|record| record.count)
-                .map_err(|why| why.to_string()),
-        )
-        .unwrap();
-        started
-    });
-    let outcome = wait.recv_timeout(STOP_WAIT);
-    let returned = outcome.is_ok();
-    let asked = returned
+    // The case sets `let_go` just before it lets the holder go. The grant's own thread reads it at the
+    // moment `grant` returns and keeps what it read, so the case asserts what the grant did and not
+    // how long the case waited.
+    let let_go = Arc::new(AtomicBool::new(false));
+    let returned_first = Arc::new(AtomicBool::new(false));
+    let ended = Arc::new(AtomicBool::new(false));
+    let granting = {
+        let (let_go, returned_first, ended) = (
+            Arc::clone(&let_go),
+            Arc::clone(&returned_first),
+            Arc::clone(&ended),
+        );
+        thread::spawn(move || {
+            let outcome = started.grant(&group, &mut nothing);
+            returned_first.store(!let_go.load(Ordering::SeqCst), Ordering::SeqCst);
+            ended.store(true, Ordering::SeqCst);
+            (
+                started,
+                outcome
+                    .map(|record| record.count)
+                    .map_err(|why| why.to_string()),
+            )
+        })
+    };
+    let stop = Instant::now() + STOP_WAIT;
+    while !ended.load(Ordering::SeqCst) && Instant::now() < stop {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let asked = ended.load(Ordering::SeqCst)
         && (0..50).any(|_| {
             thread::sleep(Duration::from_millis(100));
             lock.break_asked()
@@ -1000,17 +1016,17 @@ fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() 
     let status = lock.status();
     // The holder is let go whatever happened: closing its handle answers the break, so that a grant
     // that waited can go on, the thread ends, and nothing of the case is left on the guest.
+    let_go.store(true, Ordering::SeqCst);
     drop(lock);
-    let (hold, _rows) = granting
+    let (started, granted) = granting
         .join()
-        .expect("the grant ends once the holder has let go of its lock")
-        .finish();
+        .expect("the grant ends once the holder has let go of its lock");
+    let (hold, _rows) = started.finish();
     drop(hold);
     assert!(
-        returned,
-        "the grant had not returned {STOP_WAIT:?} after it began, while the holder of the lock had not answered its break"
+        returned_first.load(Ordering::SeqCst),
+        "the grant returned only after the holder let go of its lock: it waited for the holder to answer the break"
     );
-    let granted = outcome.unwrap();
     assert!(
         granted.is_ok(),
         "the grant returns while the lock is held: {granted:?}"
