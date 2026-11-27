@@ -11,9 +11,9 @@
 //! A key has at most one row that has not ended, and the table holds that itself: a unique index
 //! over the key's identifier, for the rows whose `removed_at_ms` is empty. Removing a signer sets
 //! `removed_at_ms` and `removed_by` and keeps the row. Enrolling the same key again makes a new row
-//! under a new signer identifier and leaves the ended one as it is. An answer is bound to the
-//! identifier of the row that gave it, so the answer of a removed signer is not one again, whoever
-//! enrols that key afterwards.
+//! under a new signer identifier and leaves the ended one as it is, so an ended row's identifier
+//! never stands again, whoever enrols that key afterwards. The column that will name a signer row
+//! on an owner confirmation exists, and nothing writes or reads it yet.
 
 use std::sync::Arc;
 

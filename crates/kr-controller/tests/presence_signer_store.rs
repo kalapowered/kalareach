@@ -425,10 +425,11 @@ fn a_second_live_row_for_one_key_is_refused() {
 }
 
 /// KR-REQ-10.52: removing a signer keeps its row and ends it, and enrolling the same key again
-/// makes a new signer, so an answer that the removed one gave is bound to a row that no longer
-/// stands, now and after the key is back.
+/// makes a new row under a new signer identifier, so the identifier of the ended row does not
+/// stand again, now and after the key is back. Nothing binds an answer to a signer row yet, so
+/// the case does not try one.
 #[test]
-fn removal_keeps_a_tombstone_and_a_second_enrolment_never_revives_old_answers() {
+fn removal_keeps_a_tombstone_and_a_second_enrolment_is_a_new_row_under_a_new_identifier() {
     let temp = tempfile::tempdir().expect("a directory on the internal disk");
     let path = temp.path().join("registry.db");
     drop(Registry::open(&path, environment()).expect("a registry"));
