@@ -763,17 +763,55 @@ const TRANSIENT_SPAN_SHOWN: std::time::Duration = std::time::Duration::from_secs
 async fn until_not_refused_as_transient(
     what: &str,
     deadline: std::time::Instant,
-    mut read: impl AsyncFnMut() -> Outcome,
+    read: impl AsyncFnMut() -> Outcome,
 ) -> Outcome {
+    match try_until_not_refused_as_transient(what, deadline, read).await {
+        Ok(outcome) => outcome,
+        Err(failure) => panic!("{failure}"),
+    }
+}
+
+/// [`until_not_refused_as_transient`] with its failure returned as text, so that a case can judge
+/// the failure itself.
+async fn try_until_not_refused_as_transient(
+    what: &str,
+    deadline: std::time::Instant,
+    mut read: impl AsyncFnMut() -> Outcome,
+) -> Result<Outcome, String> {
     use std::hash::BuildHasher;
 
     let mut refusals = 0_u32;
     let mut first_ask: Option<std::time::Instant> = None;
+    let mut last_refusal = String::from("none");
     let mut ceiling = TRANSIENT_PAUSE_FIRST;
     loop {
+        // No ask starts once the deadline has come, the first one included.
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(format!(
+                "{what}: the deadline came before the read was asked ({})",
+                account_of_refusals(refusals, first_ask, &last_refusal)
+            ));
+        }
         let asked = std::time::Instant::now();
-        let outcome = read().await;
+        // An ask that is not answered by the deadline is given up there.
+        let Ok(outcome) = tokio::time::timeout(left, read()).await else {
+            return Err(format!(
+                "{what}: no answer came by the deadline ({})",
+                account_of_refusals(refusals, first_ask, &last_refusal)
+            ));
+        };
         if !refused_by_the_store(&outcome) {
+            // An answer that comes after the deadline does not pass, whatever it says.
+            if deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .is_zero()
+            {
+                return Err(format!(
+                    "{what}: the answer came after the deadline ({})",
+                    account_of_refusals(refusals, first_ask, &last_refusal)
+                ));
+            }
             if let Some(first) = first_ask
                 && first.elapsed() > TRANSIENT_SPAN_SHOWN
             {
@@ -785,17 +823,13 @@ async fn until_not_refused_as_transient(
                     first.elapsed()
                 ));
             }
-            return outcome;
+            return Ok(outcome);
         }
         refusals += 1;
-        let first = *first_ask.get_or_insert(asked);
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        assert!(
-            !left.is_zero(),
-            "{what} was refused as transient {refusals} times over {:?} and the deadline came: \
-             {outcome:?}",
-            first.elapsed()
-        );
+        first_ask.get_or_insert(asked);
+        if let Outcome::Error(error) = &outcome {
+            last_refusal.clone_from(&error.message);
+        }
         let half = ceiling / 2;
         let jitter = std::time::Duration::from_nanos(
             std::collections::hash_map::RandomState::new().hash_one(refusals)
@@ -804,6 +838,19 @@ async fn until_not_refused_as_transient(
         tokio::time::sleep((half + jitter).min(left)).await;
         ceiling = (ceiling * 2).min(TRANSIENT_PAUSE_CEILING);
     }
+}
+
+/// What a wait says of the refusals it has met: how many, over what span, and what the last one
+/// said.
+fn account_of_refusals(
+    refusals: u32,
+    first_ask: Option<std::time::Instant>,
+    last_refusal: &str,
+) -> String {
+    format!(
+        "refused as transient {refusals} times over {:?}, the last time with: {last_refusal}",
+        first_ask.map_or(std::time::Duration::ZERO, |first| first.elapsed())
+    )
 }
 
 /// KR-REQ-12.06: a mutation with no upstream to reach is refused with a receipt that says it was
@@ -887,6 +934,98 @@ async fn a_receipt_read_the_worker_answers_with_another_error_is_not_asked_again
         error.message.starts_with("no receipt for action"),
         "{}",
         error.message
+    );
+}
+
+/// What a read that the worker answers, with an error that is not the transient refusal, gives the
+/// wait for the cases of the helper below.
+fn an_answer() -> Outcome {
+    Outcome::Error(kr_protocol::error::ProtocolError::new(
+        ErrorCode::InvalidArgument,
+        "an answer",
+    ))
+}
+
+/// The wait for a read the worker may refuse as transient keeps its deadline: a deadline that has
+/// come starts no ask. The read here would answer at once, so an ask that was made shows.
+#[tokio::test]
+async fn a_read_is_not_asked_once_its_deadline_has_come() {
+    let mut asks = 0_u32;
+    let outcome =
+        try_until_not_refused_as_transient("the probe", std::time::Instant::now(), async || {
+            asks += 1;
+            an_answer()
+        })
+        .await;
+    assert_eq!(asks, 0, "a read was asked after its deadline had come");
+    let Err(failure) = outcome else {
+        panic!("a wait whose deadline had come ended with an answer: {outcome:?}");
+    };
+    assert!(
+        failure.starts_with("the probe: the deadline came before the read was asked"),
+        "{failure}"
+    );
+}
+
+/// A read that is not answered by the deadline is given up there, not waited for: the first ask is
+/// refused as transient and the second would answer long after the deadline, which is one second
+/// ahead here and is the only wait the case makes. The failure says how many refusals came, over
+/// what span, and what the last one said.
+#[tokio::test]
+async fn a_read_that_is_not_answered_by_its_deadline_is_given_up_there() {
+    let mut asks = 0_u32;
+    let mut run_to_its_end = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let outcome = try_until_not_refused_as_transient("the probe", deadline, async || {
+        asks += 1;
+        if asks == 1 {
+            return Outcome::Error(kr_protocol::error::ProtocolError::new(
+                ErrorCode::StorageUnavailable,
+                "the probe's session did not answer",
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        run_to_its_end = true;
+        an_answer()
+    })
+    .await;
+    assert!(
+        !run_to_its_end,
+        "the read that was not answered was left to run past its deadline"
+    );
+    let Err(failure) = outcome else {
+        panic!("a read answered after its deadline ended the wait with its answer: {outcome:?}");
+    };
+    assert!(
+        failure.starts_with("the probe: no answer came by the deadline"),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("refused as transient 1 times"),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("the probe's session did not answer"),
+        "{failure}"
+    );
+}
+
+/// An answer that comes after the deadline does not pass, whatever it says. The read holds its
+/// thread past the deadline, so the answer is there when the wait looks, and late.
+#[tokio::test]
+async fn an_answer_that_comes_after_its_deadline_does_not_pass() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let outcome = try_until_not_refused_as_transient("the probe", deadline, async || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        an_answer()
+    })
+    .await;
+    let Err(failure) = outcome else {
+        panic!("an answer that came after its deadline passed: {outcome:?}");
+    };
+    assert!(
+        failure.starts_with("the probe: the answer came after the deadline"),
+        "{failure}"
     );
 }
 
@@ -2971,14 +3110,15 @@ async fn until_receipt(
         // A read the worker refuses as transient is asked again inside this wait's own bound, not
         // in a second bound of its own.
         let read = receipt_by(client, action_id, started + LIVENESS_DEADLINE).await;
+        // The time is judged before the state: a state that is read after the bound does not pass.
+        assert!(
+            started.elapsed() < LIVENESS_DEADLINE,
+            "the receipt did not say {state} within the bound: the read that came after it says {}",
+            read.state
+        );
         if read.state == state {
             return read;
         }
-        assert!(
-            started.elapsed() < LIVENESS_DEADLINE,
-            "the receipt says {} and not {state} by now",
-            read.state
-        );
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
