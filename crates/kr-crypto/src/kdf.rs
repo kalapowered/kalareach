@@ -60,9 +60,10 @@ pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<SymmetricKey>
 /// inner digest, and the state it computes in is wiped before this returns. The digest is in a
 /// buffer of this function while `take` reads it, and the buffer is wiped when `take` returns.
 ///
-/// What outlives the call is what `take` returns. A digest that `take` moves into a value by
-/// value may also leave a copy in a stack slot that Rust does not wipe, which is the standing limit
-/// of every array this crate wraps in a [`Secret`].
+/// What outlives the call is what `take` returns, and it is a shown value: a tag, an offset or a
+/// token. A digest that `take` copies into such a value by value may leave a copy in a stack slot
+/// that Rust does not wipe. A digest that is itself a key does not come through here: see
+/// [`hmac_sha256_secret`].
 pub(crate) fn hmac_sha256_with<T>(
     key: &[u8; 32],
     message: &[u8],
@@ -87,12 +88,15 @@ pub fn hmac_sha256(key: &SymmetricKey, message: &[u8]) -> Mac256 {
 
 /// Computes `HMAC-SHA256(key, message)` as a secret, for a digest that is itself a key.
 ///
-/// The digest goes into a [`Secret`], which is wiped when it is dropped and prints nothing. No
-/// other value of the computation outlives the call, apart from the stack copy that returning the
-/// secret by value may leave: see `hmac_sha256_with`.
+/// libsodium writes the tag straight into a heap allocation that holds nothing else, and the
+/// allocation is returned. The key is never held in an array of this crate, passed to a function
+/// or returned by value: the only thing that moves is the pointer to the allocation, and the
+/// allocation's address stays the same until the secret is dropped, which wipes it. No other value
+/// of the computation outlives the call: see `hmac_sha256_with`.
 #[must_use]
-pub fn hmac_sha256_secret(key: &[u8; 32], message: &[u8]) -> SymmetricKey {
-    hmac_sha256_with(key, message, |digest| Secret::from_bytes(*digest))
+pub fn hmac_sha256_secret(key: &[u8; 32], message: &[u8]) -> Box<SymmetricKey> {
+    Secret::boxed_with(|tag| sodium::hmac_sha256(key, message, tag))
+        .expect("libsodium computes an HMAC once it is initialised")
 }
 
 /// Verifies `HMAC-SHA256(key, message)` against `tag` in constant time.

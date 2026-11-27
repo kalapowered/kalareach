@@ -74,17 +74,13 @@ fn draw(digest: &[u8; KEY_BYTES]) -> u64 {
 /// The key one subject's numbers are drawn under for readers whose history reaches back to one
 /// moment.
 ///
-/// It is zeroised when it is dropped and never printed.
-#[derive(Clone, Debug)]
-pub struct NumberingKey(SymmetricKey);
+/// It lives in one heap allocation for its whole life, written there by the derivation and never
+/// moved out of it, and the allocation is wiped where it stands when the key is dropped. It cannot
+/// be cloned and is never printed.
+#[derive(Debug)]
+pub struct NumberingKey(Box<SymmetricKey>);
 
 impl NumberingKey {
-    /// Returns the key a host handed over.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; KEY_BYTES]) -> Self {
-        Self(SymmetricKey::from_bytes(bytes))
-    }
-
     /// Returns the bytes a host hands over.
     #[must_use]
     pub const fn expose(&self) -> &[u8; KEY_BYTES] {
@@ -407,8 +403,8 @@ mod tests {
         for (what, shown) in [
             ("the key", format!("{key:?}")),
             ("the key, pretty", format!("{key:#?}")),
-            ("an optional key", format!("{:?}", Some(key.clone()))),
-            ("a key in a list", format!("{:#?}", vec![key.clone()])),
+            ("an optional key", format!("{:?}", Some(key_of(3)))),
+            ("a key in a list", format!("{:#?}", vec![key_of(3)])),
             ("the derived secret", format!("{derived:?}")),
         ] {
             for (form, needle) in &needles {

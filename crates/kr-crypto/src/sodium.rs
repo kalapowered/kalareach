@@ -1135,4 +1135,57 @@ mod tests {
             "every byte of the dropped secret is zero"
         );
     }
+
+    /// The bytes of an allocation, read one at a time so that the compiler assumes nothing about
+    /// them.
+    ///
+    /// # Safety
+    ///
+    /// `start` must point to `length` bytes that are allocated and written.
+    unsafe fn allocation_bytes(start: *const u8, length: usize) -> Vec<u8> {
+        (0..length)
+            // SAFETY: the caller guarantees that the bytes are allocated, and `index` is inside them.
+            .map(|index| unsafe { start.add(index).read_volatile() })
+            .collect()
+    }
+
+    /// A key that libsodium wrote into a heap allocation stays in that allocation, and dropping
+    /// the secret wipes it there: the allocation is kept alive after the drop, and its own bytes are
+    /// read at the address the tag was written to.
+    #[test]
+    fn a_key_written_in_place_is_wiped_in_its_allocation_when_it_is_dropped() {
+        use crate::kdf::{hmac_sha256, hmac_sha256_secret};
+        use crate::secret::SymmetricKey;
+
+        let key = SymmetricKey::from_bytes([0x3c; 32]);
+        let expected = hmac_sha256(&key, b"message");
+        let derived = hmac_sha256_secret(key.expose(), b"message");
+        assert_eq!(
+            std::mem::size_of::<SymmetricKey>(),
+            32,
+            "the secret's bytes are inside the value, so reading the value reads them"
+        );
+        let address = Box::into_raw(derived);
+        // SAFETY: the allocation is live and holds a written secret of 32 bytes.
+        let before = unsafe { allocation_bytes(address.cast::<u8>(), 32) };
+        assert_eq!(
+            before.as_slice(),
+            expected.as_bytes(),
+            "the tag is in the allocation the function returned"
+        );
+        // SAFETY: the allocation holds a live value that is dropped once and not used again; only
+        // its bytes are read afterwards.
+        unsafe { std::ptr::drop_in_place(address) };
+        // SAFETY: dropping a value in place does not free its allocation.
+        let after = unsafe { allocation_bytes(address.cast::<u8>(), 32) };
+        assert_eq!(
+            after,
+            vec![0; 32],
+            "every byte of the dropped key's allocation is zero"
+        );
+        // SAFETY: the allocation was made for a value of this type and the value is already
+        // dropped, so it is given back as storage that holds no value and is freed without a
+        // second drop.
+        drop(unsafe { Box::from_raw(address.cast::<std::mem::MaybeUninit<SymmetricKey>>()) });
+    }
 }

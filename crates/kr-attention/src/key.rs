@@ -22,7 +22,7 @@
 
 use core::fmt::Write;
 
-use kr_crypto::kdf::hmac_sha256_secret;
+use kr_crypto::kdf::hmac_sha256;
 use kr_crypto::numbering::{self, NumberingKey, Subject};
 use kr_crypto::secret::Secret;
 use kr_protocol::attention::{AttentionKey, AttentionRule};
@@ -120,8 +120,8 @@ impl KeySecret {
     /// with whether its text was served. The whole keyed digest is the fingerprint.
     #[must_use]
     pub fn fingerprint(&self, subject: &str) -> crate::event::Fingerprint {
-        let digest = hmac_sha256_secret(self.0.expose(), subject.as_bytes());
-        crate::event::Fingerprint::from_bytes(*digest.expose())
+        let digest = hmac_sha256(&self.0, subject.as_bytes());
+        crate::event::Fingerprint::from_bytes(*digest.as_bytes())
     }
 
     /// Returns the key the numbers of `subject` are drawn under for readers whose history reaches
@@ -150,10 +150,10 @@ impl KeySecret {
     /// Returns the form of `subject` a key carries: a digest under this secret, and nothing else.
     #[must_use]
     pub fn keyable(&self, subject: &str) -> String {
-        let digest = hmac_sha256_secret(self.0.expose(), subject.as_bytes());
+        let digest = hmac_sha256(&self.0, subject.as_bytes());
         let mut derived = String::with_capacity(DIGEST_CHARS + 1);
         derived.push(DERIVED_MARKER);
-        for byte in digest.expose().iter().take(DIGEST_CHARS / 2) {
+        for byte in digest.as_bytes().iter().take(DIGEST_CHARS / 2) {
             write!(derived, "{byte:02x}").expect("writing to a string cannot fail");
         }
         derived

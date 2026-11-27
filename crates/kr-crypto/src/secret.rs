@@ -42,6 +42,24 @@ impl<const N: usize> Secret<N> {
         Ok(secret)
     }
 
+    /// Allocates a secret on the heap and lets `fill` write its bytes where they will stay.
+    ///
+    /// Only zeros move into the allocation. `fill` is handed the allocation's own array, so a key
+    /// that a library computes is written once, at an address that does not change until the
+    /// secret is dropped and wiped: no array of the key is passed or returned by value. When `fill`
+    /// fails, the allocation is dropped, and so wiped, before the error is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns what `fill` returns.
+    pub fn boxed_with<E>(
+        fill: impl FnOnce(&mut [u8; N]) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Box<Self>, E> {
+        let mut secret = Box::new(Self([0u8; N]));
+        fill(&mut secret.0)?;
+        Ok(secret)
+    }
+
     /// Wraps a slice of exactly `N` bytes.
     ///
     /// # Errors
@@ -190,6 +208,76 @@ mod tests {
         let other = Secret::<32>::from_bytes([2; 32]);
         assert!(left.constant_time_eq(&right));
         assert!(!left.constant_time_eq(&other));
+    }
+
+    /// The text of the body of the function that starts at `signature`, up to `close`, without any
+    /// white space, so that a change of formatting does not move it and a change of anything else
+    /// does.
+    fn body_text(source: &str, signature: &str, close: &str) -> String {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("`{signature}` is not in the source"));
+        let rest = &source[start..];
+        let open = rest.find('{').expect("a function has a body");
+        let end = rest
+            .find(close)
+            .unwrap_or_else(|| panic!("`{signature}` has no end at {close:?}"));
+        rest[open..end + close.len()]
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect()
+    }
+
+    fn without_white_space(text: &str) -> String {
+        text.chars()
+            .filter(|character| !character.is_whitespace())
+            .collect()
+    }
+
+    /// A key is written once, in the storage it stays in. A case cannot see a copy that the
+    /// compiler may leave in a stack slot, so the text of the functions that carry a derived key from
+    /// libsodium to the value that owns it is held instead: the allocation holds only zeros when it is
+    /// made, libsodium writes the tag into the allocation's own array, and the only thing that moves
+    /// afterwards is the pointer. A change of any of them, to a local array that is filled and then
+    /// copied, or to a move of the key out of its allocation, fails here and stays failed until a
+    /// reader has seen it. It does not see what is below a call, in libsodium or in the compiler, or
+    /// the write of the tag in `sodium::hmac_sha256`.
+    #[test]
+    fn a_derived_key_is_written_into_its_allocation_and_never_passed_by_value() {
+        let secret = include_str!("secret.rs");
+        let kdf = include_str!("kdf.rs");
+        let numbering = include_str!("numbering.rs");
+        for (what, found, pinned) in [
+            (
+                "the allocation of a secret",
+                body_text(secret, "pub fn boxed_with<E>(", "\n    }\n"),
+                "{ let mut secret = Box::new(Self([0u8; N])); fill(&mut secret.0)?; Ok(secret) }",
+            ),
+            (
+                "the HMAC as a secret",
+                body_text(kdf, "pub fn hmac_sha256_secret(", "\n}\n"),
+                "{ Secret::boxed_with(|tag| sodium::hmac_sha256(key, message, tag)) \
+                 .expect(\"libsodium computes an HMAC once it is initialised\") }",
+            ),
+            (
+                "the derivation of a numbering key",
+                body_text(numbering, "pub fn derive(", "\n    }\n"),
+                "{ let mut message = KEY_LABEL.to_vec(); subject.write_to(&mut message); \
+                 message.extend_from_slice(&moment.to_be_bytes()); \
+                 Self(hmac_sha256_secret(secret, &message)) }",
+            ),
+        ] {
+            assert_eq!(
+                found,
+                without_white_space(pinned),
+                "the text of {what} changed. This case holds that no byte of a derived key is \
+                 ever in a local array, a by-value argument or a by-value return: the key is \
+                 written once into its own allocation and only a pointer moves. A copy of the key \
+                 that such a change adds is not wiped by anything, and no behaviour case can see \
+                 it. A change of these bodies needs a read of the key's whole path by a second \
+                 person before the pinned text here is changed with it"
+            );
+        }
     }
 
     #[test]
