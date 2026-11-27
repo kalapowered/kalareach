@@ -880,12 +880,14 @@ final class PairingTests: DeviceTestCase {
         eventually(what, timeout: 90) { PairingTests.cardNumbers(labelledFrames()).sorted() == numbers.sorted() }
     }
 
-    /// Opens the session `number` from the list and waits for its composer.
-    private func openSession(_ number: Int) {
+    /// Opens the session `number` from the list and waits for its composer. Under a `limit` each wait is cut to
+    /// what is left of it, and `after` says what the session is opened after, in the words of a failure.
+    private func openSession(_ number: Int, after: String = "", within limit: RecoveryLimit? = nil) {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Session \(number)")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 90), "session \(number) is not listed")
+        eventually("session \(number) in the list\(after)", timeout: limit?.cap(90) ?? 90) { row.exists }
         row.tap()
-        XCTAssertTrue(composer.waitForExistence(timeout: 60), "session \(number) shows no composer")
+        let shown = composer
+        eventually("the composer of session \(number)\(after)", timeout: limit?.cap(60) ?? 60) { shown.exists }
     }
 
     /// The software keyboard covers the Send control, and its accessory bar has the control that puts it
@@ -1244,6 +1246,27 @@ final class PairingTests: DeviceTestCase {
 
     private func sendIsEnabled() -> Bool { app.buttons["Send"].firstMatch.isEnabled }
 
+    /// The time a recovery has, counted from its start: each wait of it is cut to what is left, so that the sum of the
+    /// waits cannot pass the limit, and a success that came after it is refused.
+    struct RecoveryLimit {
+        let seconds: TimeInterval
+        let start = Date()
+        var elapsed: TimeInterval { Date().timeIntervalSince(start) }
+        var left: TimeInterval { seconds - elapsed }
+        /// `wanted` seconds, or what is left of the limit when that is less (nothing, when the limit has passed).
+        func cap(_ wanted: TimeInterval) -> TimeInterval { max(0, min(wanted, left)) }
+    }
+
+    /// Whether `condition` holds at every look for `seconds`.
+    private func holdsFor(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if !condition() { return false }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return condition()
+    }
+
     /// Asks the host what each agent was sent, compares its answer with `expected` and keeps it under
     /// `received-1-2-<kept>.txt`, which the script reads after the host's next answer has replaced it.
     private func hostRecorded(_ expected: String, kept: String, _ what: String) {
@@ -1263,6 +1286,8 @@ final class PairingTests: DeviceTestCase {
     /// (`KR_PAIRING_LEG=reconnect`).
     func testZReconnectionAfterSuspensionAndAHostThatComesBack() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["KR_PAIRING_LEG"] == "reconnect", "the reconnection leg is not asked for")
+        // The case ends at its first failure: a step after a failed one would be read against a state it did not reach.
+        continueAfterFailure = false
         pairWith("direct", valueFile: "host-value.txt", approve: "approve", shot: "first")
         // The host's second session is sent a message, so that its agent's record shows what the first session's
         // agent was sent: nothing, until the draft is sent.
@@ -1298,7 +1323,7 @@ final class PairingTests: DeviceTestCase {
         eventually("the draft and an enabled Send after the fresh start", timeout: 60) { composerText() == draft && sendIsEnabled() }
         screenshot("reconnect-after-fresh-start")
         hostRecorded(primed, kept: "killed", "after the fresh start")
-        say("PAIRING a draft was kept when the system ended the backgrounded process and the application started afresh, and the host's agent was sent nothing")
+        say("PAIRING a draft was kept when the backgrounded process was ended and the application started afresh, and the host's agent was sent nothing")
 
         // (c) The host goes away while the application is suspended, and the application says so on its return.
         let lost = "Not in contact with this host. The draft is kept here."
@@ -1306,11 +1331,14 @@ final class PairingTests: DeviceTestCase {
         askHost("down", timeout: 120)
         comeBack("with the host gone")
         waitToShow(lost, timeout: 90)
+        // The application draws the words each time it comes back to the front, with the host up or down, and binds the
+        // draft again within seconds when the host is up: the words stay, with Send disabled, for longer than that.
+        XCTAssertTrue(holdsFor(10) { self.shows(lost) && !self.sendIsEnabled() }, "the words for a draft that lost its host, with Send disabled, did not stay while the host was gone")
         XCTAssertEqual(composerText(), draft, "the draft was changed when the host was gone")
         XCTAssertFalse(sendIsEnabled(), "a draft that lost its host can be sent")
         XCTAssertFalse(shows("Applied"), "the phone says an action was applied while the host is gone")
         screenshot("reconnect-host-gone")
-        say("PAIRING the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied while the host could not be reached")
+        say("PAIRING the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied while the host could not be reached detail=the words and a disabled Send stayed 10 s after the application came back")
 
         // The host comes back while the application is suspended again, and the draft is bound again on its return.
         goToBackground("the host comes back")
@@ -1320,26 +1348,49 @@ final class PairingTests: DeviceTestCase {
         } else {
             askHost("up", timeout: 180)
         }
+        let limit = RecoveryLimit(seconds: 180)
         comeBack("with the host back")
-        let end = Date().addingTimeInterval(180)
         let boundAgain = { !self.shows(lost) && self.sendIsEnabled() }
-        if !waitUntil(60, boundAgain) {
+        var how = "in place"
+        if !waitUntil(limit.cap(60), boundAgain) {
             // The page did not bind the draft again in place: the person leaves the session and opens it again.
             say("PAIRING-NOTE the draft was not bound again within 60 s in place; the session was left and opened again")
-            press("Back to sessions")
-            openSession(1)
+            press("Back to sessions", timeout: limit.cap(30))
+            openSession(1, after: " after the host's return", within: limit)
+            how = "after the session was reopened"
         }
-        eventually("the draft to be bound again", timeout: max(1, end.timeIntervalSinceNow)) { boundAgain() }
+        eventually("the draft to be bound again after the host's return, within the 180 s limit", timeout: limit.left) { boundAgain() }
+        XCTAssertLessThanOrEqual(limit.elapsed, limit.seconds, "the draft was bound again after the 180 s limit")
+        let bound = "bound \(how) \(Int(limit.elapsed)) s after the host's return (limit 180 s)"
         XCTAssertEqual(composerText(), draft, "the draft was changed while the host was out of contact")
         screenshot("reconnect-host-back")
+        // The host's agent holds its answer to the draft, so that "Applied" can only come once the answer is released.
         press("Send")
         touch("go-sent")
         waitFor("sent-first.txt", timeout: 90)
-        waitToShow("Applied", timeout: 60)
+        let watched = Date().addingTimeInterval(8)
+        var screensRead = 0
+        while Date() < watched {
+            if shows("Applied") {
+                XCTFail("the phone says an action was applied while the host's answer was held")
+                break
+            }
+            // A screen that shows nothing of the session is no evidence that "Applied" is absent.
+            if app.buttons["Send"].firstMatch.exists || composer.exists { screensRead += 1 }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        XCTAssertGreaterThanOrEqual(screensRead, 3, "the session's screen could not be read while the host's answer was held")
+        screenshot("reconnect-answer-held")
+        if ProcessInfo.processInfo.environment["KR_PAIRING_FAULT"] == "answer-stays-held" {
+            say("PAIRING-NOTE KR_PAIRING_FAULT=answer-stays-held: the host's answer is not released, to show how the leg stops")
+        } else {
+            touch("go-release")
+        }
+        eventually("the page to show Applied once the host's answer was released", timeout: 60) { shows("Applied") }
         touch("go-counted")
         waitFor("sent-result.txt", timeout: 90)
         XCTAssertEqual(read("sent-result.txt"), "prompts=1 text=\(draft)", "the agent was not sent the draft once")
         hostRecorded("h1s1=1 h1s2=1 h2s1=0 target=h1s2 text=\(priming)", kept: "final", "after the draft was sent")
-        say("PAIRING the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered")
+        say("PAIRING the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered detail=\(bound); the host's answer was held 8 s with no Applied and then released")
     }
 }
