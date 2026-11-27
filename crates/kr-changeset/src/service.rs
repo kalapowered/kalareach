@@ -917,7 +917,7 @@ impl ChangeSetService {
         );
         // What needs neither the number nor the date is made before the transaction that gives the
         // version both: the manifest's encoding and every change the record is then cut from.
-        let mut manifest_bytes = encode_stored(&captured.manifest)?;
+        let mut manifest_bytes = Some(encode_stored(&captured.manifest)?);
         let gathered = Gathered::of(&captured.manifest);
         let derived_from = order
             .provenance
@@ -952,7 +952,7 @@ impl ChangeSetService {
                     base_revision: captured.base_revision.clone(),
                     derived_from,
                     record: self.encode_record(&record)?,
-                    manifest: std::mem::take(&mut manifest_bytes),
+                    manifest: take_manifest(&mut manifest_bytes)?,
                     captured_at_ms,
                 };
                 stored = Some(record);
@@ -1255,7 +1255,7 @@ impl ChangeSetService {
         // version both.
         let gathered = Gathered::of(manifest);
         let objects: Vec<_> = crate::capture::distinct_objects(manifest);
-        let mut manifest_bytes = encode_stored(manifest)?;
+        let mut manifest_bytes = Some(encode_stored(manifest)?);
         let mut stored = None;
         self.park();
         // The number comes from the counter a capture takes its number from, in the same kind of
@@ -1316,7 +1316,7 @@ impl ChangeSetService {
                     base_revision: from.base_revision.clone(),
                     derived_from: Some(from.version),
                     record: self.encode_record(&record)?,
-                    manifest: std::mem::take(&mut manifest_bytes),
+                    manifest: take_manifest(&mut manifest_bytes)?,
                     captured_at_ms,
                 };
                 stored = Some(record);
@@ -1523,6 +1523,18 @@ pub(crate) fn encode_stored<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
     kr_cbor::to_canonical_vec(value).map_err(|error| ChangeSetError::StoreUnavailable {
         detail: error.to_string().into(),
     })
+}
+
+/// Takes the encoded manifest a version row is made with.
+///
+/// The store makes a version's row once for each call, so the bytes are taken once; a second take is
+/// refused rather than stored as an empty manifest.
+fn take_manifest(bytes: &mut Option<Vec<u8>>) -> Result<Vec<u8>> {
+    bytes
+        .take()
+        .ok_or_else(|| ChangeSetError::StoreUnavailable {
+            detail: "the manifest of this version was already used for an earlier row".into(),
+        })
 }
 
 /// Decodes something this service stored.
