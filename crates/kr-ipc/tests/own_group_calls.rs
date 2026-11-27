@@ -3,19 +3,27 @@
 //! The signal door compares a number with the group and the session of the process that calls it,
 //! and sends a moment later. That holds only while no call changes the process's own group or
 //! session between the two. This program holds the list of every place in the product's source that
-//! makes such a call (`own_group_calls.txt`) against the source: each source of the crates under
-//! `crates` and of the application under `apps` is read, each call of the names below is found,
-//! and a call that has no row, or a row that has no call, fails the case until the roster says
-//! what the call is and when it runs.
+//! makes such a call (`own_group_calls.txt`) against the source. It reads the list of workspace
+//! members in the root manifest and the `src` directory of each member that is not under `tests`:
+//! the crates under `crates`, the companion application and its native platform and preview
+//! crates. Each call of the names below is found, and a call that has no row, or a row that has no
+//! call, fails the case until the roster says what the call is and when it runs.
 //!
 //! What this holds, and what it does not. It holds the set of sites, keyed by file, function and
-//! name, with a count, and the class of each. It reads names: a call made through a dependency, a
-//! raw system call, a name made from parts, a name brought in under another name, a function
-//! pointer and a macro are not seen. A call that only a test build compiles in (an item after
-//! `#[cfg(test)]`) is not product code and is not read, and neither is anything under `tests`,
-//! `benches` or `examples`, nor the test programs and stand-ins of the repository's `tests`
-//! directory, which are not linked with the door. A person's read decides what each row says of
-//! WHEN the call runs: this program does not see it.
+//! name, with a count, and the class of each. A call that can change the caller's own group or
+//! session (`setsid`, `setpgid`, `setpgrp`, `login_tty`) with the class `child-only` must stand
+//! inside the parentheses of a `.pre_exec(` call.
+//!
+//! The limits, in one list. It reads names in source, so it does not see: a call that a dependency
+//! makes, or that a macro of a dependency expands to; a raw system call; a name made from parts, or
+//! brought in under another name (`use .. as ..`); a call through a function pointer or in
+//! parentheses; a bare `fork(` or `daemon(`, since the product has functions of those names of its
+//! own; a second caller of a wrapper (a row counts the calls inside the wrapper, not the calls of
+//! the wrapper); the order of calls, and WHEN each runs, which a person's read decides; a crate
+//! outside the workspace. It does not read a call that only a test build compiles in (an item
+//! after `#[cfg(test)]`), anything under a member's `tests`, `benches` or `examples`, nor the
+//! members under the repository's `tests` directory, the stand-ins and test programs, which are
+//! not linked with the door.
 
 #[path = "support/source_scan.rs"]
 mod source_scan;
@@ -52,13 +60,41 @@ const CODES: [&str; 3] = ["TIOCSCTTY", "TIOCSPGRP", "TIOCNOTTY"];
 /// The classes a row may have.
 const CLASSES: [&str; 3] = ["own-at-start", "child-only", "terminal-only"];
 
+/// Names of a call that can change the caller's own group or session, which a row of the class
+/// `child-only` may name only inside a closure that runs in a forked child.
+const GROUP_CHANGERS: [&str; 4] = ["setsid", "setpgid", "setpgrp", "login_tty"];
+
 /// One site: the file under the repository's root, the function and the name.
 type Site = (String, String, String);
 
-/// The sites of `text`, a file called `file`, each with its count and the line of its first call.
-fn sites_in(file: &str, text: &str) -> BTreeMap<Site, (usize, usize)> {
+/// What the scan found at one site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    /// How many calls.
+    count: usize,
+    /// The line of the first.
+    line: usize,
+    /// How many of the calls of a name in [`GROUP_CHANGERS`] stand outside every `.pre_exec(` call.
+    outside: usize,
+}
+
+/// The sites of `text`, a file called `file`.
+fn sites_in(file: &str, text: &str) -> BTreeMap<Site, Seen> {
     let tokens = product_tokens(text);
     let stands_in = functions(&tokens);
+    // The token ranges between the parentheses of each `.pre_exec(` call.
+    let closures: Vec<(usize, usize)> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(at, token)| {
+            token.is_word("pre_exec")
+                && at
+                    .checked_sub(1)
+                    .is_some_and(|back| tokens[back].is_punct('.'))
+                && tokens.get(at + 1).is_some_and(|next| next.is_punct('('))
+        })
+        .map(|(at, _)| (at + 1, source_scan::closing(&tokens, at + 1)))
+        .collect();
     let mut found = BTreeMap::new();
     for (at, token) in tokens.iter().enumerate() {
         let Some(word) = token.word() else {
@@ -78,41 +114,67 @@ fn sites_in(file: &str, text: &str) -> BTreeMap<Site, (usize, usize)> {
             || CODES.contains(&word);
         if counts {
             let function = stands_in[at].clone().unwrap_or_else(|| "-".to_owned());
-            found
+            let in_a_child = closures
+                .iter()
+                .any(|&(open, close)| open < at && at < close);
+            let seen = found
                 .entry((file.to_owned(), function, word.to_owned()))
-                .or_insert((0, token.line))
-                .0 += 1;
-        }
-    }
-    found
-}
-
-/// The directories whose source is product code: `crates/*/src` and `apps/*/src-tauri/src`.
-fn product_directories(root: &Path) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    for group in ["crates", "apps"] {
-        let Ok(entries) = std::fs::read_dir(root.join(group)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let base = if group == "crates" {
-                entry.path()
-            } else {
-                entry.path().join("src-tauri")
-            };
-            if base.join("Cargo.toml").is_file() {
-                found.push(base.join("src"));
+                .or_insert(Seen {
+                    count: 0,
+                    line: token.line,
+                    outside: 0,
+                });
+            seen.count += 1;
+            if GROUP_CHANGERS.contains(&word) && !in_a_child {
+                seen.outside += 1;
             }
         }
     }
-    found.sort();
     found
 }
 
+/// The paths that the list of workspace members in the root manifest `manifest` names, in order.
+fn members(manifest: &str) -> Vec<String> {
+    let Some(start) = manifest.find("members") else {
+        return Vec::new();
+    };
+    let rest = &manifest[start..];
+    let (Some(open), Some(close)) = (rest.find('['), rest.find(']')) else {
+        return Vec::new();
+    };
+    rest[open + 1..close]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The directories whose source is product code: the `src` directory of each workspace member that
+/// is not under `tests`. A member without one is a fault of the scan, not a member to skip.
+fn product_directories(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml"))
+        .map_err(|error| format!("the root manifest does not read: {error}"))?;
+    let mut found = Vec::new();
+    for member in members(&manifest) {
+        if member.starts_with("tests/") {
+            continue;
+        }
+        let source = root.join(&member).join("src");
+        if !source.is_dir() {
+            return Err(format!(
+                "the workspace member {member} has no src directory"
+            ));
+        }
+        found.push(source);
+    }
+    Ok(found)
+}
+
 /// Every site in the product's source under `root`.
-fn sites_of(root: &Path) -> BTreeMap<Site, (usize, usize)> {
+fn sites_of(root: &Path) -> BTreeMap<Site, Seen> {
     let mut found = BTreeMap::new();
-    for directory in product_directories(root) {
+    for directory in product_directories(root).expect("the members are read") {
         for path in source_scan::rust_files(&directory) {
             let file = path
                 .strip_prefix(root)
@@ -182,7 +244,7 @@ fn read_roster(text: &str) -> Result<Roster, String> {
 }
 
 /// What is wrong between `found` and `roster`, as sentences; none when they agree.
-fn problems(found: &BTreeMap<Site, (usize, usize)>, roster: &Roster) -> Vec<String> {
+fn problems(found: &BTreeMap<Site, Seen>, roster: &Roster) -> Vec<String> {
     let mut wrong = Vec::new();
     let names: Vec<&str> = CALLS
         .iter()
@@ -203,14 +265,19 @@ fn problems(found: &BTreeMap<Site, (usize, usize)>, roster: &Roster) -> Vec<Stri
             ));
         }
     }
-    for (site, (count, line)) in found {
+    for (site, seen) in found {
+        let Seen {
+            count,
+            line,
+            outside,
+        } = *seen;
         match roster.sites.get(site) {
             None => wrong.push(format!(
                 "{} line {line} calls {} in {}: no row",
                 site.0, site.2, site.1
             )),
             Some((rostered, class)) => {
-                if rostered != count {
+                if *rostered != count {
                     wrong.push(format!(
                         "{} calls {} {count} times in {}, and the row says {rostered}",
                         site.0, site.2, site.1
@@ -224,6 +291,12 @@ fn problems(found: &BTreeMap<Site, (usize, usize)>, roster: &Roster) -> Vec<Stri
                     wrong.push(format!(
                         "{} {} {}: class {class} is not one of the kind's",
                         site.0, site.1, site.2
+                    ));
+                }
+                if class == "child-only" && outside > 0 {
+                    wrong.push(format!(
+                        "{} calls {} {outside} times in {} outside a `.pre_exec(` call, and the row says child-only",
+                        site.0, site.2, site.1
                     ));
                 }
             }
@@ -279,18 +352,62 @@ fn only_the_two_starts_of_a_process_change_its_own_session() {
     );
 }
 
+/// The scan reads the `src` directory of each workspace member that is not under `tests`, the
+/// companion application's native crates among them, and the list of members is read from the root
+/// manifest's text.
+#[test]
+fn the_scan_reads_every_workspace_member_outside_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let directories = product_directories(&root).expect("the members are read");
+    let names: Vec<String> = directories
+        .iter()
+        .map(|directory| {
+            directory
+                .strip_prefix(&root)
+                .expect("a directory under the root")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    for member in [
+        "apps/companion/src-tauri/src",
+        "apps/companion/native/platform/src",
+        "apps/companion/native/preview/src",
+        "crates/kr-ipc/src",
+        "crates/kr-worker/src",
+    ] {
+        assert!(
+            names.iter().any(|name| name == member),
+            "{member} is read: {names:?}"
+        );
+    }
+    assert!(
+        names.iter().all(|name| !name.starts_with("tests/")),
+        "no member under tests is read: {names:?}"
+    );
+    let sample = "[workspace]\nresolver = \"3\"\nmembers = [\n    \"apps/a\",\n    \"crates/b\",\n    \"tests/c\",\n]\n\n[workspace.package]\nname = \"x\"\n";
+    assert_eq!(members(sample), ["apps/a", "crates/b", "tests/c"]);
+    assert!(members("[package]\nname = \"x\"\n").is_empty());
+}
+
 /// Each form the scan reads is read on a sample, and each form it leaves out is left out.
 #[test]
 fn each_form_the_scan_reads_is_shown_on_a_sample() {
     let text = r#"
 fn a() { rustix::process::setsid(); }
 fn b(command: &mut Command) { command.process_group(0); unsafe { command.pre_exec(|| Ok(())) }; }
-fn c() { libc::fork(); }
-fn d() { fork(); daemon(); }
+fn c() { libc::fork(); process::fork(); unistd::fork(); }
+fn d() { fork(); daemon(); other::fork(); other::daemon(); object.fork(); }
 fn e() { let code = TIOCSCTTY; tcsetpgrp(fd, group); }
 fn f() { let name = "setsid"; /* setpgid(0, 0) */ }
 // setsid();
 fn setsid() {}
+fn m(command: &mut Command) { command.setsid(); command.setpgid(0); }
+fn n() { unistd::daemon(false, false); process::daemon(); setpgrp(); }
+fn p() { ioctl_tiocsctty(fd); ioctl_tiocspgrp(fd, group); forkpty(); login_tty(fd); posix_spawn(); posix_spawnp(); }
+fn q() { let a = TIOCSPGRP; let b = TIOCNOTTY; }
+fn r(command: &mut Command) { unsafe { command.pre_exec(|| { rustix::process::setsid()?; Ok(()) }) }; }
+fn s(command: &mut Command) { rustix::process::setsid(); unsafe { command.pre_exec(|| Ok(())) }; }
 #[cfg(test)]
 mod tests { fn g() { setsid(); } }
 #[cfg(all(test, unix))]
@@ -298,9 +415,10 @@ mod more { fn h() { setsid(); } }
 #[cfg(not(test))]
 fn k() { setpgid(0, 0); }
 "#;
-    let found: Vec<(String, String)> = sites_in("x.rs", text)
-        .into_keys()
-        .map(|(_, function, name)| (function, name))
+    let sites = sites_in("x.rs", text);
+    let found: Vec<(String, String)> = sites
+        .keys()
+        .map(|(_, function, name)| (function.clone(), name.clone()))
         .collect();
     let want = [
         ("a", "setsid"),
@@ -310,17 +428,59 @@ fn k() { setpgid(0, 0); }
         ("e", "TIOCSCTTY"),
         ("e", "tcsetpgrp"),
         ("k", "setpgid"),
+        ("n", "daemon"),
+        ("n", "setpgrp"),
+        ("p", "forkpty"),
+        ("p", "ioctl_tiocsctty"),
+        ("p", "ioctl_tiocspgrp"),
+        ("p", "login_tty"),
+        ("p", "posix_spawn"),
+        ("p", "posix_spawnp"),
+        ("q", "TIOCNOTTY"),
+        ("q", "TIOCSPGRP"),
+        ("r", "pre_exec"),
+        ("r", "setsid"),
+        ("s", "pre_exec"),
+        ("s", "setsid"),
     ];
     let want: Vec<(String, String)> = want
         .iter()
         .map(|(function, name)| ((*function).to_owned(), (*name).to_owned()))
         .collect();
     assert_eq!(found, want);
+    // Every name the scan searches is read in one of the functions above.
+    let names: Vec<&str> = CALLS
+        .iter()
+        .chain(&PATH_CALLS)
+        .chain(&METHODS)
+        .chain(&CODES)
+        .copied()
+        .collect();
+    assert_eq!(names.len(), 17);
+    for name in names {
+        assert!(
+            sites.keys().any(|(_, _, found)| found == name),
+            "{name} has no sample"
+        );
+    }
+    let seen = |function: &str, name: &str| {
+        sites[&("x.rs".to_owned(), function.to_owned(), name.to_owned())]
+    };
+    assert_eq!(seen("c", "fork").count, 3, "three path forms of fork");
+    assert_eq!(seen("n", "daemon").count, 2, "two path forms of daemon");
+    assert_eq!(
+        seen("a", "setsid").outside,
+        1,
+        "outside every pre_exec call"
+    );
+    assert_eq!(seen("r", "setsid").outside, 0, "inside a pre_exec call");
+    assert_eq!(seen("s", "setsid").outside, 1, "beside a pre_exec call");
 }
 
 /// Each refusal of the comparison is shown on a sample roster: a call with no row, a row with no
-/// call, a wrong count, a class the kind does not allow, a kind row that is missing, and a roster
-/// line that is badly formed.
+/// call, a wrong count, a class the kind does not allow, a child-only call outside a `.pre_exec(`
+/// call, a kind row that is missing, a kind row that is not searched, and a roster line that is
+/// badly formed or twice.
 #[test]
 fn each_refusal_of_the_roster_is_shown_on_a_sample() {
     let all_kinds: String = CALLS
@@ -368,18 +528,54 @@ fn each_refusal_of_the_roster_is_shown_on_a_sample() {
             .iter()
             .any(|line| line.contains("is not one of"))
     );
-    let missing = read_roster(&all_kinds.replace("kind | daemon", "kind | other")).expect("formed");
+    let outside = with("site | x.rs | a | setsid | 1 | child-only | a note\n");
     assert!(
-        problems(&BTreeMap::new(), &missing)
+        problems(&found, &outside)
+            .iter()
+            .any(|line| line.contains("outside a `.pre_exec(` call")),
+        "a child-only call that stands outside every pre_exec call is refused"
+    );
+    let inside = sites_in(
+        "x.rs",
+        "fn a(c: &mut Command) { c.pre_exec(|| { setsid(); Ok(()) }); }",
+    );
+    let both = with(
+        "site | x.rs | a | setsid | 1 | child-only | a note\nsite | x.rs | a | pre_exec | 1 | child-only | a note\n",
+    );
+    assert!(problems(&inside, &both).is_empty());
+    let missing = read_roster(&all_kinds.replace("kind | daemon", "kind | other")).expect("formed");
+    let lines = problems(&BTreeMap::new(), &missing);
+    assert!(
+        lines
             .iter()
             .any(|line| line.contains("no kind row for daemon"))
     );
-    for bad in [
-        "site | x.rs | a | setsid | many | own-at-start | a note",
-        "site | x.rs | a | setsid | 1 | own-at-start |",
-        "kind | setsid | nothing | a note",
-        "something else",
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("a kind row for other, which is not searched"))
+    );
+    for (bad, said) in [
+        (
+            "site | x.rs | a | setsid | many | own-at-start | a note",
+            "is no count",
+        ),
+        (
+            "site | x.rs | a | setsid | 1 | own-at-start |",
+            "not a kind row or a site row with a note",
+        ),
+        ("kind | setsid | nothing | a note", "is no class"),
+        ("something else", "not a kind row or a site row with a note"),
+        (
+            "kind | setsid | child-only | a note\nkind | setsid | child-only | a note",
+            "setsid twice",
+        ),
+        (
+            "site | x.rs | a | setsid | 1 | child-only | a note\nsite | x.rs | a | setsid | 1 | child-only | a note",
+            "x.rs a setsid twice",
+        ),
     ] {
-        assert!(read_roster(bad).is_err(), "{bad}");
+        let error = read_roster(bad).expect_err(bad);
+        assert!(error.contains(said), "`{bad}` is refused as `{error}`");
     }
 }

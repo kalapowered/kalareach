@@ -23,9 +23,12 @@
 //! after the process's first statements. The product has two such calls, each the first work of its
 //! process (the worker's start and the daemon's start). They, and every call that looks like one,
 //! are listed in `tests/own_group_calls.txt`, and `tests/own_group_calls.rs` fails when a call in
-//! the source of a crate under `crates` or of the application under `apps` has no row, or a row has
-//! no call. That list holds names in source: it does not see a call that a dependency makes, a raw
-//! system call, or a name made from parts.
+//! the `src` directory of a workspace member outside `tests` (the crates, the companion application
+//! and its native crates) has no row, or a row has no call. That list holds names in source. It
+//! does not see a call that a dependency makes, a raw system call, a name made from parts or
+//! brought in under another name, a call through a pointer, a bare `fork` or `daemon`, the callers
+//! of a wrapper, or the order in which calls run: the header of that program names every limit, and
+//! a person decides WHEN each call runs.
 //!
 //! What remains after every check passed, and what the checks do not see:
 //!

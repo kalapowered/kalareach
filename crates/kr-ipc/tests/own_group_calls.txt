@@ -3,18 +3,22 @@
 # caller's own group and session and sends a moment later; it holds only while no call here changes
 # them in between.
 #
-# Product source is every crate under `crates` and the application under `apps`. The door is linked
-# directly into kr-automation, kr-changeset, kr-cli, kr-client, kr-controller, kr-describe, kr-hook,
-# kr-pairing, kr-plugin-host, kr-plugin-runtime, kr-plugin-service, kr-project,
-# kr-shell-integration, kr-transfer, kr-worker and the companion application, and through them into
-# the crates that depend on those; all of those sources are read.
+# Product source is the `src` directory of every member of the workspace that is not under `tests`:
+# the crates under `crates`, the companion application and its native platform and preview crates.
+# The door is linked directly into kr-automation, kr-changeset, kr-cli, kr-client, kr-controller,
+# kr-describe, kr-hook, kr-pairing, kr-plugin-host, kr-plugin-runtime, kr-plugin-service,
+# kr-project, kr-shell-integration, kr-transfer, kr-worker and the companion application, and
+# through them into the crates that depend on those; all of those sources are read. What the scan
+# does not see is named in one list in the header of own_group_calls.rs.
 #
 # Classes:
 #   own-at-start   changes the group or session of the process that makes the call, and runs as
 #                  the first work of that process, before any thread exists and before any use of
 #                  the door. A new row of this class needs a person's decision.
 #   child-only     runs in a forked child before its exec, or sets a child's group there; the
-#                  process that made the child keeps its own group and session.
+#                  process that made the child keeps its own group and session. A setsid, setpgid,
+#                  setpgrp or login_tty call of this class must stand inside a `.pre_exec(` call:
+#                  the scan checks that.
 #   terminal-only  sets the foreground group or the controlling terminal of a terminal; it changes
 #                  neither the group nor the session of any process.
 #
