@@ -1257,6 +1257,13 @@ final class PairingTests: DeviceTestCase {
         func cap(_ wanted: TimeInterval) -> TimeInterval { max(0, min(wanted, left)) }
     }
 
+    /// The longest the host's answer to the send is held, in seconds from the press of Send to the release, with every wait and the
+    /// picture inside it: the host's worker waits at most 10 s for an answer and then records the action as unknown, so the hold is
+    /// kept well inside that.
+    private static let heldLimit: TimeInterval = 5
+    /// The seconds of the hold that the picture of the held screen is given.
+    private static let heldPicture: TimeInterval = 2
+
     /// Whether `condition` holds at every look for `seconds`.
     private func holdsFor(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
@@ -1364,33 +1371,55 @@ final class PairingTests: DeviceTestCase {
         let bound = "bound \(how) \(Int(limit.elapsed)) s after the host's return (limit 180 s)"
         XCTAssertEqual(composerText(), draft, "the draft was changed while the host was out of contact")
         screenshot("reconnect-host-back")
-        // The host's agent holds its answer to the draft, so that "Applied" can only come once the answer is released.
-        press("Send")
+        // The host's agent holds its answer to the draft, so that "Applied" can only come once the answer is released. The hold is
+        // measured from the press of Send to the release, with the wait for the host, the readings of the screen and the picture
+        // inside it, and the case stops when it was longer than `heldLimit`.
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 30), "no Send button on the page")
+        let pressed = Date()
+        let watchEnds = pressed.addingTimeInterval(PairingTests.heldLimit - PairingTests.heldPicture)
+        send.tap()
         touch("go-sent")
-        waitFor("sent-first.txt", timeout: 90)
-        let watched = Date().addingTimeInterval(8)
+        while !FileManager.default.fileExists(atPath: path("sent-first.txt")) {
+            if Date() > watchEnds {
+                XCTFail("the host had not taken the draft \(String(format: "%.1f", Date().timeIntervalSince(pressed))) s after the press of Send, which leaves no room for a hold of \(Int(PairingTests.heldLimit)) s")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
         var screensRead = 0
-        while Date() < watched {
+        var slowest: TimeInterval = 0
+        // A reading of the screen is started only when the slowest one so far ends before the picture is due.
+        while Date().addingTimeInterval(slowest) < watchEnds {
+            let began = Date()
             if shows("Applied") {
                 XCTFail("the phone says an action was applied while the host's answer was held")
                 break
             }
             // A screen that shows nothing of the session is no evidence that "Applied" is absent.
             if app.buttons["Send"].firstMatch.exists || composer.exists { screensRead += 1 }
-            Thread.sleep(forTimeInterval: 0.4)
+            slowest = max(slowest, Date().timeIntervalSince(began))
+            Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertGreaterThanOrEqual(screensRead, 3, "the session's screen could not be read while the host's answer was held")
+        XCTAssertGreaterThanOrEqual(screensRead, 1, "the session's screen could not be read while the host's answer was held")
         screenshot("reconnect-answer-held")
-        if ProcessInfo.processInfo.environment["KR_PAIRING_FAULT"] == "answer-stays-held" {
-            say("PAIRING-NOTE KR_PAIRING_FAULT=answer-stays-held: the host's answer is not released, to show how the leg stops")
-        } else {
+        let released = ProcessInfo.processInfo.environment["KR_PAIRING_FAULT"] != "answer-stays-held"
+        if released {
             touch("go-release")
+        } else {
+            say("PAIRING-NOTE KR_PAIRING_FAULT=answer-stays-held: the host's answer is not released, to show how the leg stops")
+        }
+        let held = Date().timeIntervalSince(pressed)
+        let heldSeconds = String(format: "%.1f", held)
+        if released {
+            say("PAIRING-NOTE the host's answer was held \(heldSeconds) s from the press of Send to the release (limit \(Int(PairingTests.heldLimit)) s)")
+            XCTAssertLessThanOrEqual(held, PairingTests.heldLimit, "the host's answer was held \(heldSeconds) s from the press of Send to the release, longer than the \(Int(PairingTests.heldLimit)) s limit of the hold")
         }
         eventually("the page to show Applied once the host's answer was released", timeout: 60) { shows("Applied") }
         touch("go-counted")
         waitFor("sent-result.txt", timeout: 90)
         XCTAssertEqual(read("sent-result.txt"), "prompts=1 text=\(draft)", "the agent was not sent the draft once")
         hostRecorded("h1s1=1 h1s2=1 h2s1=0 target=h1s2 text=\(priming)", kept: "final", "after the draft was sent")
-        say("PAIRING the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered detail=\(bound); the host's answer was held 8 s with no Applied and then released")
+        say("PAIRING the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered detail=\(bound); the host's answer was held \(heldSeconds) s (limit \(Int(PairingTests.heldLimit)) s) with no Applied and then released")
     }
 }
