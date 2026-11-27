@@ -36303,7 +36303,7 @@
         },
         "version": {
           "$ref": "#/$defs/U64",
-          "description": "The exact version that was read.\n\nA version the host does not hold is refused. Acknowledging a version nobody produced would\nclose review work that was never presented.\n\nThe number that the review state showed this caller as the subject's current version: a\nchange set's version, or a turn's token. A caller sends back the number as it was shown. A\ncaller whose history starts at a moment was shown numbers of its own, and it sends those."
+          "description": "The exact version that was read.\n\nA version the host does not hold is refused. Acknowledging a version nobody produced would\nclose review work that was never presented.\n\nThe number that the review state showed this caller for a version of the subject: a change\nset's version, or a number that stands for a version of a completed turn. A caller sends\nback a number as it was shown. A change set takes any version that was shown. A caller\nwhose history starts at a moment can acknowledge a turn only at the number of its current\nversion or of the version it last acknowledged. Such a caller was shown numbers of its\nown, and it sends those."
         }
       },
       "required": [

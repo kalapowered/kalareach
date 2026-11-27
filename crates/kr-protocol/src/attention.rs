@@ -843,9 +843,12 @@ pub struct ReviewAcknowledgeParams {
     /// A version the host does not hold is refused. Acknowledging a version nobody produced would
     /// close review work that was never presented.
     ///
-    /// The number that the review state showed this caller as the subject's current version: a
-    /// change set's version, or a turn's token. A caller sends back the number as it was shown. A
-    /// caller whose history starts at a moment was shown numbers of its own, and it sends those.
+    /// The number that the review state showed this caller for a version of the subject: a change
+    /// set's version, or a number that stands for a version of a completed turn. A caller sends
+    /// back a number as it was shown. A change set takes any version that was shown. A caller
+    /// whose history starts at a moment can acknowledge a turn only at the number of its current
+    /// version or of the version it last acknowledged. Such a caller was shown numbers of its
+    /// own, and it sends those.
     pub version: U64,
 }
 
