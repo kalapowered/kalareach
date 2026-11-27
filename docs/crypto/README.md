@@ -42,11 +42,15 @@ cannot reach an encryption function that accepts a nonce, a `secretstream` witho
 final-record rule, or a private key as a bare array. Every public entry point is typed and carries
 its own rule.
 
-`initialise()` runs `sodium_init` once and then compares every length the wrapper relies on with
-the linked library's own accessors: the key, nonce, MAC, header and record sizes, and the
-`secretstream` message and final tag values. A build that links a different libsodium fails there,
-before a buffer is sized from a constant the library does not agree with. Every public function
-calls it first, so an application never has to remember to.
+`start::start()` is the one call that starts the library, and every program of a release makes it
+first, before it reads, writes or connects. It runs `sodium_init` once and then compares every
+length the wrapper relies on with the linked library's own accessors: the key, nonce, MAC, header
+and record sizes, and the `secretstream` message and final tag values. A build that links a
+different libsodium fails there, before a buffer is sized from a constant the library does not
+agree with. A failed start is kept for the life of the process, and the program stops with exit
+status 69 and a sentence that says what happened and what a person can do. Every public function
+also starts the library when it is called first, so a call that comes before the check does not
+run on an unstarted library.
 
 ## Purpose-separated keys
 

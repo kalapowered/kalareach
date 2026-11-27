@@ -115,18 +115,6 @@ pub mod vectors;
 
 pub use crate::error::{CryptoError, Result};
 
-/// Initialises libsodium and verifies that the linked library matches this wrapper.
-///
-/// Every operation calls this first, so an application does not have to. It is public so a host
-/// can fail at startup rather than at its first cryptographic operation.
-///
-/// # Errors
-///
-/// Returns [`CryptoError::LibraryUnavailable`] or [`CryptoError::LibraryMismatch`].
-pub fn initialise() -> Result<()> {
-    sodium::initialise()
-}
-
 /// Fills `buffer` from libsodium's random generator.
 ///
 /// Every key, seed, nonce, code and other secret that the workspace's Rust code makes for a host or

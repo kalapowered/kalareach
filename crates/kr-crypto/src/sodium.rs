@@ -71,7 +71,7 @@ static INITIALISED: OnceLock<Result<()>> = OnceLock::new();
 /// Initialises libsodium once and verifies the length constants this module uses.
 ///
 /// `sodium_init` returns 0 on the first successful call, 1 when the library is already
-/// initialised, and -1 when it fails. Anything else is treated as a failure.
+/// initialised, and -1 when it fails. Any negative return is treated as a failure.
 ///
 /// # Errors
 ///

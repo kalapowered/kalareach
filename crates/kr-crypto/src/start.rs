@@ -21,10 +21,41 @@ use crate::sodium;
 /// another cause.
 pub const EXIT: u8 = 69;
 
-// The sentences are filled in where the start decides.
-const SENTENCE_COMMAND: &str = "";
-const SENTENCE_HOST: &str = "";
-const SENTENCE_SESSION: &str = "";
+/// What happened, in one sentence.
+macro_rules! cause {
+    () => {
+        "This copy of KalaReach cannot start its security library, so it did not run and changed \
+         nothing."
+    };
+}
+
+/// What a person can do, for a command typed at a terminal.
+macro_rules! ask_command {
+    () => {
+        "You can run the command again; if this message comes back, get help at \
+         reach.kala.to/support."
+    };
+}
+
+/// What a person can do, for the host or a part of it that the host starts.
+macro_rules! ask_host {
+    () => {
+        "You can start the host again; if this message comes back, get help at \
+         reach.kala.to/support."
+    };
+}
+
+/// What a person can do, for a session's own program, which a person never starts by hand.
+macro_rules! ask_session {
+    () => {
+        "You can create the session again; if this message comes back, get help at \
+         reach.kala.to/support."
+    };
+}
+
+const SENTENCE_COMMAND: &str = concat!(cause!(), " ", ask_command!());
+const SENTENCE_HOST: &str = concat!(cause!(), " ", ask_host!());
+const SENTENCE_SESSION: &str = concat!(cause!(), " ", ask_session!());
 
 /// How a program is started, which decides what its person can do about a failed start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +79,6 @@ pub struct StartFailure {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 enum Reason {
     /// The library did not start, or does not match this wrapper.
     Library(CryptoError),
@@ -122,9 +152,10 @@ pub fn start() -> std::result::Result<(), StartFailure> {
 /// # Errors
 ///
 /// Returns a [`StartFailure`] for every `Err`.
-pub fn decide(_result: Result<()>) -> std::result::Result<(), StartFailure> {
-    // Nothing is decided yet: a program that starts the library goes on whatever it answered.
-    Ok(())
+pub fn decide(result: Result<()>) -> std::result::Result<(), StartFailure> {
+    result.map_err(|error| StartFailure {
+        reason: Reason::Library(error),
+    })
 }
 
 /// What only a test build holds: a way to make one program's start fail and a check that no library
@@ -135,7 +166,8 @@ pub(crate) mod seam {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::StartFailure;
+    use super::{Reason, StartFailure};
+    use crate::error::CryptoError;
 
     /// The variable that names the program image whose start fails.
     pub const DOWN_VARIABLE: &str = "KR_TEST_CRYPTO_DOWN";
@@ -172,16 +204,24 @@ pub(crate) mod seam {
     }
 
     /// Whether `variable`, the value of the down variable, names `image`.
-    pub fn down_for(_variable: Option<&OsStr>, _image: &Path) -> bool {
-        // Nothing is decided yet: no variable names an image.
-        false
+    pub fn down_for(variable: Option<&OsStr>, image: &Path) -> bool {
+        variable.is_some_and(|named| Path::new(named) == image)
     }
 
     /// The decision of the start's first two steps, in their order: a call that came before the
     /// start is reported whatever the down variable says, and then a down variable fails the start
     /// without the library being asked.
-    pub fn check(_calls: usize, _down: bool) -> Result<(), StartFailure> {
-        // Nothing is decided yet: no call counts as early and no variable fails the start.
+    pub fn check(calls: usize, down: bool) -> Result<(), StartFailure> {
+        if calls > 0 {
+            return Err(StartFailure {
+                reason: Reason::CalledBefore,
+            });
+        }
+        if down {
+            return Err(StartFailure {
+                reason: Reason::Library(CryptoError::LibraryUnavailable { code: -1 }),
+            });
+        }
         Ok(())
     }
 }
