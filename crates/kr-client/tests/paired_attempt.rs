@@ -173,8 +173,8 @@ fn kr_req_13_12_an_older_invitations_update_record_and_clear_leave_a_newer_attem
         .expect("a clear of another key does nothing and is not an error");
 
     assert_eq!(
-        std::fs::read(attempt_file(&records)).expect("the newer attempt stands"),
-        before,
+        std::fs::read(attempt_file(&records)).ok(),
+        Some(before),
         "the newer attempt is neither rewritten nor removed"
     );
     assert!(listed(&records).is_empty(), "no host was recorded");
@@ -399,10 +399,15 @@ fn kr_req_13_12_a_clear_removes_an_unreadable_attempt_file_and_an_absent_file_is
     let (_directory, records) = store();
     let key = waiting(&host(1), 1, AttemptMode::Code).key();
 
-    records.clear_attempt_of(&key).expect("an absent file");
+    let absent = records.clear_attempt_of(&key);
+    assert!(absent.is_ok(), "an absent file is not an error: {absent:?}");
 
     std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
-    records.clear_attempt_of(&key).expect("an unreadable file");
+    let garbage = records.clear_attempt_of(&key);
+    assert!(
+        garbage.is_ok(),
+        "an unreadable file is removed: {garbage:?}"
+    );
     assert!(!attempt_file(&records).exists(), "the garbage is removed");
 
     let mut damaged = waiting(&host(1), 1, AttemptMode::Code);
@@ -411,6 +416,7 @@ fn kr_req_13_12_a_clear_removes_an_unreadable_attempt_file_and_an_absent_file_is
     let bytes = std::fs::read(attempt_file(&records)).expect("the attempt");
     std::fs::write(attempt_file(&records), &bytes[..bytes.len() / 2]).expect("a cut file");
     assert!(records.waiting_attempt().is_err(), "it cannot be read");
-    records.clear_attempt_of(&key).expect("a cut file");
+    let cut = records.clear_attempt_of(&key);
+    assert!(cut.is_ok(), "a cut file is removed: {cut:?}");
     assert!(!attempt_file(&records).exists(), "the cut file is removed");
 }

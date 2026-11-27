@@ -12,7 +12,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use kr_client::pairing::failure::FailureKind;
+use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
     AttemptKey, AttemptMode, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt, Records,
 };
@@ -107,21 +107,23 @@ fn finished<T>(result: &mpsc::Receiver<T>, what: &str) -> T {
         .unwrap_or_else(|_| panic!("{what} did not finish within the bound"))
 }
 
-fn said(outcome: &ForgetOutcome) -> String {
-    match outcome {
-        ForgetOutcome::Changed => "Changed".to_owned(),
-        ForgetOutcome::Gone {
+/// What a forget answered, in words: an error, or which answer it was and what it carried.
+fn said(answer: &Result<ForgetOutcome, PairingFailure>) -> String {
+    match answer {
+        Err(failure) => format!("an error that says nothing changed: {failure:?}"),
+        Ok(ForgetOutcome::Changed) => "Changed".to_owned(),
+        Ok(ForgetOutcome::Gone {
             attempt_ended,
             write_error,
-        } => format!(
+        }) => format!(
             "Gone, attempt ended {}, write error {}",
             attempt_ended.is_some(),
             write_error.is_some()
         ),
-        ForgetOutcome::Kept {
+        Ok(ForgetOutcome::Kept {
             attempt_ended,
             error,
-        } => format!(
+        }) => format!(
             "Kept, attempt ended {}, error {:?}",
             attempt_ended.is_some(),
             error
@@ -129,14 +131,15 @@ fn said(outcome: &ForgetOutcome) -> String {
     }
 }
 
-/// The two parts of a `Gone` answer.
-fn gone(outcome: ForgetOutcome) -> (Option<AttemptKey>, Option<bool>) {
-    match outcome {
-        ForgetOutcome::Gone {
+/// The two parts of a `Gone` answer, and nothing for any other answer, so that a case's own
+/// assertion fails on it.
+fn gone(answer: &Result<ForgetOutcome, PairingFailure>) -> (Option<AttemptKey>, Option<bool>) {
+    match answer {
+        Ok(ForgetOutcome::Gone {
             attempt_ended,
             write_error,
-        } => (attempt_ended, Some(write_error.is_some())),
-        other => panic!("a Gone answer was expected, found {}", said(&other)),
+        }) => (*attempt_ended, Some(write_error.is_some())),
+        _ => (None, None),
     }
 }
 
@@ -297,11 +300,9 @@ fn kr_req_13_12_a_forget_whose_pairing_changed_refuses_and_changes_nothing() {
     );
 
     let another_pairing = DeviceId::new(Uuid::from_bytes([0x77; 16]));
-    let outcome = records
-        .forget_if(paired.host_device_id, another_pairing)
-        .expect("answered");
+    let outcome = records.forget_if(paired.host_device_id, another_pairing);
     assert!(
-        matches!(outcome, ForgetOutcome::Changed),
+        matches!(outcome, Ok(ForgetOutcome::Changed)),
         "{}",
         said(&outcome)
     );
@@ -326,12 +327,15 @@ fn kr_req_13_12_a_forget_removes_the_record_and_the_attempt_that_names_the_host(
     let attempt = waiting(&paired, 7);
     records.keep_attempt(&attempt).expect("kept");
 
-    let outcome = records
-        .forget_if(paired.host_device_id, paired.device_id)
-        .expect("answered");
-    let (ended, write_failed) = gone(outcome);
-    assert_eq!(ended, Some(attempt.key()));
-    assert_eq!(write_failed, Some(false), "nothing failed");
+    let outcome = records.forget_if(paired.host_device_id, paired.device_id);
+    let (ended, write_failed) = gone(&outcome);
+    assert_eq!(ended, Some(attempt.key()), "{}", said(&outcome));
+    assert_eq!(
+        write_failed,
+        Some(false),
+        "nothing failed: {}",
+        said(&outcome)
+    );
     assert_eq!(listed(&records), [host(5).host_device_id]);
     assert!(!attempt_file(&records).exists());
 }
@@ -344,11 +348,15 @@ fn kr_req_13_12_a_forget_leaves_an_attempt_that_names_another_host() {
     records.record(paired.clone()).expect("recorded");
     records.keep_attempt(&waiting(&host(5), 7)).expect("kept");
 
-    let outcome = records
-        .forget_if(paired.host_device_id, paired.device_id)
-        .expect("answered");
-    let (ended, _) = gone(outcome);
-    assert_eq!(ended, None);
+    let outcome = records.forget_if(paired.host_device_id, paired.device_id);
+    let (ended, write_failed) = gone(&outcome);
+    assert_eq!(
+        write_failed,
+        Some(false),
+        "the forget finished: {}",
+        said(&outcome)
+    );
+    assert_eq!(ended, None, "no attempt of this host ended");
     assert!(
         records
             .waiting_attempt()
@@ -367,12 +375,15 @@ fn kr_req_13_12_an_unreadable_attempt_file_does_not_stop_the_forget_and_is_left_
     records.record(paired.clone()).expect("recorded");
     std::fs::create_dir(attempt_file(&records)).expect("a folder in its place");
 
-    let outcome = records
-        .forget_if(paired.host_device_id, paired.device_id)
-        .expect("the forget goes on");
-    let (ended, write_failed) = gone(outcome);
+    let outcome = records.forget_if(paired.host_device_id, paired.device_id);
+    let (ended, write_failed) = gone(&outcome);
+    assert_eq!(
+        write_failed,
+        Some(false),
+        "the forget goes on: {}",
+        said(&outcome)
+    );
     assert_eq!(ended, None, "no attempt was read, so none ended");
-    assert_eq!(write_failed, Some(false));
     assert!(attempt_file(&records).is_dir(), "the file is left in place");
     assert!(listed(&records).is_empty());
 }
@@ -392,7 +403,7 @@ fn kr_req_13_12_a_failed_removal_of_a_readable_attempt_fails_the_forget_and_chan
     let fault = records.fail_attempt_removal();
     let failure = match records.forget_if(paired.host_device_id, paired.device_id) {
         Err(failure) => failure,
-        Ok(outcome) => panic!("the forget must fail, it answered {}", said(&outcome)),
+        answer @ Ok(_) => panic!("the forget must fail, it answered {}", said(&answer)),
     };
     drop(fault);
     assert_eq!(failure.kind, FailureKind::StoreFailed);
@@ -418,16 +429,15 @@ fn kr_req_13_12_a_forget_whose_hosts_write_fails_after_the_rename_finishes_the_f
     records.keep_attempt(&attempt).expect("kept");
 
     let refused = kr_flush::testing::refuse_flushes_of(records.directory());
-    let outcome = records
-        .forget_if(paired.host_device_id, paired.device_id)
-        .expect("answered");
+    let outcome = records.forget_if(paired.host_device_id, paired.device_id);
     drop(refused);
-    let (ended, write_failed) = gone(outcome);
-    assert_eq!(ended, Some(attempt.key()));
+    let (ended, write_failed) = gone(&outcome);
+    assert_eq!(ended, Some(attempt.key()), "{}", said(&outcome));
     assert_eq!(
         write_failed,
         Some(true),
-        "the failed write is beside the answer"
+        "the failed write is beside the answer: {}",
+        said(&outcome)
     );
     assert!(
         listed(&records).is_empty(),
@@ -448,29 +458,27 @@ fn kr_req_13_12_a_forget_whose_hosts_write_fails_before_the_rename_fails_and_rep
     records.keep_attempt(&attempt).expect("kept");
 
     let fault = records.fail_hosts_write();
-    let outcome = records
-        .forget_if(paired.host_device_id, paired.device_id)
-        .expect("answered");
+    let outcome = records.forget_if(paired.host_device_id, paired.device_id);
     drop(fault);
-    let ForgetOutcome::Kept {
+    let Ok(ForgetOutcome::Kept {
         attempt_ended,
         error,
-    } = outcome
+    }) = &outcome
     else {
-        panic!("the host is still listed, so the forget is Kept");
+        panic!(
+            "the host is still listed, so the forget is Kept: {}",
+            said(&outcome)
+        );
     };
-    assert_eq!(attempt_ended, Some(attempt.key()));
+    assert_eq!(*attempt_ended, Some(attempt.key()));
     assert_eq!(error.kind, FailureKind::StoreFailed);
     assert_eq!(listed(&records), [paired.host_device_id]);
     assert!(!attempt_file(&records).exists(), "the attempt went first");
 
-    let (ended, write_failed) = gone(
-        records
-            .forget_if(paired.host_device_id, paired.device_id)
-            .expect("answered"),
-    );
+    let retry = records.forget_if(paired.host_device_id, paired.device_id);
+    let (ended, write_failed) = gone(&retry);
+    assert_eq!(write_failed, Some(false), "{}", said(&retry));
     assert_eq!(ended, None, "the retry finds no attempt");
-    assert_eq!(write_failed, Some(false));
     assert!(listed(&records).is_empty());
 }
 
@@ -488,22 +496,20 @@ fn kr_req_13_12_a_forget_with_no_record_flushes_the_folder_before_it_says_gone()
         records.keep_attempt(&attempt).expect("kept");
 
         let refused = kr_flush::testing::refuse_flushes_of(records.directory());
-        let outcome = records
-            .forget_if(host(1).host_device_id, host(1).device_id)
-            .unwrap_or_else(|failure| {
-                panic!("an error after the unlink says nothing changed: {failure:?}")
-            });
+        let outcome = records.forget_if(host(1).host_device_id, host(1).device_id);
         drop(refused);
-        let (ended, write_failed) = gone(outcome);
+        let (ended, write_failed) = gone(&outcome);
         assert_eq!(
             ended,
             Some(attempt.key()),
-            "hosts file: {with_a_hosts_file}"
+            "hosts file: {with_a_hosts_file}: {}",
+            said(&outcome)
         );
         assert_eq!(
             write_failed,
             Some(true),
-            "no error-free Gone before the flush, hosts file: {with_a_hosts_file}"
+            "no error-free Gone before the flush, hosts file: {with_a_hosts_file}: {}",
+            said(&outcome)
         );
         assert!(!attempt_file(&records).exists(), "the unlink stands");
     }
@@ -518,23 +524,28 @@ fn kr_req_13_12_a_retry_after_a_failed_flush_flushes_again_when_the_attempt_is_a
     records.keep_attempt(&attempt).expect("kept");
 
     let refused = kr_flush::testing::refuse_flushes_of(records.directory());
-    let first = records
-        .forget_if(host(1).host_device_id, host(1).device_id)
-        .expect("answered");
-    assert_eq!(gone(first), (Some(attempt.key()), Some(true)));
-
-    let again = records
-        .forget_if(host(1).host_device_id, host(1).device_id)
-        .expect("answered");
+    let first = records.forget_if(host(1).host_device_id, host(1).device_id);
     assert_eq!(
-        gone(again),
+        gone(&first),
+        (Some(attempt.key()), Some(true)),
+        "{}",
+        said(&first)
+    );
+
+    let again = records.forget_if(host(1).host_device_id, host(1).device_id);
+    assert_eq!(
+        gone(&again),
         (None, Some(true)),
-        "the name is absent and the flush is still asked for, and still fails"
+        "the name is absent and the flush is still asked for, and still fails: {}",
+        said(&again)
     );
     drop(refused);
 
-    let last = records
-        .forget_if(host(1).host_device_id, host(1).device_id)
-        .expect("answered");
-    assert_eq!(gone(last), (None, Some(false)), "a flush that worked");
+    let last = records.forget_if(host(1).host_device_id, host(1).device_id);
+    assert_eq!(
+        gone(&last),
+        (None, Some(false)),
+        "a flush that worked: {}",
+        said(&last)
+    );
 }
