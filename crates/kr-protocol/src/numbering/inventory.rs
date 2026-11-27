@@ -1705,8 +1705,8 @@ pub const TABLE: &[Group] = &[
     // authority-counts
     Group {
         class: Class::Kept {
-            reason: "how many retained revocation records still await acknowledgement from every enrolled host, whatever their age: it has no date and no relation to any history, and no result type embeds the struct that holds it today",
-            readers: "the host's own checks of the authority feed; no method result carries it",
+            reason: "how many retained revocation records still await acknowledgement from every enrolled host, whatever their age: it has no date and no relation to any history",
+            readers: "the host's own checks of the authority feed; whether a method result carries it is not read here",
             unread_holders: &[],
         },
         owner: None,
@@ -1716,7 +1716,7 @@ pub const TABLE: &[Group] = &[
     Group {
         class: Class::Kept {
             reason: "how many names of one revision's fence evidence the daemon already has, which the notice carries as the start of the next page: a position in a list between the daemon and a worker, not an event of a history",
-            readers: "the daemon and the worker; no paired device reads it",
+            readers: "the daemon and the worker; whether a device reads the notice is not read here",
             unread_holders: &[],
         },
         owner: None,
