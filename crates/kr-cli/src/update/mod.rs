@@ -576,6 +576,17 @@ impl Installed {
     }
 }
 
+/// How an update was asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// By a person, or by a program that runs the command for one.
+    Explicit,
+    /// By the automatic update, which changes the release only where nothing a person decided is
+    /// changed with it: a release that carries the root this host holds, lists every public major
+    /// the current release lists, and is above any release this host rolled back from.
+    Automatic,
+}
+
 /// What `kr host update` did.
 pub struct Updated {
     /// The release that was current.
@@ -602,6 +613,8 @@ pub struct Updated {
     pub checked_only: bool,
     /// Whether this went back to an older release rather than forward to a newer one.
     pub rolled_back: bool,
+    /// Why an automatic update did nothing where an update a person runs would have failed.
+    pub skipped: Option<Shown>,
 }
 
 /// What the update could not remove, or could not look for, for a reason no running program gave. A
@@ -784,10 +797,29 @@ impl Unreached {
 }
 
 impl Updated {
+    /// What an automatic update returns where it did nothing, and an update a person runs would
+    /// have failed.
+    fn skipped(release: ReleaseName, why: Shown) -> Self {
+        Self {
+            source: release.clone(),
+            target: release,
+            restarted: Vec::new(),
+            removed: Vec::new(),
+            not_removed: Vec::new(),
+            carried: Vec::new(),
+            brought_back: Vec::new(),
+            draft_limit: false,
+            unreached: Vec::new(),
+            checked_only: false,
+            rolled_back: false,
+            skipped: Some(why),
+        }
+    }
+
     /// What `--json` says.
     #[must_use]
     pub fn document(&self) -> Document {
-        Document::new()
+        let document = Document::new()
             .with("ok", true)
             .with("source", crate::shown::release(&self.source))
             .with("target", crate::shown::release(&self.target))
@@ -835,12 +867,19 @@ impl Updated {
                     .iter()
                     .map(Unreached::document)
                     .collect::<Vec<_>>(),
-            )
+            );
+        match &self.skipped {
+            Some(why) => document.with("skipped", why.clone()),
+            None => document,
+        }
     }
 
     /// What is said to a person.
     #[must_use]
     pub fn lines(&self) -> Vec<Shown> {
+        if let Some(why) = &self.skipped {
+            return vec![shown!("the automatic update did nothing: {}", why.clone())];
+        }
         if self.checked_only {
             let mut lines = vec![shown!(
                 "release {} checks as a release for this host, and no live session that answered \
@@ -1194,7 +1233,7 @@ pub fn versions() -> Result<Vec<Kept>> {
 /// Returns [`CliError::UpdateDeferred`] (exit 9) when something live holds the update, naming what
 /// and what to do, with every daemon it stopped started again from the release still current; and
 /// a refusal or a failure otherwise.
-pub async fn update(archive: Option<&std::path::Path>, check: bool) -> Result<Updated> {
+pub async fn update(archive: Option<&std::path::Path>, check: bool, mode: Mode) -> Result<Updated> {
     let (store, source) = this_release_store()?;
     let Some(archive) = archive else {
         return Err(CliError::Usage(Shown::said(
@@ -1206,14 +1245,26 @@ pub async fn update(archive: Option<&std::path::Path>, check: bool) -> Result<Up
         .try_lock_update()
         .map_err(|error| CliError::Other(said(&error)))?
         .ok_or_else(|| {
-            CliError::UpdateDeferred(Shown::said(
-                "another update of this host is running; run kr host update again once it has \
-                 finished",
-            ))
+            CliError::UpdateDeferred(Shown::said(match mode {
+                Mode::Explicit => {
+                    "another update of this host is running; run kr host update again once it has \
+                     finished"
+                }
+                Mode::Automatic => {
+                    "another update of this host is running, so this automatic update did \
+                     nothing; the next one goes on once it has finished"
+                }
+            }))
         })?;
     // Only now: what `current` names, the root it carries and its sequence are what this update
     // is checked against, and another update may have moved it on before this one took the lock.
-    ensure_current(&store, &source)?;
+    // Another kr that is current's is no fault of an automatic update, which starts again with it.
+    match ensure_current(&store, &source) {
+        Err(CliError::HostUnavailable(why)) if mode == Mode::Automatic => {
+            return Ok(Updated::skipped(source, why));
+        }
+        refused => refused?,
+    }
     let mut record = Record::read(&store)?;
     // An update an earlier run left part way is settled first. It never switches `current`, so
     // this kr is still the current release's afterwards. One that happened and whose daemons do
@@ -1227,6 +1278,12 @@ pub async fn update(archive: Option<&std::path::Path>, check: bool) -> Result<Up
     }
     let current_manifest = installed_manifest(&store, &source)?;
     let trusted = trusted_root(&store, &record, &source)?;
+    let held_to = match mode {
+        Mode::Explicit => None,
+        Mode::Automatic => Some(AutomaticHold {
+            rolled_back_from: rolled_back_from(&store, &record, &current_manifest)?,
+        }),
+    };
     let staging = store.staging().join(kr_ipc::new_uuid().to_string());
     let staged = stage_archive(
         &store,
@@ -1235,7 +1292,7 @@ pub async fn update(archive: Option<&std::path::Path>, check: bool) -> Result<Up
         &current_manifest,
         archive,
         &staging,
-        check,
+        (check, held_to.as_ref()),
     );
     let staging_left = remove_staging(&staging).err().map(|error| NotRemoved {
         what: Remains::Staging,
@@ -1279,6 +1336,7 @@ pub async fn update(archive: Option<&std::path::Path>, check: bool) -> Result<Up
             unreached: Vec::new(),
             checked_only: check,
             rolled_back: false,
+            skipped: None,
         });
     }
     // The release is in the store now, and stays there, staged, whatever the rest of this run
@@ -1494,6 +1552,7 @@ async fn carry_out(
         unreached: report.unreached,
         checked_only: check,
         rolled_back,
+        skipped: None,
     })
 }
 
@@ -1657,6 +1716,80 @@ fn installed_manifest(
     release::read_manifest(&document)
 }
 
+/// What an automatic update holds a release to, besides what every update checks.
+struct AutomaticHold {
+    /// The sequence of the release this host rolled back from, which a release has to be above: an
+    /// explicit rollback is a hold on that release for the automatic update, until a newer one is
+    /// published.
+    rolled_back_from: Option<u64>,
+}
+
+impl AutomaticHold {
+    /// Refuses a release that an automatic update does not take. Each refusal names the update a
+    /// person runs, which takes it.
+    fn admits(
+        &self,
+        trusted: &release::ChannelRoot,
+        root: &release::ChannelRoot,
+        current: &kr_protocol::update::ReleaseManifest,
+        manifest: &kr_protocol::update::ReleaseManifest,
+    ) -> Result<()> {
+        let target = crate::shown::release(&manifest.release);
+        if !trusted.is(root) {
+            return Err(CliError::Other(shown!(
+                "release {} carries another update channel root than the one this host holds, so \
+                 an automatic update does not take it; kr host update --archive <file> takes a \
+                 release that carries the next root",
+                target
+            )));
+        }
+        if let Some(dropped) = current
+            .public_majors
+            .iter()
+            .find(|major| !manifest.public_majors.contains(major))
+        {
+            return Err(CliError::Other(shown!(
+                "release {} no longer lists public major {}, which the current release lists, so \
+                 an automatic update does not take it; kr host update --archive <file> takes it",
+                target,
+                *dropped
+            )));
+        }
+        if let Some(sequence) = self.rolled_back_from
+            && manifest.sequence.get() <= sequence
+        {
+            return Err(CliError::Other(shown!(
+                "release {} is not above the release this host rolled back from, so an automatic \
+                 update does not take it; kr host update --archive <file> takes a release that is \
+                 newer than the current one",
+                target
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The sequence of the release this host rolled back from, when its last switch was a rollback:
+/// the release it was on before is newer than the one it is on now.
+fn rolled_back_from(
+    store: &Store,
+    record: &Record,
+    current: &kr_protocol::update::ReleaseManifest,
+) -> Result<Option<u64>> {
+    let Some(previous) = &record.previous else {
+        return Ok(None);
+    };
+    let manifest = installed_manifest(store, previous).map_err(|_| {
+        CliError::Other(shown!(
+            "release {}, which this host was on before its last switch, cannot be read, so an \
+             automatic update cannot tell whether this host rolled back from it; kr host update \
+             --archive <file> updates this host",
+            crate::shown::release(previous)
+        ))
+    })?;
+    Ok((manifest.sequence > current.sequence).then(|| manifest.sequence.get()))
+}
+
 /// Stages the release in `archive` and checks it against the current release; with `check`, the
 /// staged copy goes with the staging directory and nothing is admitted.
 fn stage_archive(
@@ -1666,7 +1799,7 @@ fn stage_archive(
     current: &kr_protocol::update::ReleaseManifest,
     archive: &std::path::Path,
     staging: &std::path::Path,
-    check: bool,
+    (check, automatic): (bool, Option<&AutomaticHold>),
 ) -> Result<kr_protocol::update::ReleaseManifest> {
     kr_ipc::paths::create_private_tree(store.root(), staging)?;
     let (staged, written) = release::unpack(archive, staging)?;
@@ -1694,6 +1827,9 @@ fn stage_archive(
             crate::shown::release(&manifest.release),
             crate::shown::release(&current.release)
         )));
+    }
+    if let Some(hold) = automatic {
+        hold.admits(trusted, &root, current, &manifest)?;
     }
     if check {
         return Ok(manifest);
@@ -3564,6 +3700,7 @@ mod tests {
             }],
             checked_only,
             rolled_back: false,
+            skipped: None,
         };
         let said = |lines: Vec<Shown>| {
             lines
@@ -3613,6 +3750,7 @@ mod tests {
             unreached: Vec::new(),
             checked_only: false,
             rolled_back: true,
+            skipped: None,
         };
         let said = |lines: Vec<Shown>| {
             lines

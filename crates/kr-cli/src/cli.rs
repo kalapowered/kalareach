@@ -1774,6 +1774,11 @@ pub struct UpdateArguments {
     /// address on this machine, whose `metadata/` and `targets/` folders hold the channel.
     #[arg(long, requires = "policy")]
     pub source: Option<String>,
+    /// Update as the automatic update does: take only a release that keeps what this host holds,
+    /// and say that nothing was done, with success, where another kr is the current release's.
+    // Until the update channel is read, the automatic update takes the archive it is given.
+    #[arg(long, requires = "archive", conflicts_with_all = ["check", "policy"])]
+    pub automatic: bool,
 }
 
 /// `kr host rollback`.

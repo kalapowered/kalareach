@@ -21,10 +21,8 @@ const SOURCE: &str = "http://127.0.0.1:8790/host";
 
 /// A host whose current release is one `kr` runs as.
 fn installed() -> Host {
-    let host = Host::create();
-    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
-    host.put(&one);
-    host.switch(one.name());
+    let host = Host::bare();
+    host.install(&first());
     host
 }
 
@@ -510,4 +508,250 @@ fn automatic_is_refused_on_windows_and_writes_nothing() {
         said(&output)
     );
     assert_nothing_chosen(&host);
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* The automatic update's guards                                                                 */
+/* -------------------------------------------------------------------------------------------- */
+
+/// The release `installed` makes current.
+fn first() -> Assembled {
+    Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1)
+}
+
+/// `release` packed as an archive in the host's own scratch folder.
+fn packed(host: &Host, release: &Assembled) -> PathBuf {
+    let archive = host.scratch("archives").join(format!(
+        "{}.tar.gz",
+        release.name().as_str().replace('+', "-")
+    ));
+    release.archive(&archive);
+    archive
+}
+
+/// `kr host update --archive` as a person runs it.
+fn explicit(host: &Host, archive: &Path) -> (Output, Value) {
+    host.kr_json(&[
+        "host",
+        "update",
+        "--archive",
+        &archive.display().to_string(),
+        "--json",
+    ])
+}
+
+/// `kr host update --automatic --archive`, as an automatic cycle runs the update.
+fn automatic(host: &Host, archive: &Path) -> (Output, Value) {
+    automatic_with(host, &host.store.stable(Program::Kr), archive)
+}
+
+/// As [`automatic`], by the `kr` at `kr`.
+fn automatic_with(host: &Host, kr: &Path, archive: &Path) -> (Output, Value) {
+    let output = host.run(
+        kr,
+        &[
+            "host",
+            "update",
+            "--automatic",
+            "--archive",
+            &archive.display().to_string(),
+            "--json",
+        ],
+    );
+    let said = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    (output, said)
+}
+
+/// Everything a failed command said, on either stream.
+fn words(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Asserts that an update that was refused left the host as it was: the first release current, and
+/// the refused one nowhere in the store.
+fn assert_not_admitted(host: &Host, refused: &Assembled) {
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(first().name().clone()),
+        "the current release is as it was"
+    );
+    assert!(
+        !host.store.release_directory(refused.name()).exists(),
+        "the refused release was not admitted into the store"
+    );
+}
+
+/// A release that carries the root that follows the host's is taken by the update a person runs,
+/// and not by an automatic one: a root changes hands only where a person decided it.
+#[test]
+fn an_automatic_update_refuses_a_release_that_carries_another_root() {
+    let rotated = channel_root_naming(2, &keys().root, &keys().next_targets, &[&keys().root]);
+    let two = Assembled::new(
+        "0.2.0+bbbbbbbbbbbb",
+        2,
+        kr_protocol::update::CompatibilityLevel::of(PACKAGE_VERSION),
+        &rotated,
+    );
+
+    // The control is over, and its place with it, before the next host takes one: the places a
+    // suite has are few, and a case that holds two while others wait for one can wait for ever.
+    {
+        let control = installed();
+        let (output, said) = explicit(&control, &packed(&control, &two));
+        assert!(output.status.success(), "{said} {}", words(&output));
+        assert_eq!(
+            control.store.current().expect("reads"),
+            Some(two.name().clone())
+        );
+    }
+
+    let host = installed();
+    let (output, _) = automatic(&host, &packed(&host, &two));
+    assert!(!output.status.success(), "{}", words(&output));
+    assert!(
+        words(&output).contains("update channel root"),
+        "{}",
+        words(&output)
+    );
+    assert_not_admitted(&host, &two);
+}
+
+/// A release that no longer lists a public major the current release lists is taken by the update
+/// a person runs, and not by an automatic one.
+#[test]
+fn an_automatic_update_refuses_a_release_that_drops_a_public_major() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2).listing_public_majors(&[2]);
+
+    {
+        let control = installed();
+        let (output, said) = explicit(&control, &packed(&control, &two));
+        assert!(output.status.success(), "{said} {}", words(&output));
+    }
+
+    let host = installed();
+    let (output, _) = automatic(&host, &packed(&host, &two));
+    assert!(!output.status.success(), "{}", words(&output));
+    assert!(
+        words(&output).contains("public major"),
+        "{}",
+        words(&output)
+    );
+    assert_not_admitted(&host, &two);
+}
+
+/// After a rollback the release the host went back from is not one an automatic update takes, nor
+/// is any release that is not above it; one that is above it is taken. The update a person runs is
+/// as it was.
+#[test]
+fn an_automatic_update_takes_only_a_release_above_the_one_the_host_rolled_back_from() {
+    let host = installed();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let archive_two = packed(&host, &two);
+    let (output, said) = explicit(&host, &archive_two);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(first().name().clone())
+    );
+
+    // The release the host went back from, and one that is not above it, either.
+    let (output, _) = automatic(&host, &archive_two);
+    assert!(!output.status.success(), "{}", words(&output));
+    assert!(words(&output).contains("rolled back"), "{}", words(&output));
+    let level = kr_protocol::update::CompatibilityLevel::of(PACKAGE_VERSION);
+    let between = Assembled::new("0.1.5+dddddddddddd", 2, level, the_root());
+    let (output, _) = automatic(&host, &packed(&host, &between));
+    assert!(!output.status.success(), "{}", words(&output));
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(first().name().clone())
+    );
+    assert!(!host.store.release_directory(between.name()).exists());
+
+    // One above it is taken.
+    let three = Assembled::at_this_level("0.3.0+cccccccccccc", 3);
+    let (output, said) = automatic(&host, &packed(&host, &three));
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(three.name().clone())
+    );
+}
+
+/// An update does nothing unless this `kr` is of the release that is current, because a newer
+/// release may be current already. The update a person runs says so and fails; an automatic one
+/// skips, ends with success and says why.
+#[test]
+fn an_automatic_update_run_by_a_stale_kr_skips_and_succeeds() {
+    let host = installed();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (output, said) = explicit(&host, &packed(&host, &two));
+    assert!(output.status.success(), "{said} {}", words(&output));
+    let three = Assembled::at_this_level("0.3.0+cccccccccccc", 3);
+    let archive_three = packed(&host, &three);
+    let stale = host.program(first().name(), Program::Kr);
+
+    let (output, said) = automatic_with(&host, &stale, &archive_three);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        said["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("current release")),
+        "{said}"
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone())
+    );
+
+    let output = host.run(
+        &stale,
+        &[
+            "host",
+            "update",
+            "--archive",
+            &archive_three.display().to_string(),
+        ],
+    );
+    assert!(!output.status.success(), "{}", words(&output));
+    assert!(words(&output).contains("run"), "{}", words(&output));
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone())
+    );
+}
+
+/// An update that finds another running waits, exit 9, without touching the store. The automatic
+/// one says that it is the automatic update that did nothing; the update a person runs has the
+/// words it had.
+#[test]
+fn an_update_that_finds_another_running_waits_and_the_automatic_one_says_so() {
+    let host = installed();
+    let archive = packed(&host, &Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2));
+    let _running = host
+        .store
+        .try_lock_update()
+        .expect("the update lock")
+        .expect("nothing else updates");
+
+    let (output, _) = automatic(&host, &archive);
+    assert_eq!(output.status.code(), Some(9), "{}", words(&output));
+    assert!(
+        words(&output).contains("automatic update"),
+        "{}",
+        words(&output)
+    );
+    let (output, _) = explicit(&host, &archive);
+    assert_eq!(output.status.code(), Some(9), "{}", words(&output));
+    assert!(
+        words(&output).contains("run kr host update again once it has finished"),
+        "{}",
+        words(&output)
+    );
 }
