@@ -43,10 +43,10 @@ use kr_client::Settled;
 use kr_client::pairing::owner::CeremonyOutcome;
 use kr_client::services::AccountTokenSource;
 use kr_client::services::account::{AccountStatus, SignedInAccount};
-use kr_client::services::voice::{VOICE_SCOPE, VoiceCommand, same_origin};
+use kr_client::services::voice::{VOICE_SCOPE, VoiceControlEvent, same_origin};
 use kr_client::services::voice_control::{
-    AttemptFailure, ControlEnd, ControlEvents, ControlNews, ControlTarget, OpeningContextSent,
-    SendError, VoiceControl,
+    AttemptFailure, ControlEnd, ControlNews, ControlTarget, OpeningContextSent, SendError,
+    VoiceControl,
 };
 use kr_client::session::ComposedMutation;
 use kr_protocol::ids::{ActionId, VoiceSessionId};
@@ -57,130 +57,56 @@ use kr_protocol::voice::{
     VoiceDelegationId, VoiceDelegationOutcome, VoiceSessionControl, VoiceSessionDescriptor,
     VoiceStartOutcome, VoiceStartParams, VoiceStartResult,
 };
+use kr_protocol::voice_host::{VoiceContextState, VoiceNote};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 mod ceremony;
+mod context;
+pub(super) mod control;
+#[cfg(test)]
+mod note_tests;
 
+use self::context::{ContextProgress, ContextSend};
+use self::control::{CallControl, CallNews, ControlFeed, Said};
 use super::advice::MuteAdvice;
-use super::cause::Cause;
+use super::cause::{Cause, HOST_FOUND_CLOSED, HOST_SILENT_SETTLED, unsettled_words};
 use super::delegation::{Cause as Why, Frozen, Gate, Record, Told};
 use super::host::{
     CallHost, Delivered, Exchange, Handover, HostReach, Pairing, ask_again, hand_over, has_ended,
-    revoke,
+    revoke_over,
+};
+use super::host_control::{
+    CloseEvidence, CloseWord, ContextQueued, HostControl, HostEnding, HostLimits, HostNews,
+    HostSendError, PollLimits, SessionLink, final_close_word,
 };
 use super::provider;
 use super::view::{DelegationRow, EndedView, HostEnd, OwedView, ProblemKind, VoiceCallState};
-use super::{Closed, Cmd, NoteKey, ServiceCall, Shared, StartRequest, Started, now_ms};
+use super::{
+    CallProvider, Closed, Cmd, NoteKey, ServiceCall, Shared, StartRequest, Started, Timings, now_ms,
+};
 use crate::commands::{MUTATION_TTL, NoPreconditions};
 use crate::connection::Unopened;
 use crate::error::{CommandError, Result};
-
-/// What the model is told, once, as the call is attached: this version does not act on the host.
-const HOST_ACTIONS_UNAVAILABLE: &str = "In this version the phone cannot act on the person's \
-    computer. If the person asks for something to be done there, say that nothing can be done \
-    from this call. Do not say or imply that anything was done.";
-
-/// What the model is told, once, as the call is attached, when spoken requests may reach the host.
-const HOST_ACTIONS_AVAILABLE: &str = "The phone can ask the person's computer to read some things \
-    when the person says so clearly. What you are told about each such request is all that is \
-    known of it: do not say or imply that anything was done that you were not told was done.";
-
-/// What the model is told of a spoken request this device would not hand to the host.
-const DELEGATION_REFUSED: &str = "Nothing was done on the person's computer: what was said could \
-    not be used as a request. Say so, and ask the person to say it again.";
-
-/// What the model is told of a spoken request that was not written to the host.
-const DELEGATION_NOT_SENT: &str = "Nothing was done on the person's computer: the request was not \
-    sent. Say so, and ask the person to say it again.";
-
-/// What the model is told of a request that may have been written to the host.
-const DELEGATION_UNKNOWN: &str = "It is not known whether this was done on the person's \
-    computer. Do not say it was done and do not say it was not. Say that it is not known.";
-
-/// What the model is told of a request the host took and did not say it carried out.
-const DELEGATION_ADMITTED: &str = "The person's computer accepted the request. Whether it was \
-    carried out is not known. Do not say it was done.";
-
-/// What the model is told of a request that needs the person's confirmation on the phone, once
-/// the phone is asking for it.
-const DELEGATION_CONFIRMATION: &str = "This needs the person's confirmation on the phone's unlocked \
-    screen, which the phone is asking for now. Nothing was done yet. Do not say it was done.";
-
-/// What the model is told when the person did not confirm.
-const DELEGATION_NOT_CONFIRMED: &str = "The person did not confirm it on the phone, so nothing was \
-    done. Say so, and say it can be asked for again.";
-
-/// What the model is told when the phone could not ask the person to confirm.
-const DELEGATION_NO_CEREMONY: &str = "Nothing was done: this phone cannot ask the person to confirm \
-    on its unlocked screen. Say so.";
-
-/// What the model is told when the computer's request for a confirmation was not one the phone
-/// could put to the person.
-const DELEGATION_CHALLENGE_MISMATCH: &str = "Nothing was done: what the computer asked the person to \
-    confirm was not what was said, so the person was not asked. Say so, and ask the person to say it \
-    again.";
-
-/// What the model is told when the phone's own clock says the confirmation ran out.
-const DELEGATION_CONFIRMATION_EXPIRED: &str = "Nothing was done: this phone's clock says the \
-    confirmation ran out. Say so, and ask the person to say it again.";
-
-/// What the model is told when the number of the session a confirmation is for could not be read
-/// from the computer, so the person could not be told which session it is about.
-const DELEGATION_SESSION_NOT_NAMED: &str = "Nothing was done: this phone could not read the \
-    session's number from the person's computer, so the person was not asked. Say so, and ask the \
-    person to say it again.";
-
-/// What the model is told when the confirmation was dropped before it was sent.
-const DELEGATION_CONFIRMATION_DROPPED: &str = "Nothing was done: the confirmation was not sent. Say \
-    so, and ask the person to say it again.";
-
-/// What the model is told of a request the host refused.
-const DELEGATION_HOST_REFUSED: &str = "The person's computer refused the request. Nothing was \
-    done. Say so.";
-
-/// What the model is told of a request that more speech then showed was not complete.
-const DELEGATION_LATE: &str = "More was said that belongs to this request after it was read, so \
-    the request is not carried out. Say so, and ask the person to say it again.";
-
-/// What the model is told, once, when the call can no longer hand a spoken request to the host.
-const SPEECH_TAINTED: &str = "This call can no longer act on what the person says: part of it \
-    may not have been heard or recorded here. Nothing is done on the person's computer from this \
-    call. Say so if asked.";
 
 /// What a person is told, once, of the same.
 const SPEECH_TAINTED_PERSON: &str = "This call can no longer act on spoken requests: part of what \
     was said may not have been heard or read. Nothing more is asked of the computer by voice in \
     this call.";
 
-/// What leads a result the host performed, which is then the host's own bounded summary.
-const DELEGATION_PERFORMED: &str = "The person's computer read it. Say what it reports:";
+/// What an end says when the host's news of the call overflowed: what the call did, or how it ended,
+/// is then not all known.
+const NEWS_LOST: &str = "This phone did not receive all of the host's news about the call, so some of \
+    what the call did may not be shown.";
 
 /// What an end says of requests that may have been written and not answered.
 pub(super) const REQUESTS_UNSETTLED: &str = "A request you spoke may or may not have been carried out: look \
     at the session list.";
 
-/// What the model is told when the host is back and spoken requests may reach it: it does not say
-/// that nothing was done, since a request written before the loss may have been.
-const HOST_BACK_ACCEPTING: &str = "The phone is in contact with the person's computer again.";
-
-/// What the model is told of a delegation: nothing was done.
-const NOTHING_WAS_DONE: &str = "Nothing was done on the person's computer: this version does not \
-    act on spoken requests. Say so.";
-
 /// What a person is told while the check of a host path that was lost does not reach the host, in the
 /// place of what an earlier check said.
 const HOST_NOT_REACHED: &str =
     "The host could not be reached. So it is not known whether the host still has the call.";
-
-/// What the model is told when the phone has lost the host.
-const HOST_LOST: &str = "The phone has lost contact with the person's computer. The call goes on, \
-    but nothing can be read from or done on the computer until it is back. Do not say or imply \
-    that anything was done there.";
-
-/// What the model is told when the host is back.
-const HOST_BACK: &str = "The phone is in contact with the person's computer again. Nothing was \
-    done there while it was away.";
 
 /// What a person is told of a revocation a process left owed while a call ran: it ended, and may
 /// not have told the host.
@@ -229,6 +155,9 @@ enum Internal {
     Told { delegation_id: String, told: bool },
     /// What came of giving the call the host's default context.
     Opened(Opened),
+    /// What the host answered when asked whether its own side channel heard the delegation `id`: the
+    /// offset it heard it at, and none when it had not.
+    HostHeard { id: String, offset_ms: Option<u64> },
 }
 
 /// How giving a call the host's default context came out.
@@ -247,9 +176,32 @@ enum Opened {
     },
     /// The call ended before it was all given.
     Cut,
+    /// The host's sender took the selection and will write `appends` appends; how it goes arrives
+    /// as the host's news.
+    Queued(ContextQueued),
+    /// The host's sender did not take the selection.
+    HostRefused,
+    /// The host did not say whether its sender took the selection.
+    HostUnanswered,
+    /// The host's sender stopped after `appended` of its `of` appends, and when `unconfirmed` the
+    /// provider did not say whether it took the next.
+    HostStopped {
+        appended: u32,
+        of: u32,
+        unconfirmed: bool,
+    },
 }
 
 impl Opened {
+    /// Whether this tells of the opening anything that the host's news of its send, when the news
+    /// has finished or stopped the send, did not. A reply that failed and a call that ended before
+    /// the reply came say only that the reply is missing: the progress the news gave governs them as
+    /// it governs a reply that came late.
+    fn applies_after(&self, send: Option<&ContextSend>) -> bool {
+        let reply_missing = matches!(self, Self::Cut | Self::HostRefused | Self::HostUnanswered);
+        !(reply_missing && send.is_some_and(ContextSend::is_over))
+    }
+
     /// What giving the context came to, from what the control sent of it.
     fn of(sent: &OpeningContextSent) -> Self {
         let Some(stopped_by) = &sent.stopped_by else {
@@ -299,6 +251,48 @@ impl Opened {
                 format!(
                     "This call was given part of the host's context for its session: the voice \
                      service took {accepted} of its {total} parts and not the next."
+                ),
+            )),
+            Self::Queued(_) => None,
+            Self::HostRefused => Some((
+                "the host did not take the selection",
+                "This call was not given the host's context for its session: the host did not \
+                 accept the request to send it."
+                    .to_owned(),
+            )),
+            Self::HostUnanswered => Some((
+                "the host did not say whether it took the selection",
+                "This call may not have been given the host's context for its session: the host \
+                 did not say whether it accepted the request to send it."
+                    .to_owned(),
+            )),
+            Self::HostStopped {
+                appended: 0,
+                unconfirmed: false,
+                ..
+            } => Some((
+                "the host stopped before it sent any of it",
+                "This call was not given the host's context for its session: the host stopped \
+                 before it sent any of it."
+                    .to_owned(),
+            )),
+            Self::HostStopped {
+                appended,
+                of,
+                unconfirmed: true,
+            } => Some((
+                "the provider did not say whether it took the next part",
+                format!(
+                    "This call may not have been given all of the host's context for its \
+                     session: the host sent {appended} of its {of} parts and did not learn \
+                     whether OpenAI took the next."
+                ),
+            )),
+            Self::HostStopped { appended, of, .. } => Some((
+                "the host stopped sending it",
+                format!(
+                    "This call was given part of the host's context for its session: the host \
+                     sent {appended} of its {of} parts and then stopped."
                 ),
             )),
             Self::Cut => Some((
@@ -382,6 +376,21 @@ pub(super) async fn drive(shared: Arc<Shared>, launch: Launch) {
     owner.shared.forget_emergency(owner.id);
 }
 
+/// How long a start stays acceptable to the host. A call on the host's own key is created at the
+/// provider after the host admits the start (the creation may take 30 seconds and a hang-up 15
+/// more), so its start is asked for no less than 45 seconds: an admission that lapses before the
+/// provider answers would leave a call nobody asked for.
+const OWN_KEY_START_TTL: kr_protocol::scalars::DurationMs =
+    kr_protocol::scalars::DurationMs::new(60_000);
+
+/// The time to live a start of this provider asks for.
+fn start_ttl(provider: CallProvider) -> kr_protocol::scalars::DurationMs {
+    match provider {
+        CallProvider::Managed => MUTATION_TTL,
+        CallProvider::OwnKey => OWN_KEY_START_TTL,
+    }
+}
+
 /// A failure's words without the protocol code that a host's message begins with: a person reads
 /// the words, and the code is for the page's own branching.
 fn plain_words(error: &CommandError) -> String {
@@ -443,8 +452,18 @@ pub(super) struct Owner {
     call: Option<CallId>,
     events: Option<CallEvents>,
     descriptor: Option<VoiceSessionDescriptor>,
-    control: Option<VoiceControl>,
-    control_events: Option<ControlEvents>,
+    /// The provider the page started the call for.
+    provider: CallProvider,
+    control: Option<CallControl>,
+    control_events: Option<ControlFeed>,
+    /// The context the host's sender is writing to the model, from the moment the host took it
+    /// until its news says it is done or stopped: one still here when the call ends was cut short.
+    context: Option<ContextSend>,
+    /// The host's connection a control on the host's methods writes over, which follows the call
+    /// when the connection is replaced.
+    link: Option<Arc<SessionLink>>,
+    /// Set when the host said its news queue overflowed: what the call did is not all known.
+    outcomes_uncertain: bool,
     /// Tells the voice service the person's mute, whichever control changed it.
     advice: Option<MuteAdvice>,
     attached_before: bool,
@@ -591,17 +610,69 @@ fn write_failed_attempt(why: AttemptFailure) {
 }
 
 /// What the end of a call makes of one piece of the control's news while the control closes: the
-/// end is kept, a failed attempt is written down as it is while the call runs, and the rest is let go.
-fn note_while_closing(news: ControlNews, last: &mut Option<ControlEnd>) {
+/// end is kept, a failed attempt is written down as it is while the call runs, the host's word of
+/// the provider's close is offered to the evidence, and the rest is let go.
+fn note_while_closing(news: CallNews, last: &mut Option<ControlEnd>, evidence: &CloseEvidence) {
     match news {
-        ControlNews::Ended(end) => *last = Some(end),
-        ControlNews::AttemptFailed(why) => write_failed_attempt(why),
-        _ => {}
+        CallNews::Service(ControlNews::Ended(end)) => *last = Some(end),
+        CallNews::Service(ControlNews::AttemptFailed(why)) => write_failed_attempt(why),
+        CallNews::Host(HostNews::Ended(HostEnding::Reason { provider_close, .. })) => {
+            evidence.offer(provider_close);
+        }
+        CallNews::Service(_) | CallNews::Host(_) => {}
     }
 }
 
+/// Reads to its end what a stopped host control had told, so that the word of the provider's close
+/// that it held is in the evidence before the end is recorded. A drain that does not end within
+/// `within` is aborted and then awaited, so that nothing of it runs on after the final read.
+async fn collect_close_evidence(
+    draining: Option<tokio::task::JoinHandle<Option<ControlEnd>>>,
+    within: Duration,
+) {
+    let Some(mut draining) = draining else {
+        return;
+    };
+    if tokio::time::timeout(within, &mut draining).await.is_err() {
+        draining.abort();
+        let _ = draining.await;
+    }
+}
+
+/// Starts to read what a control tells while its call closes, until the control is over: the end
+/// is kept, and the host's word of the provider's close is offered to `evidence`.
+fn drain_control_news(
+    mut feed: ControlFeed,
+    evidence: &CloseEvidence,
+) -> tokio::task::JoinHandle<Option<ControlEnd>> {
+    let evidence = evidence.clone();
+    tokio::spawn(async move {
+        let mut last = None;
+        while let Some(news) = feed.next().await {
+            note_while_closing(news, &mut last, &evidence);
+        }
+        last
+    })
+}
+
+/// The host's word of the provider's close, read once the host's control is stopped and everything
+/// it had told is read: its feed ends with the stop, and the drain is given `within`, the time a
+/// host is given to answer.
+async fn read_the_word_of_a_stopped_control(
+    control: Option<&HostControl>,
+    draining: Option<tokio::task::JoinHandle<Option<ControlEnd>>>,
+    evidence: &CloseEvidence,
+    within: Duration,
+) -> CloseWord {
+    if let Some(control) = control {
+        control.stop();
+    }
+    collect_close_evidence(draining, within).await;
+    CloseWord::of(evidence.get())
+}
+
 /// Waits for the control's next news, or for ever when there is no control.
-async fn next_news(events: &mut Option<ControlEvents>) -> Option<ControlNews> {
+async fn next_news(events: &mut Option<ControlFeed>) -> Option<CallNews> {
     match events {
         Some(events) => events.next().await,
         None => std::future::pending().await,
@@ -657,8 +728,12 @@ impl Owner {
             call: None,
             events: None,
             descriptor: None,
+            provider: CallProvider::Managed,
             control: None,
             control_events: None,
+            context: None,
+            link: None,
+            outcomes_uncertain: false,
             advice: None,
             attached_before: false,
             answered: VecDeque::new(),
@@ -872,9 +947,10 @@ impl Owner {
     pub(super) async fn start(&mut self, request: StartRequest) -> Result<Outcome> {
         self.started = Instant::now();
         self.requested = request.duration_seconds;
+        self.provider = request.provider;
         let host = self.reach.in_use()?;
         self.host = Some(host.clone());
-        self.generation = Some(self.pre_check().await?);
+        self.generation = self.pre_check().await?;
         // A stop that came while the token was checked gives the call up before anything is made.
         if self.pending_cause().is_some() {
             self.stop_native(HostEnd::NotNeeded).await;
@@ -898,6 +974,7 @@ impl Owner {
             Some(call.clone()),
             Some(&host),
             None,
+            self.provider,
             &self.reach,
             &self.tokens,
         );
@@ -971,7 +1048,7 @@ impl Owner {
                             supersedes_action_id: earlier,
                         },
                         &params,
-                        MUTATION_TTL,
+                        start_ttl(self.provider),
                     )
                     .await
             }
@@ -984,7 +1061,7 @@ impl Owner {
                         None,
                         &NoPreconditions {},
                         &params,
-                        MUTATION_TTL,
+                        start_ttl(self.provider),
                     )
                     .await
             }
@@ -1004,15 +1081,19 @@ impl Owner {
         // The send waits for the host for a bound of its own, after which its answer is taken as
         // lost and the host is asked what became of it. A stop that comes meanwhile waits in the
         // inbox and is read as soon as the answer is.
+        #[cfg(any(test, feature = "testing"))]
+        self.shared
+            .handled
+            .start_ttl(composed.request().requested_ttl_ms.get());
         // From here the host may make a call, and a process that ends before the host answers
         // leaves it owed: the start, under the action it was sent under. The record is on disk
         // before the host is asked, or the host is not asked: a start that left no record cannot
         // be named later.
         self.shared.keep_start_pending(self.id, action_id);
-        if !self
-            .shared
-            .stand_open_durably(self.id, OwedView::start_unknown(action_id, &host))
-        {
+        if !self.shared.stand_open_durably(
+            self.id,
+            OwedView::start_unknown(action_id, &host, self.provider),
+        ) {
             self.shared.start_was_answered(self.id);
             return self
                 .abandon_with(
@@ -1111,10 +1192,15 @@ impl Owner {
                                     .to_owned(),
                             },
                             // The service may hold a call this device cannot name.
-                            broker: "unknown".to_owned(),
+                            broker: if self.provider == CallProvider::OwnKey {
+                                "host_unknown"
+                            } else {
+                                "unknown"
+                            }
+                            .to_owned(),
                         });
                     },
-                    vec![OwedView::start_unknown(action_id, &host)],
+                    vec![OwedView::start_unknown(action_id, &host, self.provider)],
                 );
                 self.shared.start_was_answered(self.id);
                 return Ok(Outcome::Over(Started::Unknown { action_id }));
@@ -1150,11 +1236,19 @@ impl Owner {
         };
         let descriptor = (**session).clone();
         self.descriptor = Some(descriptor.clone());
+        // The host makes a call on its own key only when it holds none other, so a start it
+        // accepts shows the calls this device left to it closed.
+        if let (VoiceSessionControl::Host { .. }, Some(host)) =
+            (&descriptor.control, self.host.as_ref())
+        {
+            self.shared.left_calls_are_closed(host);
+        }
         self.shared.keep_for_emergency(
             self.id,
             Some(call.clone()),
             self.host.as_ref(),
             Some(&descriptor),
+            provider_of(&descriptor),
             &self.reach,
             &self.tokens,
         );
@@ -1196,39 +1290,49 @@ impl Owner {
         let call = self.call.clone().expect("a call is held");
         let service = self.shared.service.clone();
 
-        // A call the host controls has no socket for this device to open here: the device's half of
-        // that control arrives with the host control, and until it does the call is not followed.
-        let VoiceSessionControl::Broker {
-            origin: broker_origin,
-            control_path,
-            ..
-        } = &descriptor.control
-        else {
-            return self
-                .abandon(Cause::Step(
-                    "the host controls this call itself, and this version of the app cannot \
-                     follow such a call yet, so the call was ended"
-                        .to_owned(),
-                ))
-                .await;
-        };
-        // The service the control is opened at is the one the account is signed in at, whatever
-        // the host said.
-        let target = match ControlTarget::at(
-            &service.origin,
-            broker_origin,
-            control_path,
-            &descriptor.call_id,
-        ) {
-            Ok(target) => target,
-            Err(_) if !same_origin(&service.origin, broker_origin) => {
-                return self.abandon(Cause::ForeignService).await;
+        // The call must run on the provider the person was shown: a person who was shown a managed
+        // call has not read what an own-key call discloses, and the other way round.
+        let (target, heartbeat_seconds) = match (&descriptor.control, self.provider) {
+            (
+                VoiceSessionControl::Broker {
+                    origin: broker_origin,
+                    control_path,
+                    ..
+                },
+                CallProvider::Managed,
+            ) => {
+                // The service the control is opened at is the one the account is signed in at,
+                // whatever the host said.
+                let target = match ControlTarget::at(
+                    &service.origin,
+                    broker_origin,
+                    control_path,
+                    &descriptor.call_id,
+                ) {
+                    Ok(target) => target,
+                    Err(_) if !same_origin(&service.origin, broker_origin) => {
+                        return self.abandon(Cause::ForeignService).await;
+                    }
+                    Err(_) => {
+                        return self
+                            .abandon(Cause::Step(
+                                "the host named a control address that is not the voice \
+                                 service's for this call"
+                                    .to_owned(),
+                            ))
+                            .await;
+                    }
+                };
+                (Some(target), 0)
             }
-            Err(_) => {
+            (VoiceSessionControl::Host { heartbeat_seconds }, CallProvider::OwnKey) => {
+                (None, *heartbeat_seconds)
+            }
+            _ => {
                 return self
                     .abandon(Cause::Step(
-                        "the host named a control address that is not the voice service's for this \
-                         call"
+                        "the host started the call on another provider than the one this device \
+                         showed, so the call was ended"
                             .to_owned(),
                     ))
                     .await;
@@ -1298,11 +1402,35 @@ impl Owner {
             Err(cause) => return self.abandon(cause).await,
         }
 
-        let (control, control_events) = VoiceControl::open(
-            &service.connector,
-            target,
-            Arc::clone(&self.tokens) as Arc<dyn AccountTokenSource>,
-        );
+        let (control, control_events) = if let Some(target) = target {
+            let (control, events) = VoiceControl::open(
+                &service.connector,
+                target,
+                Arc::clone(&self.tokens) as Arc<dyn AccountTokenSource>,
+            );
+            (CallControl::Managed(control), ControlFeed::Managed(events))
+        } else {
+            let timings = self.shared.timings;
+            let host = self.host.clone().expect("a host is held");
+            let link = Arc::new(SessionLink::new(
+                Arc::clone(&host.session),
+                host.environment_id,
+            ));
+            self.link = Some(Arc::clone(&link));
+            let (control, events) = HostControl::open(
+                link,
+                descriptor.voice_session_id,
+                HostLimits {
+                    beat: timings.host_beat.unwrap_or_else(|| {
+                        Duration::from_secs(u64::from(heartbeat_seconds.max(1)))
+                    }),
+                    miss_after: timings.host_miss,
+                    silent_after: timings.host_silent,
+                    within: timings.host_within,
+                },
+            );
+            (CallControl::Host(control), ControlFeed::Host(events))
+        };
         self.advice = Some(MuteAdvice::start(self.platform(), control.clone()));
         self.control = Some(control);
         self.control_events = Some(control_events);
@@ -1335,8 +1463,13 @@ impl Owner {
     }
 
     /// Checks that the account can give the voice token the control will present, before anything
-    /// is created or asked, and returns which grant that is.
-    async fn pre_check(&self) -> Result<String> {
+    /// is created or asked, and returns which grant that is. A call on the host owner's own key is
+    /// controlled through the host, so no account is asked for before the provider is known to be
+    /// the managed one, and such a call holds no account grant.
+    async fn pre_check(&self) -> Result<Option<String>> {
+        if self.provider == CallProvider::OwnKey {
+            return Ok(None);
+        }
         let tokens = Arc::clone(&self.tokens);
         // On a task of its own: a refresh that the caller going away interrupted could lose the
         // token it rotated.
@@ -1366,7 +1499,7 @@ impl Owner {
             }
         }
         match self.tokens.status() {
-            Ok(AccountStatus::SignedIn { generation, .. }) => Ok(generation),
+            Ok(AccountStatus::SignedIn { generation, .. }) => Ok(Some(generation)),
             _ => Err(CommandError::refused(
                 "No account is signed in on this device, so no call was started.",
             )),
@@ -1716,7 +1849,9 @@ impl Owner {
     }
 
     fn on_account(&mut self, open: bool) -> Option<Cause> {
-        if !open {
+        // A call on the host's own key holds nothing of the account: no token pays for it or
+        // controls it, so a change of account changes nothing about it.
+        if !open || self.provider == CallProvider::OwnKey {
             return None;
         }
         match self.tokens.status() {
@@ -1731,59 +1866,178 @@ impl Owner {
         }
     }
 
-    fn on_news(&mut self, news: Option<ControlNews>) -> Option<Cause> {
+    fn on_news(&mut self, news: Option<CallNews>) -> Option<Cause> {
         match news {
-            None => Some(Cause::Control(ControlEnd::Unreachable)),
-            Some(ControlNews::Ended(end)) => Some(Cause::Control(end)),
-            Some(ControlNews::Detached) => {
+            None => Some(match self.control {
+                // A host control that is gone without an end is a host nothing more is heard from.
+                Some(CallControl::Host(_)) => Cause::Host(HostEnding::Silent),
+                _ => Cause::Control(ControlEnd::Unreachable),
+            }),
+            Some(CallNews::Service(news)) => self.on_service_news(news),
+            Some(CallNews::Host(news)) => self.on_host_news(news),
+        }
+    }
+
+    /// What the voice service's socket told.
+    fn on_service_news(&mut self, news: ControlNews) -> Option<Cause> {
+        match news {
+            ControlNews::Ended(end) => Some(Cause::Control(end)),
+            ControlNews::Detached => {
                 self.view(|state| state.control = "unreachable".to_owned());
                 None
             }
             // One line for each failed attempt, by its kind alone: a recorded call can then say
             // which of them stood between the phone and the voice service.
-            Some(ControlNews::AttemptFailed(why)) => {
+            ControlNews::AttemptFailed(why) => {
                 write_failed_attempt(why);
                 None
             }
-            Some(ControlNews::Attached { delegations, .. }) => {
-                self.view(|state| state.control = "connected".to_owned());
-                // A mute told while no socket was open was lost, and the service starts unmuted.
-                if let Some(advice) = &self.advice {
-                    advice.changed();
-                }
-                self.shared.clear_note();
-                if !self.attached_before {
-                    self.attached_before = true;
-                    self.tell_model(
-                        VoiceCommand::Instructions,
-                        None,
-                        if self.accepting {
-                            HOST_ACTIONS_AVAILABLE
-                        } else {
-                            HOST_ACTIONS_UNAVAILABLE
-                        },
-                    );
-                    self.give_the_host_context();
-                    // A call that was tainted before its control attached tells the model now.
-                    if self.taint_told {
-                        self.tell_model(VoiceCommand::Instructions, None, SPEECH_TAINTED);
-                    }
-                }
-                for delegation_id in delegations {
-                    self.answer_delegation(delegation_id, None);
-                }
+            ControlNews::Attached { delegations, .. } => {
+                self.attached(delegations);
                 None
             }
-            Some(ControlNews::Event(
-                kr_client::services::voice::VoiceControlEvent::Delegation {
+            ControlNews::Event(event) => match event {
+                VoiceControlEvent::Delegation {
                     delegation_id,
                     offset_ms,
-                },
-            )) => {
+                } => {
+                    self.answer_delegation(delegation_id, Some(offset_ms));
+                    None
+                }
+                VoiceControlEvent::Ready { .. }
+                | VoiceControlEvent::HeartbeatAcknowledged { .. }
+                | VoiceControlEvent::ContextAccepted { .. }
+                | VoiceControlEvent::ContextAdmitted { .. }
+                | VoiceControlEvent::ContextRefused { .. }
+                | VoiceControlEvent::Usage { .. }
+                | VoiceControlEvent::Closed { .. }
+                | VoiceControlEvent::Notice { .. }
+                | VoiceControlEvent::Unknown { .. } => None,
+            },
+        }
+    }
+
+    /// What the host's heartbeat told.
+    fn on_host_news(&mut self, news: HostNews) -> Option<Cause> {
+        match news {
+            HostNews::Attached { .. } => {
+                // The notice of two beats unanswered is over with any answer: the first answer
+                // after the misses may not say the call was attached before.
+                self.view(|state| state.pass(ProblemKind::HostPath));
+                self.attached(Vec::new());
+                None
+            }
+            // The host is the thing that does not answer, and the voice service has no part in the
+            // call: the notice says so, and nothing says the service is not answering.
+            HostNews::Detached => {
+                self.view(|state| state.meet(ProblemKind::HostPath, HOST_NOT_REACHED.to_owned()));
+                None
+            }
+            HostNews::Delegation {
+                delegation_id,
+                offset_ms,
+            } => {
                 self.answer_delegation(delegation_id, Some(offset_ms));
                 None
             }
-            Some(ControlNews::Event(_)) => None,
+            // By its reason alone: the host's words and the provider's are not this device's to
+            // repeat.
+            HostNews::LateRefusal { reason, .. } => {
+                tracing::warn!(
+                    reason = reason.as_str(),
+                    "the provider refused a write the host had admitted"
+                );
+                None
+            }
+            HostNews::Context {
+                action_id,
+                appended,
+                of,
+                unconfirmed,
+                state,
+            } => {
+                self.on_context_progress(action_id, appended, of, unconfirmed, state);
+                None
+            }
+            // What the call did is not all known: the end says so, and a request spoken is not
+            // taken for one that was not carried out.
+            HostNews::Dropped => {
+                self.outcomes_uncertain = true;
+                None
+            }
+            HostNews::Ended(end) => Some(Cause::Host(end)),
+        }
+    }
+
+    /// The control is attached: the service said `ready`, or the host answered a heartbeat.
+    fn attached(&mut self, delegations: Vec<String>) {
+        self.view(|state| state.control = "connected".to_owned());
+        // A mute told while no socket was open was lost, and the service starts unmuted.
+        if let Some(advice) = &self.advice {
+            advice.changed();
+        }
+        self.shared.clear_note();
+        if !self.attached_before {
+            self.attached_before = true;
+            self.tell_model(
+                if self.accepting {
+                    VoiceNote::HostActionsAvailable
+                } else {
+                    VoiceNote::HostActionsUnavailable
+                },
+                None,
+            );
+            self.give_the_host_context();
+            // A call that was tainted before its control attached tells the model now.
+            if self.taint_told {
+                self.tell_model(VoiceNote::SpeechTainted, None);
+            }
+        }
+        for delegation_id in delegations {
+            self.answer_delegation(delegation_id, None);
+        }
+    }
+
+    /// How the host's sender is getting on with the context it was asked to write, as its news
+    /// tells it. News about another send is not about this one.
+    fn on_context_progress(
+        &mut self,
+        action_id: kr_protocol::ids::ActionId,
+        appended: u32,
+        of: u32,
+        unconfirmed: u32,
+        state: VoiceContextState,
+    ) {
+        let Some(send) = self.context.as_mut() else {
+            return;
+        };
+        let changed = send.news(action_id, appended, of, unconfirmed, state);
+        if let Some(progress) = changed {
+            let shown = progress.view();
+            self.view(|state| state.context = Some(shown));
+        }
+        match changed {
+            None | Some(ContextProgress::Sending { .. }) => {}
+            // The host took the request whatever its reply said.
+            Some(ContextProgress::Done) => {
+                self.view(|state| state.pass(ProblemKind::OpeningContext));
+            }
+            Some(ContextProgress::Stopped {
+                stopped_by,
+                appended,
+                of,
+                unconfirmed,
+            }) => {
+                tracing::warn!(
+                    stopped_by = ?stopped_by,
+                    "the host stopped sending the call's opening context"
+                );
+                self.note_the_opening(&Opened::HostStopped {
+                    appended,
+                    of,
+                    unconfirmed: unconfirmed > 0,
+                });
+            }
         }
     }
 
@@ -1825,13 +2079,8 @@ impl Owner {
         let internal = self.internal_tx.clone();
         tokio::spawn(async move {
             let told = control
-                .send(
-                    VoiceCommand::Commentary,
-                    Some(&delegation_id),
-                    Some(NOTHING_WAS_DONE),
-                )
-                .await
-                .is_ok();
+                .tell(&Said::from(VoiceNote::NothingWasDone), Some(&delegation_id))
+                .await;
             let _ = internal.send(Internal::Told {
                 delegation_id,
                 told,
@@ -1857,28 +2106,51 @@ impl Owner {
             return;
         };
         let (internal, within) = (self.internal_tx.clone(), self.shared.timings.host_within);
-        self.opening = Some(tokio::spawn(async move {
-            let params = VoiceContextParams {
-                voice_session_id: descriptor.voice_session_id,
-                session_id,
-                selected: kr_protocol::scalars::CanonicalSet::new(),
-                delegation_id: Nullable::null(),
-            };
-            let opened = match tokio::time::timeout(
-                within,
-                host.session
-                    .read::<_, kr_protocol::voice::VoiceContextResult>(
-                        Method::VoiceContext,
-                        &params,
-                    ),
-            )
-            .await
-            {
-                Ok(Ok(read)) => Opened::of(&control.send_call_start_context(&read.selection).await),
-                _ => Opened::NotRead,
-            };
-            let _ = internal.send(Internal::Opened(opened));
-        }));
+        // The send's identity is made here, before anything is written, so that the host's news
+        // about it applies whether or not its reply comes, and whichever of the two comes first.
+        let action_id = ActionId::new(kr_ipc::new_uuid());
+        if matches!(control, CallControl::Host(_)) {
+            let send = ContextSend::begun(action_id);
+            let shown = send.progress().view();
+            self.context = Some(send);
+            self.view(|state| state.context = Some(shown));
+        }
+        self.opening = Some(match control {
+            CallControl::Managed(control) => tokio::spawn(async move {
+                let params = VoiceContextParams {
+                    voice_session_id: descriptor.voice_session_id,
+                    session_id,
+                    selected: kr_protocol::scalars::CanonicalSet::new(),
+                    delegation_id: Nullable::null(),
+                };
+                let opened = match tokio::time::timeout(
+                    within,
+                    host.session
+                        .read::<_, kr_protocol::voice::VoiceContextResult>(
+                            Method::VoiceContext,
+                            &params,
+                        ),
+                )
+                .await
+                {
+                    Ok(Ok(read)) => {
+                        Opened::of(&control.send_call_start_context(&read.selection).await)
+                    }
+                    _ => Opened::NotRead,
+                };
+                let _ = internal.send(Internal::Opened(opened));
+            }),
+            // The host selects the context and writes it to the provider at its own pace: this
+            // device asks, and the host's news says how far it got.
+            CallControl::Host(control) => tokio::spawn(async move {
+                let opened = match control.send_context(action_id, session_id, None).await {
+                    Ok(queued) => Opened::Queued(queued),
+                    Err(HostSendError::Unanswered) => Opened::HostUnanswered,
+                    Err(HostSendError::NotSent | HostSendError::Refused(_)) => Opened::HostRefused,
+                };
+                let _ = internal.send(Internal::Opened(opened));
+            }),
+        });
     }
 
     /// Takes what giving the call the host's context came to: it goes on without what it was not
@@ -1886,6 +2158,29 @@ impl Owner {
     /// after it.
     fn note_the_opening(&mut self, opened: &Opened) {
         self.opening = None;
+        // A send the host's news has finished or stopped stands as the news left it.
+        if !opened.applies_after(self.context.as_ref()) {
+            return;
+        }
+        match opened {
+            Opened::Queued(queued) => {
+                if let Some(send) = self
+                    .context
+                    .as_mut()
+                    .filter(|send| send.action_id() == queued.action_id)
+                    && send.queued(queued.appends)
+                {
+                    let shown = send.progress().view();
+                    self.view(|state| state.context = Some(shown));
+                }
+            }
+            // A host that took none of it has nothing to tell of it.
+            Opened::HostRefused => {
+                self.context = None;
+                self.view(|state| state.context = None);
+            }
+            _ => {}
+        }
         if let Some((why, words)) = opened.problem() {
             tracing::warn!("the call was not given its opening context: {why}");
             self.view(|state| state.meet(ProblemKind::OpeningContext, words));
@@ -1902,14 +2197,12 @@ impl Owner {
     }
 
     /// Tells the model a fixed sentence, on a task of its own so that nothing waits for it.
-    fn tell_model(&self, command: VoiceCommand, delegation: Option<String>, text: &'static str) {
+    fn tell_model(&self, note: VoiceNote, delegation: Option<String>) {
         let Some(control) = self.control.clone() else {
             return;
         };
         tokio::spawn(async move {
-            let _ = control
-                .send(command, delegation.as_deref(), Some(text))
-                .await;
+            let _ = control.tell(&Said::from(note), delegation.as_deref()).await;
         });
     }
 
@@ -1947,6 +2240,14 @@ impl Owner {
                         row.told = told;
                     }
                 });
+                None
+            }
+            // The host's own side channel heard the delegation, and where: that is what the voice
+            // service's announcement is for a call it controls.
+            Internal::HostHeard { id, offset_ms } => {
+                if let Some(offset_ms) = offset_ms {
+                    self.announce(id, Some(offset_ms));
+                }
                 None
             }
             Internal::Opened(opened) => {
@@ -2038,6 +2339,10 @@ impl Owner {
         if let Some(host) = self.host.as_mut() {
             host.session = Arc::clone(session);
         }
+        // A control on the host's methods writes on the connection that reaches the host now.
+        if let Some(link) = &self.link {
+            link.use_session(Arc::clone(session));
+        }
         let watched = Arc::clone(session);
         self.host_closed = Box::pin(async move { watched.closed().await });
         self.host_lost = false;
@@ -2051,10 +2356,10 @@ impl Owner {
             // What was not written before the loss stays unwritten; what may have been is asked
             // about again, now that there is a connection to ask on.
             self.unsent = Arc::new(AtomicBool::new(false));
-            self.tell_model(VoiceCommand::Instructions, None, HOST_BACK_ACCEPTING);
+            self.tell_model(VoiceNote::HostBackAccepting, None);
             self.ask_after_attempts();
         } else {
-            self.tell_model(VoiceCommand::Instructions, None, HOST_BACK);
+            self.tell_model(VoiceNote::HostBack, None);
         }
     }
 
@@ -2063,7 +2368,7 @@ impl Owner {
         if !self.host_lost {
             self.host_lost = true;
             self.view(|state| state.host = "lost".to_owned());
-            self.tell_model(VoiceCommand::Instructions, None, HOST_LOST);
+            self.tell_model(VoiceNote::HostLost, None);
             if self.accepting {
                 self.host_path_lost();
             }
@@ -2143,7 +2448,7 @@ impl Owner {
                 SPEECH_TAINTED_PERSON.to_owned(),
             )
         });
-        self.tell_model(VoiceCommand::Instructions, None, SPEECH_TAINTED);
+        self.tell_model(VoiceNote::SpeechTainted, None);
     }
 
     /// Changes the row of the delegation `id`: what became of it, and why.
@@ -2163,16 +2468,14 @@ impl Owner {
     }
 
     /// Tells the model what became of the delegation `id`, by a request of its own.
-    fn tell_delegation(&self, id: &str, text: String) {
+    fn tell_delegation(&self, id: &str, said: impl Into<Said>) {
+        let said = said.into();
         let Some(control) = self.control.clone() else {
             return;
         };
         let (id, internal) = (id.to_owned(), self.internal_tx.clone());
         tokio::spawn(async move {
-            let told = control
-                .send(VoiceCommand::Commentary, Some(&id), Some(&text))
-                .await
-                .is_ok();
+            let told = control.tell(&said, Some(&id)).await;
             let _ = internal.send(Internal::Told {
                 delegation_id: id,
                 told,
@@ -2180,31 +2483,34 @@ impl Owner {
         });
     }
 
+    /// Whether the host controls this call.
+    fn host_controls(&self) -> bool {
+        matches!(self.control, Some(CallControl::Host(_)))
+    }
+
     /// This device would not hand the delegation `id` to the host, for `why`.
     fn refuse(&self, id: &str, why: Why) {
-        self.set_row(id, "refused", Some(why.word()));
+        self.set_row(id, "refused", Some(cause_word(&why, self.host_controls())));
         self.tell_delegation(
             id,
             if why.taints() {
-                SPEECH_TAINTED
+                VoiceNote::SpeechTainted
             } else {
-                DELEGATION_REFUSED
-            }
-            .to_owned(),
+                VoiceNote::DelegationRefused
+            },
         );
     }
 
     /// Nothing of the delegation `id` was written to the host, for `why`.
     fn not_sent(&self, id: &str, why: Why) {
-        self.set_row(id, "not_sent", Some(why.word()));
+        self.set_row(id, "not_sent", Some(cause_word(&why, self.host_controls())));
         self.tell_delegation(
             id,
             if why.taints() {
-                SPEECH_TAINTED
+                VoiceNote::SpeechTainted
             } else {
-                DELEGATION_NOT_SENT
-            }
-            .to_owned(),
+                VoiceNote::DelegationNotSent
+            },
         );
     }
 
@@ -2264,6 +2570,20 @@ impl Owner {
             return;
         }
         let due = Instant::now() + self.shared.timings.delegation_wait;
+        // On a call the host controls there is no voice service to announce the delegation: the host
+        // is asked whether its own side channel heard it, and where. The data channel can deliver the
+        // delegation before the host's side channel has it, so a host that has not heard it is asked
+        // again, as a new question, until the delegation's wait has run out.
+        if let Some(CallControl::Host(control)) = self.control.clone() {
+            let (internal, asked) = (self.internal_tx.clone(), id.clone());
+            tokio::spawn(async move {
+                let offset_ms = ask_until_heard(&control, &asked, due).await;
+                let _ = internal.send(Internal::HostHeard {
+                    id: asked,
+                    offset_ms,
+                });
+            });
+        }
         self.collections.push_back(Collection {
             id,
             offset_ms,
@@ -2490,13 +2810,13 @@ impl Owner {
             Delivered::Refused => {
                 self.unsettled.remove(id);
                 self.set_row(id, "host_refused", Some("host_answer"));
-                self.tell_delegation(id, DELEGATION_HOST_REFUSED.to_owned());
+                self.tell_delegation(id, VoiceNote::DelegationHostRefused);
             }
             // A receipt shows that the host holds the action and never what became of it, so it is
             // no decision: the person and the model are told it is not known.
             Delivered::Receipt => {
                 self.set_row(id, "unknown", Some("receipt"));
-                self.tell_delegation(id, DELEGATION_UNKNOWN.to_owned());
+                self.tell_delegation(id, VoiceNote::DelegationUnknown);
             }
             Delivered::Withheld(why) => {
                 self.unsettled.remove(id);
@@ -2511,7 +2831,7 @@ impl Owner {
             }
             Delivered::Unknown => {
                 self.set_row(id, "unknown", None);
-                self.tell_delegation(id, DELEGATION_UNKNOWN.to_owned());
+                self.tell_delegation(id, VoiceNote::DelegationUnknown);
                 if let Some(composed) = composed {
                     self.attempts.insert(
                         id.to_owned(),
@@ -2632,11 +2952,6 @@ impl Owner {
         self.cancel_confirmations(Why::LateFragment);
     }
 
-    /// Whether a request was written to the host and has no answer: it may have been carried out.
-    fn requests_unsettled(&self) -> bool {
-        !self.unsettled.is_empty()
-    }
-
     /* ------------------------------------------------------------------------------------- */
     /* The end                                                                               */
     /* ------------------------------------------------------------------------------------- */
@@ -2671,6 +2986,12 @@ impl Owner {
         // What the opening context came to is in the record before the call is said to have ended,
         // so that a person who reads the end reads it too.
         self.settle_the_opening().await;
+        // A context send the host had not finished when the call ended was cut short by the end.
+        if self.context.take().is_some_and(|send| !send.is_over()) {
+            // The call is over, and the send does not go on.
+            self.view(|state| state.context = None);
+            self.note_the_opening(&Opened::Cut);
+        }
         self.view(|state| {
             state.running = false;
             state.begin_ending(id);
@@ -2680,21 +3001,25 @@ impl Owner {
         // The control closes the call at the service while the media and the host are dealt with,
         // and its news is read meanwhile: a control that nobody reads stops reading its socket.
         let closing = match (&self.control, cause.service_closed()) {
-            (Some(control), false) => {
+            (Some(CallControl::Managed(control)), false) => {
                 let control = control.clone();
                 Some(tokio::spawn(async move { control.close().await }))
             }
+            // A call the host controls is closed by the host when the grant is revoked.
             _ => None,
         };
-        let draining = self.control_events.take().map(|mut events| {
-            tokio::spawn(async move {
-                let mut last = None;
-                while let Some(news) = events.next().await {
-                    note_while_closing(news, &mut last);
-                }
-                last
-            })
-        });
+        // What the host says of the provider's close, from wherever it comes before the end is
+        // recorded: the cause, the news read while the call closes, and the look for the final
+        // status. The first word stands.
+        let evidence = CloseEvidence::default();
+        if let Cause::Host(HostEnding::Reason { provider_close, .. }) = &cause {
+            evidence.offer(*provider_close);
+        }
+        let own_key_call = self.descriptor.as_ref().is_some_and(is_host_controlled);
+        let mut draining = self
+            .control_events
+            .take()
+            .map(|events| drain_control_news(events, &evidence));
 
         let call = self.call.take();
         let already = self.media_stopped.unwrap_or(false);
@@ -2712,34 +3037,70 @@ impl Owner {
         let toward_host = async {
             match (host, descriptor) {
                 (Some(host), Some(descriptor)) => Some(
-                    stop_at_host(
+                    stop_and_read(
                         &reach,
                         &host,
                         descriptor.voice_session_id,
-                        timings.host_within,
+                        timings,
+                        own_key_call,
+                        &evidence,
                     )
                     .await,
                 ),
                 _ => None,
             }
         };
-        let (closed_locally, host_end) = tokio::join!(local, toward_host);
+        let (closed_locally, stopped) = tokio::join!(local, toward_host);
         self.events = None;
         self.media_stopped = Some(closed_locally);
-        let host_end = host_end.unwrap_or(HostEnd::NotNeeded);
+        let stopped = stopped.unwrap_or(Stopped {
+            end: HostEnd::NotNeeded,
+            may_have_reached: false,
+        });
+        let host_end = stopped.end;
+        // Everything the host's control had told is read before the word is.
+        let word = if own_key_call {
+            let control = match &self.control {
+                Some(CallControl::Host(control)) => Some(control),
+                _ => None,
+            };
+            read_the_word_of_a_stopped_control(
+                control,
+                draining.take(),
+                &evidence,
+                timings.host_within,
+            )
+            .await
+        } else {
+            CloseWord::of(evidence.get())
+        };
         let closed = Closed {
             local: closed_locally,
             host: host_end.clone(),
         };
 
-        let needs_broker = self.descriptor.is_some();
+        // The voice service finalises only a call it controls. A call the host controls is closed
+        // by the host when the grant is revoked, and a host that did not confirm it is left to.
+        // By the control the host's descriptor names, not the provider the person was shown: a
+        // call the host controls is closed through the host whichever was asked for.
+        let needs_broker = self.descriptor.is_some() && !own_key_call;
+        // A call that the host did not say it closed is left to it, whatever ended the call.
+        let left = own_key_call
+            .then(|| unsettled_words(word, &host_end, stopped.may_have_reached))
+            .flatten();
+        let left_to_host = left.is_some();
         // A request written to the host and not answered may have been carried out, and the aftermath
         // never says nothing was done.
-        let unsettled = self.accepting && self.requests_unsettled();
+        let unsettled = shows_requests_unsettled(
+            self.accepting,
+            !self.unsettled.is_empty(),
+            self.outcomes_uncertain,
+        );
+        let news_lost = self.outcomes_uncertain;
         // What the end owes is recorded with the end and with the host being told, in one step.
         // The grant may be live at the host until the moment the call was to close, by the host's
         // reading of the clock.
-        let owed = match (host_end.owed_reason(), &self.descriptor, &self.host) {
+        let mut owed = match (host_end.owed_reason(), &self.descriptor, &self.host) {
             (Some(words), Some(descriptor), Some(host)) => vec![OwedView::revocation(
                 words,
                 descriptor.voice_session_id,
@@ -2748,6 +3109,14 @@ impl Owner {
             )],
             _ => Vec::new(),
         };
+        if let (Some(words), Some(descriptor), Some(host)) = (left, &self.descriptor, &self.host) {
+            owed.push(OwedView::left_to_host(
+                descriptor.voice_session_id,
+                owed_until(descriptor.closes_at_ms.get()),
+                words,
+                host,
+            ));
+        }
         // A call that the service has no record of is noted in the end's own update, so that the
         // end is never shown without the warning that stands before the next start.
         let no_such_call =
@@ -2766,15 +3135,15 @@ impl Owner {
                 state.ended = Some(EndedView {
                     owner: id,
                     cause: cause.word().to_owned(),
-                    words: if unsettled {
-                        format!("{} {REQUESTS_UNSETTLED}", cause.words())
-                    } else {
-                        cause.words()
-                    },
+                    words: ended_words(&cause, left, unsettled, news_lost),
                     closed_locally,
                     host: host_end.clone(),
                     broker: if needs_broker {
                         "pending"
+                    } else if left_to_host {
+                        "left_to_host"
+                    } else if own_key_call {
+                        "closed_by_host"
                     } else {
                         "not_needed"
                     }
@@ -2815,6 +3184,7 @@ impl Owner {
         if let Some(control) = self.control.take() {
             control.stop();
         }
+        self.link = None;
         if let Some(draining) = draining {
             draining.abort();
         }
@@ -2890,27 +3260,125 @@ fn may_have_been_carried_out(state: &str) -> bool {
 /// What the host's result says of a delegation: the state its row takes, the cause when the host
 /// gave one, and what the model is told. A request the host only accepted is told as accepted and
 /// never as done: an acknowledgement proves admission, not execution.
-fn answered_as(outcome: &VoiceDelegationOutcome) -> (&'static str, Option<&'static str>, String) {
+fn answered_as(outcome: &VoiceDelegationOutcome) -> (&'static str, Option<&'static str>, Said) {
     match outcome {
         VoiceDelegationOutcome::Performed { summary, .. } => (
             "performed",
             None,
-            format!("{DELEGATION_PERFORMED} {summary}"),
+            Said {
+                note: VoiceNote::DelegationPerformed,
+                summary: Some(summary.to_string()),
+            },
         ),
         VoiceDelegationOutcome::Admitted { .. } => {
-            ("admitted", None, DELEGATION_ADMITTED.to_owned())
+            ("admitted", None, VoiceNote::DelegationAdmitted.into())
         }
         VoiceDelegationOutcome::ConfirmationRequired { .. } => (
             "confirmation_required",
             None,
-            DELEGATION_CONFIRMATION.to_owned(),
+            VoiceNote::DelegationConfirmation.into(),
         ),
         VoiceDelegationOutcome::Refused { reason, .. } => (
             "host_refused",
             Some(reason.as_str()),
-            DELEGATION_HOST_REFUSED.to_owned(),
+            VoiceNote::DelegationHostRefused.into(),
         ),
     }
+}
+
+/// The word the screen branches on for `why`: on a call the host controls, the announcement that was
+/// not confirmed is the host's to confirm, not the voice service's.
+fn cause_word(why: &Why, host_controls: bool) -> &'static str {
+    match why {
+        Why::BrokerDisagrees if host_controls => "host_disagrees",
+        _ => why.word(),
+    }
+}
+
+/// Whether the host controls the call the descriptor describes: a call on its owner's own key, which
+/// no voice service holds.
+fn is_host_controlled(descriptor: &VoiceSessionDescriptor) -> bool {
+    provider_for(&descriptor.control) == CallProvider::OwnKey
+}
+
+/// How long a phone waits before it asks the host again whether its side channel heard a delegation.
+const HEARD_RETRY: Duration = Duration::from_millis(250);
+
+/// Asks the host whether its own side channel heard the delegation `id`, and where, and asks again
+/// while it has not and `due` has not come. Each ask is a new request under a new identity: an
+/// answer that the host has not heard it is not repeated.
+async fn ask_until_heard(
+    control: &super::host_control::HostControl,
+    id: &str,
+    due: Instant,
+) -> Option<u64> {
+    loop {
+        // No request starts at or after the moment the wait is over, and one that is under way is
+        // given up at that moment.
+        if Instant::now() >= due {
+            return None;
+        }
+        match tokio::time::timeout_at(due, control.heard(id)).await {
+            Ok(Ok(Some(offset_ms))) => return Some(offset_ms),
+            Ok(Ok(None)) => {
+                let now = Instant::now();
+                if now >= due {
+                    return None;
+                }
+                tokio::time::sleep(HEARD_RETRY.min(due - now)).await;
+            }
+            Ok(Err(_)) | Err(_) => return None,
+        }
+    }
+}
+
+/// The provider a call runs on, by the control its descriptor names.
+fn provider_of(descriptor: &VoiceSessionDescriptor) -> CallProvider {
+    provider_for(&descriptor.control)
+}
+
+/// The provider a control belongs to.
+fn provider_for(control: &VoiceSessionControl) -> CallProvider {
+    match control {
+        VoiceSessionControl::Host { .. } => CallProvider::OwnKey,
+        VoiceSessionControl::Broker { .. } => CallProvider::Managed,
+    }
+}
+
+/// Whether the end says that a request that was spoken may or may not have been carried out: on a
+/// call that acts on speech, a request written to the host that has no answer, or news of the host
+/// that overflowed, because what the call did is then not all known. A call that does not act on
+/// speech has no request that was spoken.
+fn shows_requests_unsettled(accepting: bool, unanswered: bool, news_lost: bool) -> bool {
+    accepting && (unanswered || news_lost)
+}
+
+/// What an end says: the cause's words, then what it leaves to the host when the call is left to
+/// it (`left` is the words of that), then what it leaves unsettled when a request may have been
+/// carried out, then that the host's news overflowed when it did, on any call. A cause whose words
+/// another sentence follows is given as a sentence, so that a setup clause is ended by a full stop
+/// there and nowhere else. A host that was not heard from, or could not find the call, says its own
+/// closing sentence, whether the host has since said it closed the call or not.
+fn ended_words(cause: &Cause, left: Option<&str>, unsettled: bool, news_lost: bool) -> String {
+    let more = unsettled || news_lost;
+    let mut said = match (cause, left) {
+        // These causes are already the closing sentence.
+        (Cause::Host(HostEnding::NotKnown(_)), None) => HOST_FOUND_CLOSED.to_owned(),
+        (Cause::Host(HostEnding::Silent), None) => HOST_SILENT_SETTLED.to_owned(),
+        (Cause::Host(HostEnding::NotKnown(_) | HostEnding::Silent), Some(words)) => {
+            words.to_owned()
+        }
+        (_, Some(words)) => format!("{} {words}", cause.sentence()),
+        (_, None) if more => cause.sentence(),
+        (_, None) => cause.words(),
+    };
+    if unsettled {
+        said = format!("{said} {REQUESTS_UNSETTLED}");
+    }
+    if news_lost {
+        said = format!("{said} {NEWS_LOST}");
+    }
+    said
 }
 
 /// The moment this device holds a call to, in milliseconds since the epoch, or none when the call
@@ -3054,33 +3522,85 @@ pub(super) fn owed_until(closes_at_ms: u64) -> u64 {
     closes_at_ms.saturating_add(MAX_CLOCK_SKEW_MS)
 }
 
-/// Asks `host` to revoke the call's grant, over a connection to that host.
-pub(super) async fn stop_at_host(
+/// What a stop at the host came to.
+pub(super) struct Stopped {
+    /// The host's answer, or why there was none.
+    pub end: HostEnd,
+    /// Whether the stop may have reached the host: it was written, or may have been. A stop whose
+    /// connection was not opened or whose request was not composed never did.
+    pub may_have_reached: bool,
+}
+
+/// Asks `host` to revoke the call's grant, over a connection to that host, and, for a call the host
+/// controls whose close the stop did not confirm, looks for the host's final status of the call on
+/// the same connection, offering the provider's close it holds to `evidence`. A host that held no
+/// such call after the call ended, or revoked the grant without the provider's confirmation, may
+/// have the word. A stop that was refused, not sent, or whose answer was lost asks no more, so the
+/// close can stay unknown, and a call the voice service controls is never asked about: the host has
+/// no final status for it.
+///
+/// The longest this takes is the connection's reconnection, the stop, and the look, each within its
+/// own bound: about 80 seconds with the bounds the device keeps. The collection of the host's news
+/// that follows, within `host_within` again, makes the longest end about 100 seconds.
+pub(super) async fn stop_and_read(
     reach: &Arc<dyn HostReach>,
     host: &CallHost,
     voice_session_id: VoiceSessionId,
-    within: Duration,
-) -> HostEnd {
+    timings: Timings,
+    host_controlled: bool,
+    evidence: &CloseEvidence,
+) -> Stopped {
+    let not_sent = |words| Stopped {
+        end: HostEnd::NotTold { words },
+        may_have_reached: false,
+    };
     let session = if has_ended(&host.session).await {
-        match tokio::time::timeout(within, reach.session_to(&host.paired, Some(&host.session)))
-            .await
+        match tokio::time::timeout(
+            timings.host_within,
+            reach.session_to(&host.paired, Some(&host.session)),
+        )
+        .await
         {
             Ok(Ok(session)) => session,
-            Ok(Err(unopened)) => {
-                return HostEnd::NotTold {
-                    words: not_reached_words(&unopened),
-                };
-            }
-            Err(_) => {
-                return HostEnd::NotTold {
-                    words: "The host could not be reached in time.".to_owned(),
-                };
-            }
+            Ok(Err(unopened)) => return not_sent(not_reached_words(&unopened)),
+            Err(_) => return not_sent("The host could not be reached in time.".to_owned()),
         }
     } else {
         Arc::clone(&host.session)
     };
-    revoke(&session, host.environment_id, voice_session_id, within).await
+    let asked = revoke_over(
+        &session,
+        host.environment_id,
+        voice_session_id,
+        timings.host_within,
+    )
+    .await;
+    let may_hold_the_word = matches!(
+        asked.end,
+        HostEnd::NotHeld { .. }
+            | HostEnd::Revoked {
+                broker_notified: false,
+                ..
+            }
+    );
+    if host_controlled && may_hold_the_word && evidence.get().is_none() {
+        let link = SessionLink::new(session, host.environment_id);
+        final_close_word(
+            &link,
+            voice_session_id,
+            evidence,
+            PollLimits {
+                beat: timings.final_status_beat,
+                within: timings.final_status_within,
+                request_within: timings.host_within,
+            },
+        )
+        .await;
+    }
+    Stopped {
+        end: asked.end,
+        may_have_reached: asked.may_have_reached,
+    }
 }
 
 /// What a person is told when a connection to the host was not opened to stop the call, by the
@@ -3295,6 +3815,27 @@ mod tests {
         fn exit(&self, _span: &tracing::span::Id) {}
     }
 
+    /// The host's news that ends the control, read while the call closes, offers the host's word of
+    /// the provider's close to the evidence, and the first word stands; the rest of the host's news
+    /// offers nothing.
+    #[test]
+    fn the_hosts_end_read_while_the_call_closes_offers_its_word_and_the_first_word_stands() {
+        let evidence = CloseEvidence::default();
+        let mut last = None;
+        super::note_while_closing(CallNews::Host(HostNews::Dropped), &mut last, &evidence);
+        assert_eq!(evidence.get(), None);
+        let ended = |provider_close| {
+            CallNews::Host(HostNews::Ended(HostEnding::Reason {
+                reason: VoiceEndReason::Deadline,
+                provider_close,
+            }))
+        };
+        super::note_while_closing(ended(VoiceProviderClose::Unconfirmed), &mut last, &evidence);
+        super::note_while_closing(ended(VoiceProviderClose::Confirmed), &mut last, &evidence);
+        assert_eq!(evidence.get(), Some(VoiceProviderClose::Unconfirmed));
+        assert_eq!(last, None);
+    }
+
     /// Each failed attempt to attach the control is written down once, as its kind and a fixed
     /// sentence, whatever the kind: the line has two fields, so it can hold nothing of the exchange.
     /// An attempt that fails while the call is being ended is written down too, and the end the
@@ -3303,16 +3844,31 @@ mod tests {
     fn a_failed_attempt_is_written_down_by_its_kind_and_nothing_else() {
         let written = Written::default();
         let mut last = None;
+        let evidence = CloseEvidence::default();
         tracing::subscriber::with_default(written.clone(), || {
             super::write_failed_attempt(AttemptFailure::TokenService);
             super::note_while_closing(
-                ControlNews::AttemptFailed(AttemptFailure::ServerError),
+                CallNews::Service(ControlNews::AttemptFailed(AttemptFailure::ServerError)),
                 &mut last,
+                &evidence,
             );
-            super::note_while_closing(ControlNews::Detached, &mut last);
-            super::note_while_closing(ControlNews::Ended(ControlEnd::Unreachable), &mut last);
+            super::note_while_closing(
+                CallNews::Service(ControlNews::Detached),
+                &mut last,
+                &evidence,
+            );
+            super::note_while_closing(
+                CallNews::Service(ControlNews::Ended(ControlEnd::Unreachable)),
+                &mut last,
+                &evidence,
+            );
         });
         assert_eq!(last, Some(ControlEnd::Unreachable));
+        assert_eq!(
+            evidence.get(),
+            None,
+            "the service's news is no word of the provider's close"
+        );
         let lines = written.0.lock().expect("the record").clone();
         let said = |kind: &str| {
             BTreeMap::from([
@@ -3397,16 +3953,24 @@ mod tests {
             action_id,
             note: "accepted".to_owned(),
         });
+        let told = told.managed_words();
         assert_eq!((state, cause), ("admitted", None));
         assert!(told.contains("not known"), "{told}");
-        assert!(!told.starts_with(DELEGATION_PERFORMED), "{told}");
+        assert!(
+            !told.starts_with(VoiceNote::DelegationPerformed.words()),
+            "{told}"
+        );
 
         let (state, _, told) = answered_as(&VoiceDelegationOutcome::Performed {
             action_id,
             summary: "session one is running".to_owned(),
         });
+        let told = told.managed_words();
         assert_eq!(state, "performed");
-        assert!(told.starts_with(DELEGATION_PERFORMED), "{told}");
+        assert!(
+            told.starts_with(VoiceNote::DelegationPerformed.words()),
+            "{told}"
+        );
         assert!(told.ends_with("session one is running"), "{told}");
 
         let (state, cause, _) = answered_as(&VoiceDelegationOutcome::Refused {
@@ -3417,6 +3981,76 @@ mod tests {
     }
 
     use super::*;
+    use crate::voice::cause::{HOST_UNCONFIRMED, HOST_UNHEARD, LEFT_TO_HOST, host_closed_the_call};
+    use kr_protocol::voice_host::{VoiceEndReason, VoiceProviderClose};
+
+    /// A delegation the host did not confirm is worded as the host's on a call the host controls,
+    /// and as the voice service's on a call it holds; every other cause is worded the same on both.
+    #[test]
+    fn an_announcement_that_was_not_confirmed_is_the_hosts_on_a_call_the_host_controls() {
+        assert_eq!(cause_word(&Why::BrokerDisagrees, true), "host_disagrees");
+        assert_eq!(cause_word(&Why::BrokerDisagrees, false), "broker_disagrees");
+        for host_controls in [true, false] {
+            assert_eq!(
+                cause_word(&Why::CallEnded, host_controls),
+                Why::CallEnded.word()
+            );
+        }
+    }
+
+    /// A call is closed as the control its descriptor names, whichever provider was asked for.
+    #[test]
+    fn a_call_is_cleaned_up_as_the_control_its_descriptor_names_whichever_provider_was_asked_for() {
+        assert_eq!(
+            provider_for(&VoiceSessionControl::Host {
+                heartbeat_seconds: 20
+            }),
+            CallProvider::OwnKey
+        );
+        assert_eq!(
+            provider_for(&VoiceSessionControl::Broker {
+                origin: "https://voice.example".to_owned(),
+                control_path: "/control".to_owned(),
+                heartbeat_seconds: 20,
+            }),
+            CallProvider::Managed
+        );
+    }
+
+    /// A request that was spoken is unsettled only on a call that acts on speech, and news of the host
+    /// that overflowed is told on every call, in a sentence of its own.
+    #[test]
+    fn overflowed_news_is_told_on_a_call_that_does_not_act_on_speech_in_a_sentence_of_its_own() {
+        assert!(
+            !shows_requests_unsettled(false, false, true),
+            "no request can be spoken on a call that does not act on speech"
+        );
+        assert!(shows_requests_unsettled(true, false, true));
+        assert!(
+            shows_requests_unsettled(true, true, false),
+            "a request with no answer"
+        );
+        assert!(
+            !shows_requests_unsettled(false, true, false),
+            "no request can be spoken"
+        );
+        assert!(!shows_requests_unsettled(true, false, false));
+        let news = "This phone did not receive all of the host's news about the call, so some of what the call did may not be shown.";
+        // A call that does not act on speech: the sentence of its own, and none about a request.
+        assert_eq!(
+            ended_words(&Cause::Requested, None, false, true),
+            format!("You ended the call. {news}")
+        );
+        // A call that acts on speech: the sentence about a request, then the sentence of its own.
+        assert_eq!(
+            ended_words(&Cause::Requested, None, true, true),
+            format!("You ended the call. {REQUESTS_UNSETTLED} {news}")
+        );
+        assert_eq!(
+            ended_words(&Cause::Requested, None, false, false),
+            "You ended the call."
+        );
+    }
 
     /// The closing time this device holds a call to is the host's, held down to what was asked
     /// for with room for a clock that is not its own, and a call that closed long ago is not
@@ -3560,6 +4194,571 @@ mod tests {
         assert!(
             commands.send(Cmd::Stop(late)).await.is_err(),
             "a command sent after the end is turned away"
+        );
+    }
+
+    /// The host's news of its send governs a reply that failed and a call that ended before the
+    /// reply came, as it governs a reply that came late: a send that is done or stopped is not
+    /// restored to a problem, and its stopped notice is not replaced.
+    #[test]
+    fn a_failed_reply_or_an_end_before_the_reply_does_not_undo_the_news_of_a_finished_send() {
+        let id = ActionId::new(kr_ipc::new_uuid());
+        let missing = [Opened::HostUnanswered, Opened::HostRefused, Opened::Cut];
+        let mut send = ContextSend::begun(id);
+        // Nothing of the send is known yet: what is missing from the reply is a problem.
+        for (at, opened) in missing.iter().enumerate() {
+            assert!(opened.applies_after(Some(&send)), "missing {at}");
+        }
+        assert!(Opened::HostUnanswered.applies_after(None));
+        send.news(id, 2, 5, 0, VoiceContextState::Sending);
+        for (at, opened) in missing.iter().enumerate() {
+            assert!(
+                opened.applies_after(Some(&send)),
+                "missing {at} while sending"
+            );
+        }
+        // Done, then a time-out of the reply, a refusal of it, or the call's end before it.
+        send.news(id, 5, 5, 0, VoiceContextState::Done);
+        for (at, opened) in missing.iter().enumerate() {
+            assert!(
+                !opened.applies_after(Some(&send)),
+                "missing {at} after done"
+            );
+        }
+        // Stopped, then the same.
+        let mut stopped = ContextSend::begun(id);
+        stopped.news(
+            id,
+            1,
+            5,
+            1,
+            VoiceContextState::Stopped {
+                stopped_by: kr_protocol::voice_host::VoiceContextStop::SidebandLost,
+            },
+        );
+        for (at, opened) in missing.iter().enumerate() {
+            assert!(
+                !opened.applies_after(Some(&stopped)),
+                "missing {at} after stopped"
+            );
+        }
+        // What the news itself brings still applies.
+        assert!(
+            Opened::HostStopped {
+                appended: 1,
+                of: 5,
+                unconfirmed: true
+            }
+            .applies_after(Some(&stopped))
+        );
+        assert!(Opened::Given.applies_after(Some(&send)));
+    }
+
+    fn stop_revoked(broker_notified: bool) -> HostEnd {
+        HostEnd::Revoked {
+            fence: crate::commands::VoiceFence::NotOwed,
+            broker_notified,
+        }
+    }
+
+    fn empty_words() -> String {
+        String::new()
+    }
+
+    /// A call is closed when the host said OpenAI confirmed the close, or the host's answer to the
+    /// stop did; nothing else says so, whatever answer came to the stop and whatever ended the call.
+    #[test]
+    fn a_call_is_closed_only_when_the_host_said_that_openai_confirmed_it() {
+        let stops = [
+            (stop_revoked(true), true),
+            (stop_revoked(false), false),
+            (
+                HostEnd::NotHeld {
+                    words: empty_words(),
+                },
+                false,
+            ),
+            (
+                HostEnd::Refused {
+                    words: empty_words(),
+                },
+                false,
+            ),
+            (
+                HostEnd::NotTold {
+                    words: empty_words(),
+                },
+                false,
+            ),
+            (HostEnd::NotNeeded, false),
+        ];
+        for (stop, confirms) in &stops {
+            assert!(
+                host_closed_the_call(CloseWord::Confirmed, stop),
+                "a confirmed word settles the call under {stop:?}"
+            );
+            for word in [CloseWord::Unconfirmed, CloseWord::Unheard] {
+                assert_eq!(
+                    host_closed_the_call(word, stop),
+                    *confirms,
+                    "{word:?} settles the call only when the stop confirms it: {stop:?}"
+                );
+            }
+        }
+    }
+
+    /// What a call is left to is worded by what was heard and what the stop came to: a settled call
+    /// is left to nobody; a word of not confirmed, or a revoked grant with nothing heard, is the
+    /// host's own failure to confirm; a host that was asked and said nothing of the close is not
+    /// heard from; and only a stop that was not sent leaves the host's own rule.
+    #[test]
+    fn what_a_call_is_left_to_is_worded_by_the_word_and_by_the_stop() {
+        let not_told = HostEnd::NotTold {
+            words: empty_words(),
+        };
+        let not_held = HostEnd::NotHeld {
+            words: empty_words(),
+        };
+        let refused = HostEnd::Refused {
+            words: empty_words(),
+        };
+        for may in [false, true] {
+            assert_eq!(unsettled_words(CloseWord::Confirmed, &not_held, may), None);
+            assert_eq!(
+                unsettled_words(CloseWord::Unheard, &stop_revoked(true), may),
+                None
+            );
+            for stop in [
+                &not_held,
+                &refused,
+                &not_told,
+                &stop_revoked(false),
+                &HostEnd::NotNeeded,
+            ] {
+                assert_eq!(
+                    unsettled_words(CloseWord::Unconfirmed, stop, may),
+                    Some(HOST_UNCONFIRMED),
+                    "{stop:?}"
+                );
+            }
+            assert_eq!(
+                unsettled_words(CloseWord::Unheard, &stop_revoked(false), may),
+                Some(HOST_UNCONFIRMED)
+            );
+            assert_eq!(
+                unsettled_words(CloseWord::Unheard, &not_held, may),
+                Some(HOST_UNHEARD)
+            );
+            assert_eq!(
+                unsettled_words(CloseWord::Unheard, &refused, may),
+                Some(HOST_UNHEARD)
+            );
+            assert_eq!(
+                unsettled_words(CloseWord::Unheard, &HostEnd::NotNeeded, may),
+                Some(LEFT_TO_HOST)
+            );
+        }
+        assert_eq!(
+            unsettled_words(CloseWord::Unheard, &not_told, false),
+            Some(LEFT_TO_HOST),
+            "a stop that was not sent leaves the host's own rule"
+        );
+        assert_eq!(
+            unsettled_words(CloseWord::Unheard, &not_told, true),
+            Some(HOST_UNHEARD),
+            "a stop that may have reached the host does not"
+        );
+    }
+
+    /// A close the host tells as the provider's, with no confirmation, is not "OpenAI closed the
+    /// call": the host's connection to it ended.
+    #[test]
+    fn a_provider_closed_end_the_host_could_not_confirm_is_not_said_to_be_openais_close() {
+        let ended = |provider_close| {
+            Cause::Host(HostEnding::Reason {
+                reason: VoiceEndReason::ProviderClosed,
+                provider_close,
+            })
+        };
+        assert_eq!(
+            ended(VoiceProviderClose::Confirmed).words(),
+            "OpenAI closed the call."
+        );
+        assert_eq!(
+            ended(VoiceProviderClose::Unconfirmed).words(),
+            "The host's connection to the call at OpenAI ended."
+        );
+    }
+
+    /// A host that could not find the call, or was not heard from, says its own closing sentence:
+    /// the one that leaves the call to it when nothing says it is closed, and the one that says it
+    /// was closed when the host has since said so.
+    #[test]
+    fn a_host_that_was_lost_or_not_heard_says_its_own_closing_sentence() {
+        let lost = Cause::Host(HostEnding::NotKnown(
+            kr_protocol::voice_host::VoiceHostRefusal::UnknownCall,
+        ));
+        let silent = Cause::Host(HostEnding::Silent);
+        assert_eq!(
+            ended_words(&lost, None, false, false),
+            crate::voice::cause::HOST_FOUND_CLOSED
+        );
+        assert_eq!(
+            ended_words(&silent, None, false, false),
+            crate::voice::cause::HOST_SILENT_SETTLED
+        );
+        for cause in [&lost, &silent] {
+            assert_eq!(
+                cause.words(),
+                crate::voice::cause::HOST_UNHEARD,
+                "the cause's own words are the host's that this phone did not hear from"
+            );
+            assert_eq!(
+                ended_words(cause, Some(crate::voice::cause::HOST_UNHEARD), false, false),
+                crate::voice::cause::HOST_UNHEARD,
+                "the sentence that leaves the call to the host stands alone"
+            );
+            assert_eq!(
+                ended_words(cause, Some(crate::voice::cause::LEFT_TO_HOST), false, true),
+                format!("{} {NEWS_LOST}", crate::voice::cause::LEFT_TO_HOST)
+            );
+        }
+    }
+
+    /// A setup clause is ended by a full stop where another sentence follows it, and only there:
+    /// alone it has none, a clause that already ends in one gets no second, and the causes that are
+    /// sentences are joined as they stand.
+    #[test]
+    fn a_step_clause_is_ended_by_a_full_stop_where_another_sentence_follows_it() {
+        let mismatch = "the host started the call on another provider than the one this device showed, so the call was ended";
+        let clause = format!("The call could not be set up on this device: {mismatch}");
+        let step = Cause::Step(mismatch.to_owned());
+        let left = crate::voice::cause::LEFT_TO_HOST;
+        // Alone: nothing is added.
+        assert_eq!(ended_words(&step, None, false, false), clause);
+        // Before the sentence that leaves the call to the host.
+        assert_eq!(
+            ended_words(&step, Some(left), false, false),
+            "The call could not be set up on this device: the host started the call on another provider than the one this device showed, so the call was ended. The call has ended on this phone. This host starts closing the call at OpenAI two minutes after it last heard from this phone; if it cannot confirm that, the call may keep running on your OpenAI account until OpenAI ends it."
+        );
+        // Before the sentence for a request that may have been carried out.
+        assert_eq!(
+            ended_words(&step, None, true, false),
+            format!("{clause}. {REQUESTS_UNSETTLED}")
+        );
+        // Before both.
+        assert_eq!(
+            ended_words(&step, Some(left), true, false),
+            format!("{clause}. {left} {REQUESTS_UNSETTLED}")
+        );
+        // A clause that ends in a full stop already gets no second one.
+        let stopped = Cause::Step("the service said no.".to_owned());
+        assert_eq!(
+            ended_words(&stopped, Some(left), false, false),
+            format!("The call could not be set up on this device: the service said no. {left}")
+        );
+        // A host that lost its connection to OpenAI has tried to close the call and does not try
+        // again: its end says only that it could not confirm the closure.
+        let lost = Cause::Host(HostEnding::Reason {
+            reason: VoiceEndReason::SidebandLost,
+            provider_close: VoiceProviderClose::Unconfirmed,
+        });
+        assert_eq!(
+            ended_words(
+                &lost,
+                Some(crate::voice::cause::HOST_UNCONFIRMED),
+                false,
+                false
+            ),
+            "The host lost its connection to OpenAI and could not restore it, so the call was ended. The call has ended on this phone. The host could not confirm that OpenAI closed the call, so the call may keep running on your OpenAI account until OpenAI ends it."
+        );
+        assert_eq!(
+            ended_words(&lost, None, false, false),
+            "The host lost its connection to OpenAI and could not restore it, so the call was ended."
+        );
+        // A cause that is a sentence is joined as it stands.
+        assert_eq!(
+            ended_words(&Cause::NativeFailed, Some(left), true, false),
+            format!("The connection to the voice provider failed. {left} {REQUESTS_UNSETTLED}")
+        );
+        assert_eq!(
+            ended_words(&Cause::NativeFailed, None, false, false),
+            "The connection to the voice provider failed."
+        );
+    }
+
+    /// An end is told in whole sentences by what the cause was, what the host said of the provider's
+    /// close, and what the stop came to: the cause's own sentence, then the sentence that says what
+    /// the call is left to, and nothing of the host's own rule unless the stop was not sent.
+    #[test]
+    fn an_end_is_told_in_whole_sentences_by_the_cause_the_word_and_the_stop() {
+        let told = |cause: &Cause, word, stop: &HostEnd, may| {
+            ended_words(cause, unsettled_words(word, stop, may), false, false)
+        };
+        let not_told = HostEnd::NotTold {
+            words: empty_words(),
+        };
+        let not_held = HostEnd::NotHeld {
+            words: empty_words(),
+        };
+        // The person's stop: the cause, then what the host did not say.
+        let requested = Cause::Requested;
+        assert_eq!(
+            told(&requested, CloseWord::Confirmed, &not_held, true),
+            "You ended the call."
+        );
+        for (word, stop, may, left) in [
+            (
+                CloseWord::Unconfirmed,
+                &stop_revoked(false),
+                true,
+                HOST_UNCONFIRMED,
+            ),
+            (
+                CloseWord::Unheard,
+                &stop_revoked(false),
+                true,
+                HOST_UNCONFIRMED,
+            ),
+            (CloseWord::Unheard, &not_held, true, HOST_UNHEARD),
+            (CloseWord::Unheard, &not_told, true, HOST_UNHEARD),
+            (CloseWord::Unheard, &not_told, false, LEFT_TO_HOST),
+        ] {
+            assert_eq!(
+                told(&requested, word, stop, may),
+                format!("You ended the call. {left}"),
+                "{word:?} {stop:?} {may}"
+            );
+        }
+        // A provider's close the host could not confirm: the host's connection ended, and the call is
+        // left to the host's own failure to confirm.
+        let unconfirmed_close = Cause::Host(HostEnding::Reason {
+            reason: VoiceEndReason::ProviderClosed,
+            provider_close: VoiceProviderClose::Unconfirmed,
+        });
+        assert_eq!(
+            told(
+                &unconfirmed_close,
+                CloseWord::Unconfirmed,
+                &stop_revoked(false),
+                true
+            ),
+            format!("The host's connection to the call at OpenAI ended. {HOST_UNCONFIRMED}")
+        );
+        // A host that was not heard from, or could not find the call: the closing sentence of its
+        // own, whatever the host says later.
+        let silent = Cause::Host(HostEnding::Silent);
+        let lost = Cause::Host(HostEnding::NotKnown(
+            kr_protocol::voice_host::VoiceHostRefusal::UnknownCall,
+        ));
+        for (word, stop, may, expected) in [
+            (
+                CloseWord::Confirmed,
+                &not_held,
+                true,
+                crate::voice::cause::HOST_SILENT_SETTLED,
+            ),
+            (
+                CloseWord::Unconfirmed,
+                &stop_revoked(false),
+                true,
+                HOST_UNCONFIRMED,
+            ),
+            (CloseWord::Unheard, &not_held, true, HOST_UNHEARD),
+            (CloseWord::Unheard, &not_told, false, LEFT_TO_HOST),
+        ] {
+            assert_eq!(
+                told(&silent, word, stop, may),
+                expected,
+                "silent: {word:?} {stop:?}"
+            );
+        }
+        assert_eq!(
+            told(&lost, CloseWord::Confirmed, &not_held, true),
+            crate::voice::cause::HOST_FOUND_CLOSED
+        );
+        assert_eq!(
+            told(&lost, CloseWord::Unheard, &not_held, true),
+            HOST_UNHEARD
+        );
+    }
+
+    use crate::voice::host_control::{HostLink, LinkError, LinkFuture};
+    use kr_protocol::voice_host::{
+        VoiceContextSendParams, VoiceContextSendResult, VoiceControlAnswer, VoiceControlParams,
+        VoiceHostCallState,
+    };
+
+    /// A host that answers every heartbeat the same way: a call it closed, with this word of the
+    /// provider's close, or, with no word, a call that is still open.
+    struct HeartbeatAnswers(Option<VoiceProviderClose>);
+
+    impl HostLink for HeartbeatAnswers {
+        fn control<'a>(
+            &'a self,
+            _action_id: ActionId,
+            _params: &'a VoiceControlParams,
+        ) -> LinkFuture<'a, VoiceControlAnswer> {
+            let answer = match self.0 {
+                Some(word) => VoiceControlAnswer::Heartbeat {
+                    state: VoiceHostCallState::Closed {
+                        reason: VoiceEndReason::Stop,
+                    },
+                    remaining_seconds: 0,
+                    news: Vec::new(),
+                    dropped: false,
+                    provider_close: Nullable::some(word),
+                },
+                None => VoiceControlAnswer::Heartbeat {
+                    state: VoiceHostCallState::Open,
+                    remaining_seconds: 100,
+                    news: Vec::new(),
+                    dropped: false,
+                    provider_close: Nullable::null(),
+                },
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+
+        fn send_context<'a>(
+            &'a self,
+            _action_id: ActionId,
+            _params: &'a VoiceContextSendParams,
+        ) -> LinkFuture<'a, VoiceContextSendResult> {
+            Box::pin(async { Err(LinkError::NotSent) })
+        }
+    }
+
+    /// A host control on a stand-in host, whose first heartbeat has been answered and told, and
+    /// whose feed nobody has read.
+    async fn a_control_whose_news_is_unread(
+        host: Arc<HeartbeatAnswers>,
+    ) -> (HostControl, ControlFeed) {
+        let (control, events) = HostControl::open(
+            host,
+            VoiceSessionId::new(kr_ipc::new_uuid()),
+            HostLimits {
+                beat: Duration::from_secs(3_600),
+                miss_after: Duration::from_secs(10),
+                silent_after: Duration::from_secs(7_200),
+                within: Duration::from_secs(20),
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        (control, ControlFeed::Host(events))
+    }
+
+    /// The word is read after the news a stopped control still held: the closed call's end sits in
+    /// the feed when the word is asked for, and the word it told is the one read.
+    #[tokio::test(start_paused = true)]
+    async fn the_word_is_read_after_the_news_a_stopped_control_still_held() {
+        let evidence = CloseEvidence::default();
+        let (control, feed) = a_control_whose_news_is_unread(Arc::new(HeartbeatAnswers(Some(
+            VoiceProviderClose::Confirmed,
+        ))))
+        .await;
+        let draining = super::drain_control_news(feed, &evidence);
+        let word = super::read_the_word_of_a_stopped_control(
+            Some(&control),
+            Some(draining),
+            &evidence,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(
+            word,
+            CloseWord::Confirmed,
+            "the word the stopped control had told is read before it is asked for"
+        );
+        assert_eq!(evidence.get(), Some(VoiceProviderClose::Confirmed));
+    }
+
+    /// A control that would tell for ever is stopped before its news is collected: its heartbeat task
+    /// is over, and so no longer holds the host, once the collection returns, and an open call told
+    /// no word.
+    #[tokio::test(start_paused = true)]
+    async fn a_control_that_would_tell_for_ever_is_stopped_before_its_news_is_collected() {
+        let evidence = CloseEvidence::default();
+        let host = Arc::new(HeartbeatAnswers(None));
+        let (control, feed) = a_control_whose_news_is_unread(Arc::clone(&host)).await;
+        // This case, the control and the control's heartbeat task hold the host.
+        let holders_while_it_runs = Arc::strong_count(&host);
+        let draining = super::drain_control_news(feed, &evidence);
+        let word = super::read_the_word_of_a_stopped_control(
+            Some(&control),
+            Some(draining),
+            &evidence,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(
+            Arc::strong_count(&host),
+            holders_while_it_runs - 1,
+            "the stopped control's heartbeat task is over when the collection returns"
+        );
+        assert_eq!(word, CloseWord::Unheard, "an open call told no word");
+    }
+
+    /// The news the host's control told while the call closed is read to its end before the word of
+    /// the provider's close is: a word told by news that was still on its way is in the evidence
+    /// once the collection returns.
+    #[tokio::test(start_paused = true)]
+    async fn collecting_the_close_evidence_reads_the_news_a_stopped_control_still_held() {
+        let evidence = CloseEvidence::default();
+        let (news, mut feed) = mpsc::channel::<CallNews>(4);
+        let offered = evidence.clone();
+        let draining = tokio::spawn(async move {
+            let mut last = None;
+            while let Some(news) = feed.recv().await {
+                super::note_while_closing(news, &mut last, &offered);
+            }
+            last
+        });
+        news.send(CallNews::Host(HostNews::Ended(HostEnding::Reason {
+            reason: VoiceEndReason::Deadline,
+            provider_close: VoiceProviderClose::Confirmed,
+        })))
+        .await
+        .expect("the drain is reading");
+        // The control stops: its feed ends once what it told has been read.
+        drop(news);
+        super::collect_close_evidence(Some(draining), Duration::from_secs(20)).await;
+        assert_eq!(
+            evidence.get(),
+            Some(VoiceProviderClose::Confirmed),
+            "the word the control told is read before the end is recorded"
+        );
+        // No drain, no wait.
+        super::collect_close_evidence(None, Duration::from_secs(20)).await;
+    }
+
+    /// A drain that does not end within the bound is aborted and awaited, so nothing of it runs on
+    /// after the final read, and the collection ends at the bound and not when the drain would.
+    #[tokio::test(start_paused = true)]
+    async fn collecting_the_close_evidence_ends_at_its_bound_and_leaves_no_drain_running() {
+        let within = Duration::from_secs(20);
+        let (news, mut feed) = mpsc::channel::<CallNews>(4);
+        let draining = tokio::spawn(async move {
+            let mut last = None;
+            let evidence = CloseEvidence::default();
+            while let Some(news) = feed.recv().await {
+                super::note_while_closing(news, &mut last, &evidence);
+            }
+            last
+        });
+        let watch = draining.abort_handle();
+        // The feed would end after ten times the bound.
+        tokio::spawn(async move {
+            tokio::time::sleep(within * 10).await;
+            drop(news);
+        });
+        let began = Instant::now();
+        super::collect_close_evidence(Some(draining), within).await;
+        let spent = began.elapsed();
+        assert_eq!(spent, within, "the collection ends at its bound");
+        assert!(
+            watch.is_finished(),
+            "the drain that did not end in time was aborted and awaited"
         );
     }
 }

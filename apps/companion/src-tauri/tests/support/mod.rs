@@ -1558,6 +1558,8 @@ struct LinkState {
     /// What to do to the host's next answer that is a challenge for a spoken request's
     /// confirmation, once: the host answers, and the caller is handed the answer as this changed it.
     altering_challenge: Option<ChallengeChange>,
+    /// A change to make to the next result that says a request was performed, once.
+    altering_performed: Option<ChallengeChange>,
     /// The parameters of the latest `voice.delegate` sent, which a change to a challenge is made
     /// beside: what the digest it carries is computed over.
     delegate_params: Option<kr_protocol::voice::VoiceDelegateParams>,
@@ -1570,6 +1572,11 @@ struct LinkState {
     /// Whether the next answer to a `session.read` is for another session than the one asked for,
     /// as a host at fault would give.
     answering_read_for_another: bool,
+    /// Whether the next answer to a `voice.control` heartbeat is a refusal that the host holds no
+    /// such call, as a host that does not know the call for this device would give.
+    answering_control_unknown: bool,
+    /// The connections made so far, to be ended by [`LinkControl::end_live_connections`].
+    live: Vec<std::sync::Weak<Tapped>>,
     /// The method of the requests whose answer is replaced by a result nothing can read as that
     /// method's result: the host answers, and the caller is handed something else.
     garbling_answer_to: Option<String>,
@@ -1929,6 +1936,21 @@ impl LinkControl {
         self.state.lock().expect("the record").altering_challenge = Some(Arc::new(change));
     }
 
+    /// Changes the next result that says a spoken request was performed, once, before the caller
+    /// reads it: the host performed what it performed and the caller is handed `change` of its
+    /// result, given the parameters of the request it answers.
+    pub fn change_the_next_performed_result(
+        &self,
+        change: impl Fn(
+            &mut kr_protocol::voice::VoiceDelegateResult,
+            &kr_protocol::voice::VoiceDelegateParams,
+        ) + Send
+        + Sync
+        + 'static,
+    ) {
+        self.state.lock().expect("the record").altering_performed = Some(Arc::new(change));
+    }
+
     /// Answers the next `voice.delegate` with a receipt for its action, as a host that held the
     /// action and said no more would, in place of the method's result: the host acts on the request
     /// all the same, and the caller is handed the receipt.
@@ -1942,6 +1964,25 @@ impl LinkControl {
     /// it admits and does not perform, so this is the one way a case gives a call that answer.
     pub fn answer_the_next_delegation_as_admitted(&self) {
         self.state.lock().expect("the record").admitting_delegate = true;
+    }
+
+    /// Makes the next answer to a `voice.control` heartbeat, once, a refusal that the host holds no
+    /// such call, as a host that does not know the call for this device gives, whether or not it
+    /// still holds the call.
+    pub fn answer_the_next_control_as_unknown_call(&self) {
+        self.state
+            .lock()
+            .expect("the record")
+            .answering_control_unknown = true;
+    }
+
+    /// Ends every connection made so far, as a network that drops them would: the next send or read
+    /// on each fails. Connections made afterwards are not touched.
+    pub fn end_live_connections(&self) {
+        let live = std::mem::take(&mut self.state.lock().expect("the record").live);
+        for connection in live.iter().filter_map(std::sync::Weak::upgrade) {
+            kr_client::transport::ControlTransport::close(&*connection);
+        }
     }
 
     /// Makes the next answer to a `session.read`, once, a read of another session than the one
@@ -2202,22 +2243,54 @@ impl LinkControl {
         &self,
         response: &kr_protocol::envelope::Response,
     ) -> Option<kr_protocol::envelope::Response> {
+        self.result_changed(
+            response,
+            |outcome| {
+                matches!(
+                    outcome,
+                    kr_protocol::voice::VoiceDelegationOutcome::ConfirmationRequired { .. }
+                )
+            },
+            |state| state.altering_challenge.take(),
+        )
+    }
+
+    /// What the next performed result is to be changed to, taking it, when `response` carries one.
+    fn performed_changed(
+        &self,
+        response: &kr_protocol::envelope::Response,
+    ) -> Option<kr_protocol::envelope::Response> {
+        self.result_changed(
+            response,
+            |outcome| {
+                matches!(
+                    outcome,
+                    kr_protocol::voice::VoiceDelegationOutcome::Performed { .. }
+                )
+            },
+            |state| state.altering_performed.take(),
+        )
+    }
+
+    /// `response` with the result of a spoken request changed by the change `take` takes, when the
+    /// result's outcome is one `wanted` accepts and a change is waiting.
+    fn result_changed(
+        &self,
+        response: &kr_protocol::envelope::Response,
+        wanted: fn(&kr_protocol::voice::VoiceDelegationOutcome) -> bool,
+        take: fn(&mut LinkState) -> Option<ChallengeChange>,
+    ) -> Option<kr_protocol::envelope::Response> {
         let kr_protocol::envelope::Outcome::Ok(value) = &response.outcome else {
             return None;
         };
         let mut result: kr_protocol::voice::VoiceDelegateResult = value.to_typed().ok()?;
-        if !matches!(
-            result.outcome,
-            kr_protocol::voice::VoiceDelegationOutcome::ConfirmationRequired { .. }
-        ) {
+        if !wanted(&result.outcome) {
             return None;
         }
         let (change, params) = {
             let mut state = self.state.lock().expect("the record");
-            (
-                state.altering_challenge.take()?,
-                state.delegate_params.clone()?,
-            )
+            state.delegate_params.as_ref()?;
+            (take(&mut state)?, state.delegate_params.clone()?)
         };
         change(&mut result, &params);
         let mut response = response.clone();
@@ -2250,6 +2323,39 @@ impl LinkControl {
         let mut response = response.clone();
         response.outcome = kr_protocol::envelope::Outcome::Ok(
             kr_protocol::envelope::ParamsValue::from_typed(&result).ok()?,
+        );
+        Some(response)
+    }
+
+    /// `response` as a refusal that the host holds no such call, taking the change, when it is the
+    /// answer to a heartbeat and the test asked for the next one to be changed.
+    fn control_made_unknown(
+        &self,
+        response: &kr_protocol::envelope::Response,
+    ) -> Option<kr_protocol::envelope::Response> {
+        use kr_protocol::voice_host::{VoiceControlAnswer, VoiceHostRefusal};
+        let kr_protocol::envelope::Outcome::Ok(value) = &response.outcome else {
+            return None;
+        };
+        let answer: VoiceControlAnswer = value.to_typed().ok()?;
+        if !matches!(answer, VoiceControlAnswer::Heartbeat { .. }) {
+            return None;
+        }
+        if !std::mem::take(
+            &mut self
+                .state
+                .lock()
+                .expect("the record")
+                .answering_control_unknown,
+        ) {
+            return None;
+        }
+        let mut response = response.clone();
+        response.outcome = kr_protocol::envelope::Outcome::Ok(
+            kr_protocol::envelope::ParamsValue::from_typed(&VoiceControlAnswer::Refused {
+                reason: VoiceHostRefusal::UnknownCall,
+            })
+            .ok()?,
         );
         Some(response)
     }
@@ -2500,7 +2606,7 @@ impl ControlledLink {
         if ending {
             transport.close();
         }
-        Ok(Arc::new(Tapped {
+        let tapped = Arc::new(Tapped {
             inner: transport,
             control: Arc::clone(&self.control),
             garbled: Mutex::new(Vec::new()),
@@ -2509,7 +2615,14 @@ impl ControlledLink {
             asked: Mutex::new(std::collections::HashMap::new()),
             refusing_connection,
             refused: std::sync::atomic::AtomicBool::new(false),
-        }))
+        });
+        self.control
+            .state
+            .lock()
+            .expect("the record")
+            .live
+            .push(Arc::downgrade(&tapped));
+        Ok(tapped)
     }
 }
 
@@ -2924,8 +3037,10 @@ impl kr_client::transport::ControlTransport for Tapped {
                         None => match self
                             .control
                             .challenge_changed(&response)
+                            .or_else(|| self.control.performed_changed(&response))
                             .or_else(|| self.control.session_read_changed(&response))
                             .or_else(|| self.admitted_answer(&response))
+                            .or_else(|| self.control.control_made_unknown(&response))
                         {
                             Some(changed) => ControlFrame::Response(changed),
                             None => ControlFrame::Response(response),

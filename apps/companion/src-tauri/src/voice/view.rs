@@ -46,6 +46,9 @@ pub struct VoiceCallState {
     pub ended: Option<EndedView>,
     /// The delegations the provider announced, and what this version did with each.
     pub delegations: Vec<DelegationRow>,
+    /// How the host's sender is getting on with the call's opening context, once the call has
+    /// asked it, in words for a person.
+    pub context: Option<ContextView>,
     /// What the call met that a person is told, each problem once, from the moment it was met until
     /// another call begins: on the running call, and after it for the person who starts the next.
     pub problems: Vec<CallProblem>,
@@ -89,6 +92,7 @@ impl VoiceCallState {
             session: None,
             ended: None,
             delegations: Vec::new(),
+            context: None,
             problems: Vec::new(),
             owed: Vec::new(),
             owner: 0,
@@ -158,7 +162,9 @@ impl VoiceCallState {
         }
     }
 
-    /// Notes something owed until its `until_ms`, and forgets what has lapsed by `now_ms`.
+    /// Notes something owed until its `until_ms`, and forgets what has lapsed by `now_ms`: a call
+    /// left to the host does not lapse, and stands until the host's answer or a later start shows it
+    /// closed.
     ///
     /// Nothing that has not lapsed is dropped to make room: a grant the host may still hold open is
     /// told to the person until it ends, however many there are. The list is bounded by time, as
@@ -168,7 +174,7 @@ impl VoiceCallState {
     /// shown for ever. A hidden one is dropped, oldest first, when one host has more than
     /// `MAX_HIDDEN_STARTS` of them, and no shown notice is ever dropped to make room.
     pub fn owe(&mut self, now_ms: u64, owed: OwedView) {
-        self.owed.retain(|each| each.until_ms > now_ms);
+        self.owed.retain(|each| !each.lapsed(now_ms));
         let host = owed.host;
         let hidden = owed.is_hidden_start();
         self.owed.push(owed);
@@ -282,6 +288,23 @@ pub struct CallProblem {
     pub over: bool,
 }
 
+/// Where the host's sender stands with the call's opening context, as a person reads it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ContextView {
+    /// `sending`, `done` or `stopped`, which the screen branches on.
+    pub state: String,
+    /// How many parts the host has sent.
+    pub appended: u32,
+    /// How many parts it has to send, or none while it has not said.
+    pub of: u32,
+    /// How many parts the host sent and did not learn whether the provider took.
+    pub unconfirmed: u32,
+    /// What stopped it, for `stopped`.
+    pub stopped_by: Option<String>,
+    /// What a person is told.
+    pub words: String,
+}
+
 /// Something this device could not finish, which the host may still hold open.
 #[derive(Clone, Debug, Serialize)]
 pub struct OwedView {
@@ -316,6 +339,10 @@ pub struct OwedView {
 /// What a person is told of a start whose answer never came.
 const START_UNKNOWN_WORDS: &str = "The host never said whether it created the call. If it did, \
      its grant ends by itself when the call was to close.";
+/// What a person is told of a start on the host's own key whose answer never came.
+const START_UNKNOWN_OWN_KEY_WORDS: &str = "The host never said whether it created the call. If it \
+     did, the call runs on your OpenAI account and OpenAI may charge you until the host closes it; \
+     this host tries to close any call it finds when it restarts.";
 /// What a person is told of a start whose answer was a typed `creation_unknown`.
 const START_UNCONFIRMED_WORDS: &str = "The host could not confirm whether the voice service \
      created the call. If it did, you may be charged for it.";
@@ -342,6 +369,22 @@ impl HostEnd {
     pub const fn settles(&self) -> bool {
         matches!(self, Self::Revoked { .. } | Self::NotHeld { .. })
     }
+
+    /// Whether the host's answer says the call is closed at its provider: it revoked the grant and
+    /// the provider confirmed the closure. A revoked grant alone is not a closed call, and neither
+    /// is a host that holds no such call: the host takes a call out of its list before it closes the
+    /// call at the provider, so after a hang-up the provider did not confirm it holds no call of this
+    /// device by that name and the call can still run on its owner's account.
+    #[must_use]
+    pub const fn confirms_closure(&self) -> bool {
+        matches!(
+            self,
+            Self::Revoked {
+                broker_notified: true,
+                ..
+            }
+        )
+    }
 }
 
 impl OwedView {
@@ -363,12 +406,22 @@ impl OwedView {
         }
     }
 
-    /// A start `host` never said it answered, which may have made a call.
+    /// A start `host` never said it answered, which may have made a call. A call on the host's own
+    /// key is charged to the owner's account at the provider until the host closes it, and the
+    /// notice says so.
     #[must_use]
-    pub fn start_unknown(action_id: ActionId, host: &CallHost) -> Self {
+    pub fn start_unknown(
+        action_id: ActionId,
+        host: &CallHost,
+        provider: super::CallProvider,
+    ) -> Self {
         Self {
             kind: START_UNKNOWN.to_owned(),
-            words: START_UNKNOWN_WORDS.to_owned(),
+            words: match provider {
+                super::CallProvider::Managed => START_UNKNOWN_WORDS,
+                super::CallProvider::OwnKey => START_UNKNOWN_OWN_KEY_WORDS,
+            }
+            .to_owned(),
             action_id: Some(action_id.to_string()),
             until_ms: NO_LAPSE_MS,
             ..Self::of(host)
@@ -384,6 +437,39 @@ impl OwedView {
             words: START_UNCONFIRMED_WORDS.to_owned(),
             action_id: Some(action_id.to_string()),
             until_ms: NO_LAPSE_MS,
+            ..Self::of(host)
+        }
+    }
+
+    /// The kind of an entry for a call on the host's own key that this phone left to the host.
+    pub const HOST_CLOSE: &'static str = "host_close";
+
+    /// Whether this entry has ended by itself by `now_ms`. A call left to the host does not end by
+    /// itself: the phone cannot learn whether the host closed it at the provider, and the grant
+    /// ending says nothing of that. It stands until the host's answer, or a start the host accepts,
+    /// shows the call closed.
+    #[must_use]
+    pub fn lapsed(&self, now_ms: u64) -> bool {
+        self.kind != Self::HOST_CLOSE && self.until_ms <= now_ms
+    }
+
+    /// A call on the host's own key that this phone left to the host, for the reason `words`: this
+    /// device cannot learn whether the host closed it at the provider. `until_ms` is when the call's
+    /// grant ends, and the entry stands after that, until the host's answer or the person's next
+    /// start shows the call closed.
+    #[must_use]
+    pub fn left_to_host(
+        voice_session_id: VoiceSessionId,
+        until_ms: u64,
+        words: &str,
+        host: &CallHost,
+    ) -> Self {
+        Self {
+            kind: Self::HOST_CLOSE.to_owned(),
+            words: words.to_owned(),
+            action_id: None,
+            voice_session_id: Some(voice_session_id.to_string()),
+            until_ms,
             ..Self::of(host)
         }
     }
@@ -416,15 +502,13 @@ impl OwedView {
     }
 
     /// Hides this start's notice: the entry stays, as `kind`, with words that are true when a
-    /// person reads them.
+    /// person reads them. A start that was never answered keeps the words it was shown with, which
+    /// are those of its provider.
     fn become_hidden(&mut self, kind: &str) {
         self.kind = kind.to_owned();
-        self.words = if kind == START_UNANSWERED {
-            START_UNKNOWN_WORDS
-        } else {
-            START_KEPT_WORDS
+        if kind != START_UNANSWERED {
+            self.words = START_KEPT_WORDS.to_owned();
         }
-        .to_owned();
     }
 
     /// A service `host` made a call for, that the voice service has not said it closed, though this
@@ -475,13 +559,19 @@ pub enum HostEnd {
     Revoked {
         /// The status of its fence, as the page reads it.
         fence: VoiceFence,
-        /// Whether the host also told the voice service the call ended.
+        /// Whether the host confirmed the close at the provider: that it told the voice service the
+        /// call ended, for a call the voice service controls, or that OpenAI confirmed the close,
+        /// for a call on the host's own key.
         broker_notified: bool,
     },
     /// The host answered the stop with a refusal that says it holds no call of this device by that
-    /// name: it ended the call, it started again, or the call is another device's. A stop from
-    /// this device can end nothing more there. It does not say a grant is gone, or that a fence the
-    /// host owes its workers is done; the host keeps what it owes.
+    /// name: it took the call out of its list, it started again, or the call is another device's.
+    /// A stop from this device can end nothing more there. It does not say that the provider
+    /// closed the call (the host takes a call out of its list before it closes it there), that a
+    /// grant is gone, or that a fence the host owes its workers is done; the host keeps what it
+    /// owes. For a call the host controls, the device then looks for the provider's close word in
+    /// the host's final status, and with none it tells the person that it did not hear from the
+    /// host that the provider closed the call.
     NotHeld {
         /// What the host said.
         words: String,
@@ -705,6 +795,61 @@ mod tests {
                 ("revocation".to_owned(), String::new()),
             ]
         );
+    }
+
+    /// What is owed ends by itself at its moment, except a call left to the host, which stands until
+    /// the host's answer or a later start shows it closed: the grant ending says nothing of the
+    /// provider's closure.
+    #[test]
+    fn what_is_owed_lapses_at_its_moment_but_a_call_left_to_the_host_does_not() {
+        let mut left = owed(1_000);
+        left.kind = OwedView::HOST_CLOSE.to_owned();
+        assert!(
+            owed(1_000).lapsed(1_000),
+            "a revocation ends with the grant"
+        );
+        assert!(!owed(1_000).lapsed(999));
+        assert!(
+            !left.lapsed(1_000),
+            "a call left to the host stands past the grant"
+        );
+        assert!(!left.lapsed(u64::MAX));
+        let mut state = VoiceCallState::no_call();
+        state.owe(0, left);
+        state.owe(5_000, owed(10_000));
+        state.owe(20_000, owed(30_000));
+        let kinds: Vec<&str> = state.owed.iter().map(|each| each.kind.as_str()).collect();
+        assert_eq!(kinds, [OwedView::HOST_CLOSE, "revocation"], "{kinds:?}");
+    }
+
+    /// The host's answer to the stop that ends a call confirms the closure only when it revoked the
+    /// grant and the provider confirmed it: a revoked grant with the closure unconfirmed does not,
+    /// and neither does a host that holds no such call, which has not said that the provider closed
+    /// it.
+    #[test]
+    fn a_revoked_grant_confirms_the_closure_only_when_the_provider_confirmed_it() {
+        let revoked = |broker_notified| HostEnd::Revoked {
+            fence: VoiceFence::NotOwed,
+            broker_notified,
+        };
+        assert!(revoked(false).settles(), "the grant is gone either way");
+        assert!(revoked(true).confirms_closure());
+        assert!(!revoked(false).confirms_closure());
+        let words = String::new();
+        assert!(
+            !HostEnd::NotHeld {
+                words: words.clone()
+            }
+            .confirms_closure()
+        );
+        assert!(
+            !HostEnd::Refused {
+                words: words.clone()
+            }
+            .confirms_closure()
+        );
+        assert!(!HostEnd::NotTold { words }.confirms_closure());
+        assert!(!HostEnd::NotNeeded.confirms_closure());
     }
 
     /// Each problem a call met is kept: a later one of another kind is beside the first and does not

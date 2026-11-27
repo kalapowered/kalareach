@@ -86,6 +86,7 @@ use kr_protocol::voice::{
     VoiceAction, VoiceActionPlan, VoiceConfirmationRequest, VoiceDelegateParams,
     VoiceDelegateResult, VoiceDelegationId, VoiceDelegationOutcome,
 };
+use kr_protocol::voice_host::VoiceNote;
 use net_support::Host;
 use serde_json::json;
 use support::call::{OFFER, ScriptedCalls};
@@ -262,7 +263,17 @@ struct Scene {
     link: Arc<LinkControl>,
     /// The person's side of the ceremony: what they do when asked, and what they were asked.
     ceremony: Arc<ScriptedCeremony>,
+    /// OpenAI as the host reaches it, when the host's voice provider is its owner's own key.
+    openai: Option<OpenAi>,
+    /// Held while the daemon runs, so that the provider keeps reaching OpenAI by the stand-in.
+    _placed: Option<kr_controller::voice::own_key_hooks::Placed>,
 }
+
+/// The stand-in for OpenAI that a host on its owner's own key reaches.
+type OpenAi = kr_client::services::own_voice::stand_in::StandIn;
+
+/// The key the host holds for its own-key calls.
+const OWN_KEY: &str = "kr-test-voice-key-held-01234567890";
 
 impl Scene {
     fn host(&self) -> &Host {
@@ -381,15 +392,33 @@ impl Scene {
         state
     }
 
+    /// Asks for a start on the host owner's own key the way the page does: no rate is named.
+    fn own_start_request(&self, prepared: &serde_json::Value) -> serde_json::Value {
+        json!({
+            "subject": {},
+            "params": {
+                "provider": "own_key",
+                "session_ids": [self.session],
+                "duration_seconds": 1800,
+                "reasoning_budget_minor": null,
+                "prepared": prepared["prepared"],
+                "expected_rate_version": null,
+            },
+        })
+    }
+
     /// Asks for a start the way the page does, after reading what a call would be.
     fn start_request(&self, prepared: &serde_json::Value) -> serde_json::Value {
         json!({
             "subject": {},
-            "sessionIds": [self.session],
-            "durationSeconds": 600,
-            "reasoningBudgetMinor": null,
-            "prepared": prepared["prepared"],
-            "expectedRateVersion": prepared["provider"]["managed"]["terms"]["rate"]["version"],
+            "params": {
+                "provider": "managed",
+                "session_ids": [self.session],
+                "duration_seconds": 600,
+                "reasoning_budget_minor": null,
+                "prepared": prepared["prepared"],
+                "expected_rate_version": prepared["provider"]["managed"]["terms"]["rate"]["version"],
+            },
         })
     }
 
@@ -415,6 +444,9 @@ impl Scene {
 struct Standing {
     rights: Vec<ActionRight>,
     voice_actions: serde_json::Value,
+    /// OpenAI as the host reaches it, for a host whose voice provider is its owner's own key and
+    /// which holds one.
+    own_key: Option<OpenAi>,
 }
 
 impl Default for Standing {
@@ -422,6 +454,7 @@ impl Default for Standing {
         Self {
             rights: vec![ActionRight::SessionView, ActionRight::AgentPrompt],
             voice_actions: serde_json::Value::Null,
+            own_key: None,
         }
     }
 }
@@ -533,7 +566,54 @@ async fn scene_replacing(
     replacing: impl FnOnce(Service) -> Service,
 ) -> Scene {
     let stand_in = StandIn::start().await;
-    let (host, owner, workers) = if sessions == 0 {
+    let mut placed = None;
+    let (host, owner, workers) = if let Some(openai) = &standing.own_key {
+        let owner = DeviceKeys::generate().expect("owner keys");
+        let (host, hooks) = Host::start_with_own_voice(&owner, Arc::new(openai.clone())).await;
+        placed = Some(hooks);
+        // The sessions a host runs are adopted when it starts again over a tree that holds their
+        // workers, as for every host a case gives real sessions.
+        let (host, workers) = if sessions == 0 {
+            (host, Vec::new())
+        } else {
+            let stopped = host.shut_down().await;
+            let mut workers = Vec::new();
+            for display in 1..=sessions {
+                workers.push(
+                    net_support::worker::Worker::start_reserved(stopped.tree(), display).await,
+                );
+            }
+            let settings = stopped.settings().clone();
+            let host = stopped.start(settings).await;
+            let adopted = net_support::worker::Adopted {
+                host,
+                owner: owner.clone(),
+                workers,
+            };
+            for worker in &adopted.workers {
+                adopted.until_adopted(worker).await;
+            }
+            (adopted.host, adopted.workers)
+        };
+        let held = host
+            .client()
+            .await
+            .mutate(
+                HostMethod::VoiceCredentialSet,
+                kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+                kr_protocol::envelope::ActionTarget::environment(host.environment_id),
+                &kr_protocol::voice_credential::VoiceCredentialSetParams {
+                    kind: kr_protocol::voice_credential::VoiceCredentialKind::OpenaiLive,
+                    key: kr_protocol::delivery::SecretText::new(OWN_KEY).expect("a key"),
+                },
+            )
+            .await;
+        assert!(
+            matches!(held, Ok(Ok(_))),
+            "the host holds the owner's key: {held:?}"
+        );
+        (host, owner, workers)
+    } else if sessions == 0 {
         let owner = DeviceKeys::generate().expect("owner keys");
         let host = Host::start_with_document(&owner, &document_naming(stand_in.origin())).await;
         (host, owner, Vec::new())
@@ -629,6 +709,8 @@ async fn scene_replacing(
         workers,
         link,
         ceremony,
+        openai: standing.own_key.clone(),
+        _placed: placed,
     };
     tokio::time::timeout(WATCHDOG, async {
         loop {
@@ -2098,10 +2180,18 @@ async fn a_service_that_is_down_at_the_hang_up_still_stops_the_media_and_revokes
             state["control"] == "unreachable"
         })
         .await;
+    // A call the voice service controls has no final status at the host: the stop that answers a
+    // revoked grant with nothing confirmed asks the host nothing more.
+    let controls_before = scene.link.sent(HostMethod::VoiceControl);
     let closed = scene
         .call("voice_stop", json!({ "voiceSessionId": null }))
         .expect("the hang-up is answered");
     assert_eq!(closed["closed_locally"], true, "{closed}");
+    assert_eq!(
+        scene.link.sent(HostMethod::VoiceControl),
+        controls_before,
+        "no look for a final status is made for a call the voice service controls"
+    );
 
     assert!(
         scene.platform.commands().contains(&"stop".to_owned()),
@@ -3988,6 +4078,7 @@ impl companion_tauri::voice::HostReach for FailsWhenTold {
 /// What a start asks for, as the page asks for it.
 fn request_of(scene: &Scene, prepared: &serde_json::Value) -> companion_tauri::voice::StartRequest {
     companion_tauri::voice::StartRequest {
+        provider: companion_tauri::voice::CallProvider::Managed,
         session_ids: vec![scene.session.parse().expect("a session")],
         duration_seconds: 600,
         reasoning_budget_minor: None,
@@ -4227,6 +4318,45 @@ async fn an_owner_that_fails_while_asking_what_became_of_a_start_leaves_the_star
     scene.stop_host().await;
 }
 
+/// The owner fails while it asks the host what became of a start on the host's own key whose answer
+/// was lost. The host may have made a call on its owner's account, so the supervisor stops the media
+/// and keeps the start as owed, and the end says that the host may hold the call and not the voice
+/// service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_that_fails_while_asking_what_became_of_an_own_key_start_names_the_host_and_not_the_service()
+ {
+    let mut scene = own_scene(Timings {
+        start_within: Duration::ZERO,
+        repeat_delays: [Duration::from_millis(20); 3],
+        ..own_timings()
+    })
+    .await;
+    scene.link.lose_the_answer_to(Some(HostMethod::VoiceStart));
+    let prepared = scene.prepared().await;
+    let reach = failing_reach(&scene, FailsAt::Reaching, 1);
+    let calls = scene.phone.companion.app.state::<Calls>();
+
+    scene.open_a_window_at_the_next_end();
+    let refused = calls
+        .start(
+            own_request_of(&scene, &prepared),
+            Arc::clone(&reach) as Arc<dyn companion_tauri::voice::HostReach>,
+            Arc::clone(&scene.tokens),
+        )
+        .await;
+
+    assert!(refused.is_err(), "the owner failed before it could answer");
+    let ended = scene
+        .end_with_what_it_owes("owner_failed", "start_unknown")
+        .await;
+    assert!(scene.platform.count("stop") >= 1, "the media is stopped");
+    assert_eq!(
+        ended["ended"]["broker"], "host_unknown",
+        "the host may hold the call, not the voice service: {ended}"
+    );
+    scene.stop_host().await;
+}
+
 /// The owner fails before it has kept anything to finish: no call was named to it, and it wrote no
 /// end. The supervisor writes one, so that a screen that reads the device after the slot is free
 /// finds that the call stopped working, and that nothing is known of the media, and the next call
@@ -4268,7 +4398,7 @@ async fn a_start_the_host_refuses_is_recorded_in_its_words_and_without_its_code(
     let mut scene = scene().await;
     let prepared = scene.prepared().await;
     let mut request = scene.start_request(&prepared);
-    request["sessionIds"] =
+    request["params"]["session_ids"] =
         json!([kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()).to_string()]);
 
     let answer = scene.call("voice_start", request);
@@ -5016,7 +5146,7 @@ async fn a_start_the_host_refuses_is_not_owed_while_the_media_stops() {
     let _holding = scene.platform.release_when_done("stop");
     let prepared = scene.prepared().await;
     let mut request = scene.start_request(&prepared);
-    request["sessionIds"] =
+    request["params"]["session_ids"] =
         json!([kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()).to_string()]);
 
     let starting = scene.phone.companion.start_call("voice_start", request);
@@ -5062,7 +5192,7 @@ async fn a_start_the_host_declines_is_not_owed_while_the_media_stops() {
     let mut request = scene.start_request(&prepared);
     // A digest of a call that is not the one the host would make now: the host declines the start
     // before it asks the service for anything.
-    request["prepared"] =
+    request["params"]["prepared"] =
         serde_json::to_value(kr_protocol::scalars::Digest256::from_bytes([9; 32]))
             .expect("a digest");
 
@@ -7893,6 +8023,7 @@ async fn closing_with(timings: Timings) -> Scene {
                 "compose_prompt",
                 "close_session"
             ]),
+            own_key: None,
         },
         |service| service,
     )
@@ -8699,4 +8830,2933 @@ async fn a_session_number_read_for_another_session_is_not_put_to_the_person() {
     assert!(!scene.is_closed().await);
     hang_up(&scene);
     scene.stop_host().await;
+}
+
+// -------------------------------------------------------------------------------------------------
+// A call on the host owner's own key
+//
+// The host holds the owner's OpenAI key and reaches OpenAI by a stand-in for it; the phone is paired
+// as a manager of the host and holds no account. Its control of the call is the host's methods, and
+// the managed voice service stand-in beside it records anything the phone asks of it.
+// -------------------------------------------------------------------------------------------------
+
+/// What a phone is paired to do when it may spend the host's key.
+const MANAGER: [ActionRight; 3] = [
+    ActionRight::SessionView,
+    ActionRight::AgentPrompt,
+    ActionRight::HostManage,
+];
+
+/// What a person is told when a call on the host's key has ended on this phone and the host did not
+/// confirm that OpenAI closed the call: it said so, or it revoked the grant and confirmed nothing.
+const HOST_UNCONFIRMED_WORDS: &str = "The call has ended on this phone. The host could not confirm that OpenAI closed the call, so the call may keep running on your OpenAI account until OpenAI ends it.";
+/// What a person is told when the host was asked and never told the phone that OpenAI closed the
+/// call: a stop that may have reached it, or a host that holds no such call.
+const HOST_UNHEARD_WORDS: &str = "The call has ended on this phone. This phone did not hear from the host that OpenAI closed the call, so the call may keep running on your OpenAI account until OpenAI ends it.";
+const LEFT_TO_HOST_WORDS: &str = "The call has ended on this phone. This host starts closing the call at OpenAI two minutes after it last heard from this phone; if it cannot confirm that, the call may keep running on your OpenAI account until OpenAI ends it.";
+
+/// What a person is told when the host did not answer for two minutes and then said, in its answer to
+/// the phone's stop, that the call is over.
+const HOST_SILENT_SETTLED_WORDS: &str = "This phone heard nothing from the host for two minutes, so the call ended on this phone. The host has since said that the call is over.";
+
+/// Timings under which the phone's heartbeat to the host is quick.
+fn own_timings() -> Timings {
+    Timings {
+        host_beat: Some(Duration::from_millis(40)),
+        host_within: WATCHDOG,
+        ..quick()
+    }
+}
+
+/// A host on its owner's own key over one real session, and a phone with no account that manages it.
+async fn own_scene(timings: Timings) -> Scene {
+    own_scene_signed_in(timings, None).await
+}
+
+/// As [`own_scene`], for a phone whose account holds `signed_in`.
+async fn own_scene_signed_in(timings: Timings, signed_in: Option<IssuedGrant>) -> Scene {
+    scene_replacing(
+        timings,
+        signed_in,
+        None,
+        HttpDeadlines::default(),
+        1,
+        Standing {
+            rights: MANAGER.to_vec(),
+            own_key: Some(OpenAi::new()),
+            ..Standing::default()
+        },
+        |service| service,
+    )
+    .await
+}
+
+/// What a start on the host's own key asks for.
+fn own_request_of(
+    scene: &Scene,
+    prepared: &serde_json::Value,
+) -> companion_tauri::voice::StartRequest {
+    companion_tauri::voice::StartRequest {
+        provider: companion_tauri::voice::CallProvider::OwnKey,
+        session_ids: vec![scene.session.parse().expect("a session")],
+        duration_seconds: 1800,
+        reasoning_budget_minor: None,
+        prepared: serde_json::from_value(prepared["prepared"].clone()).expect("a digest"),
+        expected_rate_version: None,
+        subject: companion_tauri::target::Subject::default(),
+        after: None,
+    }
+}
+
+/// What the host wrote to the provider's side channel.
+fn written(scene: &Scene) -> Vec<serde_json::Value> {
+    scene
+        .openai
+        .as_ref()
+        .expect("an own-key scene")
+        .recorded()
+        .commands
+}
+
+/// The commands of `kind` the host wrote: each one's text and the delegation it names.
+fn written_of(scene: &Scene, kind: &str) -> Vec<(String, Option<String>)> {
+    written(scene)
+        .into_iter()
+        .filter(|command| command["type"] == kind)
+        .map(|command| {
+            (
+                command["content"].as_str().unwrap_or_default().to_owned(),
+                command["delegation_id"].as_str().map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+/// Waits until the host has written a command of `kind` that `wanted` accepts.
+async fn until_written(
+    scene: &Scene,
+    kind: &str,
+    wanted: impl Fn(&(String, Option<String>)) -> bool,
+) {
+    tokio::time::timeout(WATCHDOG, async {
+        while !written_of(scene, kind).iter().any(&wanted) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the host never wrote that {kind}: {:?}", written(scene)));
+}
+
+/// Waits until the phone has sent the host `count` more heartbeats than it had sent when this was
+/// called: what a case that proves something did not happen waits on, in place of a delay.
+async fn until_more_heartbeats(scene: &Scene, count: usize) -> bool {
+    let target = scene.link.sent(HostMethod::VoiceControl) + count;
+    tokio::time::timeout(WATCHDOG, async {
+        while scene.link.sent(HostMethod::VoiceControl) < target {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// Waits until what is on the connection's book satisfies `settled`, and returns the book as it
+/// then stands, or as it stood when the wait ran out. A write the phone gave up on is settled on a
+/// task of its own, so the book is read for it once that task has had its turn, not at the moment
+/// the next write is carried.
+async fn until_the_book(
+    session: &kr_client::Session,
+    settled: impl Fn(&[kr_protocol::ids::ActionId]) -> bool,
+) -> Vec<kr_protocol::ids::ActionId> {
+    let book_now = || async {
+        session
+            .submitted_actions()
+            .await
+            .iter()
+            .map(|action| action.action_id)
+            .collect::<Vec<_>>()
+    };
+    let mut book = book_now().await;
+    let _ = tokio::time::timeout(WATCHDOG, async {
+        while !settled(&book) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            book = book_now().await;
+        }
+    })
+    .await;
+    book
+}
+
+/// Whether the phone asked the managed voice service or the account for anything: the service saw
+/// no request and no control, and the account's token source was never used to refresh.
+fn what_reached_kalareach(scene: &Scene) -> (usize, usize, usize) {
+    (
+        scene.stand_in.seen().len(),
+        scene.stand_in.control().report().upgrades.len(),
+        scene.service.refreshes.load(Ordering::SeqCst),
+    )
+}
+
+/// The delegation event the provider sends on the host's side channel.
+fn provider_delegation(id: &str, offset_ms: u64) -> serde_json::Value {
+    json!({
+        "type": "session.delegation.created",
+        "event_id": format!("event_{id}"),
+        "offset_ms": offset_ms,
+        "delegation": { "id": id, "type": "delegation", "target": "client" },
+    })
+}
+
+/// A start on the host's own key with no account signed in on the phone runs a whole call: the
+/// control is the host's, the host writes the model's sentences from the notes the phone sends, the
+/// opening context goes by the host's sender, a mute reaches the provider, and the end revokes the
+/// grant at the host. Nothing is asked of the managed service or of an account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_with_no_account_signed_in_runs_a_whole_own_key_call() {
+    let mut scene = own_scene(own_timings()).await;
+    let prepared = scene.prepared().await;
+    assert_eq!(prepared["provider"]["own_key"]["held"], true, "{prepared}");
+    assert!(
+        prepared["provider"].get("managed").is_none(),
+        "no managed terms: {prepared}"
+    );
+
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(
+        answer.is_ok(),
+        "an own-key call starts on a phone with no account: {answer:?}"
+    );
+    let started = answer.unwrap_or_default();
+    let session = &started["value"]["outcome"]["started"]["session"];
+    assert!(
+        session["control"]["host"]["heartbeat_seconds"].is_number(),
+        "the host controls the call: {started}"
+    );
+    assert_eq!(
+        session["answer_sdp"], "",
+        "the provider's answer is native code's"
+    );
+
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    // The phone told the host which sentence the model is owed; the host wrote its words.
+    until_written(&scene, "session.instructions.append", |(content, _)| {
+        content == VoiceNote::HostActionsUnavailable.words()
+    })
+    .await;
+    // The opening context went by the host's sender: the phone asked for it once.
+    until_written(&scene, "session.thinking.append", |_| true).await;
+    assert_eq!(scene.link.sent(HostMethod::VoiceContextSend), 1);
+    assert_eq!(
+        scene.link.sent(HostMethod::VoiceContext),
+        0,
+        "the phone reads no selection of its own: the host sends it"
+    );
+
+    // A delegation the host's own side channel heard is answered to the model once, by a note.
+    let openai = scene.openai.clone().expect("an own-key scene");
+    openai.event(&provider_delegation("d-1", 500));
+    until_written(
+        &scene,
+        "session.commentary.append",
+        |(content, delegation)| {
+            content == VoiceNote::NothingWasDone.words() && delegation.as_deref() == Some("d-1")
+        },
+    )
+    .await;
+    assert!(
+        until_more_heartbeats(&scene, 4).await,
+        "the phone keeps sending the host its heartbeat"
+    );
+    assert_eq!(
+        written_of(&scene, "session.commentary.append").len(),
+        1,
+        "the delegation is answered once: {:?}",
+        written(&scene)
+    );
+
+    // The person's mute is advice to the provider, written by the host.
+    let muted = scene
+        .call(
+            "voice_set_muted",
+            json!({ "what": "microphone", "muted": true }),
+        )
+        .unwrap_or_default();
+    assert_eq!(muted["capture"], "muted_by_person");
+    assert!(
+        scene
+            .platform
+            .commands()
+            .contains(&"mute:Microphone:true".to_owned())
+    );
+    tokio::time::timeout(WATCHDOG, async {
+        while !written(&scene)
+            .iter()
+            .any(|command| command["type"] == "session.input_audio.mute")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the host wrote the mute to the provider");
+
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let ended = scene
+        .state_where("the end", |state| state["ended"]["cause"] == "requested")
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert!(scene.platform.count("stop") >= 1, "the media is stopped");
+    assert_eq!(
+        what_reached_kalareach(&scene),
+        (0, 0, 0),
+        "the managed service and the account were asked for nothing"
+    );
+    scene.stop_host().await;
+}
+
+/// An owner that fails after the descriptor was received, on a phone with no account and on one
+/// signed in, leaves a call on the host's key to the host when the host does not answer the stop: no
+/// token is used and nothing goes to the managed service, the closing sentence is shown, and the
+/// revocation owed toward the host stands, bounded by when the grant ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_does_not_confirm_a_close_leaves_an_own_key_call_to_the_host_and_sends_nothing_to_kalareach()
+ {
+    for signed_in in [None, Some(phone_grant(PHONE_TOKEN, 0))] {
+        let signed = signed_in.is_some();
+        let mut scene = own_scene_signed_in(own_timings(), signed_in).await;
+        let prepared = scene.prepared().await;
+        let reach = failing_reach(&scene, FailsAt::Pairing, 0);
+        let calls = scene.phone.companion.app.state::<Calls>();
+        let started = calls
+            .start(
+                own_request_of(&scene, &prepared),
+                Arc::clone(&reach) as Arc<dyn companion_tauri::voice::HostReach>,
+                Arc::clone(&scene.tokens),
+            )
+            .await;
+        assert!(
+            matches!(started, Ok(companion_tauri::voice::Started::Result(_))),
+            "an own-key call starts (signed in: {signed})"
+        );
+        scene
+            .state_where("a running call", |state| state["running"] == true)
+            .await;
+        // The host revokes the grant, and its answer is lost: the phone cannot say the host closed
+        // the call.
+        scene.link.lose_the_answer_to(Some(HostMethod::VoiceStop));
+        reach.told.store(1, Ordering::SeqCst);
+
+        let ended = scene
+            .state_where("the owner's failure", |state| {
+                state["ended"]["cause"] == "owner_failed" && state["setting_up"] == false
+            })
+            .await;
+        assert_eq!(
+            ended["ended"]["broker"], "left_to_host",
+            "(signed in: {signed}) {ended}"
+        );
+        // The stop was sent and its answer never came, so it may have reached the host: the phone
+        // promises nothing of the host's own rule.
+        assert_eq!(ended["ended"]["words"], HOST_UNHEARD_WORDS, "{ended}");
+        assert!(scene.platform.count("stop") >= 1, "the media is stopped");
+        let owed: Vec<&serde_json::Value> = ended["owed"]
+            .as_array()
+            .map(|owed| owed.iter().collect())
+            .unwrap_or_default();
+        let kinds: Vec<&str> = owed
+            .iter()
+            .filter_map(|entry| entry["kind"].as_str())
+            .collect();
+        assert!(
+            kinds.contains(&"revocation"),
+            "the revocation owed toward the host is kept: {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&"host_close") && !kinds.contains(&"service_close"),
+            "the notice states the host's rule and no voice service's closure: {kinds:?}"
+        );
+        assert_eq!(
+            left_to_host_notice(&ended),
+            Some(json!(HOST_UNHEARD_WORDS)),
+            "the notice kept says what the shown words say (signed in: {signed}): {ended}"
+        );
+        let grant_ends = owed
+            .iter()
+            .find(|entry| entry["kind"] == "revocation")
+            .map_or(0, |entry| milliseconds(&entry["until_ms"]));
+        assert!(
+            grant_ends > now_ms(),
+            "the revocation owed stands until the grant ends, not before"
+        );
+        assert_eq!(
+            what_reached_kalareach(&scene),
+            (0, 0, 0),
+            "the managed service and the account were asked for nothing (signed in: {signed})"
+        );
+        scene.stop_host().await;
+    }
+}
+
+/// A change of account does not end a call on the host's key: no account pays for it or controls
+/// it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_account_change_does_not_end_an_own_key_call() {
+    let mut scene = own_scene_signed_in(own_timings(), Some(phone_grant(PHONE_TOKEN, 3600))).await;
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+
+    scene
+        .tokens
+        .sign_out(|| Ok::<(), std::convert::Infallible>(()))
+        .await
+        .expect("the phone signs out")
+        .expect("a check that always stands");
+    let beating = until_more_heartbeats(&scene, 6).await;
+
+    let state = scene.state();
+    assert_eq!(state["running"], true, "the call runs on: {state}");
+    assert!(beating, "the phone keeps sending the host its heartbeat");
+    assert!(state["ended"].is_null(), "no end: {state}");
+    assert_eq!(scene.platform.count("stop"), 0, "the media is not stopped");
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    scene.stop_host().await;
+}
+
+/// The person's mute and the hang-up are native code's and the host's own: a control whose answers
+/// do not come leaves both working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_mute_and_closure_survive_a_host_control_failure() {
+    let mut scene = own_scene(own_timings()).await;
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+
+    scene
+        .link
+        .lose_the_answer_to(Some(HostMethod::VoiceControl));
+    assert!(
+        until_more_heartbeats(&scene, 4).await,
+        "the phone goes on sending heartbeats the host does not answer"
+    );
+
+    let muted = scene
+        .call(
+            "voice_set_muted",
+            json!({ "what": "microphone", "muted": true }),
+        )
+        .unwrap_or_default();
+    assert_eq!(muted["capture"], "muted_by_person", "{muted}");
+    assert!(
+        scene
+            .platform
+            .commands()
+            .contains(&"mute:Microphone:true".to_owned())
+    );
+
+    scene.link.lose_the_answer_to(None);
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let ended = scene
+        .state_where("the end", |state| state["ended"]["cause"] == "requested")
+        .await;
+    assert_eq!(ended["ended"]["closed_locally"], true, "{ended}");
+    assert!(scene.platform.count("stop") >= 1, "the media is stopped");
+    assert!(
+        scene.link.sent(HostMethod::VoiceStop) >= 1,
+        "the host was asked to revoke the grant"
+    );
+    scene.stop_host().await;
+}
+
+/// A host path that is lost: two heartbeats without an answer are told to the person, and a host
+/// not heard from for the host's absent bound ends the call on this device, which stops its media.
+/// The closing sentence says the call may run on only when the host's answer to the stop does not
+/// settle it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_ends_its_media() {
+    // The stop that follows the silence is answered by the host, or refused by it with an error that
+    // does not say whether the host holds the call.
+    for stop_answered in [true, false] {
+        let timings = Timings {
+            host_miss: Duration::from_millis(150),
+            host_silent: Duration::from_secs(3),
+            ..own_timings()
+        };
+        let mut scene = own_scene(timings).await;
+        let prepared = scene.prepared().await;
+        let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+        assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+        scene
+            .state_where("an attached control", |state| {
+                state["control"] == "connected"
+            })
+            .await;
+
+        if !stop_answered {
+            scene.link.refuse_request(Some((
+                HostMethod::VoiceStop,
+                kr_protocol::error::ProtocolError::new(
+                    kr_protocol::error::ErrorCode::PermissionDenied,
+                    "The host did not look at the call.",
+                ),
+            )));
+        }
+        scene
+            .link
+            .lose_the_answer_to(Some(HostMethod::VoiceControl));
+        let told = scene
+            .state_where("the notice of two beats unanswered", |state| {
+                state["problems"]
+                    .as_array()
+                    .is_some_and(|problems| problems.iter().any(|each| each["kind"] == "host_path"))
+            })
+            .await;
+        let notice = told["problems"]
+            .as_array()
+            .and_then(|problems| problems.iter().find(|each| each["kind"] == "host_path"))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            notice["words"],
+            "The host could not be reached. So it is not known whether the host still has the call."
+        );
+        assert_eq!(told["running"], true, "the call is not ended by two misses");
+        assert_ne!(
+            told["control"], "unreachable",
+            "the host that does not answer is not the voice service: {told}"
+        );
+
+        // The host stays silent: the phone ends the call at the host's absent bound.
+        let ended = scene
+            .state_where("the end", |state| state["ended"]["cause"] == "host_silent")
+            .await;
+        assert!(scene.platform.count("stop") >= 1, "the media is stopped");
+        let owed_kinds: Vec<String> = ended["owed"]
+            .as_array()
+            .map(|owed| {
+                owed.iter()
+                    .filter_map(|entry| entry["kind"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if stop_answered {
+            // The host revoked the grant and closed the call at OpenAI: nothing is left to it.
+            assert_eq!(
+                ended["ended"]["words"], HOST_SILENT_SETTLED_WORDS,
+                "{ended}"
+            );
+            assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+            assert!(
+                !owed_kinds.iter().any(|kind| kind == "host_close"),
+                "a call the host settled is not owed as left to it: {owed_kinds:?}"
+            );
+        } else {
+            assert_eq!(ended["ended"]["words"], HOST_UNHEARD_WORDS, "{ended}");
+            assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+            assert!(
+                owed_kinds.iter().any(|kind| kind == "host_close"),
+                "a call the host did not settle is owed as left to it: {owed_kinds:?}"
+            );
+            assert_eq!(
+                left_to_host_notice(&ended),
+                Some(json!(HOST_UNHEARD_WORDS)),
+                "the notice kept says what the shown words say: {ended}"
+            );
+        }
+        scene.stop_host().await;
+    }
+}
+
+/// A grant the host revoked while the provider's hangup failed does not close the call: the phone
+/// does not show it closed by the host, however it ended. The call is left to the host with the
+/// notice that the host could not confirm the close, the grant's revocation is not owed, and
+/// nothing reaches the voice service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_the_host_revoked_without_the_provider_confirming_the_close_leaves_an_own_key_call_to_the_host()
+ {
+    for by_the_person in [true, false] {
+        let mut scene = own_scene(own_timings()).await;
+        let openai = scene.openai.clone().expect("an own-key scene");
+        let prepared = scene.prepared().await;
+        openai.answer_close(false);
+        openai.script_hangup(
+            kr_client::services::own_voice::stand_in::HangupScript::Answer(500, None),
+        );
+        let cause = if by_the_person {
+            let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+            assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+            scene
+                .state_where("an attached control", |state| {
+                    state["control"] == "connected"
+                })
+                .await;
+            scene
+                .call("voice_stop", json!({ "voiceSessionId": null }))
+                .expect("the call ends");
+            "requested"
+        } else {
+            let reach = failing_reach(&scene, FailsAt::Pairing, 0);
+            let calls = scene.phone.companion.app.state::<Calls>();
+            let started = calls
+                .start(
+                    own_request_of(&scene, &prepared),
+                    Arc::clone(&reach) as Arc<dyn companion_tauri::voice::HostReach>,
+                    Arc::clone(&scene.tokens),
+                )
+                .await;
+            assert!(
+                matches!(started, Ok(companion_tauri::voice::Started::Result(_))),
+                "an own-key call starts"
+            );
+            scene
+                .state_where("a running call", |state| state["running"] == true)
+                .await;
+            reach.told.store(1, Ordering::SeqCst);
+            "owner_failed"
+        };
+        let ended = scene
+            .state_where("the end", |state| {
+                state["ended"]["cause"] == cause && state["setting_up"] == false
+            })
+            .await;
+        assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+        assert_eq!(
+            ended["ended"]["host"]["broker_notified"], false,
+            "the host did not confirm the provider's closure ({cause}): {ended}"
+        );
+        assert_eq!(
+            ended["ended"]["broker"], "left_to_host",
+            "({cause}) {ended}"
+        );
+        assert!(
+            ended["ended"]["words"]
+                .as_str()
+                .is_some_and(|words| words.ends_with(HOST_UNCONFIRMED_WORDS)),
+            "the call is said to be left to the host, which could not confirm the close ({cause}): {ended}"
+        );
+        let owed_kinds: Vec<&str> = ended["owed"]
+            .as_array()
+            .map(|owed| {
+                owed.iter()
+                    .filter_map(|entry| entry["kind"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            owed_kinds.contains(&"host_close") && !owed_kinds.contains(&"service_close"),
+            "the notice that the host could not confirm the close is owed ({cause}): {owed_kinds:?}"
+        );
+        assert!(
+            !owed_kinds.contains(&"revocation"),
+            "the grant was revoked, so no revocation is owed ({cause}): {owed_kinds:?}"
+        );
+        assert_eq!(
+            what_reached_kalareach(&scene),
+            (0, 0, 0),
+            "the managed service and the account were asked for nothing ({cause})"
+        );
+        scene.stop_host().await;
+    }
+}
+
+/// The kinds of what a call left owed, as the page reads them.
+fn owed_kinds_of(state: &serde_json::Value) -> Vec<String> {
+    state["owed"]
+        .as_array()
+        .map(|owed| {
+            owed.iter()
+                .filter_map(|entry| entry["kind"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A call left to the host stays owed past the end of its grant, with the host's rule, until the
+/// host says the call is closed: a revoked grant whose closure the provider did not confirm does not
+/// say that, and neither does a host that holds no such call, which is what a host answers to a
+/// second stop after it took the call out of its list. What is owed to a host that is reached is
+/// asked again, as a stop, each time the host is reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_left_to_the_host_stays_owed_past_its_grant_until_the_host_says_it_is_closed() {
+    let mut scene = own_scene(own_timings()).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    let prepared = scene.prepared().await;
+    let answer = scene
+        .call("voice_start", scene.own_start_request(&prepared))
+        .expect("an own-key call starts");
+    let live: kr_protocol::ids::VoiceSessionId = answer
+        .pointer("/value/outcome/started/session/voice_session_id")
+        .and_then(serde_json::Value::as_str)
+        .expect("a voice session")
+        .parse()
+        .expect("an identifier");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    let connection = scene
+        .phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .connection()
+        .expect("the phone is connected");
+    let companion_tauri::connection::Standing::Paired { host, .. } = connection.standing() else {
+        panic!("the phone is a paired device");
+    };
+    let this_host = (host.host_device_id, connection.environment_id());
+    let unknown = kr_protocol::ids::VoiceSessionId::new(kr_ipc::new_uuid());
+    let long_past = now_ms().saturating_sub(3_600_000);
+    let owed = |kind: &str, id: kr_protocol::ids::VoiceSessionId, until_ms: u64| {
+        companion_tauri::voice::OwedView {
+            kind: kind.to_owned(),
+            words: "The host's rule.".to_owned(),
+            action_id: None,
+            voice_session_id: Some(id.to_string()),
+            until_ms,
+            host_reference: "a-host".to_owned(),
+            host_name: "A host".to_owned(),
+            host: Some(this_host),
+            pairing: None,
+        }
+    };
+    let lapsed_revocation = kr_protocol::ids::VoiceSessionId::new(kr_ipc::new_uuid());
+    // A revocation the host holds no call for is settled by its answer, and it is asked after the
+    // calls left to the host: the phone's task asks each in turn, so that its settling is the
+    // event that the calls before it were asked and answered.
+    let last_asked = kr_protocol::ids::VoiceSessionId::new(kr_ipc::new_uuid());
+    let relaunch = |name: &str, last: kr_protocol::ids::VoiceSessionId| {
+        let directory = scene.phone.data.path().join(name);
+        Kept::at(&directory)
+            .write(&companion_tauri::voice::KeptVoice {
+                owed: vec![
+                    owed("host_close", live, long_past),
+                    owed("host_close", unknown, long_past),
+                    owed("revocation", lapsed_revocation, long_past),
+                    owed("revocation", last, now_ms() + 3_600_000),
+                ],
+                note: None,
+            })
+            .expect("the file is written");
+        calls_on_phone(
+            ScriptedCalls::new() as Arc<dyn companion_platform::call::CallPlatform>,
+            service_at(scene.stand_in.origin()),
+            quick(),
+            Kept::at(&directory),
+        )
+    };
+    let ids = |calls: &Calls| -> Vec<(String, Option<String>)> {
+        calls
+            .state(None)
+            .owed
+            .iter()
+            .map(|entry| (entry.kind.clone(), entry.voice_session_id.clone()))
+            .collect()
+    };
+    let stays = [
+        ("host_close".to_owned(), Some(live.to_string())),
+        ("host_close".to_owned(), Some(unknown.to_string())),
+    ];
+    let relaunched = relaunch("relaunch-left-to-host", last_asked);
+    let asked_last = |calls: &Calls, last: kr_protocol::ids::VoiceSessionId| {
+        ids(calls).contains(&("revocation".to_owned(), Some(last.to_string())))
+    };
+    let held: Vec<_> = ids(&relaunched)
+        .into_iter()
+        .filter(|(kind, _)| kind == "host_close")
+        .collect();
+    assert_eq!(
+        held, stays,
+        "a grant that ended long ago ends the revocation owed and not the call left to the host"
+    );
+
+    // The host revokes the live call's grant and the provider does not confirm the closure: that is
+    // no word that the call is closed. The host holds no call by the other name, and a host that
+    // holds none is no word either.
+    openai.answer_close(false);
+    openai.script_hangup(kr_client::services::own_voice::stand_in::HangupScript::Answer(500, None));
+    relaunched.host_reached(this_host.0, this_host.1, connection.session());
+    tokio::time::timeout(WATCHDOG, async {
+        while asked_last(&relaunched, last_asked) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the host was asked about the calls and settled the revocation asked last");
+    assert_eq!(
+        ids(&relaunched),
+        stays,
+        "a revoked grant with the closure unconfirmed, and a host that holds no such call, leave the call to the host"
+    );
+
+    // The second reach: the host took the live call out of its list at the first stop, and a stop for
+    // it is now answered as a call the host does not hold, which is no word that the call is closed.
+    let second_last = kr_protocol::ids::VoiceSessionId::new(kr_ipc::new_uuid());
+    let again = relaunch("second-reach-left-to-host", second_last);
+    again.host_reached(this_host.0, this_host.1, connection.session());
+    tokio::time::timeout(WATCHDOG, async {
+        while asked_last(&again, second_last) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the host was asked again and settled the revocation asked last");
+    assert_eq!(
+        ids(&again),
+        stays,
+        "a host that holds no such call after the first stop does not say the call is closed"
+    );
+    scene.stop_host().await;
+}
+
+/// Each stop this device asks again of a host it reaches is an action of its own, and one the host
+/// does not answer in time is settled in the connection's book: stops asked again and again leave
+/// nothing unresolved there, and the call left to the host stays owed through all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stops_asked_again_of_a_host_that_does_not_answer_leave_nothing_unresolved_on_the_connection()
+ {
+    let mut scene = own_scene(own_timings()).await;
+    let connection = scene
+        .phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .connection()
+        .expect("the phone is connected");
+    let companion_tauri::connection::Standing::Paired { host, .. } = connection.standing() else {
+        panic!("the phone is a paired device");
+    };
+    let this_host = (host.host_device_id, connection.environment_id());
+    let session = connection.session();
+    let left = kr_protocol::ids::VoiceSessionId::new(kr_ipc::new_uuid());
+    let owed = |kind: &str, id: kr_protocol::ids::VoiceSessionId, until_ms: u64| {
+        companion_tauri::voice::OwedView {
+            kind: kind.to_owned(),
+            words: "The host's rule.".to_owned(),
+            action_id: None,
+            voice_session_id: Some(id.to_string()),
+            until_ms,
+            host_reference: "a-host".to_owned(),
+            host_name: "A host".to_owned(),
+            host: Some(this_host),
+            pairing: None,
+        }
+    };
+    let ids = |calls: &Calls| -> Vec<(String, Option<String>)> {
+        calls
+            .state(None)
+            .owed
+            .iter()
+            .map(|entry| (entry.kind.clone(), entry.voice_session_id.clone()))
+            .collect()
+    };
+    for round in 1..=3 {
+        // A revocation is asked after the call left to the host: its being settled is the event that
+        // the stop for the call was asked, was not answered, and was given up.
+        let revocation = kr_protocol::ids::VoiceSessionId::new(kr_ipc::new_uuid());
+        let directory = scene.phone.data.path().join(format!("stops-again-{round}"));
+        Kept::at(&directory)
+            .write(&companion_tauri::voice::KeptVoice {
+                owed: vec![
+                    owed("host_close", left, now_ms().saturating_sub(3_600_000)),
+                    owed("revocation", revocation, now_ms() + 3_600_000),
+                ],
+                note: None,
+            })
+            .expect("the file is written");
+        let relaunched = calls_on_phone(
+            ScriptedCalls::new() as Arc<dyn companion_platform::call::CallPlatform>,
+            service_at(scene.stand_in.origin()),
+            Timings {
+                host_within: Duration::from_millis(300),
+                ..quick()
+            },
+            Kept::at(&directory),
+        );
+        let revocation_owed =
+            || ids(&relaunched).contains(&("revocation".to_owned(), Some(revocation.to_string())));
+        // The revocation is settled only if the host answers it within `host_within`: a host that is
+        // slower leaves it owed, and the device asks again when the host is reached again. Each
+        // asking is one more go at the same event: a stop that is held and given up, and the
+        // revocation asked after it.
+        tokio::time::timeout(WATCHDOG, async {
+            loop {
+                let carried = scene.link.sent(HostMethod::VoiceStop);
+                scene.link.hold_next_request(HostMethod::VoiceStop);
+                relaunched.host_reached(this_host.0, this_host.1, session.clone());
+                scene.link.until_request_held().await;
+                assert!(
+                    !session.submitted_actions().await.is_empty(),
+                    "round {round}: the stop that is held is on the connection's book"
+                );
+                // The asking is over when the revocation is settled, or when the stop asked after the
+                // held one has been carried to the host and given up, leaving nothing on the book.
+                loop {
+                    if !revocation_owed() {
+                        return;
+                    }
+                    if scene.link.sent(HostMethod::VoiceStop) > carried
+                        && session.submitted_actions().await.is_empty()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                scene.link.release_request();
+            }
+        })
+        .await
+        .expect("the stop was given up and the revocation asked after it was settled");
+        let book = until_the_book(&session, <[_]>::is_empty).await;
+        assert!(
+            book.is_empty(),
+            "round {round}: a stop the host did not answer in time is not left unresolved: {book:?}"
+        );
+        assert_eq!(
+            ids(&relaunched),
+            [("host_close".to_owned(), Some(left.to_string()))],
+            "round {round}: the call left to the host stays owed"
+        );
+        scene.link.release_request();
+    }
+    scene.stop_host().await;
+}
+
+/// A start the host accepts shows the calls this device left to it closed: the host makes a call on
+/// its own key only when it holds no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_the_host_accepts_takes_back_the_notice_of_a_call_left_to_it() {
+    let mut scene = own_scene(own_timings()).await;
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    // The host acts on the stop and its answer is lost: the call is left to the host.
+    scene.link.lose_the_answer_to(Some(HostMethod::VoiceStop));
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let left = scene
+        .state_where("the call left to the host", |state| {
+            state["ended"]["broker"] == "left_to_host"
+        })
+        .await;
+    assert!(
+        owed_kinds_of(&left).contains(&"host_close".to_owned()),
+        "{left}"
+    );
+
+    scene.link.lose_the_answer_to(None);
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "the host accepts another start: {answer:?}");
+    // The call the host accepted runs: the host's word that it made it is what the notice of the call
+    // left to it answers to.
+    let started = scene
+        .state_where("the accepted call running", |state| {
+            state["running"] == true
+        })
+        .await;
+    assert!(
+        !owed_kinds_of(&started).contains(&"host_close".to_owned()),
+        "the notice of a call left to the host is taken back: {started}"
+    );
+    scene.stop_host().await;
+}
+
+/// The host's reply to the request to send the context is lost: the host's news about the send
+/// still applies, because the phone knows the send by an identity it made before it asked. The
+/// notice that the host did not say whether it took the request is taken back when the news says
+/// the send is done, and the end of the call adds nothing of a send that finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosts_news_of_a_context_send_applies_when_its_reply_was_lost() {
+    let mut scene = own_scene(own_timings()).await;
+    scene
+        .link
+        .lose_the_answer_to(Some(HostMethod::VoiceContextSend));
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    // The host's sender writes the context whether or not the phone heard its answer.
+    until_written(&scene, "session.thinking.append", |_| true).await;
+    let opening = |state: &serde_json::Value| -> Vec<(String, bool)> {
+        state["problems"]
+            .as_array()
+            .map(|problems| {
+                problems
+                    .iter()
+                    .filter(|each| each["kind"] == "opening_context")
+                    .map(|each| {
+                        (
+                            each["words"].as_str().unwrap_or_default().to_owned(),
+                            each["over"] == true,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // The host's news of the send comes on the heartbeats that follow the sender's last append.
+    assert!(
+        until_more_heartbeats(&scene, 3).await,
+        "the host's heartbeats go on"
+    );
+    let done = scene.state();
+    assert_eq!(
+        done["context"]["state"], "done",
+        "the news that the send is done is the phone's, whatever the reply said: {done}"
+    );
+    assert_eq!(
+        opening(&done),
+        [(
+            "This call may not have been given the host's context for its session: the host did not say whether it accepted the request to send it.".to_owned(),
+            true
+        )],
+        "the notice taken back by the news that the send is done: {done}"
+    );
+    scene
+        .call("voice_stop", json!({ "voiceSessionId": null }))
+        .expect("the call ends");
+    let ended = scene
+        .state_where("the end", |state| state["running"] == false)
+        .await;
+    assert!(
+        opening(&ended).iter().all(|(_, over)| *over),
+        "the end adds no notice of a send that finished: {ended}"
+    );
+    scene.stop_host().await;
+}
+
+/// The host's first answer comes after two beats that got none, before any answer attached the
+/// control: the notice of the two misses is taken back all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_two_misses_before_any_attachment_takes_back_the_notice() {
+    let timings = Timings {
+        host_miss: Duration::from_millis(150),
+        host_silent: Duration::from_secs(30),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    let prepared = scene.prepared().await;
+    scene
+        .link
+        .lose_the_answer_to(Some(HostMethod::VoiceControl));
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("the notice of two beats unanswered", |state| {
+            state["problems"]
+                .as_array()
+                .is_some_and(|problems| problems.iter().any(|each| each["kind"] == "host_path"))
+        })
+        .await;
+    scene.link.lose_the_answer_to(None);
+    let back = scene
+        .state_where("the control attached", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    assert!(
+        back["problems"].as_array().is_some_and(|problems| {
+            problems
+                .iter()
+                .filter(|each| each["kind"] == "host_path")
+                .all(|each| each["over"] == true)
+        }),
+        "the notice of two beats unanswered is taken back: {back}"
+    );
+    assert_eq!(back["running"], true, "{back}");
+    scene.stop_host().await;
+}
+
+/// A write the phone gave up on before the host answered leaves nothing unresolved on the
+/// connection: the next writes still go, however many were given up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_the_phone_gave_up_on_is_settled_in_the_connections_book() {
+    let timings = Timings {
+        host_miss: Duration::from_millis(200),
+        host_silent: Duration::from_secs(30),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    let session = scene
+        .phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .connection()
+        .expect("the phone is connected")
+        .session();
+    // The next heartbeat is held, and the phone gives up on it after its bound.
+    scene.link.hold_next_request(HostMethod::VoiceControl);
+    scene.link.until_request_held().await;
+    let held: Vec<_> = session
+        .submitted_actions()
+        .await
+        .iter()
+        .map(|action| action.action_id)
+        .collect();
+    assert!(
+        !held.is_empty(),
+        "the held write is on the connection's book"
+    );
+    // The phone gives up on the held write and goes on with the next beat.
+    assert!(
+        until_more_heartbeats(&scene, 1).await,
+        "the phone goes on writing after it gave up on the held write"
+    );
+    // A write the phone gave up on is not left on the book.
+    let book = until_the_book(&session, |book| {
+        held.iter().all(|action| !book.contains(action))
+    })
+    .await;
+    assert!(
+        held.iter().all(|action| !book.contains(action)),
+        "the write the phone gave up on is still on the book: {held:?} in {book:?}"
+    );
+    scene.link.release_request();
+    assert!(
+        until_more_heartbeats(&scene, 2).await,
+        "the phone goes on writing to the host"
+    );
+    scene.stop_host().await;
+}
+
+/// A start the person asked as managed that the host answers with a call on its owner's own key is
+/// ended, whatever the host's answer to the stop: the call is cleaned up as the host-controlled call
+/// it is, so nothing is asked of the voice service or the account, and the words say the host ran
+/// the call on another provider than the one shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_managed_start_the_host_makes_on_its_own_key_is_ended_and_closed_through_the_host() {
+    for stop_answered in [true, false] {
+        let mut scene =
+            own_scene_signed_in(own_timings(), Some(phone_grant(PHONE_TOKEN, 3600))).await;
+        let prepared = scene.prepared().await;
+        let mut request = scene.own_start_request(&prepared);
+        request["params"]["provider"] = json!("managed");
+        request["params"]["duration_seconds"] = json!(600);
+        if !stop_answered {
+            scene.link.lose_the_answer_to(Some(HostMethod::VoiceStop));
+        }
+        let _ = scene.call("voice_start", request);
+        // The setup is over, with the call ended or running: what it came to is for the case to read.
+        let ended = scene
+            .state_where("the setup over", |state| {
+                state["setting_up"] == false
+                    && (state["running"] == true || state["ended"].is_object())
+            })
+            .await;
+        assert_eq!(ended["ended"]["cause"], "step_failed", "{ended}");
+        let mismatch = "The call could not be set up on this device: the host started the call on another provider than the one this device showed, so the call was ended";
+        let words = ended["ended"]["words"].as_str().unwrap_or_default();
+        if stop_answered {
+            assert_eq!(words, mismatch, "{ended}");
+        } else {
+            // A stop the host did not answer leaves the call to it, and the sentence says so: the
+            // clause that ends the setup is ended by a full stop where the next sentence follows.
+            assert_eq!(
+                words,
+                format!("{mismatch}. {HOST_UNHEARD_WORDS}"),
+                "{ended}"
+            );
+        }
+        assert!(scene.platform.count("stop") >= 1, "the media is stopped");
+        let kinds = owed_kinds_of(&ended);
+        assert!(!kinds.contains(&"service_close".to_owned()), "{kinds:?}");
+        if stop_answered {
+            assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+            assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+        } else {
+            assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+            assert!(kinds.contains(&"host_close".to_owned()), "{kinds:?}");
+            assert_eq!(
+                left_to_host_notice(&ended),
+                Some(json!(HOST_UNHEARD_WORDS)),
+                "the notice kept says what the shown words say: {ended}"
+            );
+        }
+        assert_eq!(
+            what_reached_kalareach(&scene),
+            (0, 0, 0),
+            "the voice service and the account were asked for nothing (stop answered: {stop_answered})"
+        );
+        scene.stop_host().await;
+    }
+}
+
+/// A call the host swept out of its list before the person's stop reached it, when the phone had not
+/// heard the host's news of it, ends as the person ended it: the stop finds no call, the look for the
+/// host's final status finds the close confirmed, and nothing is left to the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_who_ends_a_call_the_host_swept_unheard_is_not_told_it_is_left_to_the_host() {
+    // The host's beats are far apart: its news of the sweep does not reach the phone before the stop.
+    let timings = Timings {
+        host_beat: Some(Duration::from_secs(60)),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+
+    openai.event(&json!({
+        "type": "session.closed", "event_id": "e-1", "reason": "expired",
+        "session": { "id": "live_1", "model": "gpt-live-1", "status": "active", "expires_at": 1 },
+        "usage": { "seconds": 3 },
+    }));
+    // The host's sweep, run at once in place of at its tick, until the provider's closure is known to it.
+    let voice = scene.host().controller().voice();
+    tokio::time::timeout(WATCHDOG, async {
+        while voice.coordinator().live_sessions() != 0 {
+            voice.tick(now_ms()).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the host's sweep took the call out of its list");
+
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let ended = scene
+        .state_where("the end the person asked for", |state| {
+            state["ended"]["cause"] == "requested"
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "not_held", "{ended}");
+    assert_eq!(ended["ended"]["words"], "You ended the call.", "{ended}");
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert!(
+        !owed_kinds_of(&ended).contains(&"host_close".to_owned()),
+        "nothing is left to the host: {ended}"
+    );
+    scene.stop_host().await;
+}
+
+/// A call the host ended and swept out of its list before this phone's stop reached it, with the
+/// close at the provider not confirmed, is not a closed call: the stop finds no call, the phone asks
+/// for the host's final status, hears that the host could not confirm the close, and leaves the call
+/// to the host in the host's own words, with the notice kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_finds_no_call_at_a_host_whose_close_was_unconfirmed_leaves_the_call_to_the_host()
+ {
+    // The host's beats are far apart: its news of the sweep does not reach the phone before the stop.
+    let timings = Timings {
+        host_beat: Some(Duration::from_secs(60)),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+
+    // The host loses its connection to OpenAI and cannot restore it, and its own hang-up is lost.
+    for _ in 0..2 {
+        openai.script_hangup(kr_client::services::own_voice::stand_in::HangupScript::Lost);
+    }
+    for _ in 0..200 {
+        openai.fail_attach(kr_client::services::own_voice::AttachFault::Unavailable);
+    }
+    openai.drop_socket();
+    // The host's sweep, run at once in place of at its tick, until the call is out of its list.
+    let voice = scene.host().controller().voice();
+    tokio::time::timeout(WATCHDOG, async {
+        while voice.coordinator().live_sessions() != 0 {
+            voice.tick(now_ms()).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the host's sweep took the call out of its list");
+
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let ended = scene
+        .state_where("the end the person asked for", |state| {
+            state["ended"]["cause"] == "requested"
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "not_held", "{ended}");
+    assert_eq!(
+        ended["ended"]["words"],
+        format!("You ended the call. {HOST_UNCONFIRMED_WORDS}"),
+        "{ended}"
+    );
+    assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+    assert_eq!(
+        ended["owed"]
+            .as_array()
+            .and_then(|owed| owed.iter().find(|each| each["kind"] == "host_close"))
+            .map(|each| each["words"].clone()),
+        Some(json!(HOST_UNCONFIRMED_WORDS)),
+        "the call is owed to the host with the host's own words: {ended}"
+    );
+    scene.stop_host().await;
+}
+
+/// A call the host ended and swept out of its list before this phone's stop reached it was closed by
+/// the host: the phone shows only the host's own words, and nothing about the call running on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_the_host_swept_before_the_phones_stop_reached_it_is_not_left_to_the_host() {
+    let mut scene = own_scene(own_timings()).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+
+    // The phone's stop waits until the host's own sweep has taken the call out of its list.
+    scene.link.hold_next_request(HostMethod::VoiceStop);
+    openai.event(&json!({
+        "type": "session.closed", "event_id": "e-1", "reason": "expired",
+        "session": { "id": "live_1", "model": "gpt-live-1", "status": "active", "expires_at": 1 },
+        "usage": { "seconds": 3 },
+    }));
+    scene.link.until_request_held().await;
+    // The host's sweep, run at once in place of at its tick.
+    let voice = scene.host().controller().voice();
+    voice.tick(now_ms()).await;
+    assert_eq!(
+        voice.coordinator().live_sessions(),
+        0,
+        "the host's sweep took the call out of its list"
+    );
+    scene.link.release_request();
+
+    let ended = scene
+        .state_where("the end the host's news brings", |state| {
+            state["ended"]["cause"] == "provider_closed"
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "not_held", "{ended}");
+    assert_eq!(
+        ended["ended"]["words"], "OpenAI closed the call.",
+        "{ended}"
+    );
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    let owed_kinds: Vec<&str> = ended["owed"]
+        .as_array()
+        .map(|owed| {
+            owed.iter()
+                .filter_map(|entry| entry["kind"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !owed_kinds.contains(&"host_close") && !owed_kinds.contains(&"revocation"),
+        "nothing is left to the host: {owed_kinds:?}"
+    );
+    scene.stop_host().await;
+}
+
+/// What the host's news about the context it was sending comes to when the call ends under it, by
+/// the cause: the side channel lost and not restored, the call's time limit, and the provider's own
+/// closure. The call's native peer looks connected throughout, so only the host's end closes the
+/// media; the owner shows that the opening context was cut, whichever cause ended the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_ends_its_context_state_on_progress_news_through_recovery_deadline_and_provider_closure_while_the_peer_looks_connected()
+ {
+    for (cause, word, words) in [
+        // The host could not restore the channel and closed the call at OpenAI itself.
+        ("recovery", "host_stopped", "The host ended the call."),
+        // The host could not restore the channel and could not confirm that it closed the call.
+        (
+            "recovery_unconfirmed",
+            "host_sideband_lost",
+            "The host lost its connection to OpenAI and could not restore it, so the call was ended.",
+        ),
+        ("deadline", "deadline", "The call reached its time limit."),
+        (
+            "provider_closure",
+            "provider_closed",
+            "OpenAI closed the call.",
+        ),
+    ] {
+        let mut scene = own_scene(own_timings()).await;
+        let openai = scene.openai.clone().expect("an own-key scene");
+        // The request for the context is held until the provider has been told to take no command, so
+        // that the host's sender is held at its first append.
+        scene.link.hold_next_request(HostMethod::VoiceContextSend);
+        let prepared = scene.prepared().await;
+        let mut request = scene.own_start_request(&prepared);
+        if cause == "deadline" {
+            request["params"]["duration_seconds"] = json!(8);
+        }
+        let answer = scene.call("voice_start", request);
+        assert!(
+            answer.is_ok(),
+            "an own-key call starts ({cause}): {answer:?}"
+        );
+        scene.link.until_request_held().await;
+        openai.acknowledge(false);
+        scene.link.release_request();
+        until_written(&scene, "session.thinking.append", |_| true).await;
+        assert_eq!(scene.link.sent(HostMethod::VoiceContextSend), 1, "{cause}");
+        assert_eq!(
+            scene.platform.count("stop"),
+            0,
+            "the peer is connected ({cause})"
+        );
+
+        match cause {
+            "recovery" | "recovery_unconfirmed" => {
+                if cause == "recovery_unconfirmed" {
+                    // The host's own hang-up and the one the phone's stop asks for are both lost.
+                    for _ in 0..2 {
+                        openai.script_hangup(
+                            kr_client::services::own_voice::stand_in::HangupScript::Lost,
+                        );
+                    }
+                }
+                for _ in 0..200 {
+                    openai.fail_attach(kr_client::services::own_voice::AttachFault::Unavailable);
+                }
+                openai.drop_socket();
+            }
+            "provider_closure" => openai.event(&json!({
+                "type": "session.closed", "event_id": "e-1", "reason": "expired",
+                "session": {
+                    "id": "live_1", "model": "gpt-live-1", "status": "active", "expires_at": 1
+                },
+                "usage": { "seconds": 3 },
+            })),
+            _ => {}
+        }
+
+        let ended = scene
+            .state_where("the end the host's news brings", |state| {
+                state["ended"]["cause"] == word
+            })
+            .await;
+        if cause == "deadline" {
+            // The phone's own clock may end the call before the host's news of its deadline: the host
+            // then revokes the grant while its sender is held and cannot confirm the provider's
+            // closure, and the call is left to it in the host's words.
+            let shown = ended["ended"]["words"].as_str().unwrap_or_default();
+            assert!(
+                shown == words || shown == format!("{words} {HOST_UNCONFIRMED_WORDS}"),
+                "({cause}) {ended}"
+            );
+        } else if cause == "recovery_unconfirmed" {
+            // The host could not confirm that it closed the call: the end says so, with the charge
+            // warning, and the call stays owed to the host.
+            assert_eq!(
+                ended["ended"]["words"],
+                format!("{words} {HOST_UNCONFIRMED_WORDS}"),
+                "({cause}) {ended}"
+            );
+        } else {
+            assert_eq!(ended["ended"]["words"], words, "({cause}) {ended}");
+        }
+        let owes_the_host = owed_kinds_of(&ended).contains(&"host_close".to_owned());
+        if cause == "recovery_unconfirmed" {
+            assert_eq!(
+                ended["ended"]["broker"], "left_to_host",
+                "({cause}) {ended}"
+            );
+            assert!(
+                owes_the_host,
+                "the call is left to the host ({cause}): {ended}"
+            );
+            assert_eq!(
+                ended["owed"]
+                    .as_array()
+                    .and_then(|owed| owed.iter().find(|each| each["kind"] == "host_close"))
+                    .map(|each| each["words"].clone()),
+                Some(json!(HOST_UNCONFIRMED_WORDS)),
+                "the notice of the call left to the host does not say the host closes it later ({cause})"
+            );
+            // The host takes the call out of its list when it is asked to stop, and what it answers
+            // to a stop again is no word that the provider closed the call.
+            let session = answer
+                .as_ref()
+                .ok()
+                .and_then(|answer| {
+                    answer
+                        .pointer("/value/outcome/started/session/voice_session_id")
+                        .cloned()
+                })
+                .expect("the voice session of the call");
+            for _ in 0..2 {
+                let _ = scene.call("voice_stop", json!({ "voiceSessionId": session }));
+                let after = scene.state();
+                assert_eq!(
+                    after["ended"]["broker"], "left_to_host",
+                    "({cause}) {after}"
+                );
+                assert!(
+                    owed_kinds_of(&after).contains(&"host_close".to_owned()),
+                    "a stop again does not settle the call left to the host ({cause}): {after}"
+                );
+                assert_eq!(
+                    after["ended"]["words"],
+                    format!("{words} {HOST_UNCONFIRMED_WORDS}"),
+                    "the charge warning stands ({cause}): {after}"
+                );
+            }
+        } else if cause != "deadline" {
+            assert_eq!(
+                ended["ended"]["broker"], "closed_by_host",
+                "({cause}) {ended}"
+            );
+            assert!(
+                !owes_the_host,
+                "nothing is left to the host ({cause}): {ended}"
+            );
+        }
+        assert!(
+            scene.platform.count("stop") >= 1,
+            "the host's end closes the media ({cause})"
+        );
+        let cut = ended["problems"]
+            .as_array()
+            .and_then(|problems| {
+                problems
+                    .iter()
+                    .find(|each| each["kind"] == "opening_context")
+            })
+            .cloned()
+            .unwrap_or_default();
+        let shown = cut["words"].as_str().unwrap_or_default();
+        let given_in_part = shown.starts_with(
+            "This call may not have been given all of the host's context for its session: the host sent 0 of its 1 parts and did not learn whether OpenAI took the next.",
+        );
+        let cut_by_the_end = shown
+            == "This call ended while it was being given the host's context for its session, so it was not given all of it.";
+        if cause == "deadline" {
+            // The phone's own clock holds the call to the host's closing time, so that it may end the
+            // call before the host's news of the send reaches it: the send is then cut short by the end.
+            assert!(
+                given_in_part || cut_by_the_end,
+                "the unfinished context send is shown ({cause}): {ended}"
+            );
+        } else if cause == "provider_closure" {
+            // The provider closed the session after the host's sender wrote its one append and
+            // before the provider answered it: the host's end counts that append as unconfirmed, so
+            // it reports 0 of 1 parts sent and one part unconfirmed.
+            assert_eq!(
+                shown,
+                "This call may not have been given all of the host's context for its session: the host sent 0 of its 1 parts and did not learn whether OpenAI took the next.",
+                "({cause}) {ended}"
+            );
+        } else {
+            assert!(
+                given_in_part,
+                "the send the host stopped is shown with its last part unconfirmed ({cause}): {ended}"
+            );
+        }
+        scene.stop_host().await;
+    }
+}
+
+/// The unknown-start notice of a call on the host's key names the charge, and the call's end says
+/// nothing of a voice service: it holds no call of this kind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_unknown_start_notice_of_an_own_key_call_names_the_charge_and_no_voice_service() {
+    let mut scene = own_scene(Timings {
+        start_within: Duration::from_millis(400),
+        repeat_delays: [Duration::from_millis(50); 3],
+        ..own_timings()
+    })
+    .await;
+    let prepared = scene.prepared().await;
+    // The host takes the start and its answer is lost on every connection: the start is unknown.
+    scene.link.lose_the_answer_to(Some(HostMethod::VoiceStart));
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "the start's end is told: {answer:?}");
+    let state = scene
+        .state_where("the unknown start owed", |state| {
+            state["owed"]
+                .as_array()
+                .is_some_and(|owed| owed.iter().any(|each| each["kind"] == "start_unknown"))
+        })
+        .await;
+    assert_eq!(
+        state["ended"]["broker"], "host_unknown",
+        "the voice service is not what may hold the call: {state}"
+    );
+    let owed = state["owed"]
+        .as_array()
+        .and_then(|owed| owed.iter().find(|each| each["kind"] == "start_unknown"))
+        .cloned()
+        .unwrap_or_default();
+    let words = owed["words"].as_str().unwrap_or_default();
+    assert!(
+        words.contains("the call runs on your OpenAI account and OpenAI may charge you"),
+        "{owed}"
+    );
+    assert!(
+        !words.contains("voice service"),
+        "no voice service is named for an own-key call: {owed}"
+    );
+    scene.stop_host().await;
+}
+
+/// A start on the host's own key asks the host to keep it acceptable for at least 45 seconds: the
+/// creation may take 30 and a hang-up 15 more, so an admission that lapsed before the provider
+/// answered would leave a call nobody asked for. The case reads the time to live the start asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_own_key_start_asks_a_time_to_live_of_at_least_45_seconds() {
+    let mut scene = own_scene(own_timings()).await;
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    let asked = scene
+        .phone
+        .companion
+        .app
+        .state::<Calls>()
+        .start_ttls_asked();
+    assert_eq!(asked.len(), 1, "one start was composed: {asked:?}");
+    assert!(
+        asked[0] >= 45_000,
+        "the start asked to stay acceptable for {} ms",
+        asked[0]
+    );
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    scene.stop_host().await;
+}
+
+/// A delegation the data channel delivers before the host's side channel has heard it is not lost:
+/// the host is asked again, as a new question, and the delegation is judged once the host has heard
+/// it. A phone that asked once would have the delegation refused as one the host did not confirm.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delegation_the_host_has_not_yet_heard_is_asked_about_again_within_its_wait() {
+    let timings = Timings {
+        host_beat: Some(Duration::from_secs(20)),
+        delegation_wait: Duration::from_secs(10),
+        ..delegating_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    scene
+        .phone
+        .companion
+        .app
+        .state::<Calls>()
+        .accept_host_delegations(true);
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    scene.platform.show_progress_age(Some(10));
+    speak(&scene, 0, "hello there");
+
+    // The device's data channel delivers the delegation first, and the host has not heard it: the
+    // first question is answered "not heard".
+    let asked = scene.link.sent(HostMethod::VoiceControl);
+    scene.platform.tell_provider(&delegation_event("d-0", 200));
+    scene
+        .link
+        .until_the_host_answers(asked + 1, HostMethod::VoiceControl)
+        .await;
+    // The host's side channel hears it afterwards, and the second question is answered.
+    scene
+        .openai
+        .clone()
+        .expect("an own-key scene")
+        .event(&provider_delegation("d-0", 200));
+    let row = row_reaching(&scene, "d-0", "refused").await;
+    assert_eq!(
+        row["cause"], "first_fragment",
+        "the delegation was judged as any is, not refused as one the host did not confirm: {row}"
+    );
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    scene.stop_host().await;
+}
+
+/// A call on the host's own key whose spoken delegation the host's own side channel heard: the phone
+/// asks the host whether it heard it, the host answers with the offset, the delegation is judged as
+/// any is, and when this device would not hand it over the model is told by a note the host writes
+/// for that delegation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spoken_delegation_on_an_own_key_call_is_heard_by_the_host_and_a_refusal_is_noted_for_it()
+{
+    let mut scene = own_scene(delegating_timings()).await;
+    scene
+        .phone
+        .companion
+        .app
+        .state::<Calls>()
+        .accept_host_delegations(true);
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    scene.platform.show_progress_age(Some(10));
+
+    // The first sentence of the call comes to nothing: the model delegates it, and it is refused
+    // as the first of the call. The host's side channel hears the delegation first, as it does
+    // from the provider, and the device's own data channel delivers it after.
+    speak(&scene, 0, "hello there");
+    let openai = scene.openai.clone().expect("an own-key scene");
+    openai.event(&provider_delegation("d-0", 200));
+    let heard = scene.phone.companion.app.state::<Calls>();
+    tokio::time::timeout(WATCHDOG, async {
+        while !heard.has_read_announcement("d-0", 200) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the phone reads the host's news of the delegation");
+    scene.platform.tell_provider(&delegation_event("d-0", 200));
+
+    let row = row_reaching(&scene, "d-0", "refused").await;
+    assert_eq!(row["cause"], "first_fragment", "{row}");
+    until_written(
+        &scene,
+        "session.commentary.append",
+        |(content, delegation)| {
+            content == VoiceNote::DelegationRefused.words() && delegation.as_deref() == Some("d-0")
+        },
+    )
+    .await;
+    assert_eq!(at_the_host(&scene), 0, "nothing was handed to the host");
+    assert!(
+        scene.link.sent(HostMethod::VoiceControl) >= 3,
+        "the host was asked about the delegation and told its note"
+    );
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    scene.stop_host().await;
+}
+
+/* ---------------------------------------------------------------------------------------------- */
+/* Spoken requests on a call the host controls                                                    */
+/* ---------------------------------------------------------------------------------------------- */
+//
+// On a call on the host's own key the host writes the model's sentences. The phone hands a spoken
+// request to the host as it does on a managed call, and tells the host which sentence the model is
+// owed for it; the host writes that sentence, and for a performed request the summary from its own
+// record. The cases below read what the host wrote to the provider's side channel, the host being
+// the real one.
+
+/// What a phone that manages a host on its own key may do, and what voice may ask: with `close`, a
+/// session may be closed by a spoken request after a confirmation on the phone.
+fn own_standing(close: bool) -> Standing {
+    let mut rights = MANAGER.to_vec();
+    let mut voice_actions = serde_json::Value::Null;
+    if close {
+        rights.push(ActionRight::SessionClose);
+        voice_actions = json!([
+            "navigate",
+            "status",
+            "brief",
+            "compose_prompt",
+            "close_session"
+        ]);
+    }
+    Standing {
+        rights,
+        voice_actions,
+        own_key: Some(OpenAi::new()),
+    }
+}
+
+/// A scene over one real session whose calls run on the host's own key and hand spoken requests to
+/// the host.
+async fn own_acting_with(timings: Timings, standing: Standing) -> Scene {
+    let scene = scene_replacing(
+        timings,
+        None,
+        None,
+        HttpDeadlines::default(),
+        1,
+        standing,
+        |service| service,
+    )
+    .await;
+    scene
+        .phone
+        .companion
+        .app
+        .state::<Calls>()
+        .accept_host_delegations(true);
+    scene
+}
+
+/// Starts the call on the host's own key, waits for its control, and has native code show the
+/// recorder delivering.
+async fn own_calling(scene: &Scene) {
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    scene.platform.show_progress_age(Some(10));
+}
+
+/// The delegation the model creates when the last of the words was said: the host's side channel
+/// hears it first, as it does from the provider, and the device's data channel delivers it once the
+/// phone has read the host's news of it.
+async fn own_ask(scene: &Scene, id: &str, offset_ms: u64) {
+    scene
+        .openai
+        .clone()
+        .expect("an own-key scene")
+        .event(&provider_delegation(id, offset_ms));
+    until_announced(scene, id, offset_ms).await;
+    scene
+        .platform
+        .tell_provider(&delegation_event(id, offset_ms));
+}
+
+/// A first sentence that comes to nothing, as [`chatter`] makes one on a managed call.
+async fn own_chatter(scene: &Scene) {
+    speak(scene, 0, "hello there");
+    own_ask(scene, "d-0", 200).await;
+    let row = row_reaching(scene, "d-0", "refused").await;
+    assert_eq!(row["cause"], "first_fragment");
+}
+
+/// What the host wrote to the model for the delegation `id`, in the order it wrote it.
+fn wrote_for(scene: &Scene, id: &str) -> Vec<String> {
+    written_of(scene, "session.commentary.append")
+        .into_iter()
+        .filter(|(_, delegation)| delegation.as_deref() == Some(id))
+        .map(|(content, _)| content)
+        .collect()
+}
+
+/// Waits until the host has written a sentence for the delegation `id` that is not the one that says
+/// the person is being asked, which comes first when a person is asked, and returns everything the
+/// host wrote to the model for it. What the host wrote is for the case to assert on: the wait is for
+/// an event that happens whatever the sentence of the delegation's end is.
+async fn what_the_host_wrote_once_told(scene: &Scene, id: &str) -> Vec<String> {
+    tokio::time::timeout(WATCHDOG, async {
+        loop {
+            let wrote = wrote_for(scene, id);
+            if wrote
+                .iter()
+                .any(|words| words != VoiceNote::DelegationConfirmation.words())
+            {
+                return wrote;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the host wrote no sentence for the end of {id}: {:?}",
+            wrote_for(scene, id)
+        )
+    })
+}
+
+/// A status asked for after a pause on a call on the host's own key is handed to the host as on a
+/// managed call: the host reads the session, answers performed, and writes the model's sentence
+/// for the delegation with its own summary after it. The phone writes nothing to the provider and
+/// asks nothing of the voice service or the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_status_asked_for_on_an_own_key_call_is_performed_by_the_host_and_told_with_its_summary()
+{
+    let mut scene = own_acting_with(delegating_timings(), own_standing(false)).await;
+    own_calling(&scene).await;
+    own_chatter(&scene).await;
+    let end = speak(&scene, 6_000, "what is the status");
+    own_ask(&scene, "d-1", end - 200).await;
+
+    let row = row_reaching(&scene, "d-1", "performed").await;
+
+    assert_eq!(row["offset_ms"], end - 200);
+    assert_eq!(at_the_host(&scene), 1, "the host was sent the one request");
+    let performed = VoiceNote::DelegationPerformed.words();
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert!(
+        wrote.iter().any(|content| content.starts_with(performed)
+            && !content[performed.len()..].trim().is_empty()),
+        "the host did not write the performed sentence with its summary: {wrote:?}"
+    );
+    assert_eq!(wrote.len(), 1, "told once: {wrote:?}");
+    assert!(!wrote[0].contains("Nothing was done"), "{wrote:?}");
+    assert_eq!(
+        what_reached_kalareach(&scene),
+        (0, 0, 0),
+        "the managed service and the account were asked for nothing"
+    );
+    hang_up(&scene);
+    scene.stop_host().await;
+}
+
+/// A request the host refuses, on a call on the host's own key, is shown as the host's refusal, and
+/// the host writes the sentence that says it refused it. The call is not tainted by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_the_host_refuses_on_an_own_key_call_is_told_to_the_model_as_the_hosts_refusal() {
+    let mut scene = own_acting_with(delegating_timings(), own_standing(false)).await;
+    own_calling(&scene).await;
+    own_chatter(&scene).await;
+    let end = speak(&scene, 6_000, "what is the status of session seven");
+    own_ask(&scene, "d-1", end - 200).await;
+
+    let row = row_reaching(&scene, "d-1", "host_refused").await;
+
+    assert!(row["cause"].is_string(), "{row}");
+    assert_eq!(at_the_host(&scene), 1);
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert!(
+        wrote
+            .iter()
+            .any(|words| words == VoiceNote::DelegationHostRefused.words()),
+        "the host did not write the sentence of the delegation's end: {wrote:?}"
+    );
+    let wrote = wrote_for(&scene, "d-1");
+    assert_eq!(
+        wrote,
+        [VoiceNote::DelegationHostRefused.words()],
+        "told once, and not as done"
+    );
+    assert!(!kinds_of(&scene.state()).contains(&"spoken_requests".to_owned()));
+    hang_up(&scene);
+    scene.stop_host().await;
+}
+
+/// A scene over one real session whose calls run on the host's own key, whose phone may close
+/// sessions and whose allowance lets voice ask for a close.
+async fn own_closing(timings: Timings) -> Scene {
+    own_acting_with(timings, own_standing(true)).await
+}
+
+/// A call on the host's own key over the session, past the first sentence that never acts, and the
+/// close said.
+async fn own_closing_asked(scene: &Scene, id: &str) {
+    own_calling(scene).await;
+    own_chatter(scene).await;
+    let end = say_close(scene, 6_000).await;
+    own_ask(scene, id, end - 200).await;
+}
+
+/// A close said aloud on a call on the host's own key is confirmed on the phone and closes the
+/// session, and the host tells the model what the phone owed it: that a confirmation is being asked
+/// for, then what the host did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_said_aloud_on_an_own_key_call_is_confirmed_on_the_phone_and_the_host_tells_the_model_each_step()
+ {
+    let mut scene = own_closing(delegating_timings()).await;
+    own_closing_asked(&scene, "d-1").await;
+
+    let row = row_reaching(&scene, "d-1", "performed").await;
+
+    assert_eq!(row["delegation_id"], "d-1");
+    scene.until_closed().await;
+    assert_eq!(
+        at_the_host(&scene),
+        2,
+        "the delegation, and the same delegation with the confirmation"
+    );
+    let actions = scene.link.sent_actions(HostMethod::VoiceDelegate);
+    assert_eq!(actions[0], actions[1], "under one action: {actions:?}");
+    let number = scene.display_number().await;
+    let asked = scene.ceremony.asked();
+    assert_eq!(asked.len(), 1, "the person was asked once: {asked:?}");
+    assert!(
+        asked[0].contains(&format!("session {number}")),
+        "about the session: {asked:?}"
+    );
+    let performed = VoiceNote::DelegationPerformed.words();
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert_eq!(
+        wrote.first().map(String::as_str),
+        Some(VoiceNote::DelegationConfirmation.words()),
+        "first, that the person is being asked: {wrote:?}"
+    );
+    assert!(
+        wrote
+            .last()
+            .is_some_and(|words| words.starts_with(performed)),
+        "last, what the host did: {wrote:?}"
+    );
+    assert!(
+        !wrote
+            .iter()
+            .any(|words| words == VoiceNote::NothingWasDone.words()),
+        "{wrote:?}"
+    );
+    assert_eq!(what_reached_kalareach(&scene), (0, 0, 0));
+    hang_up(&scene);
+    scene.stop_host().await;
+}
+
+/// A person who does not confirm, or whose phone has no ceremony to run, signs nothing on a call on
+/// the host's own key: the host was sent the delegation once and no signature, the session is open,
+/// and the host writes the sentence for the reason. The same request said again, once the person does
+/// confirm, closes the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_who_does_not_confirm_on_an_own_key_call_signs_nothing_and_the_host_tells_the_model_why()
+ {
+    use kr_client::pairing::owner::CeremonyOutcome;
+
+    for (outcome, cause, note) in [
+        (
+            CeremonyOutcome::NotConfirmed,
+            "not_confirmed",
+            VoiceNote::DelegationNotConfirmed,
+        ),
+        (
+            CeremonyOutcome::Unavailable,
+            "no_ceremony",
+            VoiceNote::DelegationNoCeremony,
+        ),
+    ] {
+        let mut scene = own_closing(delegating_timings()).await;
+        scene.ceremony.answer_with(outcome);
+        own_closing_asked(&scene, "d-1").await;
+
+        let row = row_reaching(&scene, "d-1", "cancelled").await;
+
+        assert_eq!(row["cause"], cause, "{outcome:?}");
+        let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+        assert!(
+            wrote.iter().any(|words| words == note.words()),
+            "the host did not write the sentence of the delegation's end: {wrote:?}"
+        );
+        assert_eq!(scene.ceremony.asked().len(), 1, "{outcome:?}");
+        assert_eq!(at_the_host(&scene), 1, "no signature was sent: {outcome:?}");
+        assert!(!scene.is_closed().await, "{outcome:?}");
+        // The control: said again, once the person does confirm, the host closes the session.
+        scene.ceremony.answer_with(CeremonyOutcome::Confirmed);
+        let again = say_close(&scene, 12_000).await;
+        own_ask(&scene, "d-2", again - 200).await;
+        row_reaching(&scene, "d-2", "performed").await;
+        scene.until_closed().await;
+        assert_eq!(at_the_host(&scene), 3, "{outcome:?}");
+        hang_up(&scene);
+        scene.stop_host().await;
+    }
+}
+
+/// A challenge that does not agree with the call is put to nobody on a call on the host's own key,
+/// and a challenge the phone's own clock says has run out is not put to the person, and one that
+/// runs out while the person is asked is not signed: the host writes the sentence for each and is
+/// sent no signature.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_challenge_that_does_not_agree_or_ran_out_on_an_own_key_call_is_not_signed_and_the_host_tells_the_model_why()
+ {
+    const TEN_MINUTES_MS: u64 = 10 * 60 * 1000;
+
+    // A challenge for another action than the one the phone made.
+    let mut scene = own_closing(delegating_timings()).await;
+    own_calling(&scene).await;
+    own_chatter(&scene).await;
+    scene.link.change_the_next_challenge(|result, _| {
+        challenge_of(result).action_id = kr_protocol::ids::ActionId::new(an_id(0xa1));
+    });
+    let end = say_close(&scene, 6_000).await;
+    own_ask(&scene, "d-1", end - 200).await;
+    let row = row_reaching(&scene, "d-1", "cancelled").await;
+    assert_eq!(row["cause"], "challenge_mismatch");
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert!(
+        wrote
+            .iter()
+            .any(|words| words == VoiceNote::DelegationChallengeMismatch.words()),
+        "the host did not write the sentence of the delegation's end: {wrote:?}"
+    );
+    assert!(scene.ceremony.asked().is_empty(), "nobody was asked");
+    assert_eq!(at_the_host(&scene), 1);
+    assert!(!scene.is_closed().await);
+    hang_up(&scene);
+    scene.stop_host().await;
+
+    // A clock that says the challenge ran out before the person was asked.
+    let mut scene = own_closing(delegating_timings()).await;
+    scene
+        .phone
+        .companion
+        .app
+        .state::<Calls>()
+        .run_the_confirmation_clock_ahead(TEN_MINUTES_MS);
+    own_closing_asked(&scene, "d-1").await;
+    let row = row_reaching(&scene, "d-1", "cancelled").await;
+    assert_eq!(row["cause"], "confirmation_expired");
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert!(
+        wrote
+            .iter()
+            .any(|words| words == VoiceNote::DelegationConfirmationExpired.words()),
+        "the host did not write the sentence of the delegation's end: {wrote:?}"
+    );
+    assert!(scene.ceremony.asked().is_empty(), "nobody was asked");
+    assert_eq!(at_the_host(&scene), 1);
+    assert!(!scene.is_closed().await);
+    hang_up(&scene);
+    scene.stop_host().await;
+
+    // A clock that runs it out while the person is asked.
+    let mut scene = own_closing(delegating_timings()).await;
+    own_calling(&scene).await;
+    own_chatter(&scene).await;
+    scene.ceremony.hold();
+    let end = say_close(&scene, 6_000).await;
+    own_ask(&scene, "d-1", end - 200).await;
+    scene.ceremony.until_asked(1).await;
+    scene
+        .phone
+        .companion
+        .app
+        .state::<Calls>()
+        .run_the_confirmation_clock_ahead(TEN_MINUTES_MS);
+    scene.ceremony.release();
+    let row = row_reaching(&scene, "d-1", "cancelled").await;
+    assert_eq!(row["cause"], "confirmation_expired");
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert!(
+        wrote
+            .iter()
+            .any(|words| words == VoiceNote::DelegationConfirmationExpired.words()),
+        "the host did not write the sentence of the delegation's end: {wrote:?}"
+    );
+    assert_eq!(at_the_host(&scene), 1);
+    assert!(!scene.is_closed().await);
+    hang_up(&scene);
+    scene.stop_host().await;
+}
+
+/// A confirmation whose session the host does not name to the phone in time asks nobody, and more
+/// said that belongs to the request while the person is asked drops the confirmation at once: on a
+/// call on the host's own key the host writes the sentence for each, and no signature is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_not_named_or_more_said_on_an_own_key_call_stops_the_confirmation_and_the_host_tells_the_model_why()
+ {
+    // The session's number is not read in time.
+    let timings = Timings {
+        session_name_within: Duration::from_millis(100),
+        ..delegating_timings()
+    };
+    let mut scene = own_closing(timings).await;
+    own_calling(&scene).await;
+    own_chatter(&scene).await;
+    scene.link.hold_next_request(HostMethod::SessionRead);
+    let end = say_close(&scene, 6_000).await;
+    own_ask(&scene, "d-1", end - 200).await;
+    scene.link.until_request_held().await;
+    let row = row_reaching(&scene, "d-1", "cancelled").await;
+    assert_eq!(row["cause"], "session_not_named", "{row}");
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert!(
+        wrote
+            .iter()
+            .any(|words| words == VoiceNote::DelegationSessionNotNamed.words()),
+        "the host did not write the sentence of the delegation's end: {wrote:?}"
+    );
+    assert!(scene.ceremony.asked().is_empty(), "nobody was asked");
+    assert_eq!(at_the_host(&scene), 1, "no signature was sent");
+    assert!(!scene.is_closed().await);
+    scene.link.release_request();
+    hang_up(&scene);
+    scene.stop_host().await;
+
+    // More is said while the person is asked.
+    let mut scene = own_closing(delegating_timings()).await;
+    own_calling(&scene).await;
+    own_chatter(&scene).await;
+    scene.ceremony.hold();
+    let end = say_close(&scene, 6_000).await;
+    own_ask(&scene, "d-1", end).await;
+    scene.ceremony.until_asked(1).await;
+    scene
+        .platform
+        .tell_provider(&fragment(end, end + 200, " not"));
+    let row = row_reaching(&scene, "d-1", "cancelled").await;
+    assert_eq!(row["cause"], "late_fragment");
+    let wrote = what_the_host_wrote_once_told(&scene, "d-1").await;
+    assert!(
+        wrote
+            .iter()
+            .any(|words| words == VoiceNote::DelegationLate.words()),
+        "the host did not write the sentence of the delegation's end: {wrote:?}"
+    );
+    scene.ceremony.release();
+    until_the_ceremony_is_handled(&scene, "d-1").await;
+    assert_eq!(at_the_host(&scene), 1, "no signature was sent");
+    assert!(!scene.is_closed().await);
+    hang_up(&scene);
+    scene.stop_host().await;
+}
+
+/* ---------------------------------------------------------------------------------------------- */
+/* The frames of a managed call's control                                                          */
+/* ---------------------------------------------------------------------------------------------- */
+//
+// The sentences the model is told come from one table, and a managed call's control writes each of
+// them as a context request. Its frames are what they were when each sentence was written where it
+// was made: the command, the delegation, the words, and nothing else.
+
+/// What a call is told on attaching when this phone can ask the host, as the control wrote it
+/// before the sentences were kept in one table.
+const BASE_ACTIONS_AVAILABLE: &str = "The phone can ask the person's computer to read some things when the person says so clearly. What you are told about each such request is all that is known of it: do not say or imply that anything was done that you were not told was done.";
+
+/// What the model is told of a request that came to nothing as the first thing said in the call.
+const BASE_REFUSED: &str = "Nothing was done on the person's computer: what was said could not be used as a request. Say so, and ask the person to say it again.";
+
+/// What the model is told before the summary of a performed request.
+const BASE_PERFORMED: &str = "The person's computer read it. Say what it reports:";
+
+/// A frame's command, delegation and content, and the names it carries.
+fn frame_shape(frame: &serde_json::Value) -> (String, Option<String>, Option<String>, Vec<String>) {
+    let mut names: Vec<String> = frame
+        .as_object()
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    (
+        frame["command"].as_str().unwrap_or_default().to_owned(),
+        frame["delegationId"].as_str().map(str::to_owned),
+        frame["content"].as_str().map(str::to_owned),
+        names,
+    )
+}
+
+/// Has the host's next performed result say `summary`.
+fn the_host_reports(scene: &Scene, summary: String) {
+    scene
+        .link
+        .change_the_next_performed_result(move |result, _| {
+            if let VoiceDelegationOutcome::Performed { summary: shown, .. } = &mut result.outcome {
+                shown.clone_from(&summary);
+            }
+        });
+}
+
+/// The context frames the control route read from a managed call that said what each sentence says:
+/// on attaching, for a first sentence that came to nothing and for a performed status, each with
+/// the command, the delegation and the words the control wrote before the sentences were kept in
+/// one table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_managed_control_writes_each_sentence_as_the_frame_it_wrote_before_the_table() {
+    let mut scene = delegating().await;
+    the_host_reports(&scene, "session one is running".to_owned());
+    calling(&scene).await;
+    chatter(&scene).await;
+    let end = speak(&scene, 6_000, "what is the status");
+    ask(&scene, "d-1", end - 200).await;
+    row_reaching(&scene, "d-1", "performed").await;
+    scene
+        .stand_in
+        .control()
+        .until("the service read the frame for the delegation", |report| {
+            report.frames.iter().any(|frame| frame.contains("d-1"))
+        })
+        .await;
+
+    let names = ["command", "content", "delegationId", "id", "type"];
+    let shapes: Vec<_> = frames_of(&scene)
+        .iter()
+        .filter(|frame| frame["type"] == "context" && frame["command"] != "thinking")
+        .map(frame_shape)
+        .collect();
+    let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let performed = format!("{BASE_PERFORMED} session one is running");
+    assert_eq!(
+        shapes,
+        [
+            (
+                "instructions".to_owned(),
+                None,
+                Some(BASE_ACTIONS_AVAILABLE.to_owned()),
+                names.clone()
+            ),
+            (
+                "commentary".to_owned(),
+                Some("d-0".to_owned()),
+                Some(BASE_REFUSED.to_owned()),
+                names.clone()
+            ),
+            (
+                "commentary".to_owned(),
+                Some("d-1".to_owned()),
+                Some(performed),
+                names
+            ),
+        ]
+    );
+    hang_up(&scene);
+    scene.stop_host().await;
+}
+
+/// A sentence with its summary is at most 500 UTF-8 bytes on a managed control: one of exactly 500 is
+/// written, and one of 501 is refused by this device before anything is written to the socket, and
+/// the control goes on taking what follows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_managed_sentence_over_500_bytes_is_refused_before_the_socket_and_the_control_goes_on() {
+    let mut scene = delegating().await;
+    calling(&scene).await;
+    chatter(&scene).await;
+    let room = 500 - BASE_PERFORMED.len() - 1;
+    the_host_reports(&scene, "a".repeat(room));
+    let end = speak(&scene, 6_000, "what is the status");
+    ask(&scene, "d-1", end - 200).await;
+    row_reaching(&scene, "d-1", "performed").await;
+    let exactly = format!("{BASE_PERFORMED} {}", "a".repeat(room));
+    assert_eq!(exactly.len(), 500);
+    scene
+        .stand_in
+        .control()
+        .until("the service read the 500 bytes", |report| {
+            report.frames.iter().any(|frame| frame.contains(&exactly))
+        })
+        .await;
+
+    the_host_reports(&scene, "b".repeat(room + 1));
+    let again = speak(&scene, 12_000, "what is the status");
+    ask(&scene, "d-2", again - 200).await;
+    row_reaching(&scene, "d-2", "performed").await;
+    // A request after it is written: the control was not ended by the refusal.
+    the_host_reports(&scene, "session two is running".to_owned());
+    let third = speak(&scene, 18_000, "what is the status");
+    ask(&scene, "d-3", third - 200).await;
+    row_reaching(&scene, "d-3", "performed").await;
+    scene
+        .stand_in
+        .control()
+        .until("the service read the next sentence", |report| {
+            report
+                .frames
+                .iter()
+                .any(|frame| frame.contains("session two is running"))
+        })
+        .await;
+
+    let frames = frames_of(&scene);
+    assert!(
+        frames
+            .iter()
+            .all(|frame| !frame.to_string().contains(&"b".repeat(20))),
+        "nothing of the 501 bytes was written: {frames:?}"
+    );
+    let for_d2 = frames
+        .iter()
+        .filter(|frame| frame["delegationId"] == "d-2")
+        .count();
+    assert_eq!(for_d2, 0, "no frame for the refused sentence: {frames:?}");
+    assert!(
+        told_of(&scene, "d-2").is_empty(),
+        "the service was told nothing for it"
+    );
+    hang_up(&scene);
+    scene.stop_host().await;
+}
+
+/// The host's deadline reached before this phone's own timer for it: the host's sweep runs at a time
+/// past the call's closing time, while the phone's timer has most of the call's length still to run.
+/// The host's news of the deadline closes the media, and the end shown is the host's own, with
+/// nothing owed to the host and nothing left to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosts_news_of_its_deadline_ends_an_own_key_call_before_the_phones_own_timer() {
+    let mut scene = own_scene(own_timings()).await;
+    let prepared = scene.prepared().await;
+    let mut request = scene.own_start_request(&prepared);
+    request["params"]["duration_seconds"] = json!(100);
+    let answer = scene.call("voice_start", request);
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    assert_eq!(scene.platform.count("stop"), 0, "the call is running");
+
+    // The host reads its clock as one second past the closing time, which is less than the host
+    // waits for a phone that is absent: the call is over by its deadline and by nothing else.
+    let voice = scene.host().controller().voice();
+    voice.tick(now_ms() + 101_000).await;
+
+    let ended = scene
+        .state_where("the end the host's news brings", |state| {
+            state["ended"]["cause"] == "deadline"
+        })
+        .await;
+    assert_eq!(
+        ended["ended"]["words"], "The call reached its time limit.",
+        "{ended}"
+    );
+    assert_eq!(
+        ended["ended"]["host"]["kind"], "not_held",
+        "the host ended the call: {ended}"
+    );
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert!(
+        scene.platform.count("stop") >= 1,
+        "the host's news closes the media: {ended}"
+    );
+    let kinds = owed_kinds_of(&ended);
+    assert!(
+        !kinds.contains(&"host_close".to_owned())
+            && !kinds.contains(&"revocation".to_owned())
+            && !kinds.contains(&"service_close".to_owned()),
+        "nothing is owed or left to the host: {kinds:?}"
+    );
+    scene.stop_host().await;
+}
+
+/// What native code's own end of a call says: it came from the notification, the system or the
+/// call's time limit.
+const NATIVE_ENDED_WORDS: &str =
+    "The call ended on this device: from its notification, by the system, or at its time limit.";
+
+/// Starts a call on the host's own key and waits until the phone's control of it is attached.
+async fn start_own_call(scene: &Scene) {
+    let prepared = scene.prepared().await;
+    let answer = scene.call("voice_start", scene.own_start_request(&prepared));
+    assert!(answer.is_ok(), "an own-key call starts: {answer:?}");
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+}
+
+/// The words of the notice of a call left to the host that an end carries, if it carries one.
+fn left_to_host_notice(ended: &serde_json::Value) -> Option<serde_json::Value> {
+    ended["owed"]
+        .as_array()
+        .and_then(|owed| owed.iter().find(|each| each["kind"] == "host_close"))
+        .map(|each| each["words"].clone())
+}
+
+/// The host loses its connection to OpenAI and cannot restore it, and its own hang-up is lost: its
+/// call ends with the provider's close unconfirmed.
+fn lose_the_provider(openai: &OpenAi) {
+    for _ in 0..2 {
+        openai.script_hangup(kr_client::services::own_voice::stand_in::HangupScript::Lost);
+    }
+    for _ in 0..200 {
+        openai.fail_attach(kr_client::services::own_voice::AttachFault::Unavailable);
+    }
+    openai.drop_socket();
+}
+
+/// The host's sweep, run at once in place of at its tick, until its call is out of its list.
+async fn sweep_the_hosts_call(scene: &Scene) {
+    let voice = scene.host().controller().voice();
+    tokio::time::timeout(WATCHDOG, async {
+        while voice.coordinator().live_sessions() != 0 {
+            voice.tick(now_ms()).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the host's sweep took the call out of its list");
+}
+
+/// The provider tells the host that it closed the call, so the host's own close is confirmed.
+fn the_provider_closes_the_call(openai: &OpenAi) {
+    openai.event(&json!({
+        "type": "session.closed", "event_id": "e-1", "reason": "expired",
+        "session": { "id": "live_1", "model": "gpt-live-1", "status": "active", "expires_at": 1 },
+        "usage": { "seconds": 3 },
+    }));
+}
+
+/// Waits until the phone's heartbeat has read the end of the host's call and stopped: the requests
+/// of its control to the host stop growing.
+async fn until_the_heartbeats_stop(scene: &Scene) {
+    tokio::time::timeout(WATCHDOG, async {
+        loop {
+            let before = scene.link.sent(HostMethod::VoiceControl);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if scene.link.sent(HostMethod::VoiceControl) == before {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the phone's heartbeat read the end of the host's call");
+}
+
+/// The close that the host tells while this phone's stop waits is read from the news the phone's
+/// control held, whichever word it holds, when the host then refuses the stop: a call the host
+/// said OpenAI closed is closed by the host, and one it could not confirm is left to it, in the
+/// host's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_close_the_host_tells_while_the_phones_stop_waits_is_read_when_the_stop_is_refused() {
+    for confirmed in [true, false] {
+        let mut scene = own_scene(own_timings()).await;
+        let openai = scene.openai.clone().expect("an own-key scene");
+        start_own_call(&scene).await;
+
+        // Native code ends the call, whose cause says nothing of the host's close, and the stop
+        // to the host waits.
+        scene.link.hold_next_request(HostMethod::VoiceStop);
+        scene.platform.tell(CallEvent::Ended);
+        scene.link.until_request_held().await;
+        // The host's call ends meanwhile, and the phone's heartbeat reads its end.
+        if confirmed {
+            the_provider_closes_the_call(&openai);
+        } else {
+            lose_the_provider(&openai);
+            sweep_the_hosts_call(&scene).await;
+        }
+        until_the_heartbeats_stop(&scene).await;
+        scene.link.refuse_request(Some((
+            HostMethod::VoiceStop,
+            kr_protocol::error::ProtocolError::new(
+                kr_protocol::error::ErrorCode::PermissionDenied,
+                "The host did not look at the call.",
+            ),
+        )));
+        scene.link.release_request();
+
+        let ended = scene
+            .state_where("the end native code brought", |state| {
+                state["ended"]["cause"] == "native_ended"
+            })
+            .await;
+        if confirmed {
+            assert_eq!(ended["ended"]["words"], NATIVE_ENDED_WORDS, "{ended}");
+            assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+            assert_eq!(left_to_host_notice(&ended), None, "{ended}");
+        } else {
+            assert_eq!(
+                ended["ended"]["words"],
+                format!("{NATIVE_ENDED_WORDS} {HOST_UNCONFIRMED_WORDS}"),
+                "{ended}"
+            );
+            assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+            assert_eq!(
+                left_to_host_notice(&ended),
+                Some(json!(HOST_UNCONFIRMED_WORDS)),
+                "{ended}"
+            );
+        }
+        scene.stop_host().await;
+    }
+}
+
+/// A stop whose answer confirms nothing while the host is still closing the call is followed by
+/// the host's final status: the call the host then says OpenAI closed is closed by the host, and
+/// the person is told only that they ended it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_revokes_the_grant_while_the_host_still_closes_the_call_finds_the_close_confirmed()
+ {
+    let mut scene = own_scene(own_timings()).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    // OpenAI does not confirm the close on the side channel, and the host's hang-up is held: the
+    // host answers the stop with the grant revoked and nothing confirmed, and closes the call
+    // when the hang-up goes.
+    openai.answer_close(false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    openai.script_hangup(
+        kr_client::services::own_voice::stand_in::HangupScript::Held(
+            Arc::clone(&release),
+            Box::new(
+                kr_client::services::own_voice::stand_in::HangupScript::Answer(
+                    200,
+                    Some(Vec::new()),
+                ),
+            ),
+        ),
+    );
+    start_own_call(&scene).await;
+    let link = Arc::clone(&scene.link);
+    let letting_go = tokio::spawn(async move {
+        link.until_the_host_answers(1, HostMethod::VoiceStop).await;
+        release.notify_one();
+    });
+
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let ended = scene
+        .state_where("the end the person asked for", |state| {
+            state["ended"]["cause"] == "requested"
+        })
+        .await;
+    letting_go.await.expect("the hang-up was let go");
+    assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+    assert_eq!(
+        ended["ended"]["host"]["broker_notified"], false,
+        "the stop's own answer confirmed nothing: {ended}"
+    );
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert_eq!(ended["ended"]["words"], "You ended the call.", "{ended}");
+    assert_eq!(left_to_host_notice(&ended), None, "{ended}");
+    scene.stop_host().await;
+}
+
+/// The look for the final status ends at the bound the device keeps for it: a host that still
+/// closes the call then is not asked any more, and the call is left to the host in its own words,
+/// though the host closes it a moment later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_is_still_closing_the_call_at_the_bound_of_the_look_leaves_it_to_the_host() {
+    let timings = Timings {
+        final_status_beat: Duration::from_millis(100),
+        final_status_within: Duration::from_secs(1),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    openai.answer_close(false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    openai.script_hangup(
+        kr_client::services::own_voice::stand_in::HangupScript::Held(
+            Arc::clone(&release),
+            Box::new(
+                kr_client::services::own_voice::stand_in::HangupScript::Answer(
+                    200,
+                    Some(Vec::new()),
+                ),
+            ),
+        ),
+    );
+    start_own_call(&scene).await;
+    // The hang-up goes a few seconds after the host has answered the stop, and so after the look's
+    // bound of one second.
+    let link = Arc::clone(&scene.link);
+    let late = tokio::spawn(async move {
+        link.until_the_host_answers(1, HostMethod::VoiceStop).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        release.notify_one();
+    });
+
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let ended = scene
+        .state_where("the end the person asked for", |state| {
+            state["ended"]["cause"] == "requested"
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+    assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+    assert_eq!(
+        ended["ended"]["words"],
+        format!("You ended the call. {HOST_UNCONFIRMED_WORDS}"),
+        "{ended}"
+    );
+    assert_eq!(
+        left_to_host_notice(&ended),
+        Some(json!(HOST_UNCONFIRMED_WORDS)),
+        "{ended}"
+    );
+    late.await.expect("the hang-up was let go");
+    scene.stop_host().await;
+}
+
+/// What a person is told when the phone could not find the call at the host and the host has since
+/// said that OpenAI closed it.
+const HOST_FOUND_CLOSED_WORDS: &str = "This phone could not find the call at the host, so the call ended on this phone. The host has since said that OpenAI closed the call.";
+
+/// A call the host ended and told the close of is closed by the host, though the answer to the
+/// phone's stop is lost: the word the host's news told stands, and the person is told only the
+/// cause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_the_host_ended_and_told_the_close_of_is_closed_by_the_host_though_its_stop_is_not_answered()
+ {
+    let mut scene = own_scene(own_timings()).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    start_own_call(&scene).await;
+    scene.link.lose_the_answer_to(Some(HostMethod::VoiceStop));
+    the_provider_closes_the_call(&openai);
+
+    let ended = scene
+        .state_where("the end the host's news brings", |state| {
+            state["ended"]["cause"] == "provider_closed"
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "not_told", "{ended}");
+    assert_eq!(
+        ended["ended"]["words"], "OpenAI closed the call.",
+        "{ended}"
+    );
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert_eq!(left_to_host_notice(&ended), None, "{ended}");
+    scene.stop_host().await;
+}
+
+/// A stop sent after the connection the call began on has dropped, and the look for the final
+/// status that follows it, go over the connection that replaces it: the host's call, closed by
+/// OpenAI and swept before the stop, is found closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_after_the_connection_dropped_and_the_look_for_the_close_use_the_connection_that_replaced_it()
+ {
+    let timings = Timings {
+        final_status_beat: Duration::from_millis(100),
+        final_status_within: Duration::from_secs(3),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    start_own_call(&scene).await;
+    scene.link.end_live_connections();
+    the_provider_closes_the_call(&openai);
+    sweep_the_hosts_call(&scene).await;
+
+    let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+    let ended = scene
+        .state_where("the end the person asked for", |state| {
+            state["ended"]["cause"] == "requested"
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "not_held", "{ended}");
+    assert_eq!(ended["ended"]["words"], "You ended the call.", "{ended}");
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert_eq!(left_to_host_notice(&ended), None, "{ended}");
+    scene.stop_host().await;
+}
+
+/// An owner that fails after the host revoked the grant: the end it records. `closes` says whether
+/// the host closes the call within the look's bound.
+async fn an_owner_fails_after_the_host_revoked_the_grant(closes: bool) -> serde_json::Value {
+    let timings = Timings {
+        final_status_beat: Duration::from_millis(100),
+        final_status_within: Duration::from_secs(1),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    let openai = scene.openai.clone().expect("an own-key scene");
+    // The host's hang-up is held, so its answer to the stop confirms nothing.
+    openai.answer_close(false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    openai.script_hangup(
+        kr_client::services::own_voice::stand_in::HangupScript::Held(
+            Arc::clone(&release),
+            Box::new(
+                kr_client::services::own_voice::stand_in::HangupScript::Answer(
+                    200,
+                    Some(Vec::new()),
+                ),
+            ),
+        ),
+    );
+    let prepared = scene.prepared().await;
+    let reach = failing_reach(&scene, FailsAt::Pairing, 0);
+    let calls = scene.phone.companion.app.state::<Calls>();
+    let started = calls
+        .start(
+            own_request_of(&scene, &prepared),
+            Arc::clone(&reach) as Arc<dyn companion_tauri::voice::HostReach>,
+            Arc::clone(&scene.tokens),
+        )
+        .await;
+    assert!(
+        matches!(started, Ok(companion_tauri::voice::Started::Result(_))),
+        "an own-key call starts"
+    );
+    scene
+        .state_where("a running call", |state| state["running"] == true)
+        .await;
+    // The hang-up goes when the host has answered the stop, or only after the look's bound.
+    let link = Arc::clone(&scene.link);
+    let letting_go = tokio::spawn(async move {
+        link.until_the_host_answers(1, HostMethod::VoiceStop).await;
+        if !closes {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        release.notify_one();
+    });
+    reach.told.store(1, Ordering::SeqCst);
+
+    let ended = scene
+        .state_where("the owner's failure", |state| {
+            state["ended"]["cause"] == "owner_failed" && state["setting_up"] == false
+        })
+        .await;
+    letting_go.await.expect("the hang-up was let go");
+    scene.stop_host().await;
+    ended
+}
+
+/// An owner that fails after the host revoked the grant asks the host for the final status of the
+/// call: a call the host then closes is closed by the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_that_fails_after_the_host_revoked_the_grant_finds_the_close_the_host_then_confirms()
+ {
+    let ended = an_owner_fails_after_the_host_revoked_the_grant(true).await;
+    assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert_eq!(left_to_host_notice(&ended), None, "{ended}");
+}
+
+/// A call the host has not closed within the look's bound is left to the host by the failed owner,
+/// in the host's words and with the notice kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_that_fails_after_the_host_revoked_the_grant_leaves_the_call_to_the_host_that_does_not_close_it_in_time()
+ {
+    let ended = an_owner_fails_after_the_host_revoked_the_grant(false).await;
+    assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+    assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+    assert_eq!(ended["ended"]["words"], HOST_UNCONFIRMED_WORDS, "{ended}");
+    assert_eq!(
+        left_to_host_notice(&ended),
+        Some(json!(HOST_UNCONFIRMED_WORDS)),
+        "{ended}"
+    );
+}
+
+/// A host that does not know the call for one heartbeat but still holds it ends the phone's control
+/// of the call; the phone's stop then reaches the call and the host confirms it closed: the call is
+/// closed by the host, and the person is told that the phone could not find it and the host has
+/// since said that OpenAI closed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_did_not_know_the_call_for_one_heartbeat_and_then_confirms_the_stop_is_found_to_have_closed_it()
+ {
+    let mut scene = own_scene(own_timings()).await;
+    start_own_call(&scene).await;
+    scene.link.answer_the_next_control_as_unknown_call();
+
+    let ended = scene
+        .state_where("the end the lost call brings", |state| {
+            state["ended"]["cause"] == "host_lost_call"
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "revoked", "{ended}");
+    assert_eq!(
+        ended["ended"]["host"]["broker_notified"], true,
+        "the host's own answer to the stop confirmed the close: {ended}"
+    );
+    assert_eq!(ended["ended"]["words"], HOST_FOUND_CLOSED_WORDS, "{ended}");
+    assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+    assert_eq!(left_to_host_notice(&ended), None, "{ended}");
+    scene.stop_host().await;
+}
+
+/// A call given up while native code has not yet accepted it, after the host closed and swept it,
+/// is ended through the owner: the stop finds no call at the host, the look for the final status
+/// finds the close, and the person is told by its word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_given_up_in_its_setup_looks_for_the_close_of_the_call_the_host_swept() {
+    for confirmed in [true, false] {
+        let mut scene = own_scene(own_timings()).await;
+        let openai = scene.openai.clone().expect("an own-key scene");
+        scene.platform.hold("accept");
+        let _holding = scene.platform.release_when_done("accept");
+        let prepared = scene.prepared().await;
+        let starting = scene
+            .phone
+            .companion
+            .start_call("voice_start", scene.own_start_request(&prepared));
+        tokio::time::timeout(WATCHDOG, async {
+            while scene.platform.count("accept") == 0 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("native code was asked to accept the call");
+        // The host closes the call, and sweeps it, before the call is up.
+        if confirmed {
+            the_provider_closes_the_call(&openai);
+        } else {
+            lose_the_provider(&openai);
+        }
+        sweep_the_hosts_call(&scene).await;
+
+        let _ = scene.call("voice_stop", json!({ "voiceSessionId": null }));
+        scene.platform.release("accept");
+        let _ = starting.await;
+        let ended = scene
+            .state_where("the end of the call given up", |state| {
+                state["setting_up"] == false && !state["ended"].is_null()
+            })
+            .await;
+        assert_eq!(ended["ended"]["cause"], "requested", "{ended}");
+        assert_eq!(ended["ended"]["host"]["kind"], "not_held", "{ended}");
+        if confirmed {
+            assert_eq!(ended["ended"]["words"], "You ended the call.", "{ended}");
+            assert_eq!(ended["ended"]["broker"], "closed_by_host", "{ended}");
+            assert_eq!(left_to_host_notice(&ended), None, "{ended}");
+        } else {
+            assert_eq!(
+                ended["ended"]["words"],
+                format!("You ended the call. {HOST_UNCONFIRMED_WORDS}"),
+                "{ended}"
+            );
+            assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+            assert_eq!(
+                left_to_host_notice(&ended),
+                Some(json!(HOST_UNCONFIRMED_WORDS)),
+                "{ended}"
+            );
+        }
+        scene.stop_host().await;
+    }
+}
+
+/// A host the person forgets while a call on its key runs is not asked to stop the call: the call
+/// ends on this phone, all the phone can say is the host's own rule, and the notice of it is kept
+/// with the revocation the host is owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forgetting_the_host_of_an_own_key_call_leaves_the_call_to_the_hosts_own_rule_and_keeps_the_notice()
+ {
+    let timings = Timings {
+        host_within: Duration::from_secs(3),
+        ..own_timings()
+    };
+    let mut scene = own_scene(timings).await;
+    start_own_call(&scene).await;
+    let reference = scene
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .clone();
+    scene.stop_host().await;
+    scene
+        .state_where("a host that is lost", |state| state["host"] == "lost")
+        .await;
+    scene
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect("the host is forgotten");
+
+    let ended = scene
+        .state_where("the end", |state| {
+            state["ended"]["cause"] == "host_forgotten" && state["setting_up"] == false
+        })
+        .await;
+    assert_eq!(ended["ended"]["host"]["kind"], "not_told", "{ended}");
+    assert_eq!(ended["ended"]["broker"], "left_to_host", "{ended}");
+    assert_eq!(
+        ended["ended"]["words"],
+        format!(
+            "This device no longer holds the pairing with the host the call belongs to, so the call was ended. {LEFT_TO_HOST_WORDS}"
+        ),
+        "{ended}"
+    );
+    assert_eq!(
+        left_to_host_notice(&ended),
+        Some(json!(LEFT_TO_HOST_WORDS)),
+        "{ended}"
+    );
+    assert_eq!(ended["owed"][0]["kind"], "revocation", "{ended}");
 }

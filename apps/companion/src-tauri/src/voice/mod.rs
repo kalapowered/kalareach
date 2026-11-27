@@ -20,6 +20,7 @@ mod cause;
 mod confirm;
 mod delegation;
 mod host;
+mod host_control;
 mod kept;
 mod owner;
 mod provider;
@@ -46,10 +47,12 @@ use kr_client::services::{AccountTokenSource, ServiceHttp};
 use kr_protocol::ids::{ActionId, SessionId, VoiceSessionId};
 use kr_protocol::scalars::Digest256;
 use kr_protocol::voice::VoiceStartResult;
+use kr_protocol::voice_host::HOST_CLIENT_ABSENT_SECONDS;
 use tokio::sync::{mpsc, oneshot};
 
 pub use cause::Cause;
 pub use host::{AppReach, CallHost, HostReach, Pairing, Reaching};
+pub use host_control::HostEnding;
 pub use kept::{Kept, KeptVoice};
 pub use view::{
     CallProblem, DelegationRow, EndedView, HostEnd, OwedView, ProblemKind, VoiceCallState,
@@ -97,6 +100,22 @@ pub struct Timings {
     /// name it. Without the number nobody is asked, so this is also how long a person waits for the
     /// dialog. A parameter of the cases.
     pub session_name_within: Duration,
+    /// Between heartbeats to a host that controls a call, when a case shortens them: none takes the
+    /// host's own figure.
+    pub host_beat: Option<Duration>,
+    /// How long a heartbeat is given before it counts as a miss. Two in a row are told to the person.
+    pub host_miss: Duration,
+    /// How long a host that controls a call may go without answering before the device ends its
+    /// media: the host begins to close the call when it has not heard from the device for this long.
+    pub host_silent: Duration,
+    /// Between two looks for the host's final status of a call it ended, while the host still closes
+    /// it.
+    pub final_status_beat: Duration,
+    /// How long, from its start, the look for the host's final status of a call may take, whatever
+    /// a request is doing then. With the reconnection and the stop, each within `host_within`, the
+    /// longest a call takes to end at the host is about 80 seconds, and about 100 with the
+    /// collection of the host's news that follows, within `host_within` again.
+    pub final_status_within: Duration,
 }
 
 impl Default for Timings {
@@ -118,6 +137,11 @@ impl Default for Timings {
             drain_within: Duration::from_secs(5),
             proof_age: Duration::from_millis(500),
             session_name_within: Duration::from_secs(3),
+            host_beat: None,
+            host_miss: Duration::from_secs(10),
+            host_silent: Duration::from_secs(u64::from(HOST_CLIENT_ABSENT_SECONDS)),
+            final_status_beat: Duration::from_secs(1),
+            final_status_within: Duration::from_secs(40),
         }
     }
 }
@@ -209,8 +233,25 @@ impl Service {
     }
 }
 
+/// Which provider the page showed the person, and so which the call it asks for must run on.
+///
+/// The page learns it from the host's preparation. The owner uses it before the host has answered
+/// the start: a call on the host owner's own key needs no account on this device, so none is asked
+/// for, and a call that the host then puts on the other provider is ended, because what the person
+/// was shown is not what the host made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallProvider {
+    /// The managed voice service, which an account on this device pays for and controls.
+    Managed,
+    /// The host owner's own account at the provider, which the host controls.
+    OwnKey,
+}
+
 /// What the page asks of a start.
 pub struct StartRequest {
+    /// The provider the person was shown.
+    pub provider: CallProvider,
     /// The sessions the call may reach.
     pub session_ids: Vec<SessionId>,
     /// Seconds of call to ask the service to authorise.
@@ -297,7 +338,14 @@ struct Emergency {
     call: Option<CallId>,
     host: Option<CallHost>,
     voice_session_id: Option<VoiceSessionId>,
+    /// The provider the call runs on.
+    provider: CallProvider,
+    /// The moment the call's grant ends by itself, from the host's closing time for the call and
+    /// the clock allowance, once the host has named the call. It states when the grant ends, not
+    /// when a provider closes the call.
+    grant_until_ms: Option<u64>,
     /// The call at the voice service, and what is owed if the service does not confirm it closed.
+    /// Kept only for a call the voice service controls: a call the host controls has none.
     service_call: Option<ServiceCall>,
     /// A start the host has not been heard to answer: the action it was sent under.
     pending_start: Option<ActionId>,
@@ -345,6 +393,10 @@ pub(crate) struct Shared {
     /// files, and a file it cannot read is not one that holds nothing: the view says nothing is
     /// owed only until the file can be read, and nothing is written over the file meanwhile.
     unread: std::sync::atomic::AtomicBool,
+    /// The hosts that accepted a start while the file could not be read: the calls this device left
+    /// to them are closed, and the file's records of them are dropped when it is read.
+    closed_by_start:
+        Mutex<Vec<Option<(kr_protocol::ids::DeviceId, kr_protocol::ids::EnvironmentId)>>>,
     /// Whether the note was remembered or forgotten since the read that failed, so that what is
     /// read later is older than the note and does not replace it.
     note_changed: std::sync::atomic::AtomicBool,
@@ -404,6 +456,9 @@ struct Handled {
     seals: Mutex<Vec<String>>,
     /// The delegations whose ceremony's answer the owner has read, acted on or dropped.
     ceremonies: Mutex<Vec<String>>,
+    /// The time to live each start was asked for, in milliseconds, in the order the starts were
+    /// composed.
+    start_ttls: Mutex<Vec<u64>>,
 }
 
 /// Where a case's hold on the answer to a delegation stands.
@@ -464,6 +519,14 @@ impl DeliveryHold {
 
 #[cfg(any(test, feature = "testing"))]
 impl Handled {
+    /// A start was composed asking to stay acceptable for `ttl_ms`.
+    fn start_ttl(&self, ttl_ms: u64) {
+        self.start_ttls
+            .lock()
+            .expect("the record is not poisoned")
+            .push(ttl_ms);
+    }
+
     /// The owner read the voice service's announcement of the delegation `id`.
     fn announcement(&self, id: String, offset_ms: Option<u64>) {
         self.announcements
@@ -638,7 +701,7 @@ impl Shared {
     fn keep_what_is_shown(&self, owed: &mut Vec<OwedView>) {
         let now = now_ms();
         owed.retain(|each| {
-            each.until_ms > now && !each.is_hidden_start() && !self.awaits_the_pairing_check(each)
+            !each.lapsed(now) && !each.is_hidden_start() && !self.awaits_the_pairing_check(each)
         });
     }
 
@@ -658,11 +721,23 @@ impl Shared {
             return Some(false);
         }
         let now = now_ms();
-        let Ok(before) = self.kept.read(now) else {
+        let Ok(mut before) = self.kept.read(now) else {
             return None;
         };
         let mut changed = false;
-        let mut before = before;
+        // A host that accepted a start while the file could not be read closed the calls left to
+        // it: what the file holds of them is not owed.
+        let closed = std::mem::take(
+            &mut *self
+                .closed_by_start
+                .lock()
+                .expect("the closed record is not poisoned"),
+        );
+        let held = before.owed.len();
+        before
+            .owed
+            .retain(|owed| owed.kind != OwedView::HOST_CLOSE || !closed.contains(&owed.host));
+        changed |= before.owed.len() != held;
         {
             // A host forgotten while the file could not be read, or a pairing this device no longer
             // holds: what the file holds for it goes.
@@ -1051,14 +1126,18 @@ impl Shared {
         self.persist(took, removed || standing_start);
     }
 
-    /// Takes a revocation out of what is owed, because the host it is owed to has revoked the grant.
-    /// Only an entry owed to that host and environment goes: another host's answer says nothing of
-    /// what a different host holds.
+    /// Takes what the host's answer to a stop settles out of what is owed for that call: the
+    /// revocation, when the host revoked the grant or holds no such call, and the call left to the
+    /// host, only when the host revoked the grant and the provider confirmed the closure. A host that
+    /// holds no such call has not said that: it takes a call out of its list before it closes it at
+    /// the provider. Only an entry owed to that host and environment goes: another host's answer says
+    /// nothing of what a different host holds.
     fn settled(
         &self,
         host: kr_protocol::ids::DeviceId,
         environment: kr_protocol::ids::EnvironmentId,
         voice_session_id: &str,
+        answer: &HostEnd,
     ) {
         let _ordered = self
             .keeping
@@ -1069,22 +1148,68 @@ impl Shared {
             let mut view = self.view.lock().expect("the view lock is not poisoned");
             let before = view.owed.len();
             view.owed.retain(|owed| {
-                owed.kind != "revocation"
-                    || owed.voice_session_id.as_deref() != Some(voice_session_id)
-                    || owed.host != Some((host, environment))
+                let this_call = owed.voice_session_id.as_deref() == Some(voice_session_id)
+                    && owed.host == Some((host, environment));
+                let settled = match owed.kind.as_str() {
+                    "revocation" => answer.settles(),
+                    OwedView::HOST_CLOSE => answer.confirms_closure(),
+                    _ => false,
+                };
+                !(this_call && settled)
             });
             view.owed.len() != before
         };
         self.persist(took, removed);
     }
 
+    /// Takes the calls left to `host` out of what is owed, because the host has made a call on its
+    /// own key: it makes none while it holds another, so the calls before it are closed. What the
+    /// file holds is read first when it can be, so that it is cleared too; when it cannot be read
+    /// yet, the host's word is kept, and the file's records of these calls are dropped when it is.
+    pub(crate) fn left_calls_are_closed(&self, host: &CallHost) {
+        self.close_calls_left_to(Some((host.paired.host_device_id, host.environment_id)));
+    }
+
+    /// Takes the calls left to the host `pair` names out of what is owed, as
+    /// [`Self::left_calls_are_closed`] does.
+    fn close_calls_left_to(
+        &self,
+        pair: Option<(kr_protocol::ids::DeviceId, kr_protocol::ids::EnvironmentId)>,
+    ) {
+        self.read_again();
+        {
+            let _ordered = self
+                .keeping
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.unread.load(std::sync::atomic::Ordering::SeqCst) {
+                self.closed_by_start
+                    .lock()
+                    .expect("the closed record is not poisoned")
+                    .push(pair);
+            }
+        }
+        let removed = {
+            let mut view = self.view.lock().expect("the view lock is not poisoned");
+            let before = view.owed.len();
+            view.owed
+                .retain(|owed| owed.kind != OwedView::HOST_CLOSE || owed.host != pair);
+            view.owed.len() != before
+        };
+        if removed {
+            self.keep();
+        }
+    }
+
     /// Keeps what the supervisor needs to end the call if its owner fails.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn keep_for_emergency(
         &self,
         owner: u64,
         call: Option<CallId>,
         host: Option<&CallHost>,
         descriptor: Option<&kr_protocol::voice::VoiceSessionDescriptor>,
+        provider: CallProvider,
         reach: &Arc<dyn HostReach>,
         tokens: &Arc<SignedInAccount>,
     ) {
@@ -1103,12 +1228,23 @@ impl Shared {
                 call,
                 host: host.cloned(),
                 voice_session_id: descriptor.map(|descriptor| descriptor.voice_session_id),
-                service_call: descriptor.zip(host).map(|(descriptor, host)| ServiceCall {
-                    call_id: descriptor.call_id.clone(),
-                    voice_session_id: descriptor.voice_session_id,
-                    until_ms: owner::owed_until(descriptor.closes_at_ms.get()),
-                    host: host.clone(),
-                }),
+                provider,
+                grant_until_ms: descriptor
+                    .map(|descriptor| owner::owed_until(descriptor.closes_at_ms.get())),
+                service_call: descriptor
+                    .filter(|descriptor| {
+                        matches!(
+                            descriptor.control,
+                            kr_protocol::voice::VoiceSessionControl::Broker { .. }
+                        )
+                    })
+                    .zip(host)
+                    .map(|(descriptor, host)| ServiceCall {
+                        call_id: descriptor.call_id.clone(),
+                        voice_session_id: descriptor.voice_session_id,
+                        until_ms: owner::owed_until(descriptor.closes_at_ms.get()),
+                        host: host.clone(),
+                    }),
                 pending_start,
                 reach: Arc::clone(reach),
                 tokens: Arc::clone(tokens),
@@ -1253,11 +1389,21 @@ impl Shared {
                 None => false,
             }
         };
+        // No feed outlived the owner, so the evidence is the look for the final status alone.
+        let evidence = host_control::CloseEvidence::default();
         let toward_host = async {
             match (&kept.host, kept.voice_session_id) {
-                (Some(host), Some(id)) => {
-                    Some(owner::stop_at_host(&kept.reach, host, id, self.timings.host_within).await)
-                }
+                (Some(host), Some(id)) => Some(
+                    owner::stop_and_read(
+                        &kept.reach,
+                        host,
+                        id,
+                        self.timings,
+                        kept.provider == CallProvider::OwnKey,
+                        &evidence,
+                    )
+                    .await,
+                ),
                 _ => None,
             }
         };
@@ -1269,12 +1415,16 @@ impl Shared {
                 view.running = false;
             }
         }
-        let (closed_locally, host_end) = tokio::join!(local, toward_host);
-        let toward_host_asked = host_end.is_some();
+        let (closed_locally, stopped) = tokio::join!(local, toward_host);
+        let toward_host_asked = stopped.is_some();
+        let may_have_reached = stopped
+            .as_ref()
+            .is_some_and(|stopped| stopped.may_have_reached);
+        let word = host_control::CloseWord::of(evidence.get());
         let mut owed = Vec::new();
         // A start the host was not heard to answer may have made a call, so it is not a host that
         // was never asked: it has said nothing.
-        let host_end = host_end.unwrap_or_else(|| {
+        let host_end = stopped.map(|stopped| stopped.end).unwrap_or_else(|| {
             if kept.pending_start.is_some() {
                 HostEnd::NotTold {
                     words: "The host never said whether it created the call.".to_owned(),
@@ -1291,6 +1441,13 @@ impl Shared {
                 .filter(|ended| ended.owner == owner)
                 .map(|ended| ended.host.clone())
         };
+        // What the call is left to, in words, by the answer the owner wrote when it wrote one; nothing
+        // when the host said it closed the call, in that answer or in the final status the look read.
+        let left_words = cause::unsettled_words(
+            word,
+            written.as_ref().unwrap_or(&host_end),
+            may_have_reached,
+        );
         // The service is asked over its own route unless the host told it.
         let broker = match (&kept.service_call, written.as_ref().unwrap_or(&host_end)) {
             (
@@ -1307,21 +1464,41 @@ impl Shared {
                     "not_confirmed"
                 }
             }
+            // A call the host controls is closed by the host. This device asks no voice service and
+            // holds no token for one: what the host did not confirm is left to it.
+            (None, _) if kept.provider == CallProvider::OwnKey && kept.grant_until_ms.is_some() => {
+                if left_words.is_some() {
+                    "left_to_host"
+                } else {
+                    "closed_by_host"
+                }
+            }
             // A start the host may have answered made a call this device cannot name.
+            // The voice service has no part in a call on the host's own key.
+            (None, _) if kept.pending_start.is_some() && kept.provider == CallProvider::OwnKey => {
+                "host_unknown"
+            }
             (None, _) if kept.pending_start.is_some() => "unknown",
             (None, _) => "not_needed",
         };
-        if let (Some(words), Some(service), Some(id), Some(host), true) = (
+        if let (Some(words), Some(until_ms), Some(id), Some(host), true) = (
             host_end.owed_reason(),
-            &kept.service_call,
+            kept.grant_until_ms,
             kept.voice_session_id,
             &kept.host,
             toward_host_asked,
         ) {
-            owed.push(OwedView::revocation(words, id, service.until_ms, host));
+            owed.push(OwedView::revocation(words, id, until_ms, host));
+        }
+        // The words of what the call is left to, where it is left to the host.
+        let left = left_words.filter(|_| broker == "left_to_host");
+        if let (Some(words), Some(until_ms), Some(id), Some(host)) =
+            (left, kept.grant_until_ms, kept.voice_session_id, &kept.host)
+        {
+            owed.push(OwedView::left_to_host(id, until_ms, words, host));
         }
         if let (Some(action_id), Some(host)) = (kept.pending_start, &kept.host) {
-            owed.push(OwedView::start_unknown(action_id, host));
+            owed.push(OwedView::start_unknown(action_id, host, kept.provider));
         }
         // The end and what it owes are shown in one update.
         let accepts = self.accepts_host_delegations();
@@ -1343,14 +1520,19 @@ impl Shared {
                             cause: "owner_failed".to_owned(),
                             // A call that may have acted cannot say that nothing was done: what
                             // the owner had written to the host went with the owner.
-                            words: if accepts {
-                                format!(
+                            words: match (left, accepts) {
+                                (Some(words), true) => {
+                                    format!("{words} {}", owner::REQUESTS_UNSETTLED)
+                                }
+                                (Some(words), false) => words.to_owned(),
+                                (None, true) => format!(
                                     "This device's call stopped working, so the call was ended. {}",
                                     owner::REQUESTS_UNSETTLED
-                                )
-                            } else {
-                                "This device's call stopped working, so the call was ended."
-                                    .to_owned()
+                                ),
+                                (None, false) => {
+                                    "This device's call stopped working, so the call was ended."
+                                        .to_owned()
+                                }
                             },
                             closed_locally,
                             host: host_end.clone(),
@@ -1526,6 +1708,7 @@ impl Calls {
                 emergency: Mutex::new(None),
                 kept,
                 unread: std::sync::atomic::AtomicBool::new(unread),
+                closed_by_start: Mutex::new(Vec::new()),
                 note_changed: std::sync::atomic::AtomicBool::new(false),
                 keeping: Mutex::new(()),
                 standing: Mutex::new(None),
@@ -1573,6 +1756,21 @@ impl Calls {
         self.shared
             .as_ref()
             .is_some_and(|shared| shared.accepts_host_delegations())
+    }
+
+    /// The time to live, in milliseconds, each start composed by this device's calls asked for, in
+    /// order. For cases that read what a start asked.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn start_ttls_asked(&self) -> Vec<u64> {
+        self.shared.as_ref().map_or_else(Vec::new, |shared| {
+            shared
+                .handled
+                .start_ttls
+                .lock()
+                .expect("the record is not poisoned")
+                .clone()
+        })
     }
 
     /// Whether an owner has read the voice service's announcement of the delegation `id` at
@@ -1719,9 +1917,13 @@ impl Calls {
 
     /// Says that the host a call left a grant at is reached, over `session`, so that what this
     /// device owes it is asked once more: each revocation owed to `host` in `environment` that has
-    /// not lapsed goes to the host again. That the host revoked the grant, or holds no such
-    /// call, settles it; any other refusal, or no answer, leaves it owed until the grant lapses,
-    /// because such a refusal does not say the grant is gone. It runs on a task of its own and the screen does not wait for it.
+    /// not lapsed, and each call left to it, goes to the host as a stop again. That the host revoked
+    /// the grant, or holds no such call, settles a revocation; any other refusal, or no answer,
+    /// leaves it owed until the grant lapses, because such a refusal does not say the grant is gone.
+    /// A call left to the host is settled only by the provider's confirmation of the closure, which
+    /// the host's answer to the stop carries, or by a start the host accepts: a revoked grant the
+    /// provider did not confirm closing leaves it owed, and so does a host that holds no such call.
+    /// It runs on a task of its own and the screen does not wait for it.
     pub fn host_reached(
         &self,
         host: kr_protocol::ids::DeviceId,
@@ -1734,32 +1936,39 @@ impl Calls {
         // What an earlier launch left owed this host is asked once the file can be read, which is
         // each time the host is reached until it can.
         shared.read_again();
-        let owed: Vec<(VoiceSessionId, u64)> = shared
+        let owed: Vec<(VoiceSessionId, u64, bool)> = shared
             .view
             .lock()
             .expect("the view lock is not poisoned")
             .owed
             .iter()
-            .filter(|owed| owed.kind == "revocation" && owed.host == Some((host, environment)))
+            .filter(|owed| {
+                matches!(owed.kind.as_str(), "revocation" | OwedView::HOST_CLOSE)
+                    && owed.host == Some((host, environment))
+            })
             .filter_map(|owed| {
                 Some((
                     owed.voice_session_id.as_deref()?.parse().ok()?,
                     owed.until_ms,
+                    owed.kind == OwedView::HOST_CLOSE,
                 ))
             })
             .collect();
         // One question for each voice session: two entries for one call (a crash between two
-        // writes can leave them) are one thing owed, and one answer settles both.
+        // writes can leave them) are one thing owed, and one answer is read for both.
         let mut owed = owed;
+        // A call left to the host is asked whenever it stands, and whether the grant has lapsed
+        // does not matter to it; so is a call that has both entries, asked once.
+        owed.sort_by_key(|(_, _, left_to_host)| std::cmp::Reverse(*left_to_host));
         let mut asked = std::collections::BTreeSet::new();
-        owed.retain(|(voice_session_id, _)| asked.insert(*voice_session_id));
+        owed.retain(|(voice_session_id, _, _)| asked.insert(*voice_session_id));
         if owed.is_empty() {
             return;
         }
         tokio::spawn(async move {
-            for (voice_session_id, until_ms) in owed {
-                // What has lapsed is not asked: the grant has ended by itself.
-                if until_ms <= now_ms() {
+            for (voice_session_id, until_ms, left_to_host) in owed {
+                // A revocation that has lapsed is not asked: the grant has ended by itself.
+                if !left_to_host && until_ms <= now_ms() {
                     continue;
                 }
                 let end = host::revoke(
@@ -1769,11 +1978,11 @@ impl Calls {
                     shared.timings.host_within,
                 )
                 .await;
-                // Only a revocation done, or a host that holds no such call, settles it: another
-                // refusal may come from a host that did not look at the session, and the grant is
-                // then still live.
+                // Only a revocation done, or a host that holds no such call, settles a revocation:
+                // another refusal may come from a host that did not look at the session, and the
+                // grant is then still live.
                 if end.settles() {
-                    shared.settled(host, environment, &voice_session_id.to_string());
+                    shared.settled(host, environment, &voice_session_id.to_string(), &end);
                 }
             }
         });
@@ -1914,6 +2123,7 @@ impl Calls {
                 host.paired.host_device_id,
                 host.environment_id,
                 &voice_session_id.to_string(),
+                &end,
             );
         }
         Ok(Closed {
@@ -2132,6 +2342,100 @@ mod tests {
         let view = shared.view.lock().expect("the view lock");
         assert_eq!(view.owner, 9, "the later call's record is left as it is");
         assert!(view.ended.is_none());
+    }
+
+    /// A host that accepts a start closes the calls this device left to it: what the file holds of
+    /// them is cleared when the file can be read, and dropped when it can be read only later, so
+    /// that a file that was refused while the start was accepted does not bring the notice back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_accepted_start_closes_the_calls_left_to_the_host_whenever_the_file_can_be_read() {
+        let host = (
+            kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid()),
+        );
+        let other = (
+            kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid()),
+        );
+        let entry =
+            |kind: &str, owed_to: (kr_protocol::ids::DeviceId, kr_protocol::ids::EnvironmentId)| {
+                OwedView {
+                    kind: kind.to_owned(),
+                    words: "The host's rule.".to_owned(),
+                    action_id: None,
+                    voice_session_id: Some(VoiceSessionId::new(kr_ipc::new_uuid()).to_string()),
+                    until_ms: u64::MAX / 2,
+                    host_reference: "a-host".to_owned(),
+                    host_name: "A host".to_owned(),
+                    host: Some(owed_to),
+                    pairing: None,
+                }
+            };
+        for readable_at_the_start in [true, false] {
+            let directory = tempfile::tempdir().expect("a directory");
+            let file = directory.path().join("voice-kept.json");
+            Kept::at(directory.path())
+                .write(&KeptVoice {
+                    owed: vec![
+                        entry(OwedView::HOST_CLOSE, host),
+                        entry(OwedView::HOST_CLOSE, other),
+                        entry("revocation", host),
+                    ],
+                    note: None,
+                })
+                .expect("the file is written");
+            let aside = directory.path().join("voice-kept.locked");
+            if !readable_at_the_start {
+                std::fs::rename(&file, &aside).expect("the file is put aside");
+                std::os::unix::fs::symlink(&file, &file).expect("a link stands in its place");
+            }
+            let calls = Calls::on_phone(
+                Arc::new(NoNativeCode),
+                Arc::new(crate::verify::NoCeremony),
+                Service::managed().expect("a service"),
+                Timings::default(),
+                Kept::at(directory.path()),
+            );
+            let shared = calls.shared.as_ref().expect("a phone holds calls");
+
+            // The host accepts a start: the calls left to it are closed, those left to another host
+            // and the revocation owed to this one are not.
+            shared.close_calls_left_to(Some(host));
+            if !readable_at_the_start {
+                // The file is read from here on.
+                std::fs::rename(&aside, &file).expect("the file is back");
+                shared.read_again();
+            }
+            let kinds: Vec<(
+                String,
+                Option<(kr_protocol::ids::DeviceId, kr_protocol::ids::EnvironmentId)>,
+            )> = shared
+                .view
+                .lock()
+                .expect("the view lock")
+                .owed
+                .iter()
+                .map(|owed| (owed.kind.clone(), owed.host))
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    (OwedView::HOST_CLOSE.to_owned(), Some(other)),
+                    ("revocation".to_owned(), Some(host)),
+                ],
+                "(readable at the start: {readable_at_the_start})"
+            );
+            // What is kept says the same.
+            let kept = Kept::at(directory.path())
+                .read(0)
+                .expect("the file is read");
+            assert_eq!(
+                kept.owed.len(),
+                2,
+                "(readable at the start: {readable_at_the_start})"
+            );
+        }
     }
 
     /// Another owner's finalisation is not the failed owner's to end.
@@ -3174,7 +3478,15 @@ mod tests {
         let changed = shared.change_owed_durably(|state| {
             removing = Some(std::thread::spawn(move || {
                 started.send(()).expect("the dismissal waits");
-                other.settled(host(1).0, host(1).1, "v1");
+                other.settled(
+                    host(1).0,
+                    host(1).1,
+                    "v1",
+                    &HostEnd::Revoked {
+                        fence: crate::commands::VoiceFence::NotOwed,
+                        broker_notified: false,
+                    },
+                );
                 done.send(()).expect("the dismissal waits");
             }));
             wait_started.recv().expect("the removal started");

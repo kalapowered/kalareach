@@ -436,7 +436,8 @@ async fn start<R: Runtime>(
             return None;
         }
     };
-    let digest = serde_json::from_value(prepared["prepared"].clone());
+    let digest =
+        serde_json::from_value::<kr_protocol::scalars::Digest256>(prepared["prepared"].clone());
     let Ok(digest) = digest else {
         checks.push(Check::found(
             "a call is prepared",
@@ -477,14 +478,15 @@ async fn start<R: Runtime>(
         app.state(),
         app.state(),
         Subject::default(),
-        vec![session],
-        600,
-        None,
-        digest,
-        prepared["managed"]["rate"]["version"]
-            .as_str()
-            .map(str::to_owned),
-        None,
+        json!({
+            "provider": "managed",
+            "session_ids": [session],
+            "duration_seconds": 600,
+            "reasoning_budget_minor": null,
+            "prepared": digest,
+            "expected_rate_version": prepared["provider"]["managed"]["terms"]["rate"]["version"],
+            "after_action_id": null,
+        }),
     )
     .await;
     watcher.abort();
