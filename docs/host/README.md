@@ -3452,8 +3452,9 @@ subject they read, and that session is the one the grant is checked against and 
 to. `agent.snapshot` and `agent.approval.inspect` carry retained content, so each goes to the worker
 with the history scope of the device's grant, and the worker holds the answer to it through the
 shared history filter: a snapshot carries what the agent said at or after the moment the grant
-reaches back to, and says how much it withheld, and an approval's record from before that moment is
-answered as a resource the host does not hold, unless the grant names that approval and it can still
+reaches back to, and does not say how many entries came before that moment. An approval's record
+from before that moment is answered as a resource the host does not hold,
+unless the grant names that approval and it can still
 be decided. Every worker of a level this release retains says in its answer to the daemon's hello
 that it reads such a scope, one that names approvals by the broker's resource identity, and the
 daemon sends it to every worker; a daemon of level 0.74 or earlier sent none to a worker that did
@@ -7141,12 +7142,28 @@ authority, because one window suppresses the owner's delivery rather than one ac
 An acknowledgement (`attention.acknowledge`) is one actor's, and it names each item by its key and
 the revision it was read at. A new occurrence of a condition, or the condition ending and coming
 back, gives the item a revision that no earlier acknowledgement names. A caller whose grant starts
-at a moment is shown a number it can send back and compare for equality and cannot put in order,
-and a number that is not the item's current one records nothing and is not refused. A key whose
-item has gone, moved past the named revision or is outside what the actor may see records nothing
-and is answered as stale; for the owner and a device whose grant starts at the beginning of time a
-revision beyond the item's own refuses the whole request with nothing written. Each actor has one
-revision for the environment, advanced by its acknowledgements of attention, review and visits.
+at a moment is shown, for an item's revision, a token that it can send back and compare for
+equality and cannot put in order. A number that is not the item's current token records nothing and
+is answered as stale, not refused. The one exception is a number that the store cannot hold (above
+9223372036854775807): it is refused as an invalid argument for every caller, and it refuses the
+whole request. The owner and a device whose grant reaches every moment are shown the host's own
+revisions, and for them a revision beyond the item's own refuses the whole request with nothing
+written. A token that a device was shown under a bound and sends later under such a grant is past
+every revision, and it is refused the same way. A stored grant keeps its bound, so this arises only
+when the device is given a new grant that reaches every moment. A key whose item has gone, moved
+past the named revision or is outside what the actor may see records nothing and is answered as
+stale. Each actor has one revision for the environment, advanced by its acknowledgements of
+attention, review and visits.
+
+A token is drawn from the host's secret, the item's key, its revision and the moment the caller's
+history reaches back to, and from nothing else. It names no device and no grant, so two devices
+with one bound are shown the same token for an item that both may see. A bound that returns gives
+back the tokens it gave before. A token sent for an item the caller may not see is answered as
+stale and nothing is recorded. Tokens are drawn from 2^60 up to 2^61, so two tokens can be equal by
+chance, with a probability of about 2 to the power of minus 60 for a pair. The host's own revisions
+come from one counter for every item. A device whose grant reaches every moment and names only some
+sessions therefore reads steps between its revisions that count the occurrences of items in
+sessions it is not shown.
 
 Every change the group makes is the daemon's own action: its record is committed in the same
 transaction as its effect, the admission it carries is checked again inside that transaction
@@ -7225,9 +7242,10 @@ how many came before it. This holds for an invitation because the host refuses o
 would start after the moment it is issued: a bound still ahead would count each change recorded
 before it, and a device clock far ahead of the host's can name one. An invitation that an earlier
 build issued with such a bound shows that count until it expires. The second is what the numbering
-does not reach: a review's versions, an attention item's revision, the `dropped` count of
-`attention.read`, and a log view's output offsets. They stay the host's own numbers, and the bound
-does not cut them.
+does not reach: a review's versions, the `dropped` count of `attention.read`, and a log view's
+output offsets. They stay the host's own numbers, and the bound does not cut them. An attention
+item's revision is not one of them: a device whose grant has a bound is shown a token for it, as the
+section on acknowledgement says.
 
 The `gaps` of `attention.read` are ranges, not numbers. A range of the retained events that the host
 could not read has no date, so a device whose history does not reach every moment is listed none,
@@ -7369,8 +7387,13 @@ none of any session or workflow. A read may name one session to narrow the inbox
 Showing earlier history is opt-in. An item will be shown on a device only if it was first seen no
 earlier than the history cursor on the grant with which the device was given access to it, or (if
 the grant has no history cursor) no earlier than when the grant itself began, which for a pairing
-grant is when the host committed the pairing. A reminder's date is that of the question it reminds
-about, not when it fires. A review subject is dated by its current version, as described below. A
+grant is when the host committed the pairing. An item's first seen date is that of its earliest
+occurrence, and an occurrence that reaches the host dated before the ones it holds makes the item
+older. A device whose history begins after that date then stops being shown an item that it was
+shown before. The inbox lists items by first seen, and the host lets go of the least urgent item
+first and then the earliest first seen, so an earlier date places the item earlier in both. A
+reminder's date is that of the question it reminds about, not when it fires.
+A review subject is dated by its current version, as described below. A
 gap has no date, so a caller whose history has a bound is listed none, and any other caller is
 listed the gaps of the sessions its grant admits.
 
@@ -9928,8 +9951,11 @@ acting on a conversation that changed underneath it.
 
 An agent read names one exact application instance. `agent.capabilities` answers with the
 installation's capability map; a snapshot and a command list answer with the binding state they
-were answered at, and a snapshot says how many entries the history filter withheld and whether the
-range the reader asked for had been evicted. A gap is reported, never filled: nothing reconstructs an
+were answered at, and a snapshot says whether the range the reader asked for had been evicted and
+carries `withheld_entries`, the number of entries the history filter withheld inside the history
+the caller reaches. A worker of this release does not count an entry from before the caller's
+history bound, and a worker of an earlier release counts those entries too. A gap is reported,
+never filled: nothing reconstructs an
 unobserved pending approval from a transcript or a screen.
 
 The local owner reads the whole retained agent history, because its authority is the
@@ -9938,7 +9964,7 @@ that draws a local attachment the whole screen. Every other caller acts under a 
 socket the daemon heard it on. Section 10 narrows a grant's history in one place, the shared
 host-side filter, and the daemon sends a paired device's read to the worker with the history scope
 of the device's grant. The filter admits each entry by the moment it was observed, before the entry
-counts against the page, so a withheld entry is counted rather than paid for; a grant that keeps no
+counts against the page, so a withheld entry costs the page nothing; a grant that keeps no
 retained history reads none of it. A caller under a grant whose scope did not come with its read is
 refused as `UNSUPPORTED_CAPABILITY` rather than answered, because an answer could give it more than
 its grant covers.
