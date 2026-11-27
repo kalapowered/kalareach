@@ -6127,12 +6127,14 @@ async fn kr_req_13_12_a_draft_sweep_that_cannot_read_the_hosts_sessions_ends_and
         link: u64::MAX,
         ..paired.clone()
     };
-    companion
-        .app
-        .state::<companion_tauri::AppState>()
-        .paired_drafts()
-        .sweep_after_reach(on_ended, &pairing_in_force)
-        .await;
+    // The call is bounded: a sweep that reached the folder would meet this case's own hold for the
+    // device and wait for it, and the case must then fail at the bound and not wait on the harness.
+    tokio::time::timeout(
+        WATCHDOG,
+        drafts.sweep_after_reach(on_ended, &pairing_in_force),
+    )
+    .await
+    .expect("the draft sweep that cannot read the host's sessions returns");
     let read_failed = tokio::time::timeout(
         WATCHDOG,
         testing::until_swept(paired.device_id.get(), u64::MAX),
