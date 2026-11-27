@@ -679,38 +679,131 @@ async fn outcome_of(client: &mut Client<impl Codec>) -> Outcome {
     }
 }
 
+/// The receipt an action has, read from the worker this client is connected to.
+///
+/// The worker answers a receipt read within a bound of its own, and when it cannot take its session
+/// in that time it refuses the read as transient ([`until_not_refused_as_transient`]), so the read
+/// is asked again until the suite's hung-test bound.
 async fn receipt(
     client: &mut Client<impl Codec>,
     action_id: ActionId,
 ) -> kr_protocol::receipt::Receipt {
-    let outcome = {
-        client
-            .send(&ControlFrame::Request(Request {
-                request_id: RequestId::new(900),
-                method: Method::ActionRead.into(),
-                method_version: MethodVersion::V1,
-                params: ParamsValue::from_typed(&kr_protocol::receipt::ActionReadParams {
-                    action_id,
-                    session_id: None,
-                })
-                .expect("encodes"),
-            }))
-            .await
-            .expect("writes the request");
-        loop {
-            match client.recv().await.expect("the worker answers") {
-                ControlFrame::Response(response) => break response.outcome,
-                ControlFrame::Notification(_) | ControlFrame::Event(_) => {}
-                other => panic!("the worker answered {other:?}"),
-            }
-        }
-    };
+    receipt_by(
+        client,
+        action_id,
+        std::time::Instant::now() + LIVENESS_DEADLINE,
+    )
+    .await
+}
+
+/// As [`receipt`], for a caller that has a deadline of its own to keep: the read is asked again no
+/// later than `deadline`.
+async fn receipt_by(
+    client: &mut Client<impl Codec>,
+    action_id: ActionId,
+    deadline: std::time::Instant,
+) -> kr_protocol::receipt::Receipt {
+    let outcome = until_not_refused_as_transient("the receipt read", deadline, async || {
+        receipt_answer(client, action_id).await
+    })
+    .await;
     let Outcome::Ok(value) = outcome else {
         panic!("the receipt is readable: {outcome:?}");
     };
     let result: kr_protocol::receipt::ActionReadResult =
         value.to_typed().expect("the result decodes");
     result.receipt
+}
+
+/// What the worker answers one read of an action's receipt.
+async fn receipt_answer(client: &mut Client<impl Codec>, action_id: ActionId) -> Outcome {
+    client
+        .send(&ControlFrame::Request(Request {
+            request_id: RequestId::new(900),
+            method: Method::ActionRead.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::from_typed(&kr_protocol::receipt::ActionReadParams {
+                action_id,
+                session_id: None,
+            })
+            .expect("encodes"),
+        }))
+        .await
+        .expect("writes the request");
+    loop {
+        match client.recv().await.expect("the worker answers") {
+            ControlFrame::Response(response) => return response.outcome,
+            ControlFrame::Notification(_) | ControlFrame::Event(_) => {}
+            other => panic!("the worker answered {other:?}"),
+        }
+    }
+}
+
+/// Where the pause between two asks starts. It doubles up to [`TRANSIENT_PAUSE_CEILING`].
+const TRANSIENT_PAUSE_FIRST: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// The longest pause between two asks.
+const TRANSIENT_PAUSE_CEILING: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A span of refusals above this is written to the log even when the read was answered in the
+/// end, so a worker that holds its session for long shows there and the asking does not hide it.
+const TRANSIENT_SPAN_SHOWN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Asks `read` again while the worker's only answer is the transient refusal it gives when it
+/// cannot take its session within a read's bound, and returns the first other answer.
+///
+/// That answer is `STORAGE_UNAVAILABLE`, which the protocol puts under `Transient`: an idempotent
+/// read may be asked again for it, under a backoff with jitter (`RetryCategory::Transient`). The
+/// pause between two asks is drawn from the upper half of a ceiling that doubles from 20 ms to 250
+/// ms, so it is never under 10 ms or over 250 ms. Any other answer, an error that is not this one
+/// included, is returned at once and is the caller's to judge. The asking ends at `deadline`,
+/// which is the suite's hung-test bound or a bound the caller keeps, and the case then fails with
+/// the count of the refusals and the span they covered. A read that is answered after a span of
+/// refusals above [`TRANSIENT_SPAN_SHOWN`] writes one line with both to the log.
+async fn until_not_refused_as_transient(
+    what: &str,
+    deadline: std::time::Instant,
+    mut read: impl AsyncFnMut() -> Outcome,
+) -> Outcome {
+    use std::hash::BuildHasher;
+
+    let mut refusals = 0_u32;
+    let mut first_ask: Option<std::time::Instant> = None;
+    let mut ceiling = TRANSIENT_PAUSE_FIRST;
+    loop {
+        let asked = std::time::Instant::now();
+        let outcome = read().await;
+        if !refused_by_the_store(&outcome) {
+            if let Some(first) = first_ask
+                && first.elapsed() > TRANSIENT_SPAN_SHOWN
+            {
+                // Said to the process's own standard error, which a passing case's output capture
+                // does not hold back, so the line is in the log of a run that passed.
+                kr_worker::diagnostics::tell(format_args!(
+                    "{what}: the worker refused {refusals} asks as transient over {:?} before it \
+                     answered",
+                    first.elapsed()
+                ));
+            }
+            return outcome;
+        }
+        refusals += 1;
+        let first = *first_ask.get_or_insert(asked);
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            !left.is_zero(),
+            "{what} was refused as transient {refusals} times over {:?} and the deadline came: \
+             {outcome:?}",
+            first.elapsed()
+        );
+        let half = ceiling / 2;
+        let jitter = std::time::Duration::from_nanos(
+            std::collections::hash_map::RandomState::new().hash_one(refusals)
+                % u64::try_from(half.as_nanos()).expect("a pause fits"),
+        );
+        tokio::time::sleep((half + jitter).min(left)).await;
+        ceiling = (ceiling * 2).min(TRANSIENT_PAUSE_CEILING);
+    }
 }
 
 /// KR-REQ-12.06: a mutation with no upstream to reach is refused with a receipt that says it was
@@ -733,6 +826,67 @@ async fn kr_req_12_06_a_mutation_with_no_upstream_is_refused_before_its_marker()
         ReceiptState::Rejected,
         "a refusal this host can decide is a rejection rather than an outcome nobody can \
          establish"
+    );
+}
+
+/// A worker that cannot take its session within the read's bound refuses the read as transient, and
+/// the protocol lets an idempotent read ask again. The thread of the first read stands before the
+/// take, as one does that a loaded host starts late, so the worker's own refusal is the answer to
+/// it; the next read is made by a thread that is not held and gives the receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receipt_read_the_worker_refuses_as_transient_is_asked_again() {
+    let host = host().await;
+    register(&host, None);
+    let mut client = cli(&host).await;
+    let mutation = prompt_mutation(&client, &host, 11);
+    let action_id = mutation.action_id;
+    let outcome = send(&mut client, mutation).await;
+    assert!(
+        matches!(outcome, Outcome::Error(_)),
+        "a prompt with no transport is refused: {outcome:?}"
+    );
+
+    let (thread_reached, let_the_thread_go) = host.service.pause_receipt_before_the_take();
+    let read = receipt(&mut client, action_id).await;
+    tokio::time::timeout(common::LIVENESS_DEADLINE, thread_reached)
+        .await
+        .expect("the first read's thread was held before its take")
+        .expect("the stop was not dropped");
+    assert_eq!(
+        read.state,
+        ReceiptState::Rejected,
+        "the read that followed the refusal gave the receipt"
+    );
+    let _ = let_the_thread_go.send(());
+}
+
+/// Only the worker's transient refusal is asked again. A read that the worker answers with another
+/// error, here that no receipt exists for the action, is the answer at the first ask, and the case
+/// that reads it judges it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receipt_read_the_worker_answers_with_another_error_is_not_asked_again() {
+    let host = host().await;
+    register(&host, None);
+    let mut client = cli(&host).await;
+    let mut asks = 0_u32;
+    let outcome = until_not_refused_as_transient(
+        "the receipt read",
+        std::time::Instant::now() + common::LIVENESS_DEADLINE,
+        async || {
+            asks += 1;
+            receipt_answer(&mut client, ActionId::new(kr_ipc::new_uuid())).await
+        },
+    )
+    .await;
+    assert_eq!(asks, 1, "the first answer was the one returned");
+    let Outcome::Error(error) = outcome else {
+        panic!("an action nobody made has no receipt: {outcome:?}");
+    };
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(
+        error.message.starts_with("no receipt for action"),
+        "{}",
+        error.message
     );
 }
 
@@ -2814,7 +2968,9 @@ async fn until_receipt(
 ) -> kr_protocol::receipt::Receipt {
     let started = std::time::Instant::now();
     loop {
-        let read = receipt(client, action_id).await;
+        // A read the worker refuses as transient is asked again inside this wait's own bound, not
+        // in a second bound of its own.
+        let read = receipt_by(client, action_id, started + LIVENESS_DEADLINE).await;
         if read.state == state {
             return read;
         }
@@ -4888,12 +5044,35 @@ async fn receipt_of_the_device(
     receipt_of_the_actor(daemon, &a_test_phone(), action_id).await
 }
 
-/// As [`receipt_of_the_device`], for the actor `envelope` names.
+/// As [`receipt_of_the_device`], for the actor `envelope` names. A read the worker refuses as
+/// transient is asked again, as [`receipt`] does.
 async fn receipt_of_the_actor(
     daemon: &mut BoundLink,
     envelope: &kr_protocol::actor::ActorEnvelope,
     action_id: ActionId,
 ) -> kr_protocol::receipt::Receipt {
+    let outcome = until_not_refused_as_transient(
+        "the forwarded receipt read",
+        std::time::Instant::now() + LIVENESS_DEADLINE,
+        async || forwarded_receipt_answer(daemon, envelope, action_id).await,
+    )
+    .await;
+    let Outcome::Ok(value) = outcome else {
+        panic!("the receipt is readable: {outcome:?}");
+    };
+    value
+        .to_typed::<kr_protocol::receipt::ActionReadResult>()
+        .expect("the result decodes")
+        .receipt
+}
+
+/// What the worker answers one read of an action's receipt that the daemon forwards for the actor
+/// `envelope` names.
+async fn forwarded_receipt_answer(
+    daemon: &mut BoundLink,
+    envelope: &kr_protocol::actor::ActorEnvelope,
+    action_id: ActionId,
+) -> Outcome {
     let frame = ControlFrame::ForwardedRead(Box::new(kr_protocol::local::ForwardedRequest {
         request: Request {
             request_id: RequestId::new(901),
@@ -4912,20 +5091,13 @@ async fn receipt_of_the_actor(
         history: None,
     }));
     daemon.send(&frame).await.expect("writes the read");
-    let outcome = loop {
+    loop {
         match daemon.recv().await.expect("the worker answers") {
-            ControlFrame::Response(response) => break response.outcome,
+            ControlFrame::Response(response) => return response.outcome,
             ControlFrame::Notification(_) | ControlFrame::Event(_) => {}
             other => panic!("the worker answered {other:?}"),
         }
-    };
-    let Outcome::Ok(value) = outcome else {
-        panic!("the receipt is readable: {outcome:?}");
-    };
-    value
-        .to_typed::<kr_protocol::receipt::ActionReadResult>()
-        .expect("the result decodes")
-        .receipt
+    }
 }
 
 /// As [`forward_as_device`], under the history scope of the grant the daemon decided the mutation
