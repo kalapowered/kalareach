@@ -1258,6 +1258,7 @@ async fn the_server_puts_a_command_to_the_person_only_where_the_pinned_release_a
         (format!("rm -rf {}", absent.display()), true),
         (format!("rm {} -- -f", absent.display()), false),
         (format!("rm --one-file-system {}", absent.display()), false),
+        (format!("echo go; rm -f {}", absent.display()), true),
         (format!("echo go && rm -f {}", absent.display()), true),
         (format!("echo go | rm -f {}", absent.display()), true),
     ];
