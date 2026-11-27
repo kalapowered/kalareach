@@ -138,8 +138,14 @@ stops, so a limit that a part has is written in that part's own document.
   modifying the configuration document. Note that neither of these methods gives a grant, and that
   each bundled package is seeded with an empty grant. A profile that names a list of its own
   replaces the host's. Of the
-  bundled packages, Claude Code, Gemini CLI and Qoder CLI declare a command integration. Codex,
-  OpenCode and Kimi do not. On macOS and Linux, a program started another way is adopted as a
+  bundled packages, Claude Code, Gemini CLI, Qoder CLI and Codex declare a command integration.
+  OpenCode and Kimi do not. The Codex integration starts the Codex App Server as the session's
+  backend and serves the terminal through a gateway, for a launch that types no option or one that
+  resumes or forks a thread. It applies only on macOS and Linux, and only to a Codex executable
+  whose SHA-256 digest is a build that the signed index lists for that system and architecture. The
+  bundled index lists one, Codex 0.155.1 on macOS with an arm64 processor. Any other Codex, the
+  `codex` script that npm installs included, runs as typed in its own terminal. On macOS and
+  Linux, a program started another way is adopted as a
   native terminal, with no gateway afterwards, only where the session's own shell started it, it
   holds the terminal and a package recognises the file it runs. Where two packages recognise a
   program equally well, as the two OpenCode packages do for `opencode`, the worker adopts it bound
