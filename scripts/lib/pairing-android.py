@@ -2250,8 +2250,10 @@ def lose_networks(phone: Phone) -> tuple[str, bool]:
     leg makes the loss itself and does not rest on what an earlier run left in the image: airplane mode first (the
     command must end with 0), and when a network is still there after AIRPLANE_ALONE_WAIT seconds, the Wi-Fi radio and
     the mobile data are switched off by their own commands (each ends with 0); whatever is still there after
-    NETWORKS_GONE_WAIT seconds ends the run. Returns what was seen, for the check's line, and whether the radios were
-    switched off by their own commands (the return then switches them on)."""
+    NETWORKS_GONE_WAIT seconds ends the run. A read of the networks that fails or prints nothing is no sighting of their
+    loss: the poll goes on, and the run ends with a sentence of its own when no read showed them gone. Returns what was
+    seen, for the check's line, and whether the radios were switched off by their own commands (the return then
+    switches them on)."""
     stays_up = os.environ.get("KR_PAIRING_FAULT") == "networks-stay-up"
     if stays_up:
         print("PAIRING-NOTE KR_PAIRING_FAULT=networks-stay-up: neither airplane mode nor the radios are switched, to show how the leg stops", flush=True)
@@ -2261,53 +2263,106 @@ def lose_networks(phone: Phone) -> tuple[str, bool]:
             phone.give_up(f"airplane mode was not switched on: the command {failed}")
     asked = time.monotonic()
     radios_off = False
+    kinds: set[str] = set()
+    default = "none"
+    unread = "no read was made"
     while time.monotonic() - asked < NETWORKS_GONE_WAIT:
-        if not connected_kinds(phone) and default_network(phone)[0] == "none":
-            how = "after airplane mode and the Wi-Fi and mobile data radios were switched off" if radios_off else "after airplane mode was switched on"
-            seen = f"no connected network and no default network {time.monotonic() - asked:.0f} s {how}"
-            print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} {seen}", flush=True)
-            return seen, radios_off
-        if not stays_up and not radios_off and time.monotonic() - asked >= AIRPLANE_ALONE_WAIT:
-            print(f"PAIRING-NOTE airplane mode left the networks {sorted(connected_kinds(phone))} up for {AIRPLANE_ALONE_WAIT} s; the Wi-Fi radio and the mobile data are switched off by their own commands", flush=True)
-            for command in (("svc", "wifi", "disable"), ("svc", "data", "disable")):
-                failed = command_failed(phone.run("shell", *command))
-                if failed:
-                    phone.give_up(f"{' '.join(command)} was not accepted: the command {failed}")
-            radios_off = True
+        try:
+            kinds, default = networks_now(phone)
+            unread = ""
+        except NotObserved as why:
+            # A read that failed is no sighting of the loss: the poll goes on, and only a read that shows it counts.
+            unread = str(why)
+        if not unread:
+            if not kinds and default == "none":
+                how = "after airplane mode and the Wi-Fi and mobile data radios were switched off" if radios_off else "after airplane mode was switched on"
+                seen = f"no connected network and no default network {time.monotonic() - asked:.0f} s {how}"
+                print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} {seen}", flush=True)
+                return seen, radios_off
+            if not stays_up and not radios_off and time.monotonic() - asked >= AIRPLANE_ALONE_WAIT:
+                print(f"PAIRING-NOTE airplane mode left the networks {sorted(kinds)} up for {AIRPLANE_ALONE_WAIT} s; the Wi-Fi radio and the mobile data are switched off by their own commands", flush=True)
+                for command in (("svc", "wifi", "disable"), ("svc", "data", "disable")):
+                    failed = command_failed(phone.run("shell", *command))
+                    if failed:
+                        phone.give_up(f"{' '.join(command)} was not accepted: the command {failed}")
+                radios_off = True
         time.sleep(1)
+    if unread:
+        phone.give_up(f"the phone's networks could not be read in {NETWORKS_GONE_WAIT} s after airplane mode was switched on, so no loss was seen: {unread}")
     phone.give_up(
-        f"the phone still holds networks {sorted(connected_kinds(phone))} (default {default_network(phone)[0]}) "
+        f"the phone still holds networks {sorted(kinds)} (default {default}) "
         f"{NETWORKS_GONE_WAIT} s after airplane mode was switched on{' and the radios were switched off' if radios_off else ''}"
     )
     return "", radios_off
 
 
+class NotObserved(Exception):
+    """The phone's networks could not be read. A read that failed, or printed nothing the leg can use, says nothing about
+    the networks and is never taken for "no network"."""
+
+
+DEFAULT_NETWORK_LINE = re.compile(r"Active default network: (\d+|none)\b")
+
+
+def read_connectivity(phone: Phone) -> str:
+    """What the system's connectivity service says. The command must end with 0 and its output must hold the line for the
+    default network (`Active default network: none` when the phone has none); anything else is NotObserved."""
+    answer = phone.run("shell", "dumpsys", "connectivity")
+    failed = command_failed(answer)
+    if failed:
+        raise NotObserved(f"the command {failed}")
+    text = answer.stdout.decode("utf-8", "replace")
+    if not text.strip():
+        raise NotObserved("the command printed nothing")
+    if not DEFAULT_NETWORK_LINE.search(text):
+        raise NotObserved("the command's output has no line for the default network")
+    return text
+
+
+def observed(phone: Phone, reader, when: str):
+    """What `reader` reads of the phone's networks, or the end of the run when they could not be read."""
+    try:
+        return reader(phone)
+    except NotObserved as why:
+        phone.give_up(f"the phone's networks could not be read {when}: {why}")
+
+
+def networks_now(phone: Phone) -> tuple[set[str], str]:
+    """The kinds of the networks that are connected and the number of the default network (`none`), or NotObserved."""
+    return connected_kinds(phone), default_network(phone)[0]
+
+
 def default_network(phone: Phone) -> tuple[str, str]:
     """The number and the kind (`WIFI`, `MOBILE`) of the phone's default network, or `none`: the system gives a
-    network a new number each time the phone gets one back."""
-    text = phone.run("shell", "dumpsys", "connectivity").stdout.decode("utf-8", "replace")
-    found = re.search(r"Active default network: (\d+)", text)
-    if not found:
+    network a new number each time the phone gets one back. NotObserved when the read failed."""
+    text = read_connectivity(phone)
+    number = DEFAULT_NETWORK_LINE.search(text).group(1)
+    if number == "none":
         return "none", "none"
-    kind = re.search(r"NetworkAgentInfo\{network\{" + found.group(1) + r"\}.*?ni\{([A-Z]+)", text)
-    return found.group(1), kind.group(1) if kind else "unknown"
+    kind = re.search(r"NetworkAgentInfo\{network\{" + number + r"\}.*?ni\{([A-Z]+)", text)
+    return number, kind.group(1) if kind else "unknown"
 
 
 def wait_for_default_kind(phone: Phone, kind: str, what: str, timeout: float) -> str:
     """Waits until the phone's default network is of `kind` and returns its number."""
     end = time.monotonic() + timeout
+    seen, unread = ("none", "none"), ""
     while time.monotonic() < end:
-        number, found = default_network(phone)
-        if found == kind:
-            return number
+        try:
+            number, found = default_network(phone)
+            seen, unread = (number, found), ""
+            if found == kind:
+                return number
+        except NotObserved as why:
+            unread = str(why)
         time.sleep(1)
-    phone.give_up(f"{what}: the phone's default network is {default_network(phone)}, not a {kind} one")
+    phone.give_up(f"{what}: " + (f"the phone's networks could not be read: {unread}" if unread else f"the phone's default network is {seen}, not a {kind} one"))
     return ""
 
 
 def connected_kinds(phone: Phone) -> set[str]:
-    """The kinds (`WIFI`, `MOBILE`) of the networks the phone holds that are connected."""
-    text = phone.run("shell", "dumpsys", "connectivity").stdout.decode("utf-8", "replace")
+    """The kinds (`WIFI`, `MOBILE`) of the networks the phone holds that are connected. NotObserved when the read failed."""
+    text = read_connectivity(phone)
     return set(re.findall(r"ni\{([A-Z]+)(?:\[[^\]]*\])? CONNECTED", text))
 
 
@@ -2319,11 +2374,16 @@ def start_from_known_networks(phone: Phone) -> None:
     phone.run("shell", "svc", "wifi", "enable")
     phone.run("shell", "svc", "data", "enable")
     end = time.monotonic() + 120
+    held, unread = set(), ""
     while time.monotonic() < end:
-        if connected_kinds(phone) >= {"WIFI", "MOBILE"}:
-            return
+        try:
+            held, unread = connected_kinds(phone), ""
+            if held >= {"WIFI", "MOBILE"}:
+                return
+        except NotObserved as why:
+            unread = str(why)
         time.sleep(2)
-    phone.give_up(f"the phone has not both of its networks (connected: {sorted(connected_kinds(phone))})")
+    phone.give_up(f"the phone's networks could not be read: {unread}" if unread else f"the phone has not both of its networks (connected: {sorted(held)})")
 
 
 def restore_network(phone: Phone) -> None:
@@ -2533,7 +2593,7 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     open_a_session_holding(phone, 1, DRAFT)
     phone.wait_screen(stays_in_contact, "the draft and an enabled Send after the message sent through the cellular path", 60)
     # The message went through the cellular path: it is still the phone's default network when the host's record shows it.
-    path_now = default_network(phone)[1]
+    path_now = observed(phone, default_network, "after the host recorded the message sent through the cellular path")[1]
     if path_now != "MOBILE":
         phone.give_up(f"the phone's default network is a {path_now} one after the host recorded the message sent through the cellular path")
     say(f"the phone changed from its Wi-Fi network to the cellular path, kept the draft with Send enabled, and the host was sent a message through the cellular path detail={cellular}")
@@ -2623,10 +2683,11 @@ def send_with_the_answer_held(phone: Phone, directory: Path) -> float:
 def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
     # (c) The phone's networks go: the phone says it is out of contact, keeps the draft, cannot send it and
     # says nothing was applied.
-    before_number, before_kind = default_network(phone)
+    before_number, before_kind = observed(phone, default_network, "before the loss")
     gone, radios_off = lose_networks(phone)
     phone.wait(lambda each: each == LOST_CONTACT, "the words for a draft that lost its host", 90)
-    if connected_kinds(phone) or default_network(phone)[0] != "none":
+    kinds, default = observed(phone, networks_now, "when the phone said it lost its host")
+    if kinds or default != "none":
         phone.give_up("the phone holds a network again while it says it lost its host")
     if composer_text(phone) != DRAFT:
         phone.give_up("the draft was changed when the phone lost its networks")
@@ -2654,7 +2715,7 @@ def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
                     phone.give_up(f"{' '.join(command)} was not accepted: the command {failed}")
     bound = lambda nodes: not shows(nodes, LOST_CONTACT) and send_is_enabled(nodes)
     returned = bind_again(phone, limit, bound, "the networks' return", "reconnect-networks-back-not-bound")
-    after_number, after_kind = default_network(phone)
+    after_number, after_kind = observed(phone, default_network, "after the return")
     if after_kind in ("unknown", "none") or after_number == before_number:
         phone.give_up(f"the phone's default network was {before_number} ({before_kind}) before the loss and is {after_number} ({after_kind}) after the return: not a new one")
     print(f"PAIRING-NOTE the phone's default network was {before_number} ({before_kind}) before the loss and is {after_number} ({after_kind}) after the return", flush=True)

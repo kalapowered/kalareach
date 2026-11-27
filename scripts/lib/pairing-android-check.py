@@ -319,7 +319,10 @@ class ReconnectFakePhone(pairing.Phone):
     when the list shows its rows (`list_row_after`), how long a reopened composer takes, and what a screen read takes.
     After the send the card shows "Sent, waiting for the host" until the answer is released, and then the word that
     `after_release` gives for the seconds since the release: a list of (seconds, word) pairs, the last one that is due.
-    The host's agent has the draft `host_takes` seconds after the press of Send, and a picture takes `shot_takes`."""
+    The host's agent has the draft `host_takes` seconds after the press of Send, and a picture takes `shot_takes`.
+    The read of the system's connectivity fails or prints something else (`unread_code`, `unread_says`) in the phase
+    `unread_in` ("before" the loss, "loss" while airplane mode is on, "after" it was switched off again), from
+    `unread_from` seconds into that phase until `unread_until` (for ever when it is None)."""
 
     SEND = [100, 1000, 300, 1100]
     ROW = [100, 300, 900, 500]
@@ -344,8 +347,14 @@ class ReconnectFakePhone(pairing.Phone):
             "tap_takes": 0,
             "host_takes": 0,
             "shot_takes": 0,
+            "unread_in": None,
+            "unread_from": 0,
+            "unread_until": None,
+            "unread_code": 0,
+            "unread_says": b"",
             **how,
         }
+        self.phase, self.phase_began = "before", clock.now
         self.airplane = False
         self.wifi_on = True
         self.data_on = True
@@ -378,6 +387,14 @@ class ReconnectFakePhone(pairing.Phone):
         after = self.how["bound_in_place_after"]
         return after is not None and waited >= after
 
+    def unread(self) -> bool:
+        """Whether the read of the connectivity service fails now."""
+        if self.how["unread_in"] != self.phase:
+            return False
+        into = self.clock.now - self.phase_began
+        until = self.how["unread_until"]
+        return into >= self.how["unread_from"] and (until is None or into < until)
+
     def connectivity(self) -> bytes:
         flapped = self.how["flap_back_after"] is not None and self.clock.now - self.enabled_at >= self.how["flap_back_after"]
         if not self.present() and not flapped:
@@ -394,9 +411,11 @@ class ReconnectFakePhone(pairing.Phone):
         if command == "shell cmd connectivity airplane-mode enable":
             self.airplane = True
             self.enabled_at = self.clock.now
+            self.phase, self.phase_began = "loss", self.clock.now
             return done(code=self.how["enable_code"])
         if command == "shell cmd connectivity airplane-mode disable":
             self.airplane = False
+            self.phase, self.phase_began = "after", self.clock.now
             # A network the system gave back is a new one; so is the one a network that never went was replaced by.
             self.number += 2
             self.returned_at = self.clock.now
@@ -410,6 +429,8 @@ class ReconnectFakePhone(pairing.Phone):
                     self.data_on = on
             return done()
         if command == "shell dumpsys connectivity":
+            if self.unread():
+                return done(self.how["unread_says"], self.how["unread_code"])
             return done(self.connectivity())
         if command == "shell dumpsys input_method":
             return done(b"mInputShown=false")
@@ -601,6 +622,45 @@ class LossAndReturn(unittest.TestCase):
         said = self.stops(disable_code=1)
         self.assertIn("airplane mode was not switched off: the command ended with 1", said)
 
+    def test_a_failed_read_of_the_networks_while_airplane_mode_is_on_is_not_a_loss(self):
+        # The read ends with 1 for as long as the leg looks: nothing was seen to be gone.
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(unread_in="loss", unread_code=1, unread_says=b"Can't find service: connectivity\n")
+        said = str(stopped.exception)
+        self.assertIn("the phone's networks could not be read in 30 s after airplane mode was switched on", said)
+        self.assertIn("the command ended with 1", said)
+        self.assertNotIn("still holds networks", said)
+
+    def test_a_read_that_printed_nothing_is_not_a_sighting_of_no_network(self):
+        # The read prints nothing for 4 s and then shows the networks gone: the leg sees them gone at 4 s, not at 0 s.
+        try:
+            said = self.leg(unread_in="loss", unread_until=4)
+        except SystemExit as stopped:
+            self.fail(f"the leg stopped: {stopped}")
+        seen = int(re.search(r"no connected network and no default network (\d+) s after", said).group(1))
+        self.assertGreaterEqual(seen, 4)
+
+    def test_networks_that_cannot_be_read_when_the_words_show_are_not_a_confirmed_loss(self):
+        # The first read finds them gone; the read that the leg makes when the words show ends with 1.
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(unread_in="loss", unread_from=0.25, unread_code=1)
+        said = str(stopped.exception)
+        self.assertIn("the phone's networks could not be read when the phone said it lost its host", said)
+        self.assertIn("the command ended with 1", said)
+        self.assertNotIn("the phone holds a network again", said)
+
+    def test_a_default_network_that_cannot_be_read_before_the_loss_is_not_the_one_the_phone_lost(self):
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(unread_in="before", unread_code=1)
+        self.assertIn("the phone's networks could not be read before the loss", str(stopped.exception))
+
+    def test_a_default_network_that_cannot_be_read_after_the_return_is_not_a_new_one(self):
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(unread_in="after", unread_code=1)
+        said = str(stopped.exception)
+        self.assertIn("the phone's networks could not be read after the return", said)
+        self.assertNotIn("not a new one", said)
+
     def test_a_phone_that_says_applied_while_the_answer_is_held_stops_the_leg(self):
         said = self.stops(applied_at_once=True)
         self.assertIn("the phone says an action was applied while the host's answer was held", said)
@@ -689,6 +749,74 @@ class LossAndReturn(unittest.TestCase):
         self.assertIn("the card's words: ['Applied']", changes[-1])
         # The wait ended at Applied: the samples of later marks were not due.
         self.assertNotIn("card sample at 60 s", said)
+
+
+class ConnectivityReads(unittest.TestCase):
+    """The readers of the phone's networks: a read that failed, or printed nothing the leg can use, says nothing about the
+    networks and is never taken for "no network"."""
+
+    NONE = b"Active default network: none\nairplane_mode_on=1\n"
+
+    def unreadable(self, folder: str, clock: Clock | None = None, **how) -> ReconnectFakePhone:
+        return ReconnectFakePhone(clock or Clock(), Path(folder), unread_in="before", **how)
+
+    def test_a_failed_read_of_the_default_network_is_not_observed(self):
+        # Ending with 1 is a failed read whatever the command printed, a dump that says "none" included.
+        for says in (b"", self.NONE):
+            with tempfile.TemporaryDirectory() as folder, self.assertRaises(Exception) as unread:
+                pairing.default_network(self.unreadable(folder, unread_code=1, unread_says=says))
+            self.assertIsInstance(unread.exception, pairing.NotObserved)
+            self.assertIn("the command ended with 1", str(unread.exception))
+
+    def test_an_empty_read_of_the_default_network_is_not_observed(self):
+        for says, why in ((b"", "the command printed nothing"), (b"Not the service's dump\n", "no line for the default network")):
+            with tempfile.TemporaryDirectory() as folder, self.assertRaises(Exception) as unread:
+                pairing.default_network(self.unreadable(folder, unread_says=says))
+            self.assertIsInstance(unread.exception, pairing.NotObserved)
+            self.assertIn(why, str(unread.exception))
+
+    def test_a_failed_read_of_the_connected_networks_is_not_observed(self):
+        for says in (b"", self.NONE):
+            with tempfile.TemporaryDirectory() as folder, self.assertRaises(Exception) as unread:
+                pairing.connected_kinds(self.unreadable(folder, unread_code=1, unread_says=says))
+            self.assertIsInstance(unread.exception, pairing.NotObserved)
+            self.assertIn("the command ended with 1", str(unread.exception))
+
+    def test_an_empty_read_of_the_connected_networks_is_not_observed(self):
+        for says, why in ((b"", "the command printed nothing"), (b"Not the service's dump\n", "no line for the default network")):
+            with tempfile.TemporaryDirectory() as folder, self.assertRaises(Exception) as unread:
+                pairing.connected_kinds(self.unreadable(folder, unread_says=says))
+            self.assertIsInstance(unread.exception, pairing.NotObserved)
+            self.assertIn(why, str(unread.exception))
+
+    def test_a_phone_that_says_it_has_no_default_network_is_an_observation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            phone = self.unreadable(folder, unread_says=self.NONE)
+            self.assertEqual(pairing.default_network(phone), ("none", "none"))
+            self.assertEqual(pairing.connected_kinds(phone), set())
+
+    def test_the_wait_for_a_default_network_goes_on_past_a_read_that_failed(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(pairing.time, "monotonic", clock.monotonic), mock.patch.object(pairing.time, "sleep", clock.sleep):
+            phone = self.unreadable(folder, clock, unread_until=3, unread_code=1)
+            self.assertEqual(pairing.wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network", 10), "102")
+
+    def test_a_wait_for_a_default_network_that_cannot_be_read_ends_with_that_sentence(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(pairing.time, "monotonic", clock.monotonic), mock.patch.object(pairing.time, "sleep", clock.sleep):
+            phone = self.unreadable(folder, clock, unread_code=1)
+            with self.assertRaises(SystemExit) as stopped:
+                pairing.wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network", 10)
+        self.assertIn("the phone to be on its Wi-Fi network: the phone's networks could not be read: the command ended with 1", str(stopped.exception))
+
+    def test_a_start_whose_networks_cannot_be_read_ends_with_that_sentence(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(pairing.time, "monotonic", clock.monotonic), mock.patch.object(pairing.time, "sleep", clock.sleep):
+            phone = ReconnectFakePhone(clock, Path(folder), unread_in="after", unread_code=1)
+            with self.assertRaises(SystemExit) as stopped:
+                pairing.start_from_known_networks(phone)
+        self.assertIn("the phone's networks could not be read: the command ended with 1", str(stopped.exception))
+        self.assertNotIn("has not both of its networks", str(stopped.exception))
 
 
 class SampledPhone(ReconnectFakePhone):
