@@ -8,8 +8,10 @@
 //! fails every case at once.
 //!
 //! The check is lexical. It splits a source into words, punctuation and literals, drops comments
-//! and whitespace, and keeps the contents of a literal only for the one check that reads inside a
-//! string. It refuses what it cannot read, instead of passing it.
+//! and whitespace, and keeps the contents of a literal only for the checks that read inside a
+//! string. It refuses the forms named in this file, and a form that it cannot read where it
+//! looks for one. It does not see a name that is built from parts, a computed `include!`, a call
+//! made through a pointer or a macro that a dependency defines: a text that holds one passes.
 
 use std::sync::OnceLock;
 

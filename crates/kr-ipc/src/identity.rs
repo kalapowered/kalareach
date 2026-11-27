@@ -125,10 +125,15 @@ pub fn process_start_identity(pid: u32) -> Result<ProcessStartIdentity> {
 }
 
 /// What choosing a process by its number came to.
+///
+/// This is a report of two moments, the two readings of the identity, and no evidence that the
+/// process still runs when the report is read: the process can end and its number can pass to
+/// another process at any time after it. A caller that acts on the number must hold the process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Chosen<T> {
-    /// The process is running and holds this identity, and `read` read this about it while the
-    /// identity was held.
+    /// A process held this identity at both readings, and `read` read this about it between them.
+    /// On Linux the identity is read from the process's entry, which stays until the process is
+    /// collected, so a process that ended and was not collected can be reported here.
     Chosen {
         /// The identity the process held when it was chosen.
         identity: ProcessStartIdentity,
@@ -479,8 +484,9 @@ impl ProcessSetReading {
     ///
     /// This classifies what the kernel answered, never a number that a caller holds. A held `0`
     /// would read as outside the namespace and so differ from every number, while to a send of a
-    /// signal `0` means the caller's own group. A caller that holds a target refuses `0` and every
-    /// negative number before any reading and never turns the target into a reading.
+    /// signal `0` means the caller's own group. The signal door refuses a target of `0` and every
+    /// negative target before it calls the reader of this process's own numbers, and never turns a
+    /// target into a reading.
     #[cfg(unix)]
     pub(crate) fn from_signed(value: i32) -> Self {
         u32::try_from(value).map_or(Self::Unreadable, Self::from_unsigned)

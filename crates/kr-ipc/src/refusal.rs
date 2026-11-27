@@ -105,7 +105,7 @@ impl Refused {
 /// The words after the number for a pair a check produces, and none for any other pair.
 const fn tail(target: Target, reason: Reason) -> Option<&'static str> {
     Some(match (target, reason) {
-        (_, Reason::TooLow) => "this door does not accept a number of 1 or less",
+        (_, Reason::TooLow) => "a number of 1 or less is not accepted",
         (_, Reason::OwnGroupUnreadable) => "this process's own group could not be read",
         (_, Reason::OwnSessionUnreadable) => "this process's own session could not be read",
         (_, Reason::ParentGroupUnreadable) => {
@@ -159,7 +159,7 @@ mod tests {
         (
             Target::Group,
             Reason::TooLow,
-            "refused to signal process group 4001: this door does not accept a number of 1 or less",
+            "refused to signal process group 4001: a number of 1 or less is not accepted",
         ),
         (
             Target::Group,
@@ -202,7 +202,7 @@ mod tests {
         (
             Target::Process,
             Reason::TooLow,
-            "refused to signal process 4001: this door does not accept a number of 1 or less",
+            "refused to signal process 4001: a number of 1 or less is not accepted",
         ),
         (
             Target::Process,

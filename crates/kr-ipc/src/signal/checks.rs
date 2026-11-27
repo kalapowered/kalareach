@@ -4,10 +4,11 @@
 //! that names more than the one process the caller holds. The caller's own numbers come from a
 //! function that the caller hands in ([`Own::read`] for the live forms, a case's own numbers for
 //! the others), and that function is called only after the first check, which needs none: a number
-//! of 1 or less is refused before anything is read. The process door asks one question of the
-//! system last, whether the number leads its thread group ([`Leads`]), through a function that the
-//! caller hands in too. The send is the closure the caller hands in: it is called once, with the
-//! number that passed every check, and not at all when one refused.
+//! of 1 or less is refused before this process's own numbers are read and before the system is
+//! asked anything. The process door asks one question of the system last, whether the number leads
+//! its thread group ([`Leads`]), through a function that the caller hands in too. The send is the
+//! closure the caller hands in: it is called once, with the number that passed every check, and
+//! not at all when one refused.
 //!
 //! A number is compared only through [`ProcessSetReading::number`], never one reading with
 //! another. A group or session outside this process's namespace equals no number, and the checks

@@ -4,8 +4,9 @@
 //! caller's own numbers are given, not read: process 40, group 41, session 42, and a parent 17 in
 //! group 18. The number a case sends is 4001 unless it says another.
 //!
-//! The text of this program and of the two files it includes is checked first by every case, so
-//! that the claim that nothing here can send holds for the whole program.
+//! The text of this program and of the two files it includes is checked first by every case, and a
+//! text that holds a form the check refuses fails every case. The check reads words and not
+//! meaning: `tests/support/signal_text.rs` says which forms it refuses and which it does not see.
 #![cfg(unix)]
 
 use std::cell::{Cell, RefCell};
@@ -46,7 +47,7 @@ fn text_guard() {
     );
 }
 
-const TOO_LOW: &str = "this door does not accept a number of 1 or less";
+const TOO_LOW: &str = "a number of 1 or less is not accepted";
 const OWN_GROUP: &str = "it is the group this process runs in";
 const OWN_GROUP_UNREADABLE: &str = "this process's own group could not be read";
 const SESSION_NUMBER: &str = "its number is the number of the session this process runs in";
@@ -491,25 +492,18 @@ fn d24_a_negative_target_is_refused_first_by_both_forms() {
 }
 
 /// The largest number the door can be given is `i32::MAX`, and it passes: the send is called once
-/// with that number. A process number that a caller holds as an unsigned number and that is above
-/// `i32::MAX` has no form here by `try_from`, and its `as` cast is negative and is refused as too
-/// low.
+/// with that number. An unsigned number above `i32::MAX` that a caller turned into a signed one
+/// with a cast is negative, and both doors refuse it as too low. A caller converts with
+/// `i32::try_from` instead, and does not call the door for a number that has no form.
 #[test]
-fn d25_the_largest_number_the_door_takes_passes_and_a_larger_one_has_no_form() {
+fn d25_the_largest_number_the_door_takes_passes_and_the_cast_of_a_larger_one_is_refused() {
     text_guard();
     group_passes(&own(), i32::MAX);
     process_passes(&own(), i32::MAX);
-    let above = i32::MAX.cast_unsigned() + 1;
-    assert!(i32::try_from(above).is_err(), "no door form for {above}");
-    assert!(
-        i32::try_from(u32::MAX).is_err(),
-        "no door form for u32::MAX"
-    );
-    for held in [above, u32::MAX] {
-        let wrapped = held.cast_signed();
-        assert!(wrapped < 0, "the cast of {held} is negative");
-        group_refused(&own(), wrapped, Reason::TooLow, TOO_LOW);
-        process_refused(&own(), wrapped, Reason::TooLow, TOO_LOW);
+    for held in [i32::MAX.cast_unsigned() + 1, u32::MAX] {
+        let cast = held.cast_signed();
+        group_refused(&own(), cast, Reason::TooLow, TOO_LOW);
+        process_refused(&own(), cast, Reason::TooLow, TOO_LOW);
     }
 }
 

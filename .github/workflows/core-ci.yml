@@ -3756,7 +3756,7 @@ jobs:
       # leg builds with other features than the whole workspace did, its programs are built in a
       # step of their own, and no run has measured a leg or a build with no cache. The limits are
       # 174 and 158 minutes, about half as much again, and each leg's limits, with the 20 minutes
-      # of its program build and its other steps, add up to 310 and 351 of the job's 355 minutes.
+      # of its program build and its other steps, add up to 320 and 351 of the job's 355 minutes.
       - name: Test
         if: ${{ !cancelled() && startsWith(matrix.part, 'tests') }}
         timeout-minutes: ${{ matrix.minutes }}
@@ -3942,12 +3942,14 @@ jobs:
 
       # The case sends STOP and then CONT, through the held send, to one shell that it starts. It
       # is ignored in an ordinary run, so the leg's test step does not run it, and it runs here by
-      # its exact name: the account of a hosted runner is the run's alone.
+      # its exact name: the account of a hosted runner is the run's alone. The step names that
+      # leg's packages as the Test step does, so that it builds what the Test step built and no
+      # more.
       - name: The pause and resume of a held process
         if: ${{ !cancelled() && matrix.part == 'tests-1' }}
         timeout-minutes: 10
         run: >-
-          cargo test --locked -p kr-ipc --test stop --
+          cargo test --locked ${{ matrix.packages }} --test stop --
           --ignored --exact a_paused_process_stops_and_a_resumed_one_runs_on --show-output
 
       # Real processes, real sockets and real terminals, the suites the script names and nothing

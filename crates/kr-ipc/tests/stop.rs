@@ -139,9 +139,7 @@ fn a_number_of_one_or_less_is_declined_before_any_signal() {
         assert_eq!(refused.reason(), Reason::TooLow);
         assert_eq!(
             refused.to_string(),
-            format!(
-                "refused to signal process {pid}: this door does not accept a number of 1 or less"
-            )
+            format!("refused to signal process {pid}: a number of 1 or less is not accepted")
         );
     }
 }

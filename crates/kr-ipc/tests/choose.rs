@@ -3,7 +3,8 @@
 //!
 //! The cases of the choice itself hand it a list of answers in place of the system, so they run on
 //! every platform but Windows, whose choice reads the one handle it holds. The cases that read a
-//! real process only read: they send nothing.
+//! real process only read it, and the one that ends the child it made does so through that child's
+//! own handle.
 
 use std::process::{Child, Command, Stdio};
 
@@ -229,8 +230,9 @@ impl Drop for Reaped {
     }
 }
 
-/// Reads two real processes and sends nothing: a child the case made is chosen, with the identity
-/// that is read for it, and a number no process holds any more is gone.
+/// Reads two real processes: a child the case made is chosen, with the identity that is read for
+/// it, then the case ends that child through its own handle, and a number no process holds any
+/// more is gone. It sends no signal by a number.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn q8_a_running_child_is_chosen_and_a_number_no_process_holds_is_gone() {

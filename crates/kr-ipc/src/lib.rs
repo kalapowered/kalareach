@@ -26,8 +26,9 @@
 //! | [`verify`] | The rendezvous, the challenge answer and the controller generation token |
 //! | [`error`] | The failures above, each mapped to one stable protocol error code |
 //!
-//! On unix, `signal` is the one door through which the product sends a signal by a number, and
-//! `refusal` holds the typed refusals of that door and of the held send of [`identity`].
+//! On unix, `signal` is the one door in this crate through which a signal is sent by a number; other
+//! parts of the product send by a number without it still. `refusal` holds the typed refusals of
+//! that door and of the held send of [`identity`].
 //!
 //! The `testing` feature adds `testing::TempHost`, a disposable host tree the other host
 //! crates build their tests on.

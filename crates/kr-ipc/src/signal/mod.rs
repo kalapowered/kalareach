@@ -1,15 +1,19 @@
 //! Signals to processes and process groups, by a number.
 //!
-//! [`to_group`] and [`to_process`] are the one place in the product that sends a signal by a
-//! number. Each refuses, before any signal leaves this process, a number that names more than the
-//! one process or group the caller holds: a number of 1 or less, this process's own group, session
-//! or parent, and the others that the sentences of [`Reason`] name. A refusal is a value
+//! [`to_group`] and [`to_process`] are the one place in this crate that sends a signal by a
+//! number. Other parts of the product send a signal by a number without them still. Each of the two
+//! refuses, before any signal leaves this process, the numbers that its checks name: a number of 1
+//! or less, this process's own group, session or parent, and the others that the sentences of
+//! [`Reason`] name. A number that passes every check can still name more than the one process or
+//! group the caller holds, as the paragraph on what remains says. A refusal is a value
 //! ([`Refused`]), and nothing is sent for it.
 //!
-//! A target is a signed 32-bit number, and the door refuses 0 and every negative number first,
-//! before it reads anything. A caller that holds a process number as an unsigned number converts it
-//! with `i32::try_from`: a number above `i32::MAX` has no form here, and its `as` cast is negative
-//! and is refused as too low.
+//! A target is a signed 32-bit number. The door refuses 0 and every negative number first, before
+//! it reads this process's own numbers and before it asks the system anything. A caller that holds
+//! a number in another width converts it with `i32::try_from` and does not call the door for a
+//! number that has no form there. An `as` cast keeps only the low bits of a wider number, which can
+//! name another process, and turns an unsigned number above `i32::MAX` into a negative one, which
+//! the door refuses as too low.
 //!
 //! # What holds a check and its send together
 //!
@@ -32,7 +36,9 @@
 //! of the code.
 //!
 //! The `testing` feature reaches the checks with the caller's own numbers given and the send
-//! replaced, so that a case can decide each check by values.
+//! replaced, so that a case can decide each check by values. The feature is a gate and not a
+//! guarantee: a caller that builds with it can give invented numbers and any closure, and the door
+//! then checks those.
 
 mod checks;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -78,6 +84,9 @@ impl std::error::Error for SignalError {}
 
 /// The checks of the door with the caller's own numbers given and the send replaced, for the cases
 /// that decide each check by values.
+///
+/// This is a gate and not a guarantee: a caller that builds with the feature can give invented
+/// numbers and any closure.
 #[cfg(feature = "testing")]
 pub mod testing {
     pub use super::checks::{
