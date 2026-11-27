@@ -653,13 +653,15 @@ struct ContactPipes {
 
 /// Writes the configuration document that puts `host`'s daemon on the network, bound to `address`
 /// on loopback, with no relay and no discovery. A daemon reads it when it starts.
-fn bind_the_network_at(host: &Host, address: &str) {
-    configure_the_host(host, Some(address), false);
+fn bind_the_network_at(host: &Host, before: &Assembled, address: &str) {
+    configure_the_host(host, before, Some(address), false);
 }
 
 /// Writes the configuration document of `host`'s daemon: on the network at `address` on loopback
-/// when one is given, and naming the suite that writes a JUnit report when `suite` is set.
-fn configure_the_host(host: &Host, address: Option<&str>, suite: bool) {
+/// when one is given, and naming the suite that writes a JUnit report when `suite` is set. The
+/// document is the one the release `before` writes, since that release reads the file a case leaves
+/// for it and this release writes a later version of the document, which it does not read.
+fn configure_the_host(host: &Host, before: &Assembled, address: Option<&str>, suite: bool) {
     let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
     document.revision = 1;
     if let Some(address) = address {
@@ -684,9 +686,33 @@ fn configure_the_host(host: &Host, address: Option<&str>, suite: bool) {
         .expect("the state directory");
     kr_ipc::paths::write_owner_only_file(
         &path,
-        kr_protocol::hostinfo::configuration::contents(&document).as_bytes(),
+        as_the_release_before_writes_it(&document, before).as_bytes(),
     )
     .expect("the configuration document");
+}
+
+/// `document` as the release `before` writes it: the same settings under the version that release
+/// lists for the configuration store.
+fn as_the_release_before_writes_it(
+    document: &kr_protocol::hostinfo::configuration::ConfigurationDocument,
+    before: &Assembled,
+) -> String {
+    let version = before
+        .manifest
+        .stores
+        .iter()
+        .find(|listed| listed.store == "configuration")
+        .map(|listed| listed.version)
+        .expect("the release before lists the configuration document");
+    let text = kr_protocol::hostinfo::configuration::contents(document);
+    let written = format!(
+        "{{\n  \"version\": {},",
+        kr_protocol::hostinfo::configuration::VERSION
+    );
+    let rest = text
+        .strip_prefix(&written)
+        .expect("the document begins with its version");
+    format!("{{\n  \"version\": {version},{rest}")
 }
 
 impl Updated {
@@ -735,6 +761,11 @@ impl Updated {
             registry.as_path(),
             "schema_version",
             put_the_registry_back,
+        );
+        put_the_accepted_document_back(
+            registry.as_path(),
+            u32::try_from(self.listed_by_the_release_before("configuration"))
+                .expect("a small version"),
         );
         put_back_when_above(
             "attention",
@@ -840,7 +871,7 @@ impl Updated {
         if on_the_network || suite {
             // The document is what puts a host on the network: this one joins on loopback alone,
             // and selects no relay and no discovery.
-            configure_the_host(&host, on_the_network.then_some("127.0.0.1:0"), suite);
+            configure_the_host(&host, &one, on_the_network.then_some("127.0.0.1:0"), suite);
         }
         if plugin {
             install_plugin(&host).await;
@@ -1490,6 +1521,44 @@ fn put_the_registry_back(path: &Path, listed: i64) {
     connection
         .execute("UPDATE schema_version SET version = ?1", [listed])
         .expect("the registry takes the version the release before writes");
+}
+
+/// Writes the copy of the configuration document that the registry at `path` accepted under the
+/// version `listed`, which the release before lists for the configuration store.
+///
+/// A daemon of this build records the document it accepts at the version this build writes, and
+/// the release before reads that copy through its own reader, which refuses a version above the
+/// one it reads through, so the daemon it starts on a rollback would stop. The copy a case leaves
+/// holds only members the release before reads. A registry with no copy, or one recorded under
+/// another version, is left as it is.
+///
+/// Remove it when the release before reads the version this build writes.
+fn put_the_accepted_document_back(path: &Path, listed: u32) {
+    let connection = rusqlite::Connection::open(path).expect("the registry opens");
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    let copy: Option<String> = connection
+        .query_row("SELECT accepted_document FROM environment", [], |row| {
+            row.get(0)
+        })
+        .expect("the registry records the document it accepted, or none");
+    let Some(copy) = copy else {
+        return;
+    };
+    let written = format!(
+        "{{\n  \"version\": {},",
+        kr_protocol::hostinfo::configuration::VERSION
+    );
+    let Some(rest) = copy.strip_prefix(&written) else {
+        return;
+    };
+    connection
+        .execute(
+            "UPDATE environment SET accepted_document = ?1",
+            [format!("{{\n  \"version\": {listed},{rest}")],
+        )
+        .expect("the registry takes the document the release before accepts");
 }
 
 /// Writes `listed` as the version of the attention store at `path`, over a store that a daemon of
@@ -5412,7 +5481,7 @@ async fn a_voice_start_hold_is_kept_across_a_rollback_and_an_update() {
     // The daemon stops, and a start's row is written in the store the way the start writes it:
     // under an action of its own, to end a day from now.
     assert!(updated.host.stop_the_daemon().await, "the daemon stops");
-    bind_the_network_at(&updated.host, &door.host_socket().to_string());
+    bind_the_network_at(&updated.host, &updated.one, &door.host_socket().to_string());
     let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
     let asked = kr_ipc::now_ms().get();
     let ends = asked + 86_400_000;
@@ -5542,7 +5611,7 @@ async fn a_rollback_leaves_the_record_of_a_restored_policy_and_an_update_again_w
         .pair_a_guest(&endpoint, updated.host.tree.environment_id(), "A guest")
         .await;
     assert!(updated.host.stop_the_daemon().await, "the daemon stops");
-    bind_the_network_at(&updated.host, &door.host_socket().to_string());
+    bind_the_network_at(&updated.host, &updated.one, &door.host_socket().to_string());
     let owed = restored::Owed {
         origin: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
         target: restored::Target::Device(guest),

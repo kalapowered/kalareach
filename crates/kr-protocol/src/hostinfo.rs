@@ -1810,7 +1810,20 @@ pub mod configuration {
     /// read the document as one without it: it would run descriptions with more memory than the
     /// owner allowed. A release before this one reads a document at version 4 as one at the
     /// version it reads through, and refuses it whole when it holds the member.
-    pub const VERSION: u64 = 4;
+    ///
+    /// Version 5 is where the owner's limits arrived (`ceilings.limits`): the frame, input and
+    /// send queue sizes this host holds its connections to, and two counts. They narrow what a
+    /// host may do as the budgets do, so a release that lacks them refuses a document that holds
+    /// them whole, and a switch to such a release is refused while the document holds the member
+    /// ([`FIRST_VERSION_WITH_LIMITS`]).
+    pub const VERSION: u64 = 5;
+
+    /// The first version of the document that may hold `ceilings.limits`.
+    ///
+    /// A release whose manifest lists the configuration store below this version does not read
+    /// the member, so an update to it is refused while a document or an accepted copy holds it,
+    /// in any form.
+    pub const FIRST_VERSION_WITH_LIMITS: u64 = 5;
 
     /// The newest version above [`VERSION`] that this build reads without writing it.
     ///
@@ -1823,7 +1836,7 @@ pub mod configuration {
     /// and the copy of the accepted document that the registry keeps is held to the same rule (a
     /// daemon does not start over a copy it cannot read). A document that holds none of those
     /// members is the document this build writes, and the next edit writes it at [`VERSION`].
-    pub const READS_THROUGH: u64 = 5;
+    pub const READS_THROUGH: u64 = 6;
 
     /// The oldest version this build reads and brings forward.
     ///
@@ -2374,6 +2387,15 @@ pub mod configuration {
         /// why the document's version rose with it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub description_budgets: Option<DescriptionBudgets>,
+        /// The sizes this host holds its connections to, and the most attachments it carries.
+        ///
+        /// Absent leaves every one at the compiled maximum. Present narrows the ones it names: a
+        /// value below its floor or above its maximum is refused, since the setting only
+        /// narrows. A document that does not use the ceiling writes no member for it. A release
+        /// that lacks the member refuses the document whole, which is why the document's version
+        /// rose with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub limits: Option<ConfiguredLimits>,
     }
 
     impl Default for ConfigurationCeilings {
@@ -2385,6 +2407,7 @@ pub mod configuration {
                 enrolment: Nullable::null(),
                 disable_policy: None,
                 description_budgets: None,
+                limits: None,
             }
         }
     }
@@ -2419,6 +2442,60 @@ pub mod configuration {
         #[must_use]
         pub fn is_unset(&self) -> bool {
             !self.process_memory_bytes.is_present() && !self.reserve_bytes.is_present()
+        }
+    }
+
+    /// The limits the owner chooses, each present only where the owner wrote one.
+    ///
+    /// Every member is an ordinary file number, as `session_limit` is. A limit left out is the
+    /// compiled maximum, and one written as `null` is left out. The words of each member are the
+    /// words the host's own page uses for its row.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields, default)]
+    pub struct ConfiguredLimits {
+        /// The largest control frame this host reads from a local client or a paired device, in
+        /// bytes. A client is told the value when it connects and refuses a larger request
+        /// itself; the host refuses a larger frame after its length, before it reads the rest. A
+        /// paired device's connection carries one size in both directions, so the host sends a
+        /// device no control frame larger: a read whose answer is larger is refused, and a change
+        /// whose answer is larger is reported as possibly made, without its result, and a
+        /// notification too large for the connection is replaced and the connection stays. A
+        /// device that declares less than 262144 is refused when it connects. A local client
+        /// receives what the worker builds within the size it declared and what the daemon
+        /// encodes within the compiled codec's limits; the client's own reader is the compiled
+        /// one.
+        pub control_frame_bytes: Nullable<u64>,
+        /// The largest input frame this host reads from a local client or a paired device, in
+        /// bytes. A local input write is counted in raw bytes; a client is told the value when it
+        /// connects. On a paired device's input stream, a refusal that does not fit the frame
+        /// size is sent in fixed short words with the same code.
+        pub input_frame_bytes: Nullable<u64>,
+        /// The most changes one actor can have in flight in one session. A running session
+        /// applies a lower value to each change it begins to admit afterwards. A client or a
+        /// paired device that is already connected holds itself to the value it was told, so a
+        /// higher value reaches it up to that value at once and beyond it when it reconnects.
+        pub outstanding_mutations: Nullable<u64>,
+        /// The most attachments this host carries across all its sessions. This release limits
+        /// attachments for each session and does not count them for the whole host, so a
+        /// document that sets this is refused.
+        pub attachments_per_host: Nullable<u64>,
+        /// The most this host holds queued for one connection, in total across its streams, in
+        /// bytes. A connection that falls behind by more than that is told to resynchronise. For
+        /// a paired device the host holds two queues at this value, one in the session's worker
+        /// and one in the daemon's relay, and a device that falls behind in the relay is
+        /// disconnected.
+        pub send_queue_bytes: Nullable<u64>,
+    }
+
+    impl ConfiguredLimits {
+        /// Whether the owner chose none of the limits.
+        #[must_use]
+        pub fn is_unset(&self) -> bool {
+            !self.control_frame_bytes.is_present()
+                && !self.input_frame_bytes.is_present()
+                && !self.outstanding_mutations.is_present()
+                && !self.attachments_per_host.is_present()
+                && !self.send_queue_bytes.is_present()
         }
     }
 
@@ -4473,6 +4550,12 @@ pub mod configuration {
         /// Both budgets together: what this names becomes what the document says, and a budget
         /// left out of it goes back to the default section 22 fixes. Naming neither clears them.
         DescriptionBudgets(Option<DescriptionBudgets>),
+        /// Set the owner's limits, or clear them.
+        ///
+        /// The whole section, not one limit of it: what this names becomes what the document
+        /// says, and a limit left out of it goes back to the compiled maximum. Naming none clears
+        /// them.
+        Limits(Option<ConfiguredLimits>),
         /// Choose how this environment's control daemon is started when a command finds none
         /// running, or clear the choice so that none is started.
         ControllerStartup(Option<ControllerStartup>),
@@ -4529,6 +4612,7 @@ pub mod configuration {
                 Self::GrantRights(_) => "grant_rights",
                 Self::Enrolment(_) => "enrolment",
                 Self::DescriptionBudgets(_) => "description_budgets",
+                Self::Limits(_) => "limits",
                 Self::ControllerStartup(_) => STARTUP_CONTROLLER.key,
                 Self::CommandIntegration { .. } => COMMAND_INTEGRATIONS.key,
                 Self::Descriptions { .. } => "descriptions",
@@ -4548,6 +4632,7 @@ pub mod configuration {
                 | Self::GrantRights(_)
                 | Self::Enrolment(_)
                 | Self::DescriptionBudgets(_)
+                | Self::Limits(_)
                 | Self::PushGateways(_)
                 | Self::Descriptions { .. } => ValueEffect::Immediately,
                 // Each part takes effect as it does alone: the descriptions at once, the profile and
@@ -4931,6 +5016,10 @@ pub mod configuration {
                 // ceiling is the document every reader already reads.
                 document.ceilings.description_budgets =
                     (*budgets).filter(|budgets| !budgets.is_unset());
+            }
+            Change::Limits(limits) => {
+                // None chosen is no member at all, as for the budgets.
+                document.ceilings.limits = (*limits).filter(|limits| !limits.is_unset());
             }
             Change::ControllerStartup(startup) => {
                 document.startup.controller = Nullable(*startup);
@@ -6153,6 +6242,30 @@ pub mod configuration {
     /// The key of the report's ceiling for the memory this host keeps free while descriptions run.
     pub const DESCRIPTION_RESERVE_KEY: &str = "description_budgets.reserve_bytes";
 
+    /// The key of the report's ceiling for the largest control frame this host reads.
+    pub const LIMITS_CONTROL_FRAME_KEY: &str = "limits.control_frame_bytes";
+
+    /// The key of the report's ceiling for the largest input frame this host reads.
+    pub const LIMITS_INPUT_FRAME_KEY: &str = "limits.input_frame_bytes";
+
+    /// The key of the report's ceiling for the most changes one actor can have in flight.
+    pub const LIMITS_OUTSTANDING_MUTATIONS_KEY: &str = "limits.outstanding_mutations";
+
+    /// The key of the report's ceiling for the most attachments this host carries.
+    pub const LIMITS_ATTACHMENTS_PER_HOST_KEY: &str = "limits.attachments_per_host";
+
+    /// The key of the report's ceiling for the most this host queues for one connection.
+    pub const LIMITS_SEND_QUEUE_KEY: &str = "limits.send_queue_bytes";
+
+    /// The keys of the report's rows for the owner's limits, in the order the report lists them.
+    pub const LIMITS_KEYS: [&str; 5] = [
+        LIMITS_CONTROL_FRAME_KEY,
+        LIMITS_INPUT_FRAME_KEY,
+        LIMITS_OUTSTANDING_MUTATIONS_KEY,
+        LIMITS_ATTACHMENTS_PER_HOST_KEY,
+        LIMITS_SEND_QUEUE_KEY,
+    ];
+
     /// The row the `push` section contributes to the effective-value report: the gateways this
     /// host delivers through besides the official one, as they are in force, or `none`.
     ///
@@ -6540,6 +6653,7 @@ pub mod configuration {
             || value == PUSH_GATEWAYS_KEY
             || value == DESCRIPTION_PROCESS_MEMORY_KEY
             || value == DESCRIPTION_RESERVE_KEY
+            || LIMITS_KEYS.contains(&value)
             || value == IGNORED_MEMBERS_KEY
             || SELECTION_WORDS.contains(&value)
             || CEILINGS.contains(&value)
@@ -6563,12 +6677,13 @@ pub mod configuration {
     }
 
     /// The ceilings a report names, which are the ceilings a document may carry.
-    pub const CEILINGS: [&str; 5] = [
+    pub const CEILINGS: [&str; 6] = [
         "session_limit",
         "enrolment",
         "grant_rights",
         "disable_policy",
         "description_budgets",
+        "limits",
     ];
 
     /// The repository enrolment budgets a document may name.
@@ -11770,6 +11885,7 @@ mod tests {
                     "enrolment",
                     "disable_policy",
                     "description_budgets",
+                    "limits",
                     "authority"
                 ]
                 .contains(&preference.key),

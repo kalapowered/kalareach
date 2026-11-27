@@ -9,17 +9,19 @@
 //! stored-format lock does not (it holds the version number alone). The later release's writer
 //! has to write them byte for byte.
 //!
-//! This build writes version 4, where the owner's description budgets arrived
-//! (`version-4-description-budgets.json`, which this build writes byte for byte), and reads
-//! through version 5 (`version-5.json`). `version-4-limits.json` pins a ceiling that this build
-//! still lacks.
+//! This build writes version 5, where the owner's limits arrived (`version-5-limits.json` and
+//! `version-5-description-budgets.json`, which this build writes byte for byte, and
+//! `version-5.json`, the document with neither), and reads through version 6 (`version-6.json`).
+//! The version-4 fixtures are the documents the release before wrote; this build reads them as
+//! version 5. A ceiling that no release has yet is pinned by a name no release uses.
 
 use std::path::PathBuf;
 
 use kr_protocol::desktop::SleepInhibitionSetting;
 use kr_protocol::hostinfo::configuration::{
-    self, Change, ConfigurationDocument, DocumentState, Loaded,
+    self, Change, ConfigurationDocument, ConfiguredLimits, DocumentState, Loaded,
 };
+use kr_protocol::scalars::Nullable;
 use serde_json::Value;
 
 fn fixture(name: &str) -> String {
@@ -46,7 +48,7 @@ fn with_ceiling(name: &str, member: &str, value: &Value) -> String {
 /// next edit writes it at that version.
 #[test]
 fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_build_writes() {
-    let ahead = load(&fixture("version-5.json"));
+    let ahead = load(&fixture("version-6.json"));
     assert_eq!(ahead.status.state, DocumentState::Loaded);
     assert!(!ahead.fails_closed());
     let document = ahead.document.clone().expect("the document is used");
@@ -61,13 +63,13 @@ fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_
             .status
             .detail
             .as_str()
-            .contains("version 5, read as version 4"),
+            .contains("version 6, read as version 5"),
         "{:?}",
         ahead.status
     );
 
     // The control: the same bytes at the version this build writes are the same document.
-    let own = load(&fixture("version-5.json").replace("\"version\": 5", "\"version\": 4"));
+    let own = load(&fixture("version-6.json").replace("\"version\": 6", "\"version\": 5"));
     assert_eq!(own.status.state, DocumentState::Loaded);
     assert_eq!(own.document, ahead.document);
 
@@ -78,14 +80,16 @@ fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_
     .expect("a document this build reads is edited");
     let written: Value = serde_json::from_str(&edited.contents).expect("a JSON document");
     assert_eq!(
-        written["version"], 4,
+        written["version"], 5,
         "the edit writes the version this build writes"
     );
     assert_eq!(written["ceilings"]["session_limit"], 16);
-    assert!(
-        written["ceilings"].get("description_budgets").is_none(),
-        "a document that does not use the ceiling writes no member for it"
-    );
+    for member in ["description_budgets", "limits"] {
+        assert!(
+            written["ceilings"].get(member).is_none(),
+            "a document that does not use the ceiling writes no member for it: {member}"
+        );
+    }
 }
 
 /// KR-REQ-26.13: a ceiling this build lacks, in any form, makes the document unusable whole, and
@@ -96,8 +100,11 @@ fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_
 fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
     let empty = Value::Object(serde_json::Map::new());
     {
-        let (name, member) = ("version-4-limits.json", "limits");
-        let set = fixture(name);
+        // No release has this ceiling: the name stands for whatever a later release adds.
+        let (name, member) = ("version-5.json", "a_ceiling_no_release_has_yet");
+        let mut object = serde_json::Map::new();
+        object.insert("bytes".to_owned(), Value::from(7));
+        let set = with_ceiling(name, member, &Value::Object(object));
         let forms = [
             ("set", set.clone()),
             ("null", with_ceiling(name, member, &Value::Null)),
@@ -107,8 +114,8 @@ fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
         // read-through version is read as the one this build writes, and a ceiling it lacks makes
         // it unusable all the same.
         for (form, text) in forms {
-            for version in [4, 5] {
-                let text = text.replace("\"version\": 4", &format!("\"version\": {version}"));
+            for version in [5, 6] {
+                let text = text.replace("\"version\": 5", &format!("\"version\": {version}"));
                 let loaded = load(&text);
                 assert_eq!(
                     loaded.status.state,
@@ -128,9 +135,9 @@ fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
         }
         // The same ceiling at the version before is refused alike: the version does not make a
         // name known.
-        let at_three = set.replace("\"version\": 4", "\"version\": 3");
+        let at_four = set.replace("\"version\": 5", "\"version\": 4");
         assert_eq!(
-            load(&at_three).status.state,
+            load(&at_four).status.state,
             DocumentState::Invalid,
             "{member}"
         );
@@ -140,7 +147,7 @@ fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
 /// KR-REQ-26.13: the version after the one this build reads through is still one it does not know.
 #[test]
 fn a_document_two_versions_ahead_is_still_a_version_this_build_does_not_know() {
-    let loaded = load(&fixture("version-5.json").replace("\"version\": 5", "\"version\": 6"));
+    let loaded = load(&fixture("version-6.json").replace("\"version\": 6", "\"version\": 7"));
     assert_eq!(loaded.status.state, DocumentState::UnknownVersion);
     assert!(loaded.fails_closed());
     assert!(loaded.document.is_none());
@@ -150,15 +157,15 @@ fn a_document_two_versions_ahead_is_still_a_version_this_build_does_not_know() {
 /// with the version it reads it at, so a host moving between the two keeps one document.
 #[test]
 fn the_document_this_build_writes_is_the_golden_document_at_the_version_it_writes() {
-    let loaded = load(&fixture("version-5.json"));
+    let loaded = load(&fixture("version-6.json"));
     let document: ConfigurationDocument = loaded.document.expect("the document is used");
     assert_eq!(
         configuration::contents(&document),
-        fixture("version-5.json").replace("\"version\": 5", "\"version\": 4"),
+        fixture("version-5.json"),
     );
     // And the golden that is already at the version this build writes is read as it is and
-    // written as it was.
-    let own = load(&fixture("version-4.json"));
+    // written as it was: the document with no limits.
+    let own = load(&fixture("version-5.json"));
     assert_eq!(own.status.state, DocumentState::Loaded);
     assert!(
         !own.status.detail.as_str().contains("read as"),
@@ -167,7 +174,149 @@ fn the_document_this_build_writes_is_the_golden_document_at_the_version_it_write
     );
     assert_eq!(
         configuration::contents(&own.document.expect("the document is used")),
-        fixture("version-4.json"),
+        fixture("version-5.json"),
+    );
+}
+
+/// KR-REQ-26.13: the documents the release before wrote are read as version 5, with the settings
+/// they hold, and reading changes nothing: the version-4 limits fixture, which holds a ceiling
+/// that release did not read, is a document here, and the file is rewritten only by the next edit.
+#[test]
+fn every_version_4_document_is_read_as_the_version_this_build_writes() {
+    for name in [
+        "version-4.json",
+        "version-4-description-budgets.json",
+        "version-4-limits.json",
+    ] {
+        let text = fixture(name);
+        let loaded = load(&text);
+        assert_eq!(
+            loaded.status.state,
+            DocumentState::Loaded,
+            "{name}: {:?}",
+            loaded.status
+        );
+        assert!(!loaded.fails_closed(), "{name}");
+        assert!(
+            loaded
+                .status
+                .detail
+                .as_str()
+                .contains("version 4, read as version 5"),
+            "{name}: {:?}",
+            loaded.status
+        );
+        let document = loaded.document.expect("the document is used");
+        assert_eq!(document.version, configuration::VERSION, "{name}");
+        // What the writer writes of it is the same document at the version this build writes.
+        assert_eq!(
+            configuration::contents(&document),
+            text.replace("\"version\": 4", "\"version\": 5"),
+            "{name}"
+        );
+    }
+}
+
+/// The five limits the golden documents set.
+fn the_golden_limits() -> ConfiguredLimits {
+    ConfiguredLimits {
+        control_frame_bytes: Nullable::some(917_504),
+        input_frame_bytes: Nullable::some(16_384),
+        outstanding_mutations: Nullable::some(4),
+        attachments_per_host: Nullable::some(16),
+        send_queue_bytes: Nullable::some(4_194_304),
+    }
+}
+
+/// KR-REQ-26.13, KR-REQ-09.22: the owner's limits are a ceiling this build has, at the version it
+/// writes: the golden document is read with the five limits set, this build writes it back byte
+/// for byte, and the edit that sets them writes the same bytes from the document with none. The
+/// version-4 document that holds them is read as version 5 with the same values, and
+/// the reader changes nothing in it.
+#[test]
+fn this_build_writes_the_golden_document_with_the_limits_byte_for_byte() {
+    let golden = fixture("version-5-limits.json");
+    let loaded = load(&golden);
+    assert_eq!(
+        loaded.status.state,
+        DocumentState::Loaded,
+        "{:?}",
+        loaded.status
+    );
+    assert!(!loaded.fails_closed());
+    let document: ConfigurationDocument = loaded.document.expect("the document is used");
+    assert_eq!(document.version, configuration::VERSION);
+    assert_eq!(document.ceilings.limits, Some(the_golden_limits()));
+    assert_eq!(configuration::contents(&document), golden);
+
+    let none = load(&fixture("version-5.json"));
+    let edited = configuration::edit(&none, &Change::Limits(Some(the_golden_limits())))
+        .expect("a document this build reads is edited");
+    let mut written = edited.document.clone();
+    assert_eq!(written.revision, 4, "the edit raised the revision");
+    written.revision = 3;
+    assert_eq!(configuration::contents(&written), golden);
+
+    // The version-4 document that holds the limits: the reading is version-blind for a ceiling
+    // this build knows, and the text it was read from is the owner's, as it was.
+    let old = fixture("version-4-limits.json");
+    let read = load(&old);
+    assert_eq!(
+        read.status.state,
+        DocumentState::Loaded,
+        "{:?}",
+        read.status
+    );
+    assert!(
+        read.status
+            .detail
+            .as_str()
+            .contains("version 4, read as version 5"),
+        "{:?}",
+        read.status
+    );
+    let read = read.document.expect("the document is used");
+    assert_eq!(read.version, configuration::VERSION);
+    assert_eq!(read.ceilings.limits, Some(the_golden_limits()));
+    assert_eq!(
+        configuration::contents(&read),
+        old.replace("\"version\": 4", "\"version\": 5")
+    );
+}
+
+/// KR-REQ-09.22: a change with no limit chosen is no member at all, and a change that names some
+/// writes exactly those: the others are written as `null`, which reads as left out.
+#[test]
+fn a_change_of_the_limits_with_none_chosen_leaves_no_member_and_one_chosen_writes_that_one() {
+    let loaded = load(&fixture("version-5-limits.json"));
+    for change in [
+        Change::Limits(None),
+        Change::Limits(Some(ConfiguredLimits::default())),
+    ] {
+        let cleared = configuration::edit(&loaded, &change).expect("the edit is applied");
+        assert_eq!(cleared.document.ceilings.limits, None);
+        assert!(
+            !cleared.contents.contains("\"limits\""),
+            "{}",
+            cleared.contents
+        );
+    }
+    let one = ConfiguredLimits {
+        send_queue_bytes: Nullable::some(4_194_304),
+        ..ConfiguredLimits::default()
+    };
+    let edited = configuration::edit(&loaded, &Change::Limits(Some(one))).expect("an edit");
+    assert_eq!(edited.document.ceilings.limits, Some(one));
+    let written: Value = serde_json::from_str(&edited.contents).expect("a JSON document");
+    assert_eq!(written["ceilings"]["limits"]["send_queue_bytes"], 4_194_304);
+    assert_eq!(
+        written["ceilings"]["limits"]["control_frame_bytes"],
+        Value::Null
+    );
+    assert_eq!(
+        configuration::load(Some(edited.contents.as_bytes())).document,
+        Some(edited.document),
+        "what the edit writes reads back as the document it made"
     );
 }
 
@@ -176,7 +325,7 @@ fn the_document_this_build_writes_is_the_golden_document_at_the_version_it_write
 /// for byte.
 #[test]
 fn this_build_writes_the_golden_document_with_the_description_budgets_byte_for_byte() {
-    let golden = fixture("version-4-description-budgets.json");
+    let golden = fixture("version-5-description-budgets.json");
     let loaded = load(&golden);
     assert_eq!(
         loaded.status.state,
