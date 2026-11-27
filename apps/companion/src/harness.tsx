@@ -19,6 +19,7 @@ import { FakeDraftStore } from './host/fake-drafts'
 // the phone's one without pretending to be a phone.
 import { Shell, surfaceOf } from './mobile/entry'
 import { followTheSystemTextSize } from './mobile/text-size'
+import { HoldsFixture } from './harness-holds'
 import { HarnessStrip, TapAwayPutsTheKeyboardAway, applyPendingReset } from './harness-strip'
 import './styles/tokens.css'
 import './styles/base.css'
@@ -53,12 +54,17 @@ if (Number.isInteger(longer) && longer > 0) controls.addSessions(longer)
 // Where the web view has the person's text size to give, before the first render.
 followTheSystemTextSize()
 
+// `?holds` shows the page of the cases for two surfaces that hold one part, in place of the application.
 createRoot(root).render(
   <StrictMode>
-    <AppProvider port={port}>
-      <Shell surface={surfaceOf(window.location.search)} />
-      <HarnessStrip controls={controls} />
-      <TapAwayPutsTheKeyboardAway />
-    </AppProvider>
+    {new URLSearchParams(window.location.search).has('holds') ? (
+      <HoldsFixture />
+    ) : (
+      <AppProvider port={port}>
+        <Shell surface={surfaceOf(window.location.search)} />
+        <HarnessStrip controls={controls} />
+        <TapAwayPutsTheKeyboardAway />
+      </AppProvider>
+    )}
   </StrictMode>
 )

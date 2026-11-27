@@ -34,10 +34,20 @@ const run = (tool, args, env = {}) => {
 }
 
 /**
- * Strings that only the test harness's tap record writes (its element ids and the labels of its lines). The record exists to let a
- * test read the events the platform sends, so it must be in the harness bundle and in no bundle that ships.
+ * Strings that only the test harness writes: the element ids and line labels of its tap record, and the marker of its page for two
+ * surfaces that hold one part (`kr-holds-fixture`). The record exists to let a test read the events the platform sends, and the page to
+ * open two surfaces over one part, which no path of the product does, so both must be in the harness bundle and in no bundle that ships.
  */
-const TAP_RECORD_MARKERS = ['kr-taps-log', 'kr-taps-lit', 'kr-taps-selection', 'TAPLOG', 'TAPLINKS', 'TAPLIT', 'TAPSEL']
+const HARNESS_ONLY_MARKERS = [
+  'kr-taps-log',
+  'kr-taps-lit',
+  'kr-taps-selection',
+  'TAPLOG',
+  'TAPLINKS',
+  'TAPLIT',
+  'TAPSEL',
+  'kr-holds-fixture'
+]
 
 /** The files under a directory, with their folders. */
 const filesUnder = (directory) =>
@@ -45,11 +55,11 @@ const filesUnder = (directory) =>
     entry.isDirectory() ? filesUnder(join(directory, entry.name)) : [join(directory, entry.name)]
   )
 
-/** The files of a bundle that hold a marker of the tap record, with the marker each holds. */
-const holdingTapRecord = (directory) =>
+/** The files of a bundle that hold a marker of the test harness, with the marker each holds. */
+const holdingHarnessOnly = (directory) =>
   filesUnder(directory).flatMap((file) => {
     const text = readFileSync(file, 'utf8')
-    const found = TAP_RECORD_MARKERS.filter((marker) => text.includes(marker))
+    const found = HARNESS_ONLY_MARKERS.filter((marker) => text.includes(marker))
     return found.length > 0 ? [`${file} (${found.join(', ')})`] : []
   })
 
@@ -109,15 +119,15 @@ const serve = (script) =>
 
 run('vite', ['build'], { KR_COMPANION_HARNESS: '1' })
 run('vite', ['build'], { KR_COMPANION_HARNESS: '0' })
-// The tap record is searched for in both bundles after they are built: the harness bundle must hold it, or the search would find nothing in
-// any bundle, and the bundle that ships must not.
-if (holdingTapRecord(fileURLToPath(new URL('../dist-harness/', import.meta.url))).length === 0) {
-  console.error('the harness bundle holds no tap record, so a search of the production bundle for it proves nothing')
+// The harness's own strings are searched for in both bundles after they are built: the harness bundle must hold them, or the search would find
+// nothing in any bundle, and the bundle that ships must not.
+if (holdingHarnessOnly(fileURLToPath(new URL('../dist-harness/', import.meta.url))).length === 0) {
+  console.error('the harness bundle holds none of the harness-only strings, so a search of the production bundle for them proves nothing')
   process.exit(1)
 }
-const shipping = holdingTapRecord(fileURLToPath(new URL('../dist/', import.meta.url)))
+const shipping = holdingHarnessOnly(fileURLToPath(new URL('../dist/', import.meta.url)))
 if (shipping.length > 0) {
-  console.error(`the tap record of the test harness is in the production bundle: ${shipping.join('; ')}`)
+  console.error(`the test harness is in the production bundle: ${shipping.join('; ')}`)
   process.exit(1)
 }
 process.on('exit', () => {
