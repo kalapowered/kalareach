@@ -468,6 +468,10 @@ pub fn check(pending: &PendingConfirmation, host: &PairedHost) -> Result<Subject
             rights(&kr_protocol::scalars::CanonicalSet::new())?;
             Ok(Subject::SetExclusiveManagement(plan))
         }
+        // A device confirms only what it recomputes from what it shows, and it recomputes no
+        // security key's enrolment: it refuses to check one rather than approve a digest it did
+        // not build.
+        ConfirmationDisplay::EnrolPresenceSigner(_) => Err(CannotCheck::Unreadable),
     }
 }
 

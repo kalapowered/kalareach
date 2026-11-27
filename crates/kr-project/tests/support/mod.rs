@@ -1174,6 +1174,7 @@ pub fn sign(
         channel: kr_protocol::pairing::ConfirmationChannel::EnrolledPresenceSigner,
         signer_key_id: kr_protocol::scalars::KeyId::from_bytes([0x44; 32]),
         signature: kr_protocol::scalars::Signature64::from_bytes(TEST_SIGNATURE),
+        authenticator: None,
     }
 }
 

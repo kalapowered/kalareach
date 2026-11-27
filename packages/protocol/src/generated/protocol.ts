@@ -1630,6 +1630,10 @@ export type PayerAuthorisationId = string
  */
 export type PolicyKeyRevision = string
 /**
+ * One enrolled presence signer. A key enrolled again after its removal has a new identifier.
+ */
+export type PresenceSignerId = string
+/**
  * One environment-bound source repository.
  */
 export type ProjectRepositoryId = string
@@ -3671,6 +3675,7 @@ export interface KalaReachProtocol {
     pending_resource_id?: PendingResourceId
     plugin_id?: PluginId
     policy_key_revision?: PolicyKeyRevision
+    presence_signer_id?: PresenceSignerId
     project_repository_id?: ProjectRepositoryId
     publisher_id?: PublisherId
     push_registration_id?: PushRegistrationId
@@ -3781,6 +3786,12 @@ export interface KalaReachProtocol {
   owner_confirmation_request?: OwnerConfirmationRequest2
   owner_confirmation_request_params?: OwnerConfirmationRequestParams
   owner_confirmation_request_result?: OwnerConfirmationRequestResult
+  owner_signer_enrol_params?: OwnerSignerEnrolParams
+  owner_signer_enrol_result?: OwnerSignerEnrolResult
+  owner_signer_list_params?: OwnerSignerListParams
+  owner_signer_list_result?: OwnerSignerListResult
+  owner_signer_remove_params?: OwnerSignerRemoveParams
+  owner_signer_remove_result?: OwnerSignerRemoveResult
   pair_cancel_params?: PairCancelParams
   pair_confirm_params?: PairConfirmParams
   pair_confirm_result?: PairConfirmResult
@@ -11673,6 +11684,14 @@ export interface CatalogueBudgets {
  */
 export interface OwnerConfirmationProof {
   /**
+   * The security key's authenticator data: its flags and its counter.
+   *
+   * Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
+   * a proof of any other channel has the bytes it had before a security key could sign one;
+   * present and null is not a second spelling of absent and is refused.
+   */
+  authenticator?: SecurityKeyAuthenticator | null
+  /**
    * How the confirmation reached the host.
    */
   channel:
@@ -11685,13 +11704,33 @@ export interface OwnerConfirmationProof {
     | 'contact_tool'
   request: OwnerConfirmationRequest
   /**
-   * The Ed25519 signature over `CBOR(["kr-pair/owner-confirm/1", request, channel])`.
+   * The Ed25519 signature. For a device key it covers
+   * `CBOR(["kr-pair/owner-confirm/1", request, channel])`; for an enrolled presence signer it is
+   * the security key's signature over the authenticator data and the signing transcript, which
+   * [`Self::authenticator`] completes.
    */
   signature: string
   /**
    * The key identifier of the signer that produced the proof.
    */
   signer_key_id: string
+}
+/**
+ * The authenticator data of one security-key signature that a host cannot recompute: the flags
+ * byte and the signature counter. Both are inside what the key signed.
+ *
+ * The host accepts exactly the user-presence flag, alone or with the user-verification flag. The
+ * counter is carried and never ordered.
+ */
+export interface SecurityKeyAuthenticator {
+  /**
+   * The key's signature counter.
+   */
+  counter: number
+  /**
+   * The flags byte: bit 0 user presence, bit 2 user verification.
+   */
+  flags: number
 }
 /**
  * The challenge this proof answers.
@@ -21102,6 +21141,9 @@ export interface MethodEntry {
     | 'owner.confirmation.pending'
     | 'owner.confirmation.complete'
     | 'host.clock.establish'
+    | 'owner.signer.enrol'
+    | 'owner.signer.list'
+    | 'owner.signer.remove'
     | 'events.subscribe'
     | 'events.snapshot'
     | 'agent.instances'
@@ -21987,6 +22029,14 @@ export interface OwnerConfirmationCompleteParams {
  */
 export interface OwnerConfirmationProof1 {
   /**
+   * The security key's authenticator data: its flags and its counter.
+   *
+   * Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
+   * a proof of any other channel has the bytes it had before a security key could sign one;
+   * present and null is not a second spelling of absent and is refused.
+   */
+  authenticator?: SecurityKeyAuthenticator | null
+  /**
    * How the confirmation reached the host.
    */
   channel:
@@ -21999,7 +22049,10 @@ export interface OwnerConfirmationProof1 {
     | 'contact_tool'
   request: OwnerConfirmationRequest
   /**
-   * The Ed25519 signature over `CBOR(["kr-pair/owner-confirm/1", request, channel])`.
+   * The Ed25519 signature. For a device key it covers
+   * `CBOR(["kr-pair/owner-confirm/1", request, channel])`; for an enrolled presence signer it is
+   * the security key's signature over the authenticator data and the signing transcript, which
+   * [`Self::authenticator`] completes.
    */
   signature: string
   /**
@@ -22187,6 +22240,9 @@ export interface PendingConfirmation {
            */
           version: string
         }
+      }
+    | {
+        enrol_presence_signer: PresenceSignerDeclaration
       }
     | {
         described: DescribedAction
@@ -22613,6 +22669,28 @@ export interface CatalogueBudgets4 {
   retained_metadata_bytes: string
 }
 /**
+ * A security key that the owner enrols as a presence signer: what the owner confirms when it
+ * enrols one, and what the host stores.
+ */
+export interface PresenceSignerDeclaration {
+  /**
+   * The key's algorithm.
+   */
+  algorithm: 'sk-ssh-ed25519@openssh.com'
+  /**
+   * The application the key signs for. Only [`PRESENCE_APPLICATION`] is accepted.
+   */
+  application: string
+  /**
+   * The name the owner gave it.
+   */
+  label: string
+  /**
+   * The key's public half.
+   */
+  public_key: string
+}
+/**
  * An action described by its caller, which an owner device is shown as the caller's own words.
  */
 export interface DescribedAction {
@@ -22788,6 +22866,9 @@ export interface OwnerConfirmationRequestParams {
            */
           exclusive: boolean
         }
+      }
+    | {
+        enrol_presence_signer: PresenceSignerDeclaration
       }
     | {
         described: DescribedAction
@@ -22987,6 +23068,146 @@ export interface OwnerConfirmationRequest3 {
    * The host's fresh challenge nonce.
    */
   nonce: string
+}
+/**
+ * The parameters of `owner.signer.enrol`.
+ */
+export interface OwnerSignerEnrolParams {
+  assertion: PresenceAssertion
+  /**
+   * The owner confirmation of this enrolment, which the effect spends.
+   */
+  confirmation_id: string
+  declaration: PresenceSignerDeclaration1
+}
+/**
+ * The proof that the key was present at its enrolment.
+ */
+export interface PresenceAssertion {
+  authenticator: SecurityKeyAuthenticator1
+  /**
+   * The Ed25519 signature.
+   */
+  signature: string
+}
+/**
+ * The authenticator data of one security-key signature that a host cannot recompute: the flags
+ * byte and the signature counter. Both are inside what the key signed.
+ *
+ * The host accepts exactly the user-presence flag, alone or with the user-verification flag. The
+ * counter is carried and never ordered.
+ */
+export interface SecurityKeyAuthenticator1 {
+  /**
+   * The key's signature counter.
+   */
+  counter: number
+  /**
+   * The flags byte: bit 0 user presence, bit 2 user verification.
+   */
+  flags: number
+}
+/**
+ * A security key that the owner enrols as a presence signer: what the owner confirms when it
+ * enrols one, and what the host stores.
+ */
+export interface PresenceSignerDeclaration1 {
+  /**
+   * The key's algorithm.
+   */
+  algorithm: 'sk-ssh-ed25519@openssh.com'
+  /**
+   * The application the key signs for. Only [`PRESENCE_APPLICATION`] is accepted.
+   */
+  application: string
+  /**
+   * The name the owner gave it.
+   */
+  label: string
+  /**
+   * The key's public half.
+   */
+  public_key: string
+}
+/**
+ * The result of `owner.signer.enrol`.
+ */
+export interface OwnerSignerEnrolResult {
+  /**
+   * The enrolled signer.
+   */
+  signer_id: string
+}
+/**
+ * The parameters of `owner.signer.list`. There are none.
+ */
+export interface OwnerSignerListParams {}
+/**
+ * The result of `owner.signer.list`.
+ */
+export interface OwnerSignerListResult {
+  /**
+   * The signers that stand, oldest first.
+   */
+  signers: PresenceSignerView[]
+}
+/**
+ * One enrolled presence signer, as `owner.signer.list` shows it.
+ */
+export interface PresenceSignerView {
+  declaration: PresenceSignerDeclaration2
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  enrolled_at_ms: string
+  /**
+   * The identifier of its key.
+   */
+  key_id: string
+  /**
+   * The signer.
+   */
+  signer_id: string
+}
+/**
+ * A security key that the owner enrols as a presence signer: what the owner confirms when it
+ * enrols one, and what the host stores.
+ */
+export interface PresenceSignerDeclaration2 {
+  /**
+   * The key's algorithm.
+   */
+  algorithm: 'sk-ssh-ed25519@openssh.com'
+  /**
+   * The application the key signs for. Only [`PRESENCE_APPLICATION`] is accepted.
+   */
+  application: string
+  /**
+   * The name the owner gave it.
+   */
+  label: string
+  /**
+   * The key's public half.
+   */
+  public_key: string
+}
+/**
+ * The parameters of `owner.signer.remove`.
+ */
+export interface OwnerSignerRemoveParams {
+  /**
+   * The signer to remove.
+   */
+  signer_id: string
+}
+/**
+ * The result of `owner.signer.remove`.
+ */
+export interface OwnerSignerRemoveResult {
+  /**
+   * The signer that no longer stands.
+   */
+  signer_id: string
 }
 /**
  * The parameters of `pair.cancel`.
@@ -23911,6 +24132,14 @@ export interface PluginGrantParams {
  */
 export interface OwnerConfirmationProof2 {
   /**
+   * The security key's authenticator data: its flags and its counter.
+   *
+   * Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
+   * a proof of any other channel has the bytes it had before a security key could sign one;
+   * present and null is not a second spelling of absent and is refused.
+   */
+  authenticator?: SecurityKeyAuthenticator | null
+  /**
    * How the confirmation reached the host.
    */
   channel:
@@ -23923,7 +24152,10 @@ export interface OwnerConfirmationProof2 {
     | 'contact_tool'
   request: OwnerConfirmationRequest
   /**
-   * The Ed25519 signature over `CBOR(["kr-pair/owner-confirm/1", request, channel])`.
+   * The Ed25519 signature. For a device key it covers
+   * `CBOR(["kr-pair/owner-confirm/1", request, channel])`; for an enrolled presence signer it is
+   * the security key's signature over the authenticator data and the signing transcript, which
+   * [`Self::authenticator`] completes.
    */
   signature: string
   /**
@@ -30479,6 +30711,9 @@ export interface ServiceRequestPayload {
     | 'owner.confirmation.pending'
     | 'owner.confirmation.complete'
     | 'host.clock.establish'
+    | 'owner.signer.enrol'
+    | 'owner.signer.list'
+    | 'owner.signer.remove'
     | 'events.subscribe'
     | 'events.snapshot'
     | 'agent.instances'

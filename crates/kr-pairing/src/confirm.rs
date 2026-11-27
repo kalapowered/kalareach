@@ -122,6 +122,7 @@ pub fn sign_confirmation(
         channel,
         signer_key_id: key.key_id(),
         signature,
+        authenticator: None,
     })
 }
 

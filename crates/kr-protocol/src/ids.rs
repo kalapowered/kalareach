@@ -409,6 +409,12 @@ uuid_id!(
     "One owner-confirmation challenge: single use and bound to one action digest."
 );
 uuid_id!(
+    /// One enrolled presence signer: a security key the owner enrolled. A key enrolled again after
+    /// it was removed is a new signer with a new identifier.
+    PresenceSignerId,
+    "One enrolled presence signer. A key enrolled again after its removal has a new identifier."
+);
+uuid_id!(
     /// One voice session, which is not a terminal session and does not end one.
     ///
     /// A voice session has its own life: it carries the voice grant the host created for it, and

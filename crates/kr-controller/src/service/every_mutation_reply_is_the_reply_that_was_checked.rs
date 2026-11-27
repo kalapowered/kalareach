@@ -431,6 +431,8 @@ const WITHOUT_A_FIXTURE: &[Method] = &[
     Method::VisitAcknowledge,
     Method::OwnerConfirmationComplete,
     Method::HostClockEstablish,
+    Method::OwnerSignerEnrol,
+    Method::OwnerSignerRemove,
     Method::GrantCreate,
     Method::GrantTransfer,
     Method::WorkflowRun,

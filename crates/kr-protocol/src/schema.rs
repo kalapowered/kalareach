@@ -92,6 +92,8 @@ use crate::confirmation::{
     HostClockEstablishParams, HostClockEstablishResult, OwnerConfirmationCompleteParams,
     OwnerConfirmationCompleteResult, OwnerConfirmationPendingParams,
     OwnerConfirmationPendingResult, OwnerConfirmationRequestParams, OwnerConfirmationRequestResult,
+    OwnerSignerEnrolParams, OwnerSignerEnrolResult, OwnerSignerListParams, OwnerSignerListResult,
+    OwnerSignerRemoveParams, OwnerSignerRemoveResult,
 };
 use crate::delivery::{
     DeliveryDestinationConfigureParams, DeliveryDestinationConfigureResult,
@@ -1005,6 +1007,14 @@ pub fn protocol_schema() -> Value {
         // same reason.
         "host_clock_establish_params" => HostClockEstablishParams,
         "host_clock_establish_result" => HostClockEstablishResult,
+        // The presence signers a security key makes: enrolling one on the owner's confirmation,
+        // listing the ones that stand and removing one. Appended for the same reason.
+        "owner_signer_enrol_params" => OwnerSignerEnrolParams,
+        "owner_signer_enrol_result" => OwnerSignerEnrolResult,
+        "owner_signer_list_params" => OwnerSignerListParams,
+        "owner_signer_list_result" => OwnerSignerListResult,
+        "owner_signer_remove_params" => OwnerSignerRemoveParams,
+        "owner_signer_remove_result" => OwnerSignerRemoveResult,
         // Organisation policy on a host: opting in, presenting a membership lease, and the list that
         // reports what it holds. Appended for the same reason.
         "exclusive_management_event" => ExclusiveManagementEvent,
@@ -1123,6 +1133,7 @@ fn identifier_vocabulary(generator: &mut SchemaGenerator) -> Schema {
         "pairing_sequence" => ids::PairingSequence,
         "payer_authorisation_id" => ids::PayerAuthorisationId,
         "plugin_id" => ids::PluginId,
+        "presence_signer_id" => ids::PresenceSignerId,
         "pending_resource_id" => ids::PendingResourceId,
         "policy_key_revision" => ids::PolicyKeyRevision,
         "publisher_id" => ids::PublisherId,

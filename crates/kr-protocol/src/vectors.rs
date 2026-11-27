@@ -98,6 +98,16 @@ const NOW_MS: u64 = 1_767_225_600_000;
 /// The key the published key-identifier vectors are derived from. Test material.
 const IDENTIFIED_KEY: [u8; 32] = [0x44; 32];
 
+/// The identifier of [`IDENTIFIED_KEY`] as a presence signer's key.
+fn presence_signer_identifier() -> KeyId {
+    crate::pairing::presence_signer_key_id(
+        crate::pairing::SecurityKeyAlgorithm::SkSshEd25519,
+        &IDENTIFIED_KEY,
+        &crate::pairing::PresenceApplication::new(crate::pairing::PRESENCE_APPLICATION)
+            .expect("the one application"),
+    )
+}
+
 /// The ephemeral, recipient and agreed bytes of the published claim vector. Test material.
 const CLAIM_EPHEMERAL_KEY: [u8; 32] = [0x55; 32];
 const CLAIM_RECIPIENT_KEY: [u8; 32] = [0x66; 32];
@@ -953,6 +963,16 @@ fn services() -> Value {
                     })
                 })
                 .collect::<Vec<_>>()
+        },
+        "presence_signer_identifier": {
+            "description": "SHA256(CBOR([\"kr-presence-signer-id/1\", algorithm, key, application])) for a security key an owner enrols as a presence signer. The domain is not the one device key identifiers use, so the same 32 bytes are another identifier here, and the algorithm and the application are inside the hash.",
+            "domain": crate::pairing::PRESENCE_SIGNER_KEY_ID_DOMAIN,
+            "algorithm": crate::pairing::SecurityKeyAlgorithm::SkSshEd25519.as_str(),
+            "public_key": serde_json::to_value(AuthorisationKey::from_bytes(IDENTIFIED_KEY))
+                .expect("a key"),
+            "application": crate::pairing::PRESENCE_APPLICATION,
+            "key_id": serde_json::to_value(presence_signer_identifier()).expect("a key identifier"),
+            "key_id_hex": hex(presence_signer_identifier().as_bytes())
         },
         "canonical_bodies": {
             "description": "The bodies of these four methods are JSON documents, so the digest a signature carries is the SHA-256 of the document's canonical KR-CBOR-1 encoding. Two spellings of one document produce one digest; a number that is not an exact unsigned count is refused.",

@@ -300,7 +300,10 @@ pub(crate) const fn described_in(method: Method) -> Section {
 
         Method::OwnerConfirmationRequest
         | Method::OwnerConfirmationPending
-        | Method::OwnerConfirmationComplete => at(PAIRING, "Owner confirmation"),
+        | Method::OwnerConfirmationComplete
+        | Method::OwnerSignerEnrol
+        | Method::OwnerSignerList
+        | Method::OwnerSignerRemove => at(PAIRING, "Owner confirmation"),
         Method::HostClockEstablish => at(HOST, "The host time contract"),
 
         Method::EventsSubscribe

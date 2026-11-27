@@ -522,6 +522,17 @@ impl PairingHost {
                         .to_owned(),
                 });
             }
+            ConfirmationSubject::EnrolPresenceSigner(_) => {
+                // A security key's enrolment is the daemon's, not the pairing service's: the key
+                // and its name come from the declaration the daemon validates, so the daemon
+                // resolves it and asks through [`Self::request_resolved`].
+                return Err(ControllerError::Refused {
+                    code: ErrorCode::InvalidArgument,
+                    detail: "enrolling a presence signer is described by this host's daemon, not \
+                             by the pairing service"
+                        .to_owned(),
+                });
+            }
             ConfirmationSubject::Described(described) => {
                 if !described.is_describable() {
                     return Err(ControllerError::Refused {

@@ -254,6 +254,9 @@ for a confirmation of something that never needed one.
 the challenges still outstanding, each with the exact action it approves, and
 `owner.confirmation.complete` answers one with the proof.
 
+`owner.signer.enrol`, `owner.signer.list` and `owner.signer.remove` manage the security keys that
+answer a confirmation as presence signers.
+
 The ceremony is platform code. What this crate checks is that the proof answers *that* challenge
 byte for byte, that the channel can carry a confirmation at all, that the challenge has not expired,
 that the signer is the enrolled one, and that the signature covers the request **and the channel**

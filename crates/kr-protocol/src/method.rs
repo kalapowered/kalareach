@@ -1682,6 +1682,30 @@ methods! {
           it ends the host-wide distrust of the clock, the holds that follow from it and a lost \
           clock continuity, in one step, and never revives an object that already expired.";
 
+    OwnerSignerEnrol = "owner.signer.enrol", OwnerConfirmation,
+    effect: Write, ingress: [LocalIpc], rights: [req(HostManage)],
+    selectors: [Host],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: Always, idempotency: ACTION,
+    doc: "Enrol a security key as a presence signer, on an owner confirmation that names exactly \
+          that key and on the key's own signature that it was present. Only the person at this \
+          machine asks for it.";
+
+    OwnerSignerList = "owner.signer.list", OwnerConfirmation,
+    effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(HostManage)],
+    selectors: [Host],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: CurrentAuthority,
+    confirmation: None, idempotency: READ,
+    doc: "The presence signers that stand, each with its key, its application and its name.";
+
+    OwnerSignerRemove = "owner.signer.remove", OwnerConfirmation,
+    effect: Write, ingress: [LocalIpc, PairedDevice], rights: [req(HostManage)],
+    selectors: [Host],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: None, idempotency: ACTION,
+    doc: "Remove a presence signer. It only restricts: the signer's old answers never stand \
+          again, and the same key enrolled again is a new signer.";
+
     // ----- State recovery -------------------------------------------------------------------
     EventsSubscribe = "events.subscribe", StateRecovery,
     effect: Read, ingress: [LocalIpc, PairedDevice, Workflow], rights: [req(SessionView)],

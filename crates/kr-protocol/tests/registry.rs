@@ -872,6 +872,23 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         );
     }
 
+    // The owner enrols a security key as a presence signer, lists the signers and removes one.
+    // Their rows are asserted in full beside the type of the key identifier they carry.
+    let signers = [
+        ("owner.signer.enrol", EffectClass::Write),
+        ("owner.signer.list", EffectClass::Read),
+        ("owner.signer.remove", EffectClass::Write),
+    ];
+    for (name, effect) in signers {
+        let entry = lookup(name).unwrap_or_else(|| panic!("{name} is missing from the registry"));
+        assert_eq!(entry.effect, effect, "{name} carries its own effect class");
+        assert_eq!(
+            entry.group,
+            MethodGroup::OwnerConfirmation,
+            "{name} belongs with the owner's confirmations"
+        );
+    }
+
     // Section 17 has a host opt into an organisation's policy and pin its signing authority, and
     // section 23 names no method that does it. The owner's enrolment is served on the local socket
     // alone, behind host management, and always needs a fresh owner confirmation naming the chain.
@@ -1242,6 +1259,7 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             + voice.len()
             + owner.len()
             + clock.len()
+            + signers.len()
             + organisation.len()
             + automation.len()
             + 1
@@ -1626,6 +1644,9 @@ fn host_management_methods_require_the_host_manage_right() {
         "organisation.policy.apply",
         "organisation.exclusive.set",
         "organisation.withdraw",
+        "owner.signer.enrol",
+        "owner.signer.list",
+        "owner.signer.remove",
     ] {
         let entry = lookup(name).expect("listed");
         assert!(
@@ -1650,6 +1671,7 @@ fn owner_confirmation_covers_the_sensitive_operations() {
         "grant.transfer",
         "organisation.enrol",
         "organisation.exclusive.set",
+        "owner.signer.enrol",
     ] {
         assert_eq!(
             lookup(name).expect("listed").confirmation,

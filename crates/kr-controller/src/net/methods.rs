@@ -58,7 +58,19 @@ pub const fn serves(method: Method) -> bool {
             | Method::OwnerConfirmationPending
             | Method::OwnerConfirmationComplete
             | Method::HostClockEstablish
+            | Method::OwnerSignerEnrol
+            | Method::OwnerSignerList
+            | Method::OwnerSignerRemove
     )
+}
+
+/// The refusal of a presence signer's method: this host records no presence signer, so no owner
+/// confirmation of one can stand.
+fn no_presence_signer() -> ControllerError {
+    ControllerError::Refused {
+        code: ErrorCode::OwnerConfirmationRequired,
+        detail: "no owner confirmation of a presence signer can stand on this host".to_owned(),
+    }
 }
 
 /// What a pairing mutation carries to its effect so that the effect can hold its registration
@@ -192,6 +204,7 @@ impl Controller {
                 let owner = Arc::clone(&self.owner);
                 blocking(move || owner.pending(&caller)).await
             }
+            Method::OwnerSignerList => Err(no_presence_signer()),
             _ => Err(ControllerError::InvalidArgument(format!(
                 "{} is not a read the pairing service serves",
                 method.as_str()
@@ -564,6 +577,7 @@ impl Controller {
                 })
                 .await
             }
+            Method::OwnerSignerEnrol | Method::OwnerSignerRemove => Err(no_presence_signer()),
             _ => Err(ControllerError::InvalidArgument(format!(
                 "{} is not a mutation the pairing service serves",
                 method.as_str()

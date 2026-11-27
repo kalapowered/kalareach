@@ -170,7 +170,9 @@ impl DeviceRead {
             | Method::QuestionRead => Self::Worker,
             Method::WorkflowRead => Self::Workflow,
             Method::VoiceContext | Method::VoicePrepare => Self::Voice,
-            Method::PairStatus | Method::OwnerConfirmationPending => Self::Pairing,
+            Method::PairStatus | Method::OwnerConfirmationPending | Method::OwnerSignerList => {
+                Self::Pairing
+            }
             Method::GrantList => Self::Grants,
             Method::GrantHeld => Self::Held,
             Method::SessionDescribe => Self::Description,

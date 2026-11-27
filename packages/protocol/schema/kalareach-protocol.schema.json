@@ -10558,6 +10558,19 @@
         },
         {
           "additionalProperties": false,
+          "description": "Enrolling this security key as a presence signer.",
+          "properties": {
+            "enrol_presence_signer": {
+              "$ref": "#/$defs/PresenceSignerDeclaration"
+            }
+          },
+          "required": [
+            "enrol_presence_signer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "An action its caller described.",
           "properties": {
             "described": {
@@ -10745,6 +10758,19 @@
           },
           "required": [
             "set_exclusive_management"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Enrolling a security key as a presence signer, as this exact `owner.signer.enrol` would.\n\nThe host holds the declaration and shows the owner the key's fingerprint and name. Only the\nperson at this machine asks for it: a paired device that asks is refused. The request\ncarries the declaration and no proof.",
+          "properties": {
+            "enrol_presence_signer": {
+              "$ref": "#/$defs/PresenceSignerDeclaration"
+            }
+          },
+          "required": [
+            "enrol_presence_signer"
           ],
           "type": "object"
         },
@@ -24355,6 +24381,21 @@
           "type": "string"
         },
         {
+          "const": "owner.signer.enrol",
+          "description": "Enrol a security key as a presence signer, on an owner confirmation that names exactly that key and on the key's own signature that it was present. Only the person at this machine asks for it.",
+          "type": "string"
+        },
+        {
+          "const": "owner.signer.list",
+          "description": "The presence signers that stand, each with its key, its application and its name.",
+          "type": "string"
+        },
+        {
+          "const": "owner.signer.remove",
+          "description": "Remove a presence signer. It only restricts: the signer's old answers never stand again, and the same key enrolled again is a new signer.",
+          "type": "string"
+        },
+        {
           "const": "events.subscribe",
           "description": "Subscribe to an event stream from a cursor.",
           "type": "string"
@@ -26875,6 +26916,17 @@
       "additionalProperties": false,
       "description": "An owner's answer to a confirmation challenge.\n\nThe verification ceremony itself is platform code; this object records its result and binds it\nto the exact challenge. The host's acceptance record keeps the user-presence evidence and the\nchallenge-consumption transition together.",
       "properties": {
+        "authenticator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecurityKeyAuthenticator"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The security key's authenticator data: its flags and its counter.\n\nPresent only on the enrolled presence signer's channel. Absent from the wire when unused, so\na proof of any other channel has the bytes it had before a security key could sign one;\npresent and null is not a second spelling of absent and is refused."
+        },
         "channel": {
           "$ref": "#/$defs/ConfirmationChannel",
           "description": "How the confirmation reached the host."
@@ -26885,7 +26937,7 @@
         },
         "signature": {
           "$ref": "#/$defs/Signature64",
-          "description": "The Ed25519 signature over `CBOR([\"kr-pair/owner-confirm/1\", request, channel])`."
+          "description": "The Ed25519 signature. For a device key it covers\n`CBOR([\"kr-pair/owner-confirm/1\", request, channel])`; for an enrolled presence signer it is\nthe security key's signature over the authenticator data and the signing transcript, which\n[`Self::authenticator`] completes."
         },
         "signer_key_id": {
           "$ref": "#/$defs/KeyId",
@@ -26995,6 +27047,94 @@
       "required": [
         "request",
         "initial_bootstrap"
+      ],
+      "type": "object"
+    },
+    "OwnerSignerEnrolParams": {
+      "additionalProperties": false,
+      "description": "The parameters of `owner.signer.enrol`.",
+      "properties": {
+        "assertion": {
+          "$ref": "#/$defs/PresenceAssertion",
+          "description": "The proof that the key was present at its enrolment."
+        },
+        "confirmation_id": {
+          "$ref": "#/$defs/ConfirmationId",
+          "description": "The owner confirmation of this enrolment, which the effect spends."
+        },
+        "declaration": {
+          "$ref": "#/$defs/PresenceSignerDeclaration",
+          "description": "The key being enrolled."
+        }
+      },
+      "required": [
+        "confirmation_id",
+        "declaration",
+        "assertion"
+      ],
+      "type": "object"
+    },
+    "OwnerSignerEnrolResult": {
+      "additionalProperties": false,
+      "description": "The result of `owner.signer.enrol`.",
+      "properties": {
+        "signer_id": {
+          "$ref": "#/$defs/PresenceSignerId",
+          "description": "The enrolled signer."
+        }
+      },
+      "required": [
+        "signer_id"
+      ],
+      "type": "object"
+    },
+    "OwnerSignerListParams": {
+      "additionalProperties": false,
+      "description": "The parameters of `owner.signer.list`. There are none.",
+      "type": "object"
+    },
+    "OwnerSignerListResult": {
+      "additionalProperties": false,
+      "description": "The result of `owner.signer.list`.",
+      "properties": {
+        "signers": {
+          "description": "The signers that stand, oldest first.",
+          "items": {
+            "$ref": "#/$defs/PresenceSignerView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "signers"
+      ],
+      "type": "object"
+    },
+    "OwnerSignerRemoveParams": {
+      "additionalProperties": false,
+      "description": "The parameters of `owner.signer.remove`.",
+      "properties": {
+        "signer_id": {
+          "$ref": "#/$defs/PresenceSignerId",
+          "description": "The signer to remove."
+        }
+      },
+      "required": [
+        "signer_id"
+      ],
+      "type": "object"
+    },
+    "OwnerSignerRemoveResult": {
+      "additionalProperties": false,
+      "description": "The result of `owner.signer.remove`.",
+      "properties": {
+        "signer_id": {
+          "$ref": "#/$defs/PresenceSignerId",
+          "description": "The signer that no longer stands."
+        }
+      },
+      "required": [
+        "signer_id"
       ],
       "type": "object"
     },
@@ -29861,6 +30001,99 @@
           "type": "string"
         }
       ]
+    },
+    "PresenceApplication": {
+      "description": "The application of a presence signer's key: exactly ssh:kalareach.",
+      "pattern": "^ssh:kalareach$",
+      "type": "string"
+    },
+    "PresenceAssertion": {
+      "additionalProperties": false,
+      "description": "The proof that the key being enrolled was present at its enrolment: its authenticator data and\nits signature over the enrolment message of [`PRESENCE_ENROL_DOMAIN`].",
+      "properties": {
+        "authenticator": {
+          "$ref": "#/$defs/SecurityKeyAuthenticator",
+          "description": "The key's flags and counter."
+        },
+        "signature": {
+          "$ref": "#/$defs/Signature64",
+          "description": "The Ed25519 signature."
+        }
+      },
+      "required": [
+        "authenticator",
+        "signature"
+      ],
+      "type": "object"
+    },
+    "PresenceSignerDeclaration": {
+      "additionalProperties": false,
+      "description": "A security key that the owner enrols as a presence signer: what the owner confirms when it\nenrols one, and what the host stores.",
+      "properties": {
+        "algorithm": {
+          "$ref": "#/$defs/SecurityKeyAlgorithm",
+          "description": "The key's algorithm."
+        },
+        "application": {
+          "$ref": "#/$defs/PresenceApplication",
+          "description": "The application the key signs for. Only [`PRESENCE_APPLICATION`] is accepted."
+        },
+        "label": {
+          "$ref": "#/$defs/PresenceSignerLabel",
+          "description": "The name the owner gave it."
+        },
+        "public_key": {
+          "$ref": "#/$defs/AuthorisationKey",
+          "description": "The key's public half."
+        }
+      },
+      "required": [
+        "algorithm",
+        "public_key",
+        "application",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PresenceSignerId": {
+      "description": "One enrolled presence signer. A key enrolled again after its removal has a new identifier.",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "PresenceSignerLabel": {
+      "description": "A presence signer label of at most 128 bytes and no control characters. Display text, never authority.",
+      "pattern": "^[^\\u0000-\\u001f\\u007f]{1,128}$",
+      "type": "string"
+    },
+    "PresenceSignerView": {
+      "additionalProperties": false,
+      "description": "One enrolled presence signer, as `owner.signer.list` shows it.",
+      "properties": {
+        "declaration": {
+          "$ref": "#/$defs/PresenceSignerDeclaration",
+          "description": "The key as it was enrolled."
+        },
+        "enrolled_at_ms": {
+          "$ref": "#/$defs/TimestampMs",
+          "description": "When it was enrolled, in UTC milliseconds."
+        },
+        "key_id": {
+          "$ref": "#/$defs/KeyId",
+          "description": "The identifier of its key."
+        },
+        "signer_id": {
+          "$ref": "#/$defs/PresenceSignerId",
+          "description": "The signer."
+        }
+      },
+      "required": [
+        "signer_id",
+        "key_id",
+        "declaration",
+        "enrolled_at_ms"
+      ],
+      "type": "object"
     },
     "Presentation": {
       "description": "How a new session is presented locally.\n\nThe three are mutually exclusive. `attach` is the default when standard input and output are\nterminals; otherwise the caller states one.",
@@ -37936,6 +38169,40 @@
       "minLength": 1,
       "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
       "type": "string"
+    },
+    "SecurityKeyAlgorithm": {
+      "description": "The algorithm of a presence signer's key.",
+      "oneOf": [
+        {
+          "const": "sk-ssh-ed25519@openssh.com",
+          "description": "An Ed25519 security key, as OpenSSH names it.",
+          "type": "string"
+        }
+      ]
+    },
+    "SecurityKeyAuthenticator": {
+      "additionalProperties": false,
+      "description": "The authenticator data of one security-key signature that a host cannot recompute: the flags\nbyte and the signature counter. Both are inside what the key signed.\n\nThe host accepts exactly the user-presence flag, alone or with the user-verification flag. The\ncounter is carried and never ordered.",
+      "properties": {
+        "counter": {
+          "description": "The key's signature counter.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "flags": {
+          "description": "The flags byte: bit 0 user presence, bit 2 user verification.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "flags",
+        "counter"
+      ],
+      "type": "object"
     },
     "SemanticChange": {
       "additionalProperties": false,
@@ -47794,6 +48061,9 @@
         "policy_key_revision": {
           "$ref": "#/$defs/PolicyKeyRevision"
         },
+        "presence_signer_id": {
+          "$ref": "#/$defs/PresenceSignerId"
+        },
         "project_repository_id": {
           "$ref": "#/$defs/ProjectRepositoryId"
         },
@@ -48123,6 +48393,24 @@
     },
     "owner_confirmation_request_result": {
       "$ref": "#/$defs/OwnerConfirmationRequestResult"
+    },
+    "owner_signer_enrol_params": {
+      "$ref": "#/$defs/OwnerSignerEnrolParams"
+    },
+    "owner_signer_enrol_result": {
+      "$ref": "#/$defs/OwnerSignerEnrolResult"
+    },
+    "owner_signer_list_params": {
+      "$ref": "#/$defs/OwnerSignerListParams"
+    },
+    "owner_signer_list_result": {
+      "$ref": "#/$defs/OwnerSignerListResult"
+    },
+    "owner_signer_remove_params": {
+      "$ref": "#/$defs/OwnerSignerRemoveParams"
+    },
+    "owner_signer_remove_result": {
+      "$ref": "#/$defs/OwnerSignerRemoveResult"
     },
     "pair_cancel_params": {
       "$ref": "#/$defs/PairCancelParams"

@@ -251,6 +251,8 @@ pub const fn result_content(method: Method) -> ResultContent {
         | Method::VisitAcknowledge
         | Method::OwnerConfirmationRequest
         | Method::OwnerConfirmationComplete
+        | Method::OwnerSignerEnrol
+        | Method::OwnerSignerRemove
         | Method::OrganisationEnrol
         | Method::OrganisationPolicyApply
         | Method::OrganisationExclusiveSet

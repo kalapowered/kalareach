@@ -151,6 +151,40 @@ pub fn key_id(purpose: KeyPurpose, public_key: &[u8; 32]) -> KeyId {
     KeyId::from_bytes(sha256(&kr_cbor::encode(&value)))
 }
 
+/// The one application string of a presence signer: the application a security key's signature
+/// covers, which `ssh-keygen` takes from the key's own record. It is a fixed product string, so a
+/// key made for another application is never enrolled and a signature for one never verifies.
+pub const PRESENCE_APPLICATION: &str = "ssh:kalareach";
+
+/// The domain of the message a presence signer signs when it is enrolled.
+pub const PRESENCE_ENROL_DOMAIN: &str = "kr-signer-enrol/1";
+
+/// The domain a presence signer's key identifier is derived under.
+pub const PRESENCE_SIGNER_KEY_ID_DOMAIN: &str = "kr-presence-signer-id/1";
+
+/// Returns the identifier of one presence signer's key.
+///
+/// `SHA256(CBOR(["kr-presence-signer-id/1", algorithm, key, application]))`. The algorithm and the
+/// application are inside the hash, and the domain is not [`KEY_ID_DOMAIN`], so the same 32 bytes
+/// declared as a device key or as a signer's key under another application are other identifiers
+/// and no receiver can confuse them.
+#[must_use]
+pub fn presence_signer_key_id(
+    algorithm: SecurityKeyAlgorithm,
+    public_key: &[u8; 32],
+    application: &PresenceApplication,
+) -> KeyId {
+    let value = signing_value(
+        PRESENCE_SIGNER_KEY_ID_DOMAIN,
+        vec![
+            CanonicalValue::text(algorithm.as_str()),
+            CanonicalValue::bytes(public_key.as_slice()),
+            CanonicalValue::text(application.as_str()),
+        ],
+    );
+    KeyId::from_bytes(sha256(&kr_cbor::encode(&value)))
+}
+
 /// Characters in a verification value.
 pub const VERIFICATION_VALUE_LEN: usize = 8;
 
@@ -1953,7 +1987,135 @@ pub struct OwnerConfirmationProof {
     pub channel: ConfirmationChannel,
     /// The key identifier of the signer that produced the proof.
     pub signer_key_id: KeyId,
-    /// The Ed25519 signature over `CBOR(["kr-pair/owner-confirm/1", request, channel])`.
+    /// The Ed25519 signature. For a device key it covers
+    /// `CBOR(["kr-pair/owner-confirm/1", request, channel])`; for an enrolled presence signer it is
+    /// the security key's signature over the authenticator data and the signing transcript, which
+    /// [`Self::authenticator`] completes.
+    pub signature: Signature64,
+    /// The security key's authenticator data: its flags and its counter.
+    ///
+    /// Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
+    /// a proof of any other channel has the bytes it had before a security key could sign one;
+    /// present and null is not a second spelling of absent and is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authenticator: Option<SecurityKeyAuthenticator>,
+}
+
+/// The authenticator data of one security-key signature that a host cannot recompute: the flags
+/// byte and the signature counter. Both are inside what the key signed.
+///
+/// The host accepts exactly the user-presence flag, alone or with the user-verification flag. The
+/// counter is carried and never ordered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SecurityKeyAuthenticator {
+    /// The flags byte: bit 0 user presence, bit 2 user verification.
+    pub flags: u8,
+    /// The key's signature counter.
+    pub counter: u32,
+}
+
+/// The algorithm of a presence signer's key.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub enum SecurityKeyAlgorithm {
+    /// An Ed25519 security key, as OpenSSH names it.
+    #[serde(rename = "sk-ssh-ed25519@openssh.com")]
+    SkSshEd25519,
+}
+
+impl SecurityKeyAlgorithm {
+    /// The algorithm's name on the wire and inside a key identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SkSshEd25519 => "sk-ssh-ed25519@openssh.com",
+        }
+    }
+}
+
+fn validate_presence_application(value: &str) -> Result<(), PairingTextError> {
+    if value != PRESENCE_APPLICATION {
+        return Err(PairingTextError(
+            "a presence signer's application is exactly ssh:kalareach",
+        ));
+    }
+    Ok(())
+}
+
+validated_text!(
+    /// The application of a presence signer's key: [`PRESENCE_APPLICATION`] and nothing else.
+    PresenceApplication,
+    validate_presence_application,
+    "The application of a presence signer's key: exactly ssh:kalareach.",
+    "^ssh:kalareach$"
+);
+text_debug!(PresenceApplication);
+
+/// The longest a presence signer's label may be, in bytes.
+pub const MAX_PRESENCE_SIGNER_LABEL_LEN: usize = 128;
+
+fn validate_presence_signer_label(value: &str) -> Result<(), PairingTextError> {
+    if value.is_empty() {
+        return Err(PairingTextError("a signer label is not empty"));
+    }
+    if value.len() > MAX_PRESENCE_SIGNER_LABEL_LEN {
+        return Err(PairingTextError("a signer label is at most 128 bytes"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(PairingTextError(
+            "a signer label carries no control characters",
+        ));
+    }
+    Ok(())
+}
+
+validated_text!(
+    /// The name a person gives a presence signer. Display text, never authority.
+    PresenceSignerLabel,
+    validate_presence_signer_label,
+    "A presence signer label of at most 128 bytes and no control characters. Display text, never authority.",
+    "^[^\\u0000-\\u001f\\u007f]{1,128}$"
+);
+text_debug!(PresenceSignerLabel);
+
+/// A security key that the owner enrols as a presence signer: what the owner confirms when it
+/// enrols one, and what the host stores.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PresenceSignerDeclaration {
+    /// The key's algorithm.
+    pub algorithm: SecurityKeyAlgorithm,
+    /// The key's public half.
+    pub public_key: AuthorisationKey,
+    /// The application the key signs for. Only [`PRESENCE_APPLICATION`] is accepted.
+    pub application: PresenceApplication,
+    /// The name the owner gave it.
+    pub label: PresenceSignerLabel,
+}
+
+impl PresenceSignerDeclaration {
+    /// The identifier of the declared key, as [`presence_signer_key_id`] derives it.
+    #[must_use]
+    pub fn key_id(&self) -> KeyId {
+        presence_signer_key_id(
+            self.algorithm,
+            self.public_key.as_bytes(),
+            &self.application,
+        )
+    }
+}
+
+/// The proof that the key being enrolled was present at its enrolment: its authenticator data and
+/// its signature over the enrolment message of [`PRESENCE_ENROL_DOMAIN`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PresenceAssertion {
+    /// The key's flags and counter.
+    pub authenticator: SecurityKeyAuthenticator,
+    /// The Ed25519 signature.
     pub signature: Signature64,
 }
 
@@ -2545,6 +2707,38 @@ mod tests {
                 .signing_input(ConfirmationChannel::LocalBootstrapTerminal)
                 .expect("bytes")
         );
+    }
+
+    /// A presence signer's application is the one product string, and its label is display text of
+    /// one to 128 bytes: every decode refuses another.
+    #[test]
+    fn a_presence_signer_declares_only_the_one_application_and_a_bounded_label() {
+        assert!(PresenceApplication::new(PRESENCE_APPLICATION).is_ok());
+        for other in [
+            "",
+            "ssh:",
+            "ssh:other",
+            "ssh:kalareach ",
+            "SSH:kalareach",
+            "ssh:kalareach2",
+        ] {
+            assert!(PresenceApplication::new(other).is_err(), "{other:?}");
+        }
+        assert!(PresenceSignerLabel::new("Desk key").is_ok());
+        assert!(PresenceSignerLabel::new("x".repeat(MAX_PRESENCE_SIGNER_LABEL_LEN)).is_ok());
+        for other in [
+            String::new(),
+            "x".repeat(MAX_PRESENCE_SIGNER_LABEL_LEN + 1),
+            "a\nb".to_owned(),
+            "a\u{7f}b".to_owned(),
+        ] {
+            assert!(
+                PresenceSignerLabel::new(other.clone()).is_err(),
+                "{other:?}"
+            );
+        }
+        let refused: Result<PresenceApplication, _> = serde_json::from_str("\"ssh:other\"");
+        assert!(refused.is_err());
     }
 
     /// KR-REQ-10.12: a short code never renders its secret half.

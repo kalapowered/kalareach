@@ -1373,6 +1373,15 @@
   },
   "name": "services",
   "note": "Values use the same description grammar as fixtures/cbor. cbor_hex is the canonical KR-CBOR-1 encoding of CBOR([domain, payload]), the bytes a signature or a digest covers; sha256 is its digest. json is the managed HTTP representation of the whole record, signature included. The signatures and secrets in json are fixed test bytes, not verifiable material: signature vectors need a signing implementation and live with the cryptography fixtures.",
+  "presence_signer_identifier": {
+    "algorithm": "sk-ssh-ed25519@openssh.com",
+    "application": "ssh:kalareach",
+    "description": "SHA256(CBOR([\"kr-presence-signer-id/1\", algorithm, key, application])) for a security key an owner enrols as a presence signer. The domain is not the one device key identifiers use, so the same 32 bytes are another identifier here, and the algorithm and the application are inside the hash.",
+    "domain": "kr-presence-signer-id/1",
+    "key_id": "Fp8qFgnO4DTgMJyVH4COMSjScL3qpNrW8QpmdChBIxo",
+    "key_id_hex": "169f2a1609cee034e0309c951f808e3128d270bdeaa4dad6f10a66742841231a",
+    "public_key": "REREREREREREREREREREREREREREREREREREREREREQ"
+  },
   "sync_limits": {
     "conflict_copies_per_object": "8",
     "object_kinds": [

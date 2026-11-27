@@ -31,15 +31,17 @@ use crate::grant::{
 };
 use crate::ids::{
     ActionId, AuthorityRevision, ConfirmationId, DeviceId, DeviceKeyRevision, EnvironmentId,
-    GrantId, InvitationId, OrganisationId, PluginId, PolicyKeyRevision, SessionId,
+    GrantId, InvitationId, OrganisationId, PluginId, PolicyKeyRevision, PresenceSignerId,
+    SessionId,
 };
 use crate::invitation::{InviteGrantKind, InviteModeKind, PairCandidateView};
 use crate::pairing::{
     ConfirmationChannel, DeviceName, DevicePublicKeys, OwnerConfirmationProof,
-    OwnerConfirmationRequest, ProposedGrant, RendezvousOrigin, SensitiveAction,
+    OwnerConfirmationRequest, PresenceAssertion, PresenceSignerDeclaration, ProposedGrant,
+    RendezvousOrigin, SensitiveAction,
 };
 use crate::rights::ActionRight;
-use crate::scalars::{AuthorisationKey, CanonicalSet, Digest256, Nullable, TimestampMs};
+use crate::scalars::{AuthorisationKey, CanonicalSet, Digest256, KeyId, Nullable, TimestampMs};
 use crate::sharing::GrantTransferParams;
 
 /// What an owner confirms when it establishes a host's clock again.
@@ -108,6 +110,12 @@ pub enum ConfirmationSubject {
         /// True to make the host exclusively organisation-managed, false to end that.
         exclusive: bool,
     },
+    /// Enrolling a security key as a presence signer, as this exact `owner.signer.enrol` would.
+    ///
+    /// The host holds the declaration and shows the owner the key's fingerprint and name. Only the
+    /// person at this machine asks for it: a paired device that asks is refused. The request
+    /// carries the declaration and no proof.
+    EnrolPresenceSigner(Box<PresenceSignerDeclaration>),
     /// An action its caller describes: enlarging a persistent grant, or trusting a repository
     /// root or granting an executable capability where the caller presents the answer's proof
     /// itself.
@@ -386,6 +394,8 @@ pub enum ConfirmationDisplay {
         /// ([`NATIVE_BRIDGE_NOTICE`], [`COMMAND_INTEGRATION_NOTICE`]).
         grant_statement: Nullable<String>,
     },
+    /// Enrolling this security key as a presence signer.
+    EnrolPresenceSigner(Box<PresenceSignerDeclaration>),
     /// An action its caller described.
     Described(DescribedAction),
 }
@@ -1043,6 +1053,39 @@ impl ExclusiveManagementPlan {
     }
 }
 
+impl PresenceSignerDeclaration {
+    /// The sensitive action a confirmation for enrolling a presence signer is bound to.
+    #[must_use]
+    pub const fn sensitive_action() -> SensitiveAction {
+        SensitiveAction::ChangeHostAuthority
+    }
+
+    /// The digest an owner's confirmation for this exact enrolment covers: the SHA-256 of the
+    /// declaration's canonical encoding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an encoding error when the declaration cannot be represented in KR-CBOR-1.
+    pub fn action_digest(&self) -> Result<Digest256, kr_cbor::CborError> {
+        digest_of(self)
+    }
+
+    /// What an owner device is shown of this enrolment.
+    #[must_use]
+    pub fn display(&self) -> ConfirmationDisplay {
+        ConfirmationDisplay::EnrolPresenceSigner(Box::new(self.clone()))
+    }
+
+    /// The declaration an owner device is shown, or `None` when the display is another subject's.
+    #[must_use]
+    pub fn of_display(display: &ConfirmationDisplay) -> Option<&Self> {
+        match display {
+            ConfirmationDisplay::EnrolPresenceSigner(declaration) => Some(declaration),
+            _ => None,
+        }
+    }
+}
+
 /// The set a list names, or `None` when the list is not strictly ascending: a set a host shows is
 /// shown in its canonical order, and one that is not has not been through this definition.
 fn canonical(list: &[String]) -> Option<CanonicalSet<String>> {
@@ -1119,6 +1162,69 @@ pub struct HostClockEstablishParams {}
 pub struct HostClockEstablishResult {
     /// The owner confirmation this establishment spent, which the host's acceptance record names.
     pub confirmation_id: ConfirmationId,
+}
+
+/// The parameters of `owner.signer.enrol`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSignerEnrolParams {
+    /// The owner confirmation of this enrolment, which the effect spends.
+    pub confirmation_id: ConfirmationId,
+    /// The key being enrolled.
+    pub declaration: PresenceSignerDeclaration,
+    /// The proof that the key was present at its enrolment.
+    pub assertion: PresenceAssertion,
+}
+
+/// The result of `owner.signer.enrol`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSignerEnrolResult {
+    /// The enrolled signer.
+    pub signer_id: PresenceSignerId,
+}
+
+/// The parameters of `owner.signer.list`. There are none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSignerListParams {}
+
+/// One enrolled presence signer, as `owner.signer.list` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PresenceSignerView {
+    /// The signer.
+    pub signer_id: PresenceSignerId,
+    /// The identifier of its key.
+    pub key_id: KeyId,
+    /// The key as it was enrolled.
+    pub declaration: PresenceSignerDeclaration,
+    /// When it was enrolled, in UTC milliseconds.
+    pub enrolled_at_ms: TimestampMs,
+}
+
+/// The result of `owner.signer.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSignerListResult {
+    /// The signers that stand, oldest first.
+    pub signers: Vec<PresenceSignerView>,
+}
+
+/// The parameters of `owner.signer.remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSignerRemoveParams {
+    /// The signer to remove.
+    pub signer_id: PresenceSignerId,
+}
+
+/// The result of `owner.signer.remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSignerRemoveResult {
+    /// The signer that no longer stands.
+    pub signer_id: PresenceSignerId,
 }
 
 #[cfg(test)]
@@ -1885,6 +1991,7 @@ mod tests {
             },
             ConfirmationSubject::EstablishClock,
             ConfirmationSubject::SetExclusiveManagement { exclusive: true },
+            ConfirmationSubject::EnrolPresenceSigner(Box::new(presence_declaration())),
             ConfirmationSubject::Described(described(SensitiveAction::TrustRepositoryRoot)),
         ] {
             let params = OwnerConfirmationRequestParams { subject };
@@ -1893,5 +2000,47 @@ mod tests {
                 kr_cbor::from_canonical_slice(&bytes, &kr_cbor::Limits::DEFAULT).expect("decodes");
             assert_eq!(decoded, params);
         }
+    }
+
+    fn presence_declaration() -> PresenceSignerDeclaration {
+        PresenceSignerDeclaration {
+            algorithm: crate::pairing::SecurityKeyAlgorithm::SkSshEd25519,
+            public_key: AuthorisationKey::from_bytes([9; 32]),
+            application: crate::pairing::PresenceApplication::new(
+                crate::pairing::PRESENCE_APPLICATION,
+            )
+            .expect("the application"),
+            label: crate::pairing::PresenceSignerLabel::new("Desk key").expect("a label"),
+        }
+    }
+
+    #[test]
+    fn a_signer_enrolment_is_shown_whole_and_its_digest_covers_the_declaration() {
+        let declaration = presence_declaration();
+        assert_eq!(
+            PresenceSignerDeclaration::of_display(&declaration.display()),
+            Some(&declaration)
+        );
+        assert_eq!(
+            PresenceSignerDeclaration::of_display(&ConfirmationDisplay::EstablishClock),
+            None
+        );
+        assert_eq!(
+            PresenceSignerDeclaration::sensitive_action(),
+            SensitiveAction::ChangeHostAuthority
+        );
+        let digest = declaration.action_digest().expect("a digest");
+        assert_eq!(
+            digest,
+            Digest256::from_bytes(kr_cbor::sha256(
+                &kr_cbor::to_canonical_vec(&declaration).expect("encodes")
+            ))
+        );
+        let mut renamed = declaration.clone();
+        renamed.label = crate::pairing::PresenceSignerLabel::new("Other key").expect("a label");
+        assert_ne!(renamed.action_digest().expect("a digest"), digest);
+        let mut another_key = declaration.clone();
+        another_key.public_key = AuthorisationKey::from_bytes([10; 32]);
+        assert_ne!(another_key.action_digest().expect("a digest"), digest);
     }
 }
