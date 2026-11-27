@@ -4,8 +4,9 @@
  *
  * Section 25's export carries timestamps and declared omissions. Each entry keeps the identity, the
  * time, and the binding revision and turn the worker gave it. An entry the host's history filter
- * withheld from this device is not in the archive and is counted; so is an entry whose text did not
- * fit what one read carries, and a range the host no longer kept.
+ * withheld from this device is not in the archive, and the archive declares the number the worker
+ * reports for such entries when it is above zero. An entry whose text did not fit what one read
+ * carries is declared too, and so is a range the host no longer kept.
  */
 
 import type { AgentSnapshotResult } from '@kalareach/protocol'
