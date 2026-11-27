@@ -244,9 +244,14 @@ fn delete_the_newest(service: &ChangeSetService, change_set_id: ChangeSetId) {
     }
 }
 
-/// Runs every schedule of three calls of one change set, under one variant, and returns the first
-/// thing that went against the claim, once the schedule it happened in has ended.
-fn explore(variant: Variant) -> Option<String> {
+/// How many orders three calls of two steps each can take: 6 steps in turn, a call's two steps
+/// alike, 6! / (2! * 2! * 2!).
+const ORDERS: usize = 90;
+
+/// Runs every schedule of three calls of one change set, under one variant, and returns how many
+/// schedules it ran with the first thing that went against the claim, once the schedule it
+/// happened in has ended.
+fn explore(variant: Variant) -> (usize, Option<String>) {
     let fixture = Fixture::create();
     let path = ordinary_repository(fixture.work(), "interleaved");
     support::write(&path, "README.md", "one\n");
@@ -263,6 +268,7 @@ fn explore(variant: Variant) -> Option<String> {
     let mut first = None;
     let mut highest = 0_u64;
     let mut violation = None;
+    let mut ran = 0;
     for (index, schedule) in schedules().into_iter().enumerate() {
         if index % SCHEDULES_PER_CHANGE_SET == 0 {
             let record =
@@ -303,7 +309,9 @@ fn explore(variant: Variant) -> Option<String> {
             _ => None,
         };
 
-        let base = 1_000_000 + 7 * index as u64;
+        // A schedule's clock spans 100, so the next schedule starts above where this one ended: only
+        // an order of the calls inside a schedule can put a later number under an earlier date.
+        let base = 1_000_000 + 100 * index as u64;
         std::thread::scope(|scope| {
             let mut parked: [Option<Sender<()>>; 3] = [None, None, None];
             let mut calls = [None, None, None];
@@ -414,41 +422,42 @@ fn explore(variant: Variant) -> Option<String> {
                 }
             }
         });
+        ran += 1;
         if violation.is_some() {
-            return violation;
+            return (ran, violation);
         }
     }
-    None
+    (ran, None)
 }
 
 /// Every order of two captures and a derive, with the clock rising between the steps.
 #[test]
 fn dates_follow_numbers_in_every_order_of_two_captures_and_a_derive() {
-    assert_eq!(explore(Variant::Rising), None);
+    assert_eq!(explore(Variant::Rising), (ORDERS, None));
 }
 
 /// The same orders with the clock stepping back at every step.
 #[test]
 fn dates_follow_numbers_when_the_clock_steps_back_at_every_step() {
-    assert_eq!(explore(Variant::SteppingBack), None);
+    assert_eq!(explore(Variant::SteppingBack), (ORDERS, None));
 }
 
 /// The same orders with the call held first failing after its number is taken.
 #[test]
 fn a_call_that_fails_to_build_its_record_takes_no_number_in_any_order() {
-    assert_eq!(explore(Variant::FailingToBuild), None);
+    assert_eq!(explore(Variant::FailingToBuild), (ORDERS, None));
 }
 
 /// The same orders with the first capture refused by the store for a parent that is not there.
 #[test]
 fn a_capture_the_store_refuses_takes_no_number_in_any_order() {
-    assert_eq!(explore(Variant::FailingToStore), None);
+    assert_eq!(explore(Variant::FailingToStore), (ORDERS, None));
 }
 
 /// The same orders with the newest version deleted after each call that commits.
 #[test]
 fn dates_follow_numbers_when_the_newest_version_is_deleted_between_calls() {
-    assert_eq!(explore(Variant::DeletingTheNewest), None);
+    assert_eq!(explore(Variant::DeletingTheNewest), (ORDERS, None));
 }
 
 /// The retained versions of a change set with their dates, and the counter, as a reader sees them.
