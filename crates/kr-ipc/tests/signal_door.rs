@@ -1002,7 +1002,7 @@ fn refused_in(text: &str) -> Vec<String> {
 /// The words of each list that the check refuses, as this program holds them. The check's own lists
 /// are compared with these, so that a word taken out of a list, or put in without a sample, fails
 /// the case that follows.
-const SEND_LIST: [&str; 10] = [
+const SEND_LIST: [&str; 25] = [
     "kill_process_group",
     "kill_current_process_group",
     "kill_process",
@@ -1013,6 +1013,21 @@ const SEND_LIST: [&str; 10] = [
     "raise",
     "pthread_kill",
     "stop_process",
+    "pthread_sigqueue",
+    "thr_kill",
+    "thr_kill2",
+    "pdkill",
+    "reaper_kill",
+    "kill_team",
+    "kill_thread",
+    "send_signal",
+    "taskKill",
+    "_sigqueue",
+    "SignalKill",
+    "SignalKill_r",
+    "SignalKillSigval",
+    "SignalKillSigval_r",
+    "start_kill",
 ];
 const SYS_LIST: [&str; 6] = [
     "SYS_kill",
@@ -1080,6 +1095,12 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
             &format!("a command word in a string: {command}"),
         ));
     }
+    for command in commands.iter().filter(|command| **command != plain) {
+        red.push(sample(
+            &format!("fn a() {{ {command}(1, 2); }}"),
+            &format!("a command word as a name: {command}"),
+        ));
+    }
     let in_a_string = format!("a command word in a string: {plain}");
     for separator in SEPARATOR_LIST.chars() {
         let escaped = if separator == '"' { "\\\"" } else { "" };
@@ -1135,6 +1156,28 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         sample("fn a() { syscall(SYS_getpid, 0); }", "syscall"),
         sample("fn a() { syscall(SYS_SEND, 0); }", "syscall"),
         sample("fn a() { syscall(libc::SYS_getpid + 1, 0); }", "syscall"),
+        sample(
+            "fn a() { unsafe { (libc::r#syscall)(62 as libc::c_long, 1, 15); } }",
+            "syscall",
+        ),
+        sample("fn a() { let f = libc::syscall; }", "syscall"),
+        sample("use libc::syscall;", "syscall"),
+        sample(
+            &format!("fn a(child: &mut Child) {{ let _ = std::process::Child::{plain}(child); }}"),
+            &format!("a path ending in {plain}"),
+        ),
+        sample(
+            &format!("fn a(child: &mut Child) {{ Child::r#{plain}(child); }}"),
+            &format!("a path ending in {plain}"),
+        ),
+        sample(
+            &format!("fn a(all: Vec<Child>) {{ all.into_iter().for_each(Child::{plain}); }}"),
+            &format!("a path ending in {plain}"),
+        ),
+        sample(
+            "fn a() { libc::pthread_sigqueue(1, 15, value); }",
+            "pthread_sigqueue",
+        ),
         sample("fn a() { signal::send::x(); }", "signal"),
         sample("fn a() { super::send::x(); }", "super"),
         sample(
@@ -1204,6 +1247,10 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         "use std::cell::Cell; use libc::c_long; fn a() { let _ = 1; }".to_owned(),
         "use std::io::Write as _;".to_owned(),
         "fn a() { syscall(libc::SYS_getpid, 0); }".to_owned(),
+        "fn a() { libc::syscall(libc::SYS_getpid, 0); }".to_owned(),
+        // Allowed on purpose (the check's header lists them): they signal only the caller.
+        "fn a() { std::process::abort(); }".to_owned(),
+        "fn a() { libc::alarm(1); libc::pthread_cancel(thread); }".to_owned(),
         "fn a() { let s = \"the 'owner' installs the plugin\"; }".to_owned(),
         format!("fn a() {{ let s = r\"{hex}\"; }}"),
         "fn a() { let s = r\"ab\\\ncd\"; }".to_owned(),

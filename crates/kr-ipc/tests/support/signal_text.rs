@@ -26,7 +26,17 @@
 //! - a module or item of the text that is itself named `libc` or `signal`, which then stands for
 //!   the library's;
 //! - a kernel path that no listed word names: a trace request that sends a stop (`ptrace`), and an
-//!   owner of a descriptor that is later sent an input signal (`fcntl` with `F_SETOWN`).
+//!   owner of a descriptor that is later sent an input signal (`fcntl` with `F_SETOWN`);
+//! - a send function that no list holds. The send words come from a read of the declarations of
+//!   the locked libraries (libc 0.2.189 for every platform it declares, rustix 1.1.6 and tokio
+//!   1.53.3), by the names that hold the plain send word, `sigqueue`, `raise`, `send_signal` or
+//!   `sigsend`. A later version of a library, or another library, can declare one that the
+//!   lists do not hold;
+//! - a function that the check allows on purpose because it signals only the caller or sends no
+//!   signal itself: `abort`, `alarm`, `setitimer` and `pthread_cancel`;
+//! - a bare call of the plain send word, which names an item of the text itself: the check refuses
+//!   to import the word, a glob and a foreign declaration (`extern`), so no bare name stands for
+//!   the library's.
 
 use std::sync::OnceLock;
 
@@ -40,8 +50,10 @@ pub const RECORDER_FILES: [&str; 3] = [
 ];
 
 /// Whole identifiers that send a signal by a number, by a handle or to the caller, or name a send
-/// of the platform, and the held send of the identity module.
-pub const SEND_WORDS: [&str; 10] = [
+/// of the platform or the end function of a child, and the held send of the identity module. The
+/// names come from the declarations of the locked libraries; the header lists what that read
+/// does not reach.
+pub const SEND_WORDS: [&str; 25] = [
     "kill_process_group",
     "kill_current_process_group",
     "kill_process",
@@ -52,6 +64,21 @@ pub const SEND_WORDS: [&str; 10] = [
     "raise",
     "pthread_kill",
     "stop_process",
+    "pthread_sigqueue",
+    "thr_kill",
+    "thr_kill2",
+    "pdkill",
+    "reaper_kill",
+    "kill_team",
+    "kill_thread",
+    "send_signal",
+    "taskKill",
+    "_sigqueue",
+    "SignalKill",
+    "SignalKill_r",
+    "SignalKillSigval",
+    "SignalKillSigval_r",
+    "start_kill",
 ];
 
 /// The system call numbers of a signal send.
@@ -386,6 +413,7 @@ fn refuse(found: &mut Vec<Found>, file: &str, tokens: &[Token], at: usize, what:
 /// system call that is not the plain form.
 fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
     let plain = plain_send_word();
+    let commands = command_words();
     for at in 0..tokens.len() {
         let Some(name) = word(tokens, at) else {
             continue;
@@ -396,6 +424,18 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
             || FORM_WORDS.contains(&name)
         {
             refuse(found, file, tokens, at, name.to_owned());
+        }
+        // The name of a signalling tool as a name in the text (a library function of that name, as
+        // the runtime module of rustix has). The plain send word has its own rules below, since
+        // other crates define items of that name.
+        if name != plain && commands.iter().any(|command| command == name) {
+            refuse(
+                found,
+                file,
+                tokens,
+                at,
+                format!("a command word as a name: {name}"),
+            );
         }
         if (name == "libc" || name == "signal") && run(tokens, at, &[name, &plain]) {
             refuse(found, file, tokens, at, format!("{name}::{plain}"));
@@ -418,11 +458,13 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
                 next += 1;
             }
         }
-        if name == "syscall" && punct(tokens, at + 1) == Some('(') {
-            // The first argument is the path `libc::SYS_<name>` of a system call that is not a
-            // send, and a comma. A bare name or an expression could be a constant of the text's
-            // own.
-            let plain_form = word(tokens, at + 2) == Some("libc")
+        if name == "syscall" {
+            // Every `syscall` word is refused but the call whose first argument is the path
+            // `libc::SYS_<name>` of a system call that is not a send, and a comma. A bare name or
+            // an expression could be a constant of the text's own, and a word that no `(`
+            // follows (a function item in parentheses, an import, a pointer) is no call to read.
+            let plain_form = punct(tokens, at + 1) == Some('(')
+                && word(tokens, at + 2) == Some("libc")
                 && punct(tokens, at + 3) == Some(':')
                 && punct(tokens, at + 4) == Some(':')
                 && word(tokens, at + 5).is_some_and(|argument| {
@@ -439,6 +481,15 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
             && punct(tokens, at - 1) == Some('.')
         {
             refuse(found, file, tokens, at, format!("a method named {plain}"));
+        }
+        if name == plain
+            && at >= 2
+            && punct(tokens, at - 1) == Some(':')
+            && punct(tokens, at - 2) == Some(':')
+        {
+            // A path that ends in the plain send word, called or not: the end function of a child
+            // (`Child::<word>(child)`), a function item passed on, or any other path.
+            refuse(found, file, tokens, at, format!("a path ending in {plain}"));
         }
         if name == "concat" && punct(tokens, at + 1) == Some('!') {
             refuse(found, file, tokens, at, "concat!".to_owned());
