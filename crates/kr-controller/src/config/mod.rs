@@ -181,6 +181,8 @@ pub struct Accepted {
     pub push_gateways: Vec<String>,
     /// The owner's description budgets in force.
     pub description_budgets: EnforcedDescriptionBudgets,
+    /// The owner's limits in force.
+    pub limits: EnforcedLimits,
 }
 
 /// The owner's description budgets in force, and where they came from.
@@ -192,6 +194,81 @@ pub struct Accepted {
 pub struct EnforcedDescriptionBudgets {
     /// What the document last accepted chose, unset where it chose neither budget.
     pub value: configuration::DescriptionBudgets,
+    /// True when the document this report describes decided them.
+    pub from_document: bool,
+}
+
+/// The owner's five limits as this host holds them: five plain numbers, each inside its range.
+///
+/// The compiled maximum stands for a limit the owner has not chosen, which is the value this host
+/// used before the limits existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcceptedLimits {
+    /// The largest control frame this host reads, in bytes.
+    pub control_frame_bytes: u64,
+    /// The largest input frame this host reads, in bytes.
+    pub input_frame_bytes: u64,
+    /// The most changes one actor can have in flight in one session.
+    pub outstanding_mutations: u64,
+    /// The most attachments this host carries across all its sessions.
+    pub attachments_per_host: u64,
+    /// The most this host holds queued for one connection, in bytes.
+    pub send_queue_bytes: u64,
+}
+
+impl Default for AcceptedLimits {
+    fn default() -> Self {
+        Self {
+            control_frame_bytes: kr_protocol::limits::MAX_CONTROL_FRAME_LEN as u64,
+            input_frame_bytes: kr_protocol::limits::MAX_INPUT_FRAME_LEN as u64,
+            outstanding_mutations: kr_protocol::limits::MAX_OUTSTANDING_MUTATIONS as u64,
+            attachments_per_host: kr_protocol::limits::MAX_CONCURRENT_ATTACHMENTS as u64,
+            send_queue_bytes: kr_protocol::limits::MAX_SEND_QUEUE_BYTES as u64,
+        }
+    }
+}
+
+impl AcceptedLimits {
+    /// What a reading puts in force: each limit as the document chose it where it is inside its
+    /// range or left out, and `held` for a limit the reading refused, so that a value the host
+    /// cannot honour never widens what it last accepted.
+    #[must_use]
+    pub fn decided(checked: &ceilings::LimitCeilings, held: Self) -> Self {
+        let each = |limit: &ceilings::Ceiling<u64>, last: u64| {
+            if limit.refused { last } else { limit.value }
+        };
+        Self {
+            control_frame_bytes: each(&checked.control_frame_bytes, held.control_frame_bytes),
+            input_frame_bytes: each(&checked.input_frame_bytes, held.input_frame_bytes),
+            outstanding_mutations: each(&checked.outstanding_mutations, held.outstanding_mutations),
+            attachments_per_host: each(&checked.attachments_per_host, held.attachments_per_host),
+            send_queue_bytes: each(&checked.send_queue_bytes, held.send_queue_bytes),
+        }
+    }
+}
+
+/// The limits this host last accepted, and the order they were accepted in.
+///
+/// The document's revision cannot order them, because a document edited by hand keeps its
+/// revision. `sequence` starts at 1 when the daemon starts and advances by one exactly when an
+/// acceptance changes a number, so a later acceptance always holds a higher one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldLimits {
+    /// The acceptance that put these numbers in force, counted from the daemon's start.
+    pub sequence: u64,
+    /// The numbers in force.
+    pub accepted: AcceptedLimits,
+}
+
+/// The owner's five limits in force, and where they came from.
+///
+/// The session number's rule: a reading that loaded a document decides them, and one that decided
+/// nothing - no file, or one this build cannot read - leaves the limits this host last accepted in
+/// force.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EnforcedLimits {
+    /// The numbers in force.
+    pub value: AcceptedLimits,
     /// True when the document this report describes decided them.
     pub from_document: bool,
 }
@@ -281,6 +358,13 @@ impl Accepted {
                 from_document: true,
             },
         );
+        let limits = limits_in_force(&resolver, AcceptedLimits::default()).map_or(
+            EnforcedLimits::default(),
+            |value| EnforcedLimits {
+                value,
+                from_document: true,
+            },
+        );
         let budgets = catalogue::budgets_in_force(&resolver).map_or(
             EnforcedBudgets {
                 value: configuration::EnrolmentBudgets::default(),
@@ -319,6 +403,7 @@ impl Accepted {
             rights,
             push_gateways,
             description_budgets,
+            limits,
         }
     }
 }
@@ -830,6 +915,7 @@ pub fn effective(
     accepted: &Accepted,
     limits: HardLimits,
     platform_profile: WorkerProfile,
+    workers: ceilings::LimitWorkers,
 ) -> EffectiveConfiguration {
     let resolver = &accepted.resolver;
     let ceilings = resolver.ceilings();
@@ -1026,7 +1112,11 @@ pub fn effective(
     let (reserve_source, reserve_origin) = described(chosen.reserve_bytes.is_present());
     // The owner's five limits, each the owner's where the document wrote one, and the number in
     // force is the compiled maximum where it wrote none or wrote one that is refused.
-    let owner_limits = ceilings::limits(&ceilings, ceilings::HOST_WIDE_COUNT_BUILT);
+    let owner_limits = ceilings::enforced_limits(
+        ceilings::limits(&ceilings, ceilings::HOST_WIDE_COUNT_BUILT),
+        accepted.limits,
+        workers,
+    );
     let limits_document = doc_path.clone();
     let limit_row = |key: &str, limit: &ceilings::Ceiling<u64>| {
         let (source, origin) = if limit.configured.is_some() {
@@ -1720,6 +1810,25 @@ pub fn description_budgets_in_force(
         return None;
     }
     Some(resolver.ceilings().description_budgets.unwrap_or_default())
+}
+
+/// Returns the limits a reading of this host's configuration puts in force, or `None` when it
+/// decides nothing.
+///
+/// The rule the description budgets follow ([`description_budgets_in_force`]): a document this
+/// host loaded decides them, whether it names them or leaves them to the compiled maxima, and one
+/// that is absent, unreadable, of a version this build does not know or invalid decides nothing.
+/// A limit the document holds outside its range is not decided either: `held`, the number last
+/// accepted, stays in force for it, and the report says why.
+#[must_use]
+pub fn limits_in_force(resolver: &Resolver, held: AcceptedLimits) -> Option<AcceptedLimits> {
+    if resolver.status().state != configuration::DocumentState::Loaded {
+        return None;
+    }
+    Some(AcceptedLimits::decided(
+        &ceilings::limits(&resolver.ceilings(), ceilings::HOST_WIDE_COUNT_BUILT),
+        held,
+    ))
 }
 
 #[cfg(test)]

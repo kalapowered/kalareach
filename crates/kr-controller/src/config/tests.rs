@@ -40,6 +40,7 @@ fn reported(environment: &kr_ipc::paths::EnvironmentPaths) -> EffectiveConfigura
         &Accepted::in_force(open(environment), HardLimits::default()),
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
+        ceilings::LimitWorkers::default(),
     )
 }
 
@@ -364,6 +365,7 @@ fn the_description_budgets_are_reported_with_their_source_and_what_narrowed_them
             &Accepted::in_force(open(&environment), limits),
             limits,
             WorkerProfile::HeadlessUser,
+            ceilings::LimitWorkers::default(),
         )
     };
 
@@ -494,6 +496,7 @@ fn every_ceiling_key_of_the_report_prints_as_itself() {
         &Accepted::in_force(open(&environment), machine),
         machine,
         WorkerProfile::HeadlessUser,
+        ceilings::LimitWorkers::default(),
     );
     for key in [
         "description_budgets.process_memory_bytes",
@@ -1528,6 +1531,7 @@ fn the_report_names_what_the_rights_ceiling_removes() {
         &accepted,
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
+        ceilings::LimitWorkers::default(),
     );
     let rights = report
         .ceilings
@@ -1573,6 +1577,7 @@ fn a_document_whose_effects_failed_is_reported_as_not_in_force() {
         &accepted,
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
+        ceilings::LimitWorkers::default(),
     );
     let ceiling = report
         .ceilings
@@ -1620,6 +1625,7 @@ fn a_document_whose_effects_failed_is_reported_as_not_in_force() {
             &accepted,
             HardLimits::default(),
             WorkerProfile::HeadlessUser,
+            ceilings::LimitWorkers::default(),
         );
         let produced = checks(&report);
         let remedy = produced
@@ -2595,4 +2601,213 @@ fn a_limit_held_outside_its_range_does_not_block_an_edit_of_another_setting() {
     )
     .expect_err("the limit itself is changed to another value outside its range");
     assert!(format!("{refused}").contains("limits.input_frame_bytes is 200 bytes"));
+}
+
+/// The words of the frame row as a report builds them, for limits `held` that the reading did or
+/// did not decide and the running sessions `workers` counts.
+fn limit_words(
+    key: &str,
+    held: AcceptedLimits,
+    from_document: bool,
+    workers: ceilings::LimitWorkers,
+) -> Option<String> {
+    let enforced = EnforcedLimits {
+        value: held,
+        from_document,
+    };
+    let checked = ceilings::limits(&ConfigurationCeilings::default(), false);
+    ceilings::enforced_limits(checked, enforced, workers)
+        .keyed()
+        .into_iter()
+        .find(|(name, _)| *name == key)
+        .and_then(|(_, limit)| limit.narrowed_by.clone())
+        .map(Sentence::render)
+}
+
+/// KR-REQ-09.22: a row's words are the parts that apply, joined with a semicolon in one order: the
+/// sessions that keep an earlier maximum, those that have not confirmed the value, the number this
+/// host is still enforcing, and what open connections keep. A row at its maximum has words only
+/// for the sessions it is owed by.
+#[test]
+fn a_rows_words_are_composed_from_the_parts_that_apply_in_one_order() {
+    let earlier = "2 running sessions started under an earlier release keep that release's \
+                   maximum at their own endpoint until they end";
+    let unconfirmed = "3 running sessions have not yet confirmed this value, so their endpoints may \
+                       still hold an earlier one";
+    let still = "this host is still enforcing the number it last accepted, because this document \
+                 did not decide it";
+    let open = "connections already open keep the frame size, input size and send queue they \
+                negotiated until they reconnect";
+    let maximum = AcceptedLimits::default();
+    let narrowed = AcceptedLimits {
+        input_frame_bytes: 4_096,
+        ..maximum
+    };
+    let input = "limits.input_frame_bytes";
+
+    for unsupported in [0, 2] {
+        for not_confirmed in [0, 3] {
+            let workers = ceilings::LimitWorkers {
+                unsupported,
+                unconfirmed: not_confirmed,
+            };
+            let mut counted = Vec::new();
+            if unsupported > 0 {
+                counted.push(earlier);
+            }
+            if not_confirmed > 0 {
+                counted.push(unconfirmed);
+            }
+            // A row at its maximum: only the sessions it is owed by, or nothing.
+            assert_eq!(
+                limit_words(input, maximum, true, workers),
+                (!counted.is_empty()).then(|| counted.join("; ")),
+                "at the maximum, {workers:?}"
+            );
+            // A row below it, decided by the document: the open connections' words close it.
+            let mut decided = counted.clone();
+            decided.push(open);
+            assert_eq!(
+                limit_words(input, narrowed, true, workers),
+                Some(decided.join("; ")),
+                "decided, {workers:?}"
+            );
+            // And one the document did not decide: the number still enforced comes before them.
+            let mut retained = counted;
+            retained.extend([still, open]);
+            assert_eq!(
+                limit_words(input, narrowed, false, workers),
+                Some(retained.join("; ")),
+                "retained, {workers:?}"
+            );
+        }
+    }
+}
+
+/// KR-REQ-09.22: the frame row's words about sessions that keep an earlier maximum end with the
+/// clause about a paired device that takes smaller frames, and together with the number still
+/// enforced and the open connections' words they read as one composed sentence; the
+/// other rows' words do not carry the clause, and a single session reads in the singular.
+#[test]
+fn the_frame_rows_words_about_earlier_sessions_carry_the_paired_device_clause() {
+    let held = AcceptedLimits {
+        control_frame_bytes: 524_288,
+        ..AcceptedLimits::default()
+    };
+    let frame = "limits.control_frame_bytes";
+    let two = ceilings::LimitWorkers {
+        unsupported: 2,
+        unconfirmed: 0,
+    };
+    assert_eq!(
+        limit_words(frame, held, false, two).as_deref(),
+        Some(
+            "2 running sessions started under an earlier release keep that release's maximum at \
+             their own endpoint until they end, and a paired device whose connection takes frames \
+             of less than 1048576 bytes cannot open them; this host is still enforcing the number \
+             it last accepted, because this document did not decide it; connections already open \
+             keep the frame size, input size and send queue they negotiated until they reconnect"
+        )
+    );
+    let one = ceilings::LimitWorkers {
+        unsupported: 1,
+        unconfirmed: 1,
+    };
+    assert_eq!(
+        limit_words(frame, AcceptedLimits::default(), true, one).as_deref(),
+        Some(
+            "1 running session started under an earlier release keeps that release's maximum at \
+             its own endpoint until it ends, and a paired device whose connection takes frames of \
+             less than 1048576 bytes cannot open it; 1 running session has not yet confirmed this \
+             value, so its endpoint may still hold an earlier one"
+        )
+    );
+    let input = "limits.input_frame_bytes";
+    assert_eq!(
+        limit_words(input, AcceptedLimits::default(), true, two).as_deref(),
+        Some(
+            "2 running sessions started under an earlier release keep that release's maximum at \
+             their own endpoint until they end"
+        ),
+        "no clause on a row that is not the frame row"
+    );
+}
+
+/// KR-REQ-09.22: the mutation limit's row ends with its own words about what a lower and a higher
+/// value reach, and the attachment count's row has no words beyond a refusal.
+#[test]
+fn the_mutation_row_has_its_own_closing_words_and_the_attachment_row_has_none() {
+    let held = AcceptedLimits {
+        outstanding_mutations: 4,
+        attachments_per_host: 16,
+        ..AcceptedLimits::default()
+    };
+    let mutations = "limits.outstanding_mutations";
+    assert_eq!(
+        limit_words(mutations, held, true, ceilings::LimitWorkers::default()).as_deref(),
+        Some(
+            "a running session applies a lower value to each change it begins to admit after it \
+             confirms the value; one change already in admission can complete under the earlier \
+             value; a client or a paired device that is already connected holds itself to the \
+             value it was told, so a higher value reaches it up to that value at once and beyond \
+             it only when it reconnects"
+        )
+    );
+    let count = "limits.attachments_per_host";
+    let workers = ceilings::LimitWorkers {
+        unsupported: 2,
+        unconfirmed: 3,
+    };
+    assert_eq!(limit_words(count, held, false, workers), None);
+}
+
+/// KR-REQ-09.22: a limit a reading refuses keeps the number last accepted, shows that number as in
+/// force and keeps its refusal first among its words; the limits it can use take the document's
+/// numbers.
+#[test]
+fn a_refused_limit_keeps_the_number_last_accepted_and_its_refusal_comes_first() {
+    let held = AcceptedLimits {
+        input_frame_bytes: 4_096,
+        ..AcceptedLimits::default()
+    };
+    let by_hand = ConfigurationCeilings {
+        limits: Some(ConfiguredLimits {
+            input_frame_bytes: Nullable::some(100),
+            outstanding_mutations: Nullable::some(2),
+            ..ConfiguredLimits::default()
+        }),
+        ..ConfigurationCeilings::default()
+    };
+    let checked = ceilings::limits(&by_hand, false);
+    let decided = AcceptedLimits::decided(&checked, held);
+    assert_eq!(decided.input_frame_bytes, 4_096, "the refused limit stays");
+    assert_eq!(decided.outstanding_mutations, 2, "the usable one is taken");
+    assert_eq!(decided.control_frame_bytes, 1_048_576);
+
+    let report = ceilings::enforced_limits(
+        checked,
+        EnforcedLimits {
+            value: decided,
+            from_document: true,
+        },
+        ceilings::LimitWorkers {
+            unsupported: 0,
+            unconfirmed: 1,
+        },
+    );
+    let input = report.input_frame_bytes;
+    assert!(input.refused);
+    assert_eq!(input.value, 4_096);
+    let words = input.narrowed_by.expect("the words").render();
+    assert!(
+        words.starts_with("limits.input_frame_bytes is 100 bytes; the lowest this host accepts"),
+        "{words}"
+    );
+    assert!(
+        words.contains(
+            "; 1 running session has not yet confirmed this value, so its endpoint may still hold \
+             an earlier one; connections already open keep"
+        ),
+        "{words}"
+    );
 }

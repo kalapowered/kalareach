@@ -1285,6 +1285,7 @@ fn the_doctor_answer_fits_one_response_frame() {
         ),
         crate::config::HardLimits::default(),
         kr_protocol::identity::WorkerProfile::HeadlessUser,
+        crate::config::ceilings::LimitWorkers::default(),
     );
     let checks = vec![catalogue, check(&reported, &enabled)];
     let result = kr_protocol::hostinfo::HostDoctorResult::new(checks, effective)

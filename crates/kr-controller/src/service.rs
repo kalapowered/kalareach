@@ -1247,6 +1247,9 @@ pub struct Controller {
     /// The description budgets the owner chose in the document this host last accepted, which a
     /// reading that decides nothing leaves in force.
     description_budgets: std::sync::Mutex<kr_protocol::hostinfo::configuration::DescriptionBudgets>,
+    /// The limits this host last accepted, with the order they were accepted in. Written by the
+    /// acceptance that decides them, under the lock that orders acceptances.
+    limits: std::sync::Mutex<crate::config::HeldLimits>,
     /// The environment's attention store: one inbox, review state and visits across every session.
     attention: Arc<crate::attention::AttentionModule>,
     /// The serial boundary every contact-skill installation passes through.
@@ -2240,6 +2243,8 @@ mod a_publication_that_outlives_its_request;
 /// What this daemon tells a session worker about its host's local owner, and when.
 #[cfg(test)]
 mod a_worker_the_host_tells;
+#[cfg(test)]
+mod limits_counted;
 
 /// A link this daemon opened that a worker says a later connection has displaced.
 #[cfg(test)]

@@ -215,7 +215,7 @@ impl LocalAccessState {
             .insert(reservation_id);
     }
 
-    fn made_here(&self, reservation_id: kr_protocol::worker::ReservationId) -> bool {
+    pub(super) fn made_here(&self, reservation_id: kr_protocol::worker::ReservationId) -> bool {
         self.launching
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

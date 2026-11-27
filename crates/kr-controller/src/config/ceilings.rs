@@ -389,6 +389,174 @@ pub fn limits(ceilings: &ConfigurationCeilings, host_wide_count_built: bool) -> 
     }
 }
 
+/// How many of this host's running sessions cannot say what limits their worker holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimitWorkers {
+    /// Workers started under an earlier release, which cannot be told a limit at all and keep that
+    /// release's maximum at their own endpoint until they end.
+    pub unsupported: u64,
+    /// Workers that have not yet confirmed the value in force.
+    pub unconfirmed: u64,
+}
+
+/// The limits a report describes: the numbers this host holds in place of the ones a document
+/// asked for, and the words of each row.
+///
+/// What is in force is `enforced`'s number for every limit, which is the document's where this
+/// reading decided it and the number this host last accepted where it did not (a limit the
+/// reading refused keeps the number last accepted). A refusal stays on its row with its words.
+/// The words after it say what the owner cannot see from the number: running sessions that hold an
+/// earlier maximum or have not confirmed this one, the number this host is still enforcing, and
+/// what connections that are already open keep.
+#[must_use]
+pub fn enforced_limits(
+    mut intersected: LimitCeilings,
+    enforced: crate::config::EnforcedLimits,
+    workers: LimitWorkers,
+) -> LimitCeilings {
+    let held = enforced.value;
+    let rows = [
+        (
+            &mut intersected.control_frame_bytes,
+            held.control_frame_bytes,
+            MAX_CONTROL_FRAME_LEN as u64,
+            Some(Words::Frame),
+        ),
+        (
+            &mut intersected.input_frame_bytes,
+            held.input_frame_bytes,
+            MAX_INPUT_FRAME_LEN as u64,
+            Some(Words::Input),
+        ),
+        (
+            &mut intersected.outstanding_mutations,
+            held.outstanding_mutations,
+            MAX_OUTSTANDING_MUTATIONS as u64,
+            Some(Words::Mutations),
+        ),
+        (
+            &mut intersected.attachments_per_host,
+            held.attachments_per_host,
+            MAX_CONCURRENT_ATTACHMENTS as u64,
+            None,
+        ),
+        (
+            &mut intersected.send_queue_bytes,
+            held.send_queue_bytes,
+            MAX_SEND_QUEUE_BYTES as u64,
+            Some(Words::Queue),
+        ),
+    ];
+    for (limit, value, maximum, words) in rows {
+        limit.value = value;
+        let after = words
+            .and_then(|words| row_words(words, value, maximum, enforced.from_document, workers));
+        limit.narrowed_by = match (limit.narrowed_by.take(), after) {
+            (Some(refusal), Some(after)) => Some(refusal.stated("; ").sentence(&after)),
+            (refusal, after) => refusal.or(after),
+        };
+    }
+    intersected
+}
+
+/// The four rows that carry words beyond a refusal.
+#[derive(Clone, Copy)]
+enum Words {
+    Frame,
+    Input,
+    Mutations,
+    Queue,
+}
+
+/// The words of one row, composed in one order: the running sessions that hold an earlier maximum,
+/// those that have not confirmed this value, the number this host is still enforcing, and what
+/// connections that are already open keep. The row has words when its value is below the compiled
+/// maximum or when a running session is owed one of them.
+fn row_words(
+    words: Words,
+    value: u64,
+    maximum: u64,
+    from_document: bool,
+    workers: LimitWorkers,
+) -> Option<Sentence> {
+    let mut parts = Vec::new();
+    if workers.unsupported > 0 {
+        parts.push(earlier_release(
+            workers.unsupported,
+            matches!(words, Words::Frame),
+        ));
+    }
+    if workers.unconfirmed > 0 {
+        parts.push(not_confirmed(workers.unconfirmed));
+    }
+    if value != maximum {
+        if !from_document {
+            parts.push(still_enforcing());
+        }
+        parts.push(open_connections(words));
+    }
+    parts
+        .into_iter()
+        .reduce(|joined, part| joined.stated("; ").sentence(&part))
+}
+
+/// What a row says of running sessions started under an earlier release.
+fn earlier_release(count: u64, frame: bool) -> Sentence {
+    let line = if count == 1 {
+        Sentence::new().number(count).stated(
+            " running session started under an earlier release keeps that release's \
+                 maximum at its own endpoint until it ends",
+        )
+    } else {
+        Sentence::new().number(count).stated(
+            " running sessions started under an earlier release keep that release's \
+                 maximum at their own endpoint until they end",
+        )
+    };
+    if !frame {
+        return line;
+    }
+    line.stated(", and a paired device whose connection takes frames of less than ")
+        .number(MAX_CONTROL_FRAME_LEN as u64)
+        .stated(if count == 1 {
+            " bytes cannot open it"
+        } else {
+            " bytes cannot open them"
+        })
+}
+
+/// What a row says of running sessions that have not confirmed its value.
+fn not_confirmed(count: u64) -> Sentence {
+    if count == 1 {
+        Sentence::new().number(count).stated(
+            " running session has not yet confirmed this value, so its endpoint may still hold \
+             an earlier one",
+        )
+    } else {
+        Sentence::new().number(count).stated(
+            " running sessions have not yet confirmed this value, so their endpoints may still \
+             hold an earlier one",
+        )
+    }
+}
+
+/// What a row says of the connections that are already open.
+fn open_connections(words: Words) -> Sentence {
+    Sentence::new().stated(match words {
+        Words::Mutations => {
+            "a running session applies a lower value to each change it begins to admit after it \
+             confirms the value; one change already in admission can complete under the earlier \
+             value; a client or a paired device that is already connected holds itself to the \
+             value it was told, so a higher value reaches it up to that value at once and beyond \
+             it only when it reconnects"
+        }
+        Words::Frame | Words::Input | Words::Queue => {
+            "connections already open keep the frame size, input size and send queue they \
+             negotiated until they reconnect"
+        }
+    })
+}
+
 /// The refusal of an edit that changes a limit to a value outside its range, or `None` when no
 /// limit the edit changes is outside it. A limit the document already held and the edit leaves as
 /// it is stays, so that an owner can still change another setting.

@@ -448,6 +448,20 @@ impl Controller {
         let accepted_description_budgets = accepted_document
             .as_ref()
             .and_then(|document| document.ceilings.description_budgets);
+        // And the limits it accepted, held as five numbers: a limit the copy lacks, or holds
+        // outside its range, is the compiled maximum, which is what this host last accepted.
+        let accepted_limits = accepted_document.as_ref().map_or_else(
+            crate::config::AcceptedLimits::default,
+            |document| {
+                crate::config::AcceptedLimits::decided(
+                    &crate::config::ceilings::limits(
+                        &document.ceilings,
+                        crate::config::ceilings::HOST_WIDE_COUNT_BUILT,
+                    ),
+                    crate::config::AcceptedLimits::default(),
+                )
+            },
+        );
         // The gateways a credential may name, from the document this environment accepted. That is
         // the list the registry's record states, which a release that does not read the section
         // drops: so it only decides what may be used until the document on disk is read, and never
@@ -479,6 +493,13 @@ impl Controller {
             crate::config::description_budgets_in_force(&startup_configuration)
                 .or(accepted_description_budgets)
                 .unwrap_or_default();
+        // The sequence of the limits starts at 1 at each start: a later daemon has a higher
+        // generation, so a restarted sequence never orders below an older daemon's.
+        let held_limits = crate::config::HeldLimits {
+            sequence: 1,
+            accepted: crate::config::limits_in_force(&startup_configuration, accepted_limits)
+                .unwrap_or(accepted_limits),
+        };
         // The network and the voice broker come from this same reading, and from nothing a
         // process inherited: section 26 keeps a provider origin out of reach of an environment
         // variable. They apply for as long as this daemon runs.
@@ -1501,6 +1522,7 @@ impl Controller {
             automation,
             sessions_in_force: std::sync::atomic::AtomicU64::new(sessions_in_force),
             description_budgets: std::sync::Mutex::new(description_budgets),
+            limits: std::sync::Mutex::new(held_limits),
             attention,
             agent_tools: tokio::sync::Mutex::new(()),
             worker_program,

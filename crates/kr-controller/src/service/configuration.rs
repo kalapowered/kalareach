@@ -57,15 +57,101 @@ impl Controller {
     }
 
     /// Builds the effective-value report from one accepted configuration.
+    ///
+    /// The running sessions that cannot say what limits they hold are counted here, after the
+    /// acceptance has let go of its lock.
     pub(super) async fn report_configuration(
         &self,
         accepted: &crate::config::Accepted,
     ) -> kr_protocol::hostinfo::EffectiveConfiguration {
+        let workers = {
+            let registry = self.registry.lock().await;
+            // A registry that cannot be read leaves the count out of the words; the daemon has
+            // larger troubles then and the report says them elsewhere.
+            self.workers_lacking_the_limits_in(&registry)
+                .unwrap_or_default()
+        };
         crate::config::effective(
             accepted,
             self.hard_limits(),
             crate::desktop::default_profile(&self.desktop().await.0),
+            workers,
         )
+    }
+
+    /// Puts the limits a reading decides in force, and returns what is in force.
+    ///
+    /// The reading decides each limit it can use, and leaves the one it refuses at the number last
+    /// accepted. The sequence advances by one exactly when the numbers differ from the cell's, so
+    /// a hand edit that changes nothing orders nothing.
+    fn accept_limits(
+        &self,
+        resolver: &kr_worker::config::Resolver,
+    ) -> crate::config::EnforcedLimits {
+        let mut held = self
+            .limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let decided = crate::config::limits_in_force(resolver, held.accepted);
+        if let Some(decided) = decided
+            && decided != held.accepted
+        {
+            *held = crate::config::HeldLimits {
+                sequence: held.sequence.saturating_add(1),
+                accepted: decided,
+            };
+        }
+        crate::config::EnforcedLimits {
+            value: held.accepted,
+            from_document: decided.is_some(),
+        }
+    }
+
+    /// The limits this host last accepted, with their sequence.
+    #[must_use]
+    pub fn limits_in_force(&self) -> crate::config::HeldLimits {
+        *self
+            .limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How many running sessions cannot say what limits their worker holds, as the registry stands.
+    ///
+    /// The walk is the local-access one: every recorded worker, and every claimed or fenced
+    /// reservation that this run of the daemon did not make, whose worker may still be alive. No
+    /// worker confirms a limit yet, so each one walked is unconfirmed, and none is counted as
+    /// unable to read the limits at all; the later step that carries the limits to a worker changes
+    /// only the line that decides a worker's state.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registry error when the rows cannot be read.
+    pub(crate) fn workers_lacking_the_limits_in(
+        &self,
+        registry: &crate::registry::Registry,
+    ) -> Result<crate::config::ceilings::LimitWorkers> {
+        use crate::registry::LaunchPhase;
+        let mut sessions = std::collections::BTreeSet::new();
+        for worker in registry.workers()? {
+            sessions.insert(worker.session_id);
+        }
+        for phase in [LaunchPhase::Claimed, LaunchPhase::Fenced] {
+            for reservation in registry.reservations_in(phase)? {
+                // A reservation fenced before any worker claimed it handed nobody a specification,
+                // so there is no worker behind it.
+                if phase == LaunchPhase::Fenced && reservation.claimed_key.is_none() {
+                    continue;
+                }
+                if !self.local_access.made_here(reservation.reservation_id) {
+                    sessions.insert(reservation.session_id);
+                }
+            }
+        }
+        Ok(crate::config::ceilings::LimitWorkers {
+            unsupported: 0,
+            unconfirmed: sessions.len() as u64,
+        })
     }
 
     /// Puts the configuration document on disk into force, and returns what is in force.
@@ -117,6 +203,7 @@ impl Controller {
                 from_document: decided_budgets.is_some(),
             }
         };
+        let limits = self.accept_limits(&resolver);
         self.descriptions
             .apply_settings(self.description_settings_of(&resolver));
         // The enrolment budgets the catalogue acts on, by the session number's rule: this reading
@@ -436,6 +523,7 @@ impl Controller {
             effects_applied,
             not_in_force: failure,
             description_budgets,
+            limits,
             rights,
             push_gateways,
         }
