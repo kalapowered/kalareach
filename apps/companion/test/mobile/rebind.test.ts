@@ -1,5 +1,5 @@
 /**
- * What the host says about the conversation a draft was written for, read when contact is back.
+ * What the host says about the conversation a draft was written for, read while it is in contact.
  *
  * The rebind decides three outcomes by comparing a draft's target with what the host reports now,
  * so what is reported has to be right: a session that has gone, a conversation that moved, and
@@ -12,11 +12,19 @@ import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { connectionLost, edit, startDraft, type Draft } from '../../src/model/drafts'
 import { liveInstance } from '../../src/model/agent'
-import { attachmentFor, observeTargets } from '../../src/mobile/model/rebind'
+import {
+  attachmentFor,
+  detachedSessions,
+  observeSession,
+  targetsOf
+} from '../../src/mobile/model/rebind'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
 const GONE = '8a7b6c50-22bb-4c3d-8e4f-0000000009ff'
+
+/** Whatever the page wants, for a read that is not given up. */
+const WANTED = () => true
 
 /** The conversation a session's agent is in now, as the host reports it. */
 async function conversationOf(
@@ -41,16 +49,22 @@ function detached(draftId: string, sessionId: string, instance: string | null, r
   )
 }
 
+/** What the page offers the drafts of one session for what a read of it found. */
+async function offered(port: HostPort, drafts: readonly Draft[], sessionId: string) {
+  const stands = await observeSession(port, sessionId, WANTED)
+  return stands === undefined ? undefined : targetsOf(drafts, sessionId, stands)
+}
+
 describe('reading where each detached draft now stands (KR-ACC-012)', () => {
   it('reports the live conversation of a session that is there', async () => {
     const host = fakeHost()
     const { port } = host
     const now = await conversationOf(host, SESSION_MAIN)
-    const seen = await observeTargets(port, [detached('d-1', SESSION_MAIN, now.instance, now.binding)])
+    const seen = await offered(port, [detached('d-1', SESSION_MAIN, now.instance, now.binding)], SESSION_MAIN)
     expect(seen).toHaveLength(1)
-    expect(seen[0]?.draftId).toBe('d-1')
-    expect(seen[0]?.attachmentId).toBe(attachmentFor(SESSION_MAIN))
-    expect(seen[0]?.target).toEqual({
+    expect(seen?.[0]?.draftId).toBe('d-1')
+    expect(seen?.[0]?.attachmentId).toBe(attachmentFor(SESSION_MAIN))
+    expect(seen?.[0]?.target).toEqual({
       sessionId: SESSION_MAIN,
       applicationInstanceId: now.instance,
       agentBindingRevision: now.binding
@@ -64,10 +78,8 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
     controls.records.moveBinding(SESSION_MAIN)
     const after = await conversationOf(host, SESSION_MAIN)
     expect(after.binding).not.toBe(before.binding)
-    const [seen] = await observeTargets(port, [
-      detached('d-1', SESSION_MAIN, before.instance, before.binding)
-    ])
-    expect(seen?.target).toEqual({
+    const seen = await offered(port, [detached('d-1', SESSION_MAIN, before.instance, before.binding)], SESSION_MAIN)
+    expect(seen?.[0]?.target).toEqual({
       sessionId: SESSION_MAIN,
       applicationInstanceId: after.instance,
       agentBindingRevision: after.binding
@@ -76,8 +88,8 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
 
   it('reports a session the host does not know as gone, and only that', async () => {
     const { port } = fakeHost()
-    const [seen] = await observeTargets(port, [detached('d-1', GONE, 'app-1', '4')])
-    expect(seen).toMatchObject({ draftId: 'd-1', target: null })
+    const seen = await offered(port, [detached('d-1', GONE, 'app-1', '4')], GONE)
+    expect(seen?.[0]).toMatchObject({ draftId: 'd-1', target: null })
   })
 
   it('reports a session the host holds only as closed as gone, though its worker is not there to ask', async () => {
@@ -93,21 +105,20 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
       sessionAgents: () =>
         Promise.reject({ code: 'UNKNOWN_SESSION', message: 'No worker holds that session.', user_action: 'none' })
     }
-    const [seen] = await observeTargets(closed, [detached('d-1', SESSION_MAIN, 'app-1', '4')])
-    expect(seen).toMatchObject({ draftId: 'd-1', target: null })
+    const seen = await offered(closed, [detached('d-1', SESSION_MAIN, 'app-1', '4')], SESSION_MAIN)
+    expect(seen?.[0]).toMatchObject({ draftId: 'd-1', target: null })
   })
 
-  it('says nothing about a draft when the agents of its session cannot be read, or their binding', async () => {
+  it('says nothing about a session when its agents cannot be read, or their binding', async () => {
     const { port } = fakeHost()
     const refused = { code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' }
     const noAgents: HostPort = { ...port, sessionAgents: () => Promise.reject(refused) }
     const noBinding: HostPort = { ...port, agentCapabilities: () => Promise.reject(refused) }
-    const draft = detached('d-1', SESSION_MAIN, 'app-1', '4')
-    expect(await observeTargets(noAgents, [draft])).toEqual([])
-    expect(await observeTargets(noBinding, [draft])).toEqual([])
+    expect(await observeSession(noAgents, SESSION_MAIN, WANTED)).toBeUndefined()
+    expect(await observeSession(noBinding, SESSION_MAIN, WANTED)).toBeUndefined()
   })
 
-  it('asks the host once about a session however many drafts wait on it', async () => {
+  it('asks the host once for each session, by itself, however many drafts wait on it', async () => {
     const { port } = fakeHost()
     const reads: string[] = []
     const counting: HostPort = {
@@ -117,12 +128,17 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
         return port.sessionRead(params)
       }
     }
-    const seen = await observeTargets(counting, [
+    const drafts = [
       detached('d-1', SESSION_MAIN, null, null),
-      detached('d-2', SESSION_MAIN, null, null)
-    ])
-    expect(reads).toEqual([SESSION_MAIN])
-    expect(seen.map((each) => each.draftId)).toEqual(['d-1', 'd-2'])
+      detached('d-2', SESSION_MAIN, null, null),
+      detached('d-3', SESSION_BUILD, null, null)
+    ]
+    const sessions = detachedSessions(drafts)
+    expect(sessions).toEqual([SESSION_MAIN, SESSION_BUILD])
+    const seen = await Promise.all(sessions.map((sessionId) => offered(counting, drafts, sessionId)))
+    expect(reads).toEqual([SESSION_MAIN, SESSION_BUILD])
+    expect(seen[0]?.map((each) => each.draftId)).toEqual(['d-1', 'd-2'])
+    expect(seen[1]?.map((each) => each.draftId)).toEqual(['d-3'])
   })
 
   it('says nothing about a draft whose read failed for any other reason, so it stays detached', async () => {
@@ -136,11 +152,9 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
           : port.sessionRead(params)
       }
     }
-    const seen = await observeTargets(unreachable, [
-      detached('d-main', SESSION_MAIN, null, null),
-      detached('d-build', SESSION_BUILD, 'app-1', '4')
-    ])
-    expect(seen.map((each) => each.draftId)).toEqual(['d-main'])
+    const drafts = [detached('d-main', SESSION_MAIN, null, null), detached('d-build', SESSION_BUILD, 'app-1', '4')]
+    expect((await offered(unreachable, drafts, SESSION_MAIN))?.map((each) => each.draftId)).toEqual(['d-main'])
+    expect(await offered(unreachable, drafts, SESSION_BUILD)).toBeUndefined()
   })
 
   it('leaves a draft as it was written when the session has no agent running', async () => {
@@ -153,23 +167,72 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
       }
     }
     const draft = detached('d-1', SESSION_MAIN, 'app-1', '4')
-    const [seen] = await observeTargets(noAgent, [draft])
+    const seen = await offered(noAgent, [draft], SESSION_MAIN)
     // Nothing the host reports contradicts the draft, so it binds where it was written for.
-    expect(seen?.target).toEqual(draft.target)
+    expect(seen?.[0]?.target).toEqual(draft.target)
   })
 
-  it('reads only the drafts that are detached', async () => {
+  it('reads only the drafts that are detached, as they stand when the answer comes', async () => {
+    const bound = startDraft('d-bound', { sessionId: SESSION_MAIN, applicationInstanceId: null, agentBindingRevision: null }, 0)
+    expect(detachedSessions([bound])).toEqual([])
+    // An answer read for a draft that was detached when it was asked, and has been settled since.
     const { port } = fakeHost()
-    let reads = 0
-    const counting: HostPort = {
-      ...port,
-      sessionRead: (params) => {
-        reads += 1
-        return port.sessionRead(params)
+    expect(await offered(port, [bound], SESSION_MAIN)).toEqual([])
+  })
+})
+
+describe('an observation that is no longer wanted (KR-ACC-012)', () => {
+  /** A port that notes which of the three reads were made. */
+  function noting(port: HostPort): { port: HostPort; made: string[] } {
+    const made: string[] = []
+    return {
+      made,
+      port: {
+        ...port,
+        sessionRead: (params) => {
+          made.push('sessionRead')
+          return port.sessionRead(params)
+        },
+        sessionAgents: (sessionId, opening) => {
+          made.push('sessionAgents')
+          return port.sessionAgents(sessionId, opening)
+        },
+        agentCapabilities: (params, opening) => {
+          made.push('agentCapabilities')
+          return port.agentCapabilities(params, opening)
+        }
       }
     }
-    const bound = startDraft('d-bound', { sessionId: SESSION_MAIN, applicationInstanceId: null, agentBindingRevision: null }, 0)
-    expect(await observeTargets(counting, [bound])).toEqual([])
-    expect(reads).toBe(0)
+  }
+
+  it('makes the second read only while it is wanted, and the third likewise', async () => {
+    const { port } = fakeHost()
+    const first = noting(port)
+    expect(await observeSession(first.port, SESSION_MAIN, () => false)).toBeUndefined()
+    expect(first.made).toEqual(['sessionRead'])
+
+    const second = noting(port)
+    let reads = 0
+    // Wanted before the second read, and no longer before the third.
+    const stopsAfterTheSecond = () => {
+      reads += 1
+      return reads < 2
+    }
+    expect(await observeSession(second.port, SESSION_MAIN, stopsAfterTheSecond)).toBeUndefined()
+    expect(second.made).toEqual(['sessionRead', 'sessionAgents'])
+
+    const third = noting(port)
+    expect(await observeSession(third.port, SESSION_MAIN, WANTED)).toMatchObject({ sessionId: SESSION_MAIN })
+    expect(third.made).toEqual(['sessionRead', 'sessionAgents', 'agentCapabilities'])
+  })
+
+  it('still reports a session the host names as unknown as gone, though nobody waits for it', async () => {
+    const { port } = fakeHost()
+    const unknown: HostPort = {
+      ...port,
+      sessionRead: () =>
+        Promise.reject({ code: 'UNKNOWN_SESSION', message: 'That session is not on this host.', user_action: 'none' })
+    }
+    expect(await observeSession(unknown, SESSION_MAIN, () => false)).toBeNull()
   })
 })

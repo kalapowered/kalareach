@@ -1,5 +1,5 @@
 /**
- * Where each detached draft's conversation stands, read from the host once contact is back.
+ * Where each detached draft's conversation stands, read from the host while it is in contact.
  *
  * The rebind decides its three outcomes by comparing what a draft was written for with what the
  * host reports now, so what is reported has to be a fact. A session the host does not know is gone.
@@ -22,49 +22,56 @@ export function attachmentFor(sessionId: string): string {
   return `att-${sessionId}`
 }
 
-/**
- * Asks the host about every detached draft's session, once for each session.
- *
- * Only a detached draft is read for: a bound draft has lost nothing, and a conflicted or an
- * orphaned one is the person's to settle. One session's failed read leaves its drafts out of the
- * answer and does not stop the others.
- */
-export async function observeTargets(
-  port: HostPort,
-  drafts: readonly Draft[]
-): Promise<readonly ObservedTarget[]> {
+/** The sessions that have a detached draft, once each. */
+export function detachedSessions(drafts: readonly Draft[]): readonly string[] {
   const detached = drafts.filter((draft) => draft.state === 'detached')
-  const sessions = [...new Set(detached.map((draft) => draft.target.sessionId))]
-  const found = new Map<string, DraftTarget | null | 'unchanged'>()
-  await Promise.all(
-    sessions.map(async (sessionId) => {
-      const stands = await standing(port, sessionId)
-      if (stands !== undefined) found.set(sessionId, stands)
-    })
-  )
+  return [...new Set(detached.map((draft) => draft.target.sessionId))]
+}
+
+/**
+ * What a read of one session found: its conversation now, null when the host does not know it or
+ * holds it only as closed, and 'unchanged' when it is there with no agent to compare.
+ */
+export type Standing = DraftTarget | null | 'unchanged'
+
+/**
+ * The rebind each detached draft of a session is offered for what the host reported of it.
+ *
+ * Only a draft that is detached when this is asked is offered one: a bound draft has lost nothing,
+ * and a conflicted or an orphaned one is the person's to settle, so an answer that comes after
+ * another has decided a draft changes nothing about it.
+ */
+export function targetsOf(
+  drafts: readonly Draft[],
+  sessionId: string,
+  stands: Standing
+): readonly ObservedTarget[] {
   const observed: ObservedTarget[] = []
-  for (const draft of detached) {
-    const stands = found.get(draft.target.sessionId)
-    if (stands === undefined) continue
+  for (const draft of drafts) {
+    if (draft.state !== 'detached' || draft.target.sessionId !== sessionId) continue
     observed.push({
       draftId: draft.draftId,
       // A session with no agent running contradicts nothing a draft was written for.
       target: stands === 'unchanged' ? draft.target : stands,
-      attachmentId: attachmentFor(draft.target.sessionId)
+      attachmentId: attachmentFor(sessionId)
     })
   }
   return observed
 }
 
 /**
- * Where one session stands: its conversation now, null when the host does not know it or holds it
- * only as closed, 'unchanged' when it is there with no agent to compare, and undefined when the read
- * failed.
+ * Where one session stands, as up to three reads of the host say.
+ *
+ * `wanted` says whether anyone still waits for the answer, and is asked before each read after the
+ * first: a page that was hidden or closed since starts no further call for an answer it will not
+ * use. An observation that was given up, or whose read failed for any reason but the host not
+ * knowing the session, reports undefined, and the drafts of that session stay as they were.
  */
-async function standing(
+export async function observeSession(
   port: HostPort,
-  sessionId: string
-): Promise<DraftTarget | null | 'unchanged' | undefined> {
+  sessionId: string,
+  wanted: () => boolean
+): Promise<Standing | undefined> {
   try {
     const read = await port.sessionRead({ session_id: sessionId })
     // A host keeps the record of a session that closed and answers a read of it with that record.
@@ -73,10 +80,12 @@ async function standing(
   } catch (failure) {
     return failureCode(failure) === UNKNOWN_SESSION ? null : undefined
   }
+  if (!wanted()) return undefined
   try {
     const agents = await port.sessionAgents(sessionId)
     const live = liveInstance(agents.instances.instances)
     if (live === null) return 'unchanged'
+    if (!wanted()) return undefined
     const facts = await port.agentCapabilities({
       subject: subjectOf(sessionId, live.application_instance_id)
     })

@@ -12,7 +12,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
@@ -70,6 +70,35 @@ function unreachableAtFirst(port: HostPort, times: number): { port: HostPort; as
   }
 }
 
+/** A read of a session that fails until the case lets it through, as a host out of reach does. */
+function unreachableUntilReached(port: HostPort): { port: HostPort; asked: string[]; reach: () => void } {
+  const asked: string[] = []
+  let reached = false
+  return {
+    asked,
+    reach: () => {
+      reached = true
+    },
+    port: {
+      ...port,
+      sessionRead: (params) => {
+        asked.push((params as { session_id?: string }).session_id ?? '')
+        if (!reached) {
+          return Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+        }
+        return port.sessionRead(params)
+      }
+    }
+  }
+}
+
+/** Moves the clock a case holds still, with everything that settles on the way. */
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+}
+
 /** A promise a test settles when it chooses, for a read that is on its way. */
 function deferred(): { promise: Promise<void>; release: () => void } {
   let release: () => void = () => undefined
@@ -100,7 +129,11 @@ function shell(port: HostPort, storage: Storage) {
   )
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  window.history.replaceState(null, '', '/')
+})
 
 describe('a draft that came back is bound again when the host has said where it stands (KR-ACC-012)', () => {
   it('binds a draft kept across a restart, and sends nothing to do it', async () => {
@@ -112,10 +145,10 @@ describe('a draft that came back is bound again when the host has said where it 
     await person.type(await openMainSession(person), 'half a thought')
     run.unmount()
 
-    // The next run is a new process. The host is out of reach for its first read, so the draft is
-    // kept and detached, and says so.
+    // The next run is a new process. The host is out of reach, so the draft is kept and detached,
+    // and says so.
     const second = fakeHost({ drafts: device })
-    const { port, asked } = unreachableAtFirst(second.port, 1)
+    const { port, asked, reach } = unreachableUntilReached(second.port)
     render(shell(port, storage))
     expect(await openMainSession(person)).toHaveValue('half a thought')
     await waitFor(() => {
@@ -124,7 +157,8 @@ describe('a draft that came back is bound again when the host has said where it 
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     expect(screen.getByText(/Not in contact with this host/)).toBeInTheDocument()
 
-    // The host is reached when the application comes back to the front, and the draft binds.
+    // The host is reached and the application comes back to the front, and the draft binds.
+    reach()
     comeBack()
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
@@ -248,34 +282,40 @@ describe('a draft that came back is bound again when the host has said where it 
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })
 
-  it('asks again after each suspension that follows a failed read, and not while contact continues', async () => {
-    const person = userEvent.setup()
+  it('asks again by itself after a failed read, with a pause that grows, and no more once the draft binds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     const { port, controls } = fakeHost()
     const { port: flaky, asked } = unreachableAtFirst(port, 2)
+    // The session is opened by its address, and the page is written to and queried without waiting:
+    // on a clock held still there is no turn on which a wait could end.
+    window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
     render(shell(flaky, fakeStorage()))
-    await person.type(await openMainSession(person), 'kept through two suspensions')
+    await advance(0)
+    fireEvent.change(screen.getByLabelText('Message this session'), {
+      target: { value: 'kept through two failed reads' }
+    })
 
     comeBack()
-    await waitFor(() => {
-      expect(asked).toHaveLength(1)
-    })
-    // The read failed, so the draft is as it was, and nothing asks again by itself.
-    await act(flush)
+    await advance(0)
     expect(asked).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
 
-    // The next suspension is the same kind of resumption as the last, and asks again.
-    comeBack()
-    await waitFor(() => {
-      expect(asked).toHaveLength(2)
-    })
-    await act(flush)
+    // The read failed, so the draft is as it was, and the host is asked again after a second.
+    await advance(999)
+    expect(asked).toHaveLength(1)
+    await advance(1)
+    expect(asked).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
 
-    comeBack()
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
-    })
+    // That failed too, and the next ask is two seconds on.
+    await advance(1_999)
+    expect(asked).toHaveLength(2)
+    await advance(1)
+    expect(asked).toHaveLength(3)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+
+    // Bound, it asks no more, and nothing was sent on its account.
+    await advance(60_000)
     expect(asked).toHaveLength(3)
     expect(controls.actions).toEqual([])
   })
