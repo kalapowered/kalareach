@@ -4528,6 +4528,8 @@ async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_cop
         fault: Some(testing::Fault::CopyFlushFails),
         other_account: false,
     })
+    .await
+    .finish()
     .await;
 }
 
@@ -4553,6 +4555,8 @@ async fn kr_req_13_12_a_cleanup_ends_an_upload_whose_copy_was_removed_when_it_ha
         fault: Some(testing::Fault::CopyFlushFails),
         other_account: true,
     })
+    .await
+    .finish()
     .await;
 }
 
@@ -4663,12 +4667,25 @@ async fn kr_req_13_12_a_stale_reach_does_not_end_an_upload_that_a_cleanup_holds(
 /// starts no sender.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_reach_starts_nothing_for_an_upload_whose_copy_was_never_placed() {
-    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+    let resolved = a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: false,
         fault: Some(testing::Fault::CopyFails),
         other_account: true,
     })
     .await;
+    // The send's own end removed nothing and set no mark, because the cleanup kept the pair; nothing
+    // else ends an upload whose copy was never placed but the resolution, which reads the folder.
+    assert_eq!(
+        resolved.phase, None,
+        "an upload whose copy was never placed stays held after the resolution"
+    );
+    let later = resolved
+        .finish()
+        .await
+        .expect("a reach of the account was made");
+    assert_eq!(later.senders, 0, "a reach started a sender with no copy");
+    assert_eq!(later.copies, 0, "no copy is there");
+    assert_eq!(later.entries, 0, "no entry is there");
 }
 
 /// KR-REQ-13.12 (FU11b): a cleanup whose work panicked does not start an upload whose send was refused.
@@ -4682,6 +4699,8 @@ async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_ref
         fault: None,
         other_account: false,
     })
+    .await
+    .finish()
     .await;
 }
 
@@ -4696,6 +4715,8 @@ async fn kr_req_13_12_a_refused_send_leaves_the_copy_of_an_upload_that_a_cleanup
         fault: None,
         other_account: false,
     })
+    .await
+    .finish()
     .await;
 }
 
@@ -4835,12 +4856,25 @@ async fn kr_req_13_12_a_restarts_sweep_leaves_the_copy_of_a_key_whose_entry_came
 /// work panics and no sender starts for the upload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_resolution_does_not_start_an_upload_whose_copy_is_not_placed_yet() {
-    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+    let resolved = a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: false,
         fault: Some(testing::Fault::CopyFails),
         other_account: false,
     })
     .await;
+    // The send's own end removed nothing and set no mark, because the cleanup kept the pair; nothing
+    // else ends an upload whose copy was never placed but the resolution, which reads the folder.
+    assert_eq!(
+        resolved.phase, None,
+        "an upload whose copy was never placed stays held after the resolution"
+    );
+    let later = resolved
+        .finish()
+        .await
+        .expect("a reach of the account was made");
+    assert_eq!(later.senders, 0, "a reach started a sender with no copy");
+    assert_eq!(later.copies, 0, "no copy is there");
+    assert_eq!(later.entries, 0, "no entry is there");
 }
 
 /// KR-REQ-13.12 (FU20): a sender that a stop took over removes no file of the upload. The host
@@ -4910,6 +4944,8 @@ async fn kr_req_13_12_a_send_whose_upload_a_cleanup_started_answers_the_uploads_
         fault: None,
         other_account: true,
     })
+    .await
+    .finish()
     .await;
 }
 
@@ -4971,6 +5007,8 @@ async fn kr_req_13_12_a_refused_send_leaves_the_copy_a_kept_entry_names() {
         fault: Some(testing::Fault::PanicInSend),
         other_account: false,
     })
+    .await
+    .finish()
     .await;
 }
 
@@ -8728,10 +8766,16 @@ async fn passed(hold: &testing::Hold, count: usize) {
         .expect("the operation comes to the place the case holds");
 }
 
+/// What the folder holds after a reach over an entry that never got an identifier.
+struct AfterTheReach {
+    copy: Option<Vec<u8>>,
+    entries: usize,
+}
+
 /// An entry that asked for its reservation and never got an identifier, with its copy, left in the
 /// folder before a reach. `held` names the pairing in force as its owner, or an identity that no
-/// record of the host names.
-async fn reach_over_an_entry_with_no_identifier(held: bool) {
+/// record of the host names. Returns what the folder holds after the reach; the case judges it.
+async fn reach_over_an_entry_with_no_identifier(held: bool) -> AfterTheReach {
     let adopted = Adopted::start(1).await;
     let (phone, _control) = phone_for(&adopted).await;
     let paired = paired_of(&phone.companion).await;
@@ -8763,13 +8807,12 @@ async fn reach_over_an_entry_with_no_identifier(held: bool) {
     tokio::time::timeout(WATCHDOG, desk.restart(paired))
         .await
         .expect("the reach ends");
-    assert_eq!(
-        testing::read_copy(&root, key),
-        Some(vec![0; 10]),
-        "the copy of an upload that never got an identifier stays"
-    );
-    assert_eq!(entries_in(&root), 1, "its entry stays");
+    let after = AfterTheReach {
+        copy: testing::read_copy(&root, key),
+        entries: entries_in(&root),
+    };
     adopted.stop().await;
+    after
 }
 
 /// KR-REQ-13.12 (F6): the copy of an upload whose reservation was asked for and never answered stays
@@ -8777,14 +8820,26 @@ async fn reach_over_an_entry_with_no_identifier(held: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_reach_keeps_the_copy_of_an_entry_that_never_got_an_identifier_when_no_record_names_its_identity()
  {
-    reach_over_an_entry_with_no_identifier(false).await;
+    let after = reach_over_an_entry_with_no_identifier(false).await;
+    assert_eq!(
+        after.copy,
+        Some(vec![0; 10]),
+        "the copy of an upload that never got an identifier stays"
+    );
+    assert_eq!(after.entries, 1, "its entry stays");
 }
 
 /// KR-REQ-13.12 (F6): the same for an entry of the pairing in force, which the page offers to cancel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_reach_keeps_the_copy_of_an_entry_that_never_got_an_identifier_when_its_identity_is_held()
  {
-    reach_over_an_entry_with_no_identifier(true).await;
+    let after = reach_over_an_entry_with_no_identifier(true).await;
+    assert_eq!(
+        after.copy,
+        Some(vec![0; 10]),
+        "the copy of an upload that never got an identifier stays"
+    );
+    assert_eq!(after.entries, 1, "its entry stays");
 }
 
 /// KR-REQ-13.12 (F6): a published upload's copy is still spare: the host holds the bytes.
@@ -8822,11 +8877,84 @@ struct PanickingCleanup {
     other_account: bool,
 }
 
+/// The schedule of a panicking cleanup at the moment its resolution has run. The case judges the
+/// upload's phase; `finish` then runs the rest of the schedule and ends the desk.
+struct Resolved {
+    /// The upload's phase once the resolution has run.
+    phase: Option<&'static str>,
+    placed: bool,
+    key: Uuid,
+    root: PathBuf,
+    desk: Arc<Desk>,
+    sender: Arc<testing::Hold>,
+    sender_of: Paired,
+    adopted: Adopted,
+    _phone: Phone,
+    _control: Arc<LinkControl>,
+    /// The faults stay armed until the schedule ends.
+    _faults: (testing::Armed, Option<testing::Armed>),
+}
+
+/// What a reach of the upload's account found after the resolution, for an upload whose copy was
+/// never placed.
+struct AfterALaterReach {
+    senders: usize,
+    copies: usize,
+    entries: usize,
+}
+
+impl Resolved {
+    /// Runs the later reach (only for an upload whose copy was never placed), checks that no sender
+    /// started for an upload whose copy does not exist, and ends the desk.
+    async fn finish(self) -> Option<AfterALaterReach> {
+        let Resolved {
+            phase,
+            placed,
+            key,
+            root,
+            desk,
+            sender,
+            sender_of,
+            adopted,
+            _phone,
+            _control,
+            _faults,
+        } = self;
+        let later = if placed {
+            None
+        } else {
+            // A reach of the upload's account afterwards finds nothing to start.
+            desk.host_reached(Paired {
+                link: sender_of.link + 2,
+                ..sender_of.clone()
+            });
+            settled(&desk).await;
+            Some(AfterALaterReach {
+                senders: sender.passed(),
+                copies: copies_in(&root),
+                entries: entries_in(&root),
+            })
+        };
+        if phase == Some("sending") {
+            passed(&sender, 1).await;
+            assert!(
+                testing::read_copy(&root, key).is_some(),
+                "the resolution started a sender for an upload whose copy does not exist"
+            );
+        }
+        sender.release();
+        settled(&desk).await;
+        desk.sends_idle().await;
+        adopted.stop().await;
+        later
+    }
+}
+
 /// A cleanup whose work will panic comes while a send's copy is on its way. The cleanup waits for the
-/// send's task and does not begin its work, decide or start a sender until the task is over; the
-/// send's own end removes nothing; and when the work has panicked and the cleanup's resolution has
-/// run, no sender has started for an upload whose copy does not exist.
-async fn a_cleanup_whose_work_panics_waits_for_the_send(setup: PanickingCleanup) {
+/// send's task and does not begin its work, decide or start a sender until the task is over; and the
+/// send's own end removes nothing. Returns the schedule at the moment the cleanup's resolution has
+/// run; the case judges what the resolution did with an upload whose copy was never placed.
+async fn a_cleanup_whose_work_panics_waits_for_the_send(setup: PanickingCleanup) -> Resolved {
     use testing::{Awaited, Fault, Point};
 
     let adopted = Adopted::start(1).await;
@@ -8853,8 +8981,8 @@ async fn a_cleanup_whose_work_panics_waits_for_the_send(setup: PanickingCleanup)
     let stopped = testing::hold_at(key, Point::Stopped);
     let tail = testing::hold_awaited(key, Awaited::BeforeTail);
     let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let _fault = setup.fault.map(|fault| testing::arm(key, fault));
+    let panics = testing::arm(key, Fault::PanicInWork);
+    let fault = setup.fault.map(|fault| testing::arm(key, fault));
     let send = {
         let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
         let (desk, sender_of) = (Arc::clone(&desk), sender_of.clone());
@@ -8924,34 +9052,19 @@ async fn a_cleanup_whose_work_panics_waits_for_the_send(setup: PanickingCleanup)
         Some("stopping"),
         "the cleanup's resolution ended its stop"
     );
-    if !placed {
-        // The send's own end removed nothing and set no mark, because the cleanup kept the pair.
-        // Nothing else ends an upload whose copy was never placed: the resolution reads the folder.
-        assert_eq!(
-            phase, None,
-            "an upload whose copy was never placed stays held after the resolution"
-        );
-        // A reach of the upload's account afterwards finds nothing to start.
-        desk.host_reached(Paired {
-            link: sender_of.link + 2,
-            ..sender_of.clone()
-        });
-        settled(&desk).await;
-        assert_eq!(sender.passed(), 0, "a reach started a sender with no copy");
-        assert_eq!(copies_in(&root), 0, "no copy is there");
-        assert_eq!(entries_in(&root), 0, "no entry is there");
+    Resolved {
+        phase,
+        placed,
+        key,
+        root,
+        desk,
+        sender,
+        sender_of,
+        adopted,
+        _phone: phone,
+        _control,
+        _faults: (panics, fault),
     }
-    if phase == Some("sending") {
-        passed(&sender, 1).await;
-        assert!(
-            testing::read_copy(&root, key).is_some(),
-            "the resolution started a sender for an upload whose copy does not exist"
-        );
-    }
-    sender.release();
-    settled(&desk).await;
-    desk.sends_idle().await;
-    adopted.stop().await;
 }
 
 /// What ends a send of an admitted upload by its own fault, with its copy placed or not.
@@ -8965,11 +9078,73 @@ enum SendEnd {
     Panic,
 }
 
+/// The schedule of a forget at the moment its work has begun, after the send of the upload ended by
+/// its own fault. The case judges what the send's own end left; `finish` then lets the work run and
+/// ends the desk.
+struct AtTheForgetsWork {
+    /// The upload's copy, read when the work began.
+    copy: Option<Vec<u8>>,
+    /// The bytes the send carried.
+    bytes: Vec<u8>,
+    /// The entries in the folder, read when the work began.
+    entries: usize,
+    key: Uuid,
+    root: PathBuf,
+    desk: Arc<Desk>,
+    stopped: Arc<testing::Hold>,
+    /// The send's task: whether the desk refused the send.
+    send: tokio::task::JoinHandle<bool>,
+    adopted: Adopted,
+    _phone: Phone,
+    _control: Arc<LinkControl>,
+    _fault: Option<testing::Armed>,
+}
+
+/// What the folder and the desk hold once the forget's work has run.
+struct AfterTheForget {
+    refused: bool,
+    copies: usize,
+    entries: usize,
+    ended: bool,
+}
+
+impl AtTheForgetsWork {
+    /// Lets the work run, waits for the send's answer and for the desk to settle, and ends the desk.
+    async fn finish(self) -> AfterTheForget {
+        let AtTheForgetsWork {
+            key,
+            root,
+            desk,
+            stopped,
+            send,
+            adopted,
+            _phone,
+            _control,
+            _fault,
+            ..
+        } = self;
+        stopped.release();
+        settled(&desk).await;
+        let refused = tokio::time::timeout(WATCHDOG, send)
+            .await
+            .expect("the send answers")
+            .expect("the task ran");
+        let after = AfterTheForget {
+            refused,
+            copies: copies_in(&root),
+            entries: entries_in(&root),
+            ended: desk.generation_for_test(key).is_none(),
+        };
+        adopted.stop().await;
+        after
+    }
+}
+
 /// A forget stops an admitted upload whose copy is on its way, and the send then ends by `end`. The
 /// forget has marked the upload kept before it waits for the copy, so the send's own end removes
 /// neither the entry nor the copy: both stand when the forget's work begins, and the work removes
-/// them.
-async fn a_forget_at_the_sends_own_end(end: SendEnd) {
+/// them. Returns the schedule at the moment the work has begun.
+async fn a_forget_at_the_sends_own_end(end: SendEnd) -> AtTheForgetsWork {
     use testing::{Fault, Point};
 
     let adopted = Adopted::start(1).await;
@@ -8982,7 +9157,7 @@ async fn a_forget_at_the_sends_own_end(end: SendEnd) {
     let staged = testing::hold_at(key, Point::CopyStaged);
     let waiting = testing::hold_at(key, Point::PlacingWaited);
     let stopped = testing::hold_at(key, Point::Stopped);
-    let _fault = match end {
+    let fault = match end {
         SendEnd::Refused => None,
         SendEnd::Flush => Some(testing::arm(key, Fault::CopyFlushFails)),
         SendEnd::Panic => Some(testing::arm(key, Fault::PanicInSend)),
@@ -8990,52 +9165,79 @@ async fn a_forget_at_the_sends_own_end(end: SendEnd) {
     let send = {
         let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
         let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
+        tokio::spawn(async move { desk.send(paired, sent).await.is_err() })
     };
     passed(&staged, 1).await;
     desk.forgotten(paired.device_id);
     passed(&waiting, 1).await;
     staged.release();
     passed(&stopped, 1).await;
-    assert_eq!(
-        testing::read_copy(&root, key),
-        Some(bytes),
-        "the send's own end left the copy the forget kept"
-    );
-    assert_eq!(entries_in(&root), 1, "and its entry");
-    stopped.release();
-    settled(&desk).await;
-    let answered = tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    assert!(answered.is_err(), "the stopped send is refused");
-    assert_eq!(copies_in(&root), 0, "the forget's work removed the copy");
-    assert_eq!(entries_in(&root), 0, "and the entry");
-    assert!(
-        desk.generation_for_test(key).is_none(),
-        "and ended the upload"
-    );
-    adopted.stop().await;
+    AtTheForgetsWork {
+        copy: testing::read_copy(&root, key),
+        bytes,
+        entries: entries_in(&root),
+        key,
+        root,
+        desk,
+        stopped,
+        send,
+        adopted,
+        _phone: phone,
+        _control,
+        _fault: fault,
+    }
 }
 
 /// KR-REQ-13.12 (F7): a send whose start is refused by the cleanup that holds its upload stopped
 /// removes nothing of the pair the cleanup keeps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_start_is_refused() {
-    a_forget_at_the_sends_own_end(SendEnd::Refused).await;
+    let work = a_forget_at_the_sends_own_end(SendEnd::Refused).await;
+    assert_eq!(
+        work.copy,
+        Some(work.bytes.clone()),
+        "the send's own end left the copy the forget kept"
+    );
+    assert_eq!(work.entries, 1, "and its entry");
+    let after = work.finish().await;
+    assert!(after.refused, "the stopped send is refused");
+    assert_eq!(after.copies, 0, "the forget's work removed the copy");
+    assert_eq!(after.entries, 0, "and the entry");
+    assert!(after.ended, "and ended the upload");
 }
 
 /// KR-REQ-13.12 (F7): the same when the write of the copy fails after the rename.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_copy_write_fails() {
-    a_forget_at_the_sends_own_end(SendEnd::Flush).await;
+    let work = a_forget_at_the_sends_own_end(SendEnd::Flush).await;
+    assert_eq!(
+        work.copy,
+        Some(work.bytes.clone()),
+        "the send's own end left the copy the forget kept"
+    );
+    assert_eq!(work.entries, 1, "and its entry");
+    let after = work.finish().await;
+    assert!(after.refused, "the stopped send is refused");
+    assert_eq!(after.copies, 0, "the forget's work removed the copy");
+    assert_eq!(after.entries, 0, "and the entry");
+    assert!(after.ended, "and ended the upload");
 }
 
 /// KR-REQ-13.12 (F7): the same when the send's task panics.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_task_panics() {
-    a_forget_at_the_sends_own_end(SendEnd::Panic).await;
+    let work = a_forget_at_the_sends_own_end(SendEnd::Panic).await;
+    assert_eq!(
+        work.copy,
+        Some(work.bytes.clone()),
+        "the send's own end left the copy the forget kept"
+    );
+    assert_eq!(work.entries, 1, "and its entry");
+    let after = work.finish().await;
+    assert!(after.refused, "the stopped send is refused");
+    assert_eq!(after.copies, 0, "the forget's work removed the copy");
+    assert_eq!(after.entries, 0, "and the entry");
+    assert!(after.ended, "and ended the upload");
 }
 
 /// KR-REQ-13.12 (F7): the entry of an admitted upload is on disk before its copy is given its name,
