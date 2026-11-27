@@ -2,7 +2,7 @@
 """Drives the installed companion application on the Android emulator through its own screens, for
 `scripts/e2e-pairing-device.sh android`.
 
-Five commands:
+Six commands:
 
   aim <grpc port>
       Moves the emulator's virtual camera to its first view of the wall's picture. The emulator's
@@ -27,6 +27,15 @@ Five commands:
       host's sessions, opens the second of them and sends it a message and a typed line, chooses the
       second host and does the same there, and chooses the first again. Each step is read against
       what the host it concerns recorded. Lines are printed as `drive` prints them.
+
+  files <adb> <serial> <harness directory> <screenshot directory> <grpc port>
+      Runs the files leg against a host that holds two sessions (`KR_PAIRING_LEG=files`): the phone is
+      paired with the first host as an owner device, opens that host's second session and picks one
+      picture from the system's photo picker and one file from the system's file picker. The emulator
+      is started read-only for this leg, and the leg first clears the library of every row a picker
+      lists and puts its own picture and file on it, from the folder `pick` of the harness directory
+      (made by `scripts/lib/pairing-files.py`). What the host's own record holds of the two files is
+      compared with them by the script. Lines are printed as `drive` prints them.
 
   release <adb> <serial> <harness directory> <screenshot directory> <port> <attempts file>
       Drives the minified release build through its pairing screen, for
@@ -1581,6 +1590,297 @@ def sessions(adb: str, serial: str, directory: Path, shots: Path, port: str) -> 
     say("a message written in the first host's first session, once that host was chosen again, reached the agent of that session once and no other agent")
 
 
+# ---- The files leg: a picture from the photo library and a file from Files ----------------------------
+
+# The system's own windows the leg waits for, by the package that owns the window with the input focus.
+PHOTO_PICKER = "com.google.android.photopicker"
+FILES_PICKER = "com.google.android.documentsui"
+# The media types of the files table that a system picker lists: images, audio, video and documents.
+PICKER_TYPES = (1, 2, 3, 6)
+MEDIA_QUERY = (
+    "content",
+    "query",
+    "--uri",
+    "content://media/external/file",
+    "--projection",
+    "_id:_display_name:_size:media_type:relative_path",
+)
+MEDIA_ROW = re.compile(
+    r"Row: \d+ _id=(\d+), _display_name=(.*), _size=(\d+|NULL), media_type=(\d+|NULL), relative_path=(.*)"
+)
+
+
+def library_rows(text: str) -> list[dict]:
+    """The rows `content query` prints for the files table, by the columns it was asked for. Output that
+    is not that table is a failure and never an empty library: a reader that fails prints nothing, and
+    nothing holds no leftover."""
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith("Row:"):
+            continue
+        found = MEDIA_ROW.fullmatch(line.rstrip("\r"))
+        if found is None:
+            raise SystemExit(f"a line of the media table is not one: {line!r}")
+        identifier, name, size, kind, folder = found.groups()
+        rows.append(
+            {
+                "id": int(identifier),
+                "name": name,
+                "size": None if size == "NULL" else int(size),
+                "media_type": None if kind == "NULL" else int(kind),
+                "folder": folder,
+            }
+        )
+    if not rows:
+        raise SystemExit(f"the media table was not read: {text[:200]!r}")
+    return rows
+
+
+def library_rows_a_picker_lists(rows: list[dict]) -> list[dict]:
+    """The rows a system picker would list: images, audio, video and documents. The folders (no type, or
+    type 0) are the system's own."""
+    return [each for each in rows if each["media_type"] in PICKER_TYPES]
+
+
+def not_the_legs(rows: list[dict], names: tuple[str, ...]) -> list[dict]:
+    """The rows whose names are not the leg's own."""
+    return [each for each in rows if each["name"] not in names]
+
+
+def picture_tiles(nodes: list[dict]) -> list[dict]:
+    """The pictures the system's photo picker lists, newest first. The picker's tiles carry no identifier
+    and a description in the device's language, so they are told by their shape: a node that is described,
+    square (within 40 pixels) and at least a fifth of the screen wide. A control, a handle or a banner is
+    smaller or not square."""
+    width = max((each["box"][2] for each in nodes), default=0)
+    tiles = []
+    for each in nodes:
+        left, top, right, bottom = each["box"]
+        if each["label"] and right - left >= width // 5 and bottom - top >= width // 5 and abs((right - left) - (bottom - top)) <= 40:
+            tiles.append(each)
+    return sorted(tiles, key=lambda each: (each["box"][1], each["box"][0]))
+
+
+def selection_done_button(nodes: list[dict]) -> dict | None:
+    """The control that ends a choice in the photo picker, once a picture is selected. The page's input takes
+    more than one file, so the picker keeps a selection bar at the bottom (deselect all, the count, preview,
+    done) until the choice is confirmed. Its buttons carry no identifier and a label in the device's language, so
+    the one that ends the choice is told by its place: the rightmost button in the bottom fifth of the screen.
+    Before anything is selected the picker has no such bar."""
+    height = max((each["box"][3] for each in nodes), default=0)
+    bar = [each for each in nodes if each["class"] == "android.widget.Button" and each["box"][1] >= height * 4 // 5]
+    return max(bar, key=lambda each: each["box"][0], default=None)
+
+
+def file_rows(nodes: list[dict]) -> list[tuple[str, dict]]:
+    """The rows the system's file picker lists, in order: each row is the clickable `item_root` that holds
+    a `title`, with the title's text, which is the file's own name (the one label the leg reads)."""
+    titles = [each for each in nodes if each["id"].endswith(":id/title") and each["label"]]
+    rows = []
+    for each in nodes:
+        if not each["id"].endswith(":id/item_root"):
+            continue
+        left, top, right, bottom = each["box"]
+        for title in titles:
+            across, down = (title["box"][0] + title["box"][2]) / 2, (title["box"][1] + title["box"][3]) / 2
+            if left <= across <= right and top <= down <= bottom:
+                rows.append((title["label"], each))
+                break
+    return rows
+
+
+def focus_of(text: str) -> str:
+    """The window that has the input focus, from `dumpsys window`: its package and activity, or nothing."""
+    found = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([^ }]+)\}", text)
+    return found.group(1) if found else ""
+
+
+def focus(phone: Phone) -> str:
+    return focus_of(phone.run("shell", "dumpsys window | grep -E mCurrentFocus").stdout.decode("utf-8", "replace"))
+
+
+def wait_focus(phone: Phone, wanted, what: str, timeout: float = 40) -> str:
+    """Waits until the window with the input focus is one `wanted` says yes to."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        now = focus(phone)
+        if wanted(now):
+            return now
+        time.sleep(0.5)
+    phone.give_up(f"timed out waiting for {what}; the focus is on {focus(phone) or 'nothing'}")
+    return ""
+
+
+def the_legs_files(pick: Path) -> dict[str, tuple[str, int, str]]:
+    """The files the leg made, by kind: the name, the size and the SHA-256 that `pairing-files.py` recorded."""
+    files = {}
+    for line in (pick / "test-files.txt").read_text().splitlines():
+        kind, name, size, digest = line.split()
+        files[kind] = (name, int(size), digest)
+    return files
+
+
+def media_table(phone: Phone) -> str:
+    return phone.run("shell", *MEDIA_QUERY).stdout.decode("utf-8", "replace").replace("\r", "")
+
+
+def put_the_legs_files_on(phone: Phone, pick: Path, shots: Path) -> None:
+    """Leaves the emulator's library holding the leg's own picture and file and nothing else a picker lists.
+
+    The emulator runs read-only (the script starts it so for this leg), so nothing cleared or put here
+    outlives the run. The files table is listed before and after, into the screenshot folder, so that the
+    README can say how it is known that a picker's list shows only the leg's own."""
+    files = the_legs_files(pick)
+    names = tuple(name for name, _, _ in files.values())
+    picture, size, _ = files["picture"]
+    before = media_table(phone)
+    (shots / "android-library-before.txt").write_text(before)
+    rows = library_rows(before)
+    leftovers = library_rows_a_picker_lists(rows)
+    print(f"PAIRING-NOTE the library held {len(leftovers)} rows a picker lists before the leg cleared it: {[each['name'] for each in leftovers]}", flush=True)
+    for each in leftovers:
+        answer = phone.run("shell", "content", "delete", "--uri", f"content://media/external/file/{each['id']}")
+        print(f"PAIRING-NOTE cleared row {each['id']}: {answer.stdout.decode('utf-8', 'replace').strip() or answer.stderr.decode('utf-8', 'replace').strip()}", flush=True)
+    remaining = not_the_legs(library_rows_a_picker_lists(library_rows(media_table(phone))), names)
+    if remaining:
+        raise SystemExit(f"the library still holds rows a picker lists after they were cleared: {[each['name'] for each in remaining]}")
+    for kind, folder in (("picture", "Pictures"), ("file", "Documents")):
+        name = files[kind][0]
+        remote = f"/sdcard/{folder}/{name}"
+        pushed = phone.run("push", str(pick / name), remote)
+        if pushed.returncode != 0:
+            raise SystemExit(f"{name} could not be put on the emulator: {pushed.stderr.decode('utf-8', 'replace').strip()}")
+        phone.run("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{remote}")
+    end = time.monotonic() + 60
+    after = ""
+    while time.monotonic() < end:
+        after = media_table(phone)
+        listed = library_rows_a_picker_lists(library_rows(after))
+        ours = next((each for each in listed if each["name"] == picture), None)
+        if ours is not None and ours["size"] == size and not not_the_legs(listed, names):
+            break
+        time.sleep(1)
+    else:
+        (shots / "android-library-after.txt").write_text(after)
+        raise SystemExit(f"the library does not hold the leg's picture and nothing else a picker lists: {after[-600:]!r}")
+    (shots / "android-library-after.txt").write_text(after)
+    say(f"the library holds the leg's own picture and file and no other row that a picker lists ({len(listed)} rows: {', '.join(each['name'] for each in listed)})")
+
+
+# The words the page shows on a file's card when the native call that takes the file's bytes refuses them: the call
+# wants the bytes as a raw body, which Android's web view cannot send (see the files leg's failed checks).
+RAW_BYTES_REFUSED = "handed over as raw bytes"
+
+
+def pick_outcome(phone: Phone, added_before: int, refused_before: int) -> tuple[bool, str]:
+    """Waits until the page shows one more file as added to the draft (True, and the names on the Remove controls,
+    which name each file the draft holds), or one more card that carries the words of a refused file (False, and
+    those words). A page that shows neither within 90 seconds ends the run."""
+    end = time.monotonic() + 90
+    while time.monotonic() < end:
+        nodes = phone.screen()
+        if sum(1 for each in nodes if each["label"] == "Added to this draft") > added_before:
+            return True, "; ".join(each["label"] for each in nodes if each["label"].startswith("Remove ") and "draft" in each["label"])
+        refused = [each["label"] for each in nodes if RAW_BYTES_REFUSED in each["label"]]
+        if len(refused) > refused_before:
+            return False, refused[-1]
+        time.sleep(0.4)
+    phone.give_up("timed out waiting for the page to show the file as added to this draft or as refused")
+    return False, ""
+
+
+def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> None:
+    """The files leg (`KR_PAIRING_LEG=files`): the phone is paired with the first host, opens that host's second
+    session, and picks the picture the leg put in its photo library and the file it put in its documents. The
+    host's own record of what it received is read by the script, which compares it with what the leg made."""
+    phone = Phone(adb, serial, shots)
+    shots.mkdir(parents=True, exist_ok=True)
+    pick = directory / "pick"
+    made = the_legs_files(pick)
+    put_the_legs_files_on(phone, pick, shots)
+
+    phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
+    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
+    phone.press("Hosts")
+    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    touch(directory, "go-direct")
+    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
+    wait_for_file(directory, "done-direct")
+    phone.press("Done")
+    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the host")
+    say("the phone is paired with the first host as an owner device")
+
+    start_on(phone, "Sessions")
+    rows_listed(phone, [1, 2], "the first host's two sessions")
+    ask_about(directory, "listed", "1")
+    if read(directory, "listed-1.txt") != "host=1 sessions=1,2":
+        raise SystemExit(f"the first host lists other sessions: {read(directory, 'listed-1.txt')}")
+    open_a_session(phone, 2)
+    phone.shot("session-two-open")
+    say("the phone opened the first host's second session")
+
+    # The photo library: the picker lists the picture of the leg and no other, and choosing it returns to the page.
+    picture, _, _ = made["picture"]
+    phone.tap(phone.wait(lambda each: each == "Photo library", "the Photo library control", 60))
+    wait_focus(phone, lambda now: now.startswith(PHOTO_PICKER), "the system's photo picker")
+    phone.wait_screen(lambda nodes: len(picture_tiles(nodes)) >= 1, "the photo picker to list a picture", 60)
+    time.sleep(2)
+    tiles = picture_tiles(phone.screen())
+    phone.shot("photo-picker")
+    if len(tiles) != 1:
+        phone.give_up(f"the photo picker lists {len(tiles)} pictures, and the leg put one in the library")
+    say("the system's photo picker listed one picture, the leg's own")
+    phone.tap(tiles[0])
+    # The page's input takes more than one file, so the picker keeps the choice open and shows its selection bar:
+    # the choice is ended by the bar's done button.
+    done: list[dict] = []
+
+    def bar_is_up(nodes: list[dict]) -> bool:
+        button = selection_done_button(nodes)
+        if button is not None:
+            done.append(button)
+        return button is not None
+
+    phone.wait_screen(bar_is_up, "the photo picker's selection bar", 20)
+    phone.shot("photo-picker-selected")
+    phone.tap(done[-1])
+    wait_focus(phone, lambda now: now.startswith(APP), "the application after the choice was confirmed", 30)
+    added = refused = 0
+    sent, words = pick_outcome(phone, added, refused)
+    phone.shot("picture-added" if sent else "picture-refused")
+    if sent:
+        added += 1
+        say(f"the page shows the picture as added to this draft ({words})")
+    else:
+        refused += 1
+        print(f"PAIRING-FAILED the page shows the picture as added to this draft: the page says {words!r}", flush=True)
+
+    # Files: the picker lists the leg's picture and file and no other, and choosing the file returns to the page.
+    name, _, _ = made["file"]
+    phone.tap(phone.wait(lambda each: each == "Files", "the Files control", 60))
+    wait_focus(phone, lambda now: now.startswith(FILES_PICKER), "the system's file picker")
+    phone.wait_screen(lambda nodes: any(each == name for each, _ in file_rows(nodes)), "the file picker to list the leg's file", 60)
+    time.sleep(2)
+    listed = file_rows(phone.screen())
+    phone.shot("file-picker")
+    if sorted(each for each, _ in listed) != sorted([name, picture]):
+        phone.give_up(f"the file picker lists {[each for each, _ in listed]}, and the leg put {[name, picture]} on the device")
+    say("the system's file picker listed the leg's own picture and file and no other")
+    phone.tap(next(row for each, row in listed if each == name))
+    wait_focus(phone, lambda now: now.startswith(APP), "the application after the file was chosen", 30)
+    sent, words = pick_outcome(phone, added, refused)
+    phone.shot("file-added" if sent else "file-refused")
+    if sent:
+        say(f"the page shows the file as added to this draft ({words})")
+    else:
+        print(f"PAIRING-FAILED the page shows the file as added to this draft: the page says {words!r}", flush=True)
+
+    ask_about(directory, "uploaded", "1")
+    say("the host wrote what its transfer journal holds of the phone's two files")
+    if refused or not sent:
+        raise SystemExit("the page refused a file the phone picked")
+
+
 # ---- The release build's verified TLS ----------------------------------------------------------
 
 
@@ -1766,6 +2066,8 @@ def main() -> None:
         issuer(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5])
     elif len(arguments) == 6 and arguments[0] == "sessions":
         sessions(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5])
+    elif len(arguments) == 6 and arguments[0] == "files":
+        files(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5])
     elif len(arguments) == 7 and arguments[0] == "release":
         release(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5], Path(arguments[6]))
     else:

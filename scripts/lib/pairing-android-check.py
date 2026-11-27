@@ -66,5 +66,103 @@ class SpokenAddress(unittest.TestCase):
         self.assertEqual(pairing.spoken_address(pairing.DEPLOYED_HOST), "reach dot kala dot to")
 
 
+def node(label="", id="", cls="android.view.View", box=(0, 0, 10, 10)):
+    """A node as `Phone.screen` reports it."""
+    return {"label": label, "id": id, "class": cls, "box": list(box), "enabled": True, "focused": False}
+
+
+class PickLeg(unittest.TestCase):
+    """What the files leg reads of the system's own screens and tables, which have no identifiers on a
+    picture and no stable words in any language: by structure and by the tables' own columns."""
+
+    TABLE = (
+        "Row: 0 _id=9, _display_name=Pictures, _size=NULL, media_type=NULL, relative_path=/\n"
+        "Row: 1 _id=16, _display_name=IMG_20261021_150220.jpg, _size=0, media_type=1, relative_path=Pictures/\n"
+        "Row: 2 _id=18, _display_name=Android, _size=4096, media_type=0, relative_path=/\n"
+        "Row: 3 _id=20, _display_name=ui.xml, _size=7840, media_type=6, relative_path=/\n"
+        "Row: 4 _id=29, _display_name=leg-test-picture.png, _size=27817, media_type=1, relative_path=Pictures/\n"
+    )
+
+    def test_the_media_table_is_read_by_its_columns(self):
+        rows = pairing.library_rows(self.TABLE)
+        self.assertEqual([each["id"] for each in rows], [9, 16, 18, 20, 29])
+        self.assertEqual([each["media_type"] for each in rows], [None, 1, 0, 6, 1])
+        self.assertEqual(rows[4]["name"], "leg-test-picture.png")
+        self.assertEqual(rows[4]["size"], 27817)
+
+    def test_an_output_that_is_not_the_table_is_never_read_as_an_empty_one(self):
+        with self.assertRaises(SystemExit):
+            pairing.library_rows("Error while accessing provider:media\n")
+        with self.assertRaises(SystemExit):
+            pairing.library_rows("Row: 0 _id=abc, _display_name=x, _size=1, media_type=1, relative_path=/\n")
+
+    def test_only_the_rows_a_picker_lists_are_cleared(self):
+        rows = pairing.library_rows(self.TABLE)
+        # Images, audio, video and documents; the folders (no type, or type 0) are the system's own.
+        self.assertEqual([each["id"] for each in pairing.library_rows_a_picker_lists(rows)], [16, 20, 29])
+
+    def test_the_library_holds_only_the_legs_own_files_when_no_other_row_is_listed_by_a_picker(self):
+        rows = pairing.library_rows(self.TABLE)
+        others = pairing.library_rows_a_picker_lists(rows)
+        self.assertEqual(
+            [each["name"] for each in pairing.not_the_legs(others, ("leg-test-picture.png", "leg-test-file.txt"))],
+            ["IMG_20261021_150220.jpg", "ui.xml"],
+        )
+        self.assertEqual(pairing.not_the_legs(others[-1:], ("leg-test-picture.png", "leg-test-file.txt")), [])
+
+    def test_the_photo_pickers_pictures_are_the_square_tiles_that_have_a_description(self):
+        nodes = [
+            node("Photos", cls="android.widget.TextView", box=(0, 1100, 300, 1200)),
+            node("Albums", cls="android.widget.TextView", box=(300, 1100, 600, 1200)),
+            node("Photo taken on 27 Nov 2026, 23:00", box=(0, 1226, 358, 1584)),
+            node("Photo taken on 26 Nov 2026, 23:00", box=(358, 1226, 716, 1584)),
+            # Too small for a tile: an icon, a chip.
+            node("Dismiss", box=(900, 1300, 960, 1360)),
+            # A tile that has no description is not a picture of the library.
+            node("", box=(716, 1226, 1074, 1584)),
+            # A wide node, as a banner is.
+            node("Choose a photo", box=(0, 200, 1080, 400)),
+        ]
+        tiles = pairing.picture_tiles(nodes)
+        self.assertEqual([each["box"] for each in tiles], [[0, 1226, 358, 1584], [358, 1226, 716, 1584]])
+
+    def test_the_photo_pickers_done_button_is_the_rightmost_button_of_the_selection_bar(self):
+        button = "android.widget.Button"
+        nodes = [
+            node("Photos", cls="android.widget.TextView", box=(379, 723, 493, 776)),
+            node("", cls=button, box=(347, 697, 525, 802)),
+            node("Dismiss", cls="android.widget.TextView", box=(855, 1050, 985, 1103)),
+            node("", cls=button, box=(823, 1024, 1017, 1129)),
+            node("Photo taken on Nov 28, 2026 1:44 AM", box=(0, 1226, 358, 1584)),
+            node("", cls=button, box=(79, 2086, 184, 2191)),
+            node("", cls=button, box=(590, 2086, 782, 2191)),
+            node("", cls=button, box=(803, 2086, 1012, 2191)),
+            node("", box=(0, 0, 1080, 2400)),
+        ]
+        self.assertEqual(pairing.selection_done_button(nodes)["box"], [803, 2086, 1012, 2191])
+        # Before anything is chosen the picker has no selection bar, and no button is taken for it.
+        self.assertIsNone(pairing.selection_done_button(nodes[:5]))
+
+    def test_the_file_pickers_rows_are_the_clickable_items_with_a_title(self):
+        nodes = [
+            node("Recent files", id="com.google.android.documentsui:id/header_title", cls="android.widget.TextView"),
+            node("", id="com.google.android.documentsui:id/item_root", box=(0, 300, 540, 600)),
+            node("leg-test-file.txt", id="com.google.android.documentsui:id/title", box=(10, 450, 500, 500)),
+            node("", id="com.google.android.documentsui:id/item_root", box=(540, 300, 1080, 600)),
+            node("leg-test-picture.png", id="com.google.android.documentsui:id/title", box=(550, 450, 1040, 500)),
+            node("", id="com.google.android.documentsui:id/item_root", box=(0, 600, 540, 900)),
+        ]
+        rows = pairing.file_rows(nodes)
+        self.assertEqual([(name, each["box"]) for name, each in rows], [
+            ("leg-test-file.txt", [0, 300, 540, 600]),
+            ("leg-test-picture.png", [540, 300, 1080, 600]),
+        ])
+
+    def test_the_focused_window_is_read_from_the_systems_own_line(self):
+        line = "  mCurrentFocus=Window{a1b2c3 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}"
+        self.assertEqual(pairing.focus_of(line), "com.google.android.documentsui/com.android.documentsui.picker.PickActivity")
+        self.assertEqual(pairing.focus_of("  mCurrentFocus=null"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

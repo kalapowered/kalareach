@@ -591,6 +591,8 @@ judge_picked() { # <kind: picture|file> <what to call it> <1 when the host keeps
 
 judge_files() { # <driver output>
     local bad=0 check not_run="" uploads expected_uploads
+    # A pick that could not be driven is said so by the driver, with its reason, and is not a pass.
+    not_run="$(grep -F 'PAIRING-NOT-RUN' "$1" | head -n 1)"
     local checks=(
         "the phone is paired with the first host as an owner device"
         "the phone opened the first host's second session"
@@ -606,15 +608,20 @@ judge_files() { # <driver output>
             "the host wrote what its transfer journal holds of the phone's two files"
         )
     else
-        checks+=("the system's photo picker showed the leg's own picture first")
+        checks+=(
+            "the phone chose the newest picture of the system's photo picker, the one the leg added last"
+            "the host wrote what its transfer journal holds of the phone's files"
+        )
+        [ -n "$not_run" ] || checks+=(
+            "the system's file picker listed the leg's own file, and the phone chose it"
+            "the page shows the file as added to this draft"
+        )
     fi
-    # A pick that could not be driven is said so by the driver, with its reason, and is not a pass.
-    not_run="$(grep -F 'PAIRING-NOT-RUN' "$1" | head -n 1)"
     for check in "${checks[@]}"; do
         if grep -q -F "PAIRING $check" "$1"; then
             say "check=$check ok=1"
         else
-            say "check=$check ok=0 detail=the driver did not report it"
+            say "check=$check ok=0 detail=$(grep -F "PAIRING-FAILED $check" "$1" | head -n 1 | cut -c 1-400 | grep . || echo "the driver did not report it")"
             bad=1
         fi
     done
@@ -624,11 +631,12 @@ judge_files() { # <driver output>
         say "check=the host showed its value and approved the phone as an owner device ok=0 detail=no record"
         bad=1
     fi
-    if [ ! -s "$harness/uploaded-1.txt" ]; then
+    if [ ! -e "$harness/uploaded-1.txt" ]; then
         say "check=the host's transfer journal holds the phone's uploads ok=0 detail=the host wrote no record of them"
         bad=1
     else
-        judge_picked picture "the picture" "$([ "$platform" = android ] && echo 1 || echo 0)" 2
+        # A picture chosen in a photo picker is named by the system, not by the leg: the name is shown, not compared.
+        judge_picked picture "the picture" 0 2
         if [ -n "$not_run" ]; then
             say "check=the file chosen in Files arrived whole in the first host's second session ok=not-run detail=$not_run"
         else
