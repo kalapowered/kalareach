@@ -28,10 +28,19 @@ pub const STABLE_CONNECTION: Duration = Duration::from_millis(INACTIVITY_THRESHO
 
 /// Jittered exponential backoff between connection attempts.
 ///
-/// Each delay is drawn from the minimum to the current ceiling, uniformly but for the small bias
-/// of a remainder. The draw has a floor, so it is not "full jitter", which draws from zero. A
-/// fleet of devices that lost the same relay therefore spreads its retries instead of returning in
-/// step, which is the failure mode backoff without jitter produces.
+/// The ceiling starts at the minimum and doubles with each delay up to the maximum. Each delay is
+/// drawn from the minimum to the current ceiling, both included, so no delay is shorter than the
+/// minimum. The draw is a 64-bit value reduced by remainder, so every delay in the range is equally
+/// likely up to a bias of the range over 2^64.
+///
+/// The range of the first delay holds one value, so the first delay is exactly the minimum. The
+/// delays from the second on are spread, so a fleet of devices that lost the same relay does not
+/// return in step after its first retry, which is the failure mode backoff without jitter
+/// produces.
+///
+/// A draw fails only when the cryptography library is unusable. The schedule does not rely on its
+/// callers having stopped before that: a failed draw waits the longest delay of its step, the
+/// ceiling, so a failure delays a retry and never hurries one.
 #[derive(Clone, Debug)]
 pub struct Backoff {
     ceiling: Duration,
@@ -58,16 +67,31 @@ impl Backoff {
 
     /// Returns the next delay and raises the ceiling.
     pub fn next_delay(&mut self) -> Duration {
+        self.delay_with(|| crate::random::fresh_u64().ok())
+    }
+
+    /// Returns the next delay with the draw chosen by the caller, and raises the ceiling. `None`
+    /// is a draw that failed.
+    ///
+    /// This is how a case of this crate or of a crate that waits on this schedule picks the draw a
+    /// delay is made from, so that it can check a delay exactly. It is compiled only with the
+    /// `testing` feature, which no shipped build enables.
+    #[cfg(feature = "testing")]
+    pub fn next_delay_with(&mut self, draw: impl FnOnce() -> Option<u64>) -> Duration {
+        self.delay_with(draw)
+    }
+
+    fn delay_with(&mut self, draw: impl FnOnce() -> Option<u64>) -> Duration {
         let ceiling = self.ceiling;
         self.ceiling = (self.ceiling * 2).min(self.maximum);
         let millis = u64::try_from(ceiling.as_millis()).unwrap_or(u64::MAX);
         let floor = u64::try_from(self.minimum.as_millis()).unwrap_or(0);
         let span = millis.saturating_sub(floor).saturating_add(1);
-        // A draw from the minimum to the ceiling, so a failing endpoint is never retried
-        // immediately. The draw comes from the same generator as everything else in this crate
-        // rather than from a second random source; a failed draw falls back to the minimum, the
-        // shortest delay of the schedule.
-        let offset = crate::random::fresh_u64().map_or(0, |value| value % span);
+        // Held at the minimum so a failing endpoint is never retried immediately. The draw comes
+        // from the same generator as everything else in this crate rather than from a second
+        // random source. The range holds `span` values, so its largest offset is `span - 1`, which
+        // is what a failed draw takes: the delay is then the ceiling and never beyond it.
+        let offset = draw().map_or(span - 1, |value| value % span);
         Duration::from_millis(floor.saturating_add(offset))
     }
 
@@ -150,6 +174,96 @@ mod tests {
             }
         }
         assert!(differed, "the delays carry jitter");
+    }
+
+    fn millis(delay: Duration) -> u64 {
+        u64::try_from(delay.as_millis()).expect("a delay in milliseconds")
+    }
+
+    /// KR-REQ-23.22: a draw that fails never makes a retry come sooner. The delay is the longest of
+    /// its step, the ceiling, on every step of the ladder.
+    #[test]
+    fn a_failed_draw_waits_the_ceiling_of_its_step() {
+        let mut backoff = Backoff::default();
+        let waited: Vec<u64> = (0..9)
+            .map(|_| millis(backoff.next_delay_with(|| None)))
+            .collect();
+        assert_eq!(
+            waited,
+            [250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]
+        );
+    }
+
+    /// KR-REQ-23.22: a failed draw is held to the maximum of the backoff, whatever bounds it has and
+    /// whether or not the doubling lands on the maximum.
+    #[test]
+    fn a_failed_draw_never_exceeds_the_maximum() {
+        for (minimum, maximum, expected) in [
+            (
+                250,
+                30_000,
+                vec![250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000],
+            ),
+            (
+                100,
+                5_000,
+                vec![100, 200, 400, 800, 1_600, 3_200, 5_000, 5_000],
+            ),
+            (
+                1_000,
+                60_000,
+                vec![1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000],
+            ),
+            (60_000, 60_000, vec![60_000, 60_000, 60_000]),
+        ] {
+            let mut backoff = Backoff::new(
+                Duration::from_millis(minimum),
+                Duration::from_millis(maximum),
+            );
+            let waited: Vec<u64> = (0..expected.len())
+                .map(|_| millis(backoff.next_delay_with(|| None)))
+                .collect();
+            assert_eq!(waited, expected, "between {minimum} ms and {maximum} ms");
+            assert!(waited.iter().all(|wait| *wait <= maximum));
+        }
+    }
+
+    /// KR-REQ-23.22: a failed draw raises the ceiling as a good draw does, so a device that cannot
+    /// draw still follows the ladder.
+    #[test]
+    fn a_failed_draw_raises_the_ceiling_like_any_other_wait() {
+        let mut failed = Backoff::default();
+        let mut drawn = Backoff::default();
+        for _ in 0..9 {
+            failed.next_delay_with(|| None);
+            drawn.next_delay_with(|| Some(0));
+            assert_eq!(failed.ceiling(), drawn.ceiling());
+        }
+        assert_eq!(failed.ceiling(), BACKOFF_MAX);
+    }
+
+    /// KR-REQ-23.22: a draw that succeeds is taken as it was: the minimum plus the draw, wrapped
+    /// into the range of the step.
+    #[test]
+    fn a_good_draw_is_unchanged() {
+        let mut backoff = Backoff::default();
+        backoff.next_delay_with(|| Some(0));
+        backoff.next_delay_with(|| Some(0));
+        // The third wait draws from 250 ms to 1 s, 751 values.
+        for (draw, expected) in [
+            (0, 250),
+            (1, 251),
+            (750, 1_000),
+            (751, 250),
+            (u64::MAX, 250 + u64::MAX % 751),
+        ] {
+            let mut step = backoff.clone();
+            assert_eq!(millis(step.next_delay_with(|| Some(draw))), expected);
+        }
+        assert_eq!(250 + u64::MAX % 751, 499);
+        // The first wait has one value: a draw cannot move it.
+        let mut first = Backoff::default();
+        assert_eq!(millis(first.next_delay_with(|| Some(u64::MAX))), 250);
     }
 
     /// KR-REQ-23.22: the backoff resets after a stable connection only.

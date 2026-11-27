@@ -768,9 +768,11 @@ through.
   travels as its own relay frame, so iroh's 256-item queue of sends to a relay holds 256
   datagrams, where batches would let it hold up to 2,560. On macOS and iOS iroh sends one
   datagram per send in any case, so the setting costs nothing there.
-* Reconnect: jittered exponential backoff from 250 ms to 30 seconds, drawn with full jitter so a
-  fleet that lost the same relay does not return in step. The ladder resets after a connection that
-  lasted at least the inactivity threshold; a connection that died immediately does not reset it.
+* Reconnect: jittered exponential backoff from 250 ms to 30 seconds. The first wait is exactly
+  250 ms; each later wait is drawn between 250 ms and a ceiling that doubles up to 30 seconds, so a
+  fleet that lost the same relay does not return in step after its first retry. A draw that fails
+  waits the ceiling. The ladder resets after a connection that lasted at least the inactivity
+  threshold; a connection that died immediately does not reset it.
 
 A reconnect creates a new connection identity and a new input stream. Raw input is never replayed:
 an input sequence belongs to one connection, acknowledgement positions are retained only for that
