@@ -928,7 +928,8 @@ impl RemoteConnection {
             held = self
                 .controller
                 .attention()
-                .retained(&caller, &actor_id, mutation, entry.method);
+                .retained(&caller, &actor_id, mutation, entry.method)
+                .await;
         }
         // An owner device's own confirmation answers are retained by the pairing service, and a
         // repeat of one over a new connection is answered from there.

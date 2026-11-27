@@ -7789,3 +7789,133 @@ async fn a_review_of_a_change_set_is_numbered_from_the_pairing_when_the_grant_ha
     assert!(offset >= OFFSET_FLOOR, "{offset}");
     recorded.stop().await;
 }
+
+/// KR-REQ-10.49: the answer to a review's acknowledgement is written in the numbers the device is
+/// shown, whether the host performs the action or answers a repeat of it from its record on a new
+/// connection: the current version and the version read are the host's numbers plus the offset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn a_review_acknowledgement_and_a_repeat_of_it_are_answered_in_the_numbers_the_device_is_shown()
+ {
+    use kr_attention::event::{EventCursor, EventKind, SourceEvent};
+    use kr_protocol::attention::{
+        AttentionSource, ReviewAcknowledgeParams, ReviewAcknowledgeResult, ReviewSubject,
+    };
+    use kr_protocol::ids::{ChangeSetVersion, SessionEpoch};
+    use kr_protocol::scalars::{TimestampMs, U64};
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let service = recorded.host.controller().changesets().service().clone();
+    let change_set_id = captured_into(&mut recorded, Nullable::null())
+        .await
+        .version
+        .change_set_id;
+    for _ in 0..2 {
+        captured_into(&mut recorded, Nullable::some(change_set_id)).await;
+    }
+    let dates: Vec<u64> = (1..=3)
+        .map(|number| {
+            service
+                .record(change_set_id, Some(ChangeSetVersion::new(number)))
+                .expect("the version is recorded")
+                .captured_at_ms
+                .get()
+        })
+        .collect();
+    let bound = TimestampMs::new(dates[1]);
+    let offset = recorded
+        .host
+        .controller()
+        .attention()
+        .change_set_offset(change_set_id, bound.get())
+        .expect("the host draws the offset of this change set and bound");
+    // The subject is heard at version 2 and then at version 3.
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let heard_at = TimestampMs::new(kr_ipc::now_ms().get());
+    let events: Vec<SourceEvent> = [(2_u64, 1_u64), (3, 2)]
+        .into_iter()
+        .map(|(version, sequence)| {
+            SourceEvent::new(
+                EventCursor::in_session(session_id, AttentionSource::Semantic, sequence),
+                heard_at,
+                EventKind::ChangeSetCaptured {
+                    session_id,
+                    change_set_id,
+                    version,
+                    summary: String::new(),
+                },
+            )
+        })
+        .collect();
+    recorded
+        .host
+        .controller()
+        .attention()
+        .observe(&events)
+        .expect("the store records the versions");
+    let (device, record, _session) = recorded
+        .paired(|grant| grant.history.lower_bound_ms = Nullable::some(bound))
+        .await;
+    let target = ActionTarget {
+        session_id: Nullable::some(session_id),
+        session_epoch: Nullable::some(SessionEpoch::new(1)),
+        ..ActionTarget::environment(env)
+    };
+    let params = ReviewAcknowledgeParams {
+        session_id,
+        subject: ReviewSubject::ChangeSet {
+            session_id,
+            change_set_id,
+        },
+        version: U64::new(2 + offset),
+    };
+
+    let first = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
+    first.claim();
+    let window = first.action_window_id();
+    let action_id = ActionId::new(kr_ipc::new_uuid());
+    let performed: ReviewAcknowledgeResult = typed(
+        &first
+            .mutate_in(
+                window.clone(),
+                Method::ReviewAcknowledge,
+                action_id,
+                target.clone(),
+                &params,
+            )
+            .await
+            .expect("the device acknowledges the first version it was shown"),
+    );
+    assert_eq!(performed.review.current_version, U64::new(3 + offset));
+    assert_eq!(
+        performed.review.acknowledged_version,
+        Nullable::some(U64::new(2 + offset))
+    );
+    assert!(performed.review.outstanding);
+    first.close();
+
+    let again = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
+    again.claim();
+    let repeated: ReviewAcknowledgeResult = typed(
+        &again
+            .mutate_in(
+                window,
+                Method::ReviewAcknowledge,
+                action_id,
+                target,
+                &params,
+            )
+            .await
+            .expect("a repeat of the action is answered from the host's record"),
+    );
+    assert_eq!(
+        repeated, performed,
+        "the repeat is answered as the first was"
+    );
+    recorded.stop().await;
+}

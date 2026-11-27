@@ -2550,6 +2550,7 @@ async fn a_revocation_before_the_store_s_transaction_writes_nothing() {
                 &mutation,
                 Method::AttentionAcknowledge
             )
+            .await
             .is_none(),
         "no record of the action was kept"
     );
@@ -2869,6 +2870,7 @@ async fn a_value_the_store_could_not_write_down_as_it_was_given_is_refused() {
                 &refused,
                 Method::VisitAcknowledge
             )
+            .await
             .is_none(),
         "no record of the action was kept"
     );
@@ -3104,6 +3106,7 @@ async fn a_deadline_that_passes_while_the_action_waits_for_the_store_refuses_it(
                 &mutation,
                 Method::AttentionAcknowledge
             )
+            .await
             .is_none()
     );
     host.stop().await;

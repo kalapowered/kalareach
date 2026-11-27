@@ -77,8 +77,9 @@ use kr_protocol::attention::{
     AttentionSource, AttentionSourcePage, AttentionSourcesRequest, AttentionTextRequest,
     MAX_ATTENTION_SOURCE_RECORDS, MAX_ATTENTION_SOURCE_WAIT_MS, MAX_ATTENTION_TEXT_RECORDS,
     MAX_LOG_VIEW_FILTER_LEN, MAX_LOG_VIEW_ID_LEN, MAX_RETAINED_ATTENTION_ITEMS,
-    MAX_RETAINED_LOG_VIEWS, ReviewAcknowledgeParams, ReviewReadParams, ReviewReadResult,
-    ReviewSubject, VisitAcknowledgeParams, VisitAcknowledgeResult, VisitChangedParams,
+    MAX_RETAINED_LOG_VIEWS, ReviewAcknowledgeParams, ReviewAcknowledgeResult, ReviewReadParams,
+    ReviewReadResult, ReviewSubject, VisitAcknowledgeParams, VisitAcknowledgeResult,
+    VisitChangedParams,
 };
 use kr_protocol::envelope::{
     ControlFrame, MutationRequest, Outcome, ParamsValue, Request, Response,
@@ -2183,7 +2184,7 @@ impl AttentionModule {
     /// Answers an action this store has already performed for this caller, if it has.
     ///
     /// It runs before the freshness window is considered, like every other retained action.
-    pub fn retained(
+    pub async fn retained(
         &self,
         caller: &Caller,
         actor: &ActorId,
@@ -2191,11 +2192,12 @@ impl AttentionModule {
         method: Method,
     ) -> Option<Recorded<ControlFrame>> {
         self.retained_frame(caller, actor, mutation, method)
+            .await
             .map(Recorded::read)
     }
 
     /// The frame the record gives, before it is marked as read from a record.
-    fn retained_frame(
+    async fn retained_frame(
         &self,
         caller: &Caller,
         actor: &ActorId,
@@ -2233,13 +2235,26 @@ impl AttentionModule {
                 )),
             ));
         }
-        let answer = decode_answer(&record.answer).and_then(|answer| {
-            if method == Method::VisitAcknowledge {
-                self.shown_visit(caller, actor, mutation, answer)
-            } else {
-                Ok(answer)
+        // A repeat of a review acknowledgement is answered in the numbers of the caller that
+        // repeats it, which need the first versions its history reaches.
+        let floored;
+        let caller = if method == Method::ReviewAcknowledge {
+            let table = match typed::<ReviewAcknowledgeParams>(&mutation.params) {
+                Ok(params) => self.with_floors(caller, None, Some(&params.subject)).await,
+                Err(refused) => Err(refused),
+            };
+            match table {
+                Ok(caller) => {
+                    floored = caller;
+                    &floored
+                }
+                Err(error) => return Some(frame(mutation.request_id, Err(error))),
             }
-        });
+        } else {
+            caller
+        };
+        let answer = decode_answer(&record.answer)
+            .and_then(|answer| self.shown_answer(caller, actor, mutation, method, answer));
         Some(frame(mutation.request_id, answer))
     }
 
@@ -2572,13 +2587,57 @@ impl AttentionModule {
                 decode_answer(&record.answer)
             }
         };
-        answer.and_then(|answer| {
-            if method == Method::VisitAcknowledge {
-                self.shown_visit(caller, actor, mutation, answer)
-            } else {
-                Ok(answer)
-            }
-        })
+        answer.and_then(|answer| self.shown_answer(caller, actor, mutation, method, answer))
+    }
+
+    /// Writes the answer to an acknowledgement of a visit or of a review in the numbers its caller
+    /// is shown; any other answer is the one the record holds.
+    fn shown_answer(
+        &self,
+        caller: &Caller,
+        actor: &ActorId,
+        mutation: &MutationRequest,
+        method: Method,
+        answer: ParamsValue,
+    ) -> Answer<ParamsValue> {
+        match method {
+            Method::VisitAcknowledge => self.shown_visit(caller, actor, mutation, answer),
+            Method::ReviewAcknowledge => self.shown_review(caller, mutation, answer),
+            _ => Ok(answer),
+        }
+    }
+
+    /// Writes the answer to a review's acknowledgement in the numbers its caller is shown.
+    ///
+    /// The store and every record of an answer keep the host's own numbers, so a repeat of the
+    /// action under a later bound is shown that bound's numbers. `caller` carries the first
+    /// version each change set's history reaches. A change set whose recorded version lies below
+    /// the first one the repeating caller's history reaches is answered as a subject the host
+    /// never held, as a first request for it would be.
+    fn shown_review(
+        &self,
+        caller: &Caller,
+        mutation: &MutationRequest,
+        answer: ParamsValue,
+    ) -> Answer<ParamsValue> {
+        let params: ReviewAcknowledgeParams = typed(&mutation.params)?;
+        let mut result: ReviewAcknowledgeResult = typed(&answer)?;
+        let shown = {
+            let store = self.store()?;
+            let engine = store.engine().map_err(refusal)?;
+            caller.view(|viewer| {
+                kr_attention::review::shown_review(
+                    viewer,
+                    engine.key_secret(),
+                    result.review.clone(),
+                )
+            })
+        };
+        let Some(review) = shown else {
+            return Err(unknown_subject(&params.subject));
+        };
+        result.review = review;
+        encode(&result)
     }
 
     /// Writes the answer to a visit's acknowledgement in the numbers its caller is shown.
@@ -4789,6 +4848,7 @@ pub(crate) mod tests {
     use kr_protocol::session::DisplayNumber;
 
     use super::*;
+    use futures_util::FutureExt as _;
 
     /// A worker's adapter notice is the trusted adapter rule's, keyed on the package and carrying
     /// the session: `revoked` raises it with the text or, withheld, a line of this build's own,
@@ -5947,6 +6007,108 @@ pub(crate) mod tests {
         }
     }
 
+    /// KR-REQ-10.49: the answer to a review's acknowledgement is kept in the host's own numbers
+    /// and written, each time it is given, in the numbers of the caller that gets it. The owner is
+    /// answered the host's own; a device whose history starts at a moment is answered the host's
+    /// number for a version plus the offset that its own bound draws, so a repeat under a later
+    /// bound is numbered by that bound; an acknowledgement of a version below the first one the
+    /// repeating caller's history reaches is not shown to it, and a version recorded below that
+    /// first one is answered as a subject the host never held.
+    #[test]
+    fn a_review_acknowledgement_is_answered_in_the_numbers_of_the_caller_that_gets_it() {
+        use kr_protocol::attention::ReviewState;
+
+        let world = Summarised::start();
+        let change_set_id = kr_protocol::ids::ChangeSetId::new(kr_ipc::new_uuid());
+        let subject = ReviewSubject::ChangeSet {
+            session_id: world.session_id,
+            change_set_id,
+        };
+        let recorded = ReviewAcknowledgeResult {
+            actor_id: ActorId::new("test:device").expect("an actor"),
+            review: ReviewState {
+                subject: subject.clone(),
+                current_version: U64::new(5),
+                acknowledged_version: Nullable::some(U64::new(3)),
+                acknowledged_at_ms: Nullable::some(TimestampMs::new(7)),
+                outstanding: true,
+            },
+            revision: U64::new(1),
+        };
+        let mutation = MutationRequest {
+            params: ParamsValue::from_typed(&ReviewAcknowledgeParams {
+                session_id: world.session_id,
+                subject,
+                version: U64::new(3),
+            })
+            .expect("encodes"),
+            ..visit_acknowledgement(&world, 5, U64::new(0))
+        };
+        let answer = ParamsValue::from_typed(&recorded).expect("encodes");
+        let offset = |bound: u64| {
+            world
+                .module
+                .store()
+                .expect("the store")
+                .engine()
+                .expect("the store is this owner's")
+                .key_secret()
+                .change_set_offset(change_set_id, bound)
+        };
+        let reaching = |bound: u64, floor: u64| {
+            device_from(bound).with_floors_table(BTreeMap::from([(change_set_id, Some(floor))]))
+        };
+        let given = |caller: &Caller| {
+            world
+                .module
+                .shown_review(caller, &mutation, answer.clone())
+                .map(|value| {
+                    value
+                        .to_typed::<ReviewAcknowledgeResult>()
+                        .expect("decodes")
+                        .review
+                })
+        };
+
+        assert_eq!(
+            given(&Caller::Owner).expect("the owner is answered"),
+            recorded.review,
+            "the owner is answered the host's own"
+        );
+        let early = given(&reaching(1_500, 2)).expect("a version at or above the first");
+        assert_eq!(early.current_version, U64::new(5 + offset(1_500)));
+        assert_eq!(
+            early.acknowledged_version,
+            Nullable::some(U64::new(3 + offset(1_500)))
+        );
+        assert!(early.outstanding);
+        let later = given(&reaching(2_500, 4)).expect("the current version is still reached");
+        assert_eq!(later.current_version, U64::new(5 + offset(2_500)));
+        assert_ne!(
+            offset(1_500),
+            offset(2_500),
+            "another bound is another offset"
+        );
+        assert_eq!(
+            later.acknowledged_version,
+            Nullable::null(),
+            "a version below the first one the caller reaches is not shown to it"
+        );
+        assert_eq!(later.acknowledged_at_ms, Nullable::null());
+        assert!(later.outstanding, "and the work stays outstanding");
+        let refused = given(&reaching(3_500, 6))
+            .expect_err("a version recorded below the first one the caller reaches");
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        assert!(
+            refused.message.contains("holds no review subject"),
+            "{refused:?}"
+        );
+        assert!(
+            given(&device_from(3_500)).is_err(),
+            "a change set whose first version the host did not read is shown nothing of"
+        );
+    }
+
     /// KR-REQ-10.49: the number shown to a device whose view was empty is refused once a change it
     /// cannot read has been recorded, because its view starts further on, and the refusal tells it
     /// to read its view again: it does not say the host never gave it that number.
@@ -6024,6 +6186,8 @@ pub(crate) mod tests {
             }) = world
                 .module
                 .retained(caller, actor, mutation, Method::VisitAcknowledge)
+                .now_or_never()
+                .expect("a repeat of a visit's acknowledgement does not wait")
                 .expect("the store holds the action")
                 .copied()
                 .into_answer_for_test()
@@ -6087,6 +6251,8 @@ pub(crate) mod tests {
                 &visit_acknowledgement(&world, 11, U64::new(0)),
                 Method::VisitAcknowledge,
             )
+            .now_or_never()
+            .expect("a repeat of a visit's acknowledgement does not wait")
             .expect("a repeat the store cannot be asked about is answered")
             .copied()
             .into_answer_for_test();
