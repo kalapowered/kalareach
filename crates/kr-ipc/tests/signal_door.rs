@@ -4,7 +4,7 @@
 //! caller's own numbers are given, not read: process 40, group 41, session 42, and a parent 17 in
 //! group 18. The number a case sends is 4001 unless it says another.
 //!
-//! The text of this program and of the two files it includes is checked first by every case, and a
+//! The text of this program and of the three files it includes is checked first by every case, and a
 //! text that holds a form the check refuses fails every case. The check reads words and not
 //! meaning: `tests/support/signal_text.rs` says which forms it refuses and which it does not see.
 #![cfg(unix)]
@@ -24,8 +24,12 @@ use rustix::io::Errno;
 
 #[path = "support/container_facts_door.rs"]
 mod container_facts_door;
+// The reader of tokens that the text check uses; this program calls none of it.
 #[path = "support/signal_text.rs"]
 mod signal_text;
+#[allow(dead_code)]
+#[path = "support/source_scan.rs"]
+mod source_scan;
 
 use container_facts_door::{ContainedId, Fact, Inputs, Met, Role, facts_of, meet_helper};
 
@@ -38,6 +42,10 @@ fn text_guard() {
             (
                 "tests/support/signal_text.rs",
                 include_str!("support/signal_text.rs"),
+            ),
+            (
+                "tests/support/source_scan.rs",
+                include_str!("support/source_scan.rs"),
             ),
             (
                 "tests/support/container_facts_door.rs",
@@ -993,10 +1001,15 @@ fn sample(text: &str, word: &str) -> (String, String) {
 }
 
 /// What the check refuses in `text`, given as the text of this program beside empty texts for the
-/// two files it includes.
+/// three files it includes.
 fn refused_in(text: &str) -> Vec<String> {
     let files = signal_text::RECORDER_FILES;
-    signal_text::refused_words(&[(files[0], text), (files[1], ""), (files[2], "")])
+    signal_text::refused_words(&[
+        (files[0], text),
+        (files[1], ""),
+        (files[2], ""),
+        (files[3], ""),
+    ])
 }
 
 /// The words of each list that the check refuses, as this program holds them. The check's own lists
@@ -1040,7 +1053,9 @@ const SYS_LIST: [&str; 6] = [
 const READ_LIST: [&str; 4] = ["getpgid", "getsid", "getpgrp", "tcgetsid"];
 const FORM_LIST: [&str; 3] = ["extern", "asm", "global_asm"];
 const START_UP_LIST: [&str; 4] = ["link_section", "ctor", "dtor", "used"];
-const ALLOWED_LIST: [&str; 7] = ["test", "ignore", "cfg", "allow", "expect", "derive", "path"];
+const ALLOWED_LIST: [&str; 8] = [
+    "test", "ignore", "cfg", "allow", "expect", "derive", "path", "doc",
+];
 const SEPARATOR_LIST: &str = ";&|()'\"`";
 
 /// Each form the text check refuses is shown on a sample text that holds it, and a sample that
@@ -1062,6 +1077,10 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
     let plain = ["k", "ill"].concat();
     let hex = ["\\", "x41"].concat();
     let unicode = ["\\", "u{41}"].concat();
+    let hex_i = ["\\", "x69"].concat();
+    let unicode_i = ["\\", "u{69}"].concat();
+    // The letter that the compiler reads as a plain `K` in a name: the Kelvin sign.
+    let kelvin = '\u{212A}';
     let commands: Vec<String> = [
         ["k", "ill"],
         ["pk", "ill"],
@@ -1115,23 +1134,20 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         ));
     }
     red.extend([
-        sample(
-            &format!("fn a() {{ libc::{plain}(1, 9); }}"),
-            &format!("libc::{plain}"),
-        ),
-        sample(
-            &format!("fn a() {{ libc::r#{plain}(4001, 9); }}"),
-            &format!("libc::{plain}"),
-        ),
+        sample(&format!("fn a() {{ libc::{plain}(1, 9); }}"), &plain),
+        sample(&format!("fn a() {{ libc::r#{plain}(4001, 9); }}"), &plain),
         sample("fn a() { r#tgkill(1, 2, 3); }", "tgkill"),
-        sample(
-            &format!("fn a() {{ signal::{plain}(1, 9); }}"),
-            &format!("signal::{plain}"),
-        ),
+        sample(&format!("fn a() {{ signal::{plain}(1, 9); }}"), &plain),
         sample(
             &format!("fn a(child: Child) {{ child.{plain}(); }}"),
-            &format!("a method named {plain}"),
+            &plain,
         ),
+        sample(
+            &format!("fn a(child: Child) {{ child.{plain}::<>(); }}"),
+            &plain,
+        ),
+        sample(&format!("fn {plain}() {{}}"), &plain),
+        sample("fn a() { self.raise(1); }", "raise"),
         sample("fn a() { let s = concat!(\"a\", \"b\"); }", "concat!"),
         sample("use libc::{self as c};", "use with as"),
         sample("use libc as c;", "use with as"),
@@ -1140,17 +1156,12 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         sample("use std::io::Write as Other;", "use with as"),
         sample("use libc::*;", "use with *"),
         sample("use std::*;", "use with *"),
+        sample(&format!("use ::libc::{{{plain}}};"), &plain),
+        sample(&format!("use libc::r#{plain};"), &plain),
+        sample(&format!("use nix::sys::signal::{{{plain}}};"), &plain),
         sample(
-            &format!("use ::libc::{{{plain}}};"),
-            &format!("use with {plain}"),
-        ),
-        sample(
-            &format!("use libc::r#{plain};"),
-            &format!("use with {plain}"),
-        ),
-        sample(
-            &format!("use nix::sys::signal::{{{plain}}};"),
-            &format!("use with {plain}"),
+            &format!("use libc as c; fn a() {{ c::{plain}(1, 9); }}"),
+            &plain,
         ),
         sample("fn a() { syscall(1, 2); }", "syscall"),
         sample("fn a() { syscall(SYS_getpid, 0); }", "syscall"),
@@ -1164,15 +1175,15 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         sample("use libc::syscall;", "syscall"),
         sample(
             &format!("fn a(child: &mut Child) {{ let _ = std::process::Child::{plain}(child); }}"),
-            &format!("a path ending in {plain}"),
+            &plain,
         ),
         sample(
             &format!("fn a(child: &mut Child) {{ Child::r#{plain}(child); }}"),
-            &format!("a path ending in {plain}"),
+            &plain,
         ),
         sample(
             &format!("fn a(all: Vec<Child>) {{ all.into_iter().for_each(Child::{plain}); }}"),
-            &format!("a path ending in {plain}"),
+            &plain,
         ),
         sample(
             "fn a() { libc::pthread_sigqueue(1, 15, value); }",
@@ -1188,26 +1199,81 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
             &format!("fn a() {{ let s = \"/bin/{plain} 1\"; }}"),
             &in_a_string,
         ),
+        // An escape, a line join and a raw identifier make the word they make; a byte string, a C
+        // string and a raw string are read too.
         sample(
-            &format!("fn a() {{ let s = \"{hex}\"; }}"),
-            "a numeric escape in a string",
+            &format!("fn a() {{ Command::new(\"k{hex_i}ll\"); }}"),
+            &in_a_string,
         ),
         sample(
-            &format!("fn a() {{ let s = \"{unicode}\"; }}"),
-            "a numeric escape in a string",
-        ),
-        sample(
-            "fn a() { let s = \"ab\\\ncd\"; }",
-            "a line join in a string",
-        ),
-        sample(
-            "fn a() { let s = \"ab\\\r\ncd\"; }",
-            "a line join in a string",
+            &format!("fn a() {{ Command::new(\"k{unicode_i}ll\"); }}"),
+            &in_a_string,
         ),
         sample(
             &format!("fn a() {{ Command::new(\"{}\\\n{}\"); }}", "ki", "ll"),
-            "a line join in a string",
+            &in_a_string,
         ),
+        sample(
+            &format!("fn a() {{ Command::new(\"{}\\\r\n  {}\"); }}", "ki", "ll"),
+            &in_a_string,
+        ),
+        sample(
+            &format!("fn a() {{ let s = b\"sh -c {plain} 1\"; }}"),
+            &in_a_string,
+        ),
+        sample(
+            &format!("fn a() {{ let s = c\"sh -c {plain} 1\"; }}"),
+            &in_a_string,
+        ),
+        sample(
+            &format!("fn a() {{ let s = r#\"x {plain} 1\"#; }}"),
+            &in_a_string,
+        ),
+        sample(
+            &format!("fn a() {{ let s = cr\"\\\"; libc::{plain}(-1, 9); let t = \"q\"; }}"),
+            &plain,
+        ),
+        sample(
+            &format!("#[expect(dead_code, reason = \"sh -c {plain} 1\")] fn a() {{}}"),
+            &in_a_string,
+        ),
+        sample(
+            &format!("fn a() {{ Signal{kelvin}ill(1); }}"),
+            "a name that is not ASCII",
+        ),
+        sample(
+            &format!("#[link_name = \"{}\"] static a: u8;", SEND_LIST[0]),
+            &format!("a link name: {}", SEND_LIST[0]),
+        ),
+        sample(
+            &format!("#[link_name = \"{plain}\"] static a: u8;"),
+            &format!("a link name: {plain}"),
+        ),
+        // A module inside a module or a block names a file by a path that this check does not
+        // follow.
+        sample(
+            "mod wrap { #[path = \"support/signal_text.rs\"] mod x; }",
+            "an inline module: wrap",
+        ),
+        sample(
+            "fn a() { #[path = \"support/signal_text.rs\"] mod x; }",
+            "a module inside a block: x",
+        ),
+        // A text that cannot be read as the compiler reads it is refused, not skipped.
+        sample("fn a() { let s = \"unended; }", "a text that does not lex"),
+        sample(
+            "fn a() { rustix::process::setsid(/*ERROR*/); }",
+            "a literal of a kind this reading does not know",
+        ),
+        sample(
+            "#!/x \"\n#[allow(unsafe_code)] fn a() { unsafe { x(); } }\n// \"\n",
+            "a text that begins with a shebang line",
+        ),
+        sample(
+            "\u{feff}#!/x \"\nfn a() {}\n// \"\n",
+            "a text that begins with a shebang line",
+        ),
+        sample("---\nfn a() {}\n---\n", "a text that begins with a dash"),
         sample("vec![1];", "a macro outside every function: vec!"),
         sample("macro_rules! m { () => {} }", "macro_rules!"),
         sample(
@@ -1253,6 +1319,19 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         "fn a() { libc::alarm(1); libc::pthread_cancel(thread); }".to_owned(),
         "fn a() { let s = \"the 'owner' installs the plugin\"; }".to_owned(),
         format!("fn a() {{ let s = r\"{hex}\"; }}"),
+        // An escape that makes no command word is read and passes.
+        format!("fn a() {{ let s = \"{hex}\"; }}"),
+        format!("fn a() {{ let s = \"{unicode}\"; }}"),
+        // Documentation and comments hold words that are no code.
+        format!("/// The word {plain} in a doc comment is no call.\nfn a() {{}}"),
+        format!("//! The word {plain} in an inner doc comment.\nfn a() {{}}"),
+        format!("/** The word {plain} in a block doc comment. */\nfn a() {{}}"),
+        format!("// The word {plain} in a comment.\nfn a() {{}} /* {plain} */"),
+        format!("#[doc = \"the word {plain}\"] fn a() {{}}"),
+        "#![allow(dead_code)]\nfn a() {}".to_owned(),
+        "\u{feff}#![allow(dead_code)]\nfn a() {}".to_owned(),
+        "fn a() { let c = 'x'; let b = b'y'; let n = 0_i32; let l: &'static str = \"\"; }"
+            .to_owned(),
         "fn a() { let s = r\"ab\\\ncd\"; }".to_owned(),
         "fn a() { let s = [\"a\", \"b\"].concat(); }".to_owned(),
     ];
@@ -1262,6 +1341,7 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
             "derive" => "#[derive(Debug)] struct A;".to_owned(),
             "allow" | "expect" => format!("#[{attribute}(dead_code)] fn a() {{}}"),
             "path" => "#[path = \"support/signal_text.rs\"] mod x;".to_owned(),
+            "doc" => "#[doc = \"text\"] fn a() {}".to_owned(),
             other => format!("#[{other}] fn a() {{}}"),
         });
     }
@@ -1274,6 +1354,7 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         (files[0], ""),
         (files[1], ""),
         (files[2], ""),
+        (files[3], ""),
         ("tests/other.rs", ""),
     ]);
     assert!(outside.contains(&"a text that is not in the list".to_owned()));
@@ -1282,14 +1363,20 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         (files[0], ""),
         (files[1], ""),
         (files[2], ""),
+        (files[3], ""),
     ]);
     assert!(twice.contains(&"a text given twice".to_owned()));
-    let missing = signal_text::refused_words(&[(files[0], ""), (files[1], "")]);
+    let missing = signal_text::refused_words(&[(files[0], ""), (files[1], ""), (files[2], "")]);
     assert!(missing.contains(&"a file of the list that the program did not give".to_owned()));
-    let whole = signal_text::refused_words(&[(files[0], ""), (files[1], ""), (files[2], "")]);
+    let whole = signal_text::refused_words(&[
+        (files[0], ""),
+        (files[1], ""),
+        (files[2], ""),
+        (files[3], ""),
+    ]);
     assert!(
         whole.is_empty(),
-        "the three files, empty, hold nothing: {whole:?}"
+        "the four files, empty, hold nothing: {whole:?}"
     );
 }
 

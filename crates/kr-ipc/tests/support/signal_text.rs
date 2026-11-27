@@ -7,24 +7,27 @@
 //! program calls [`text_guard`] first in every test body, so a text that holds a refused thing
 //! fails every case at once.
 //!
-//! The check is lexical. It splits a source into words, punctuation and literals, drops comments
-//! and whitespace, and keeps the contents of a literal only for the checks that read inside a
-//! string. A raw identifier (`r#name`) is read as the word `name`. It refuses the forms named in
-//! this file, and a form that it cannot read where it looks for one.
+//! The check reads real tokens: `tests/support/source_scan.rs` gives them from the lexer crate that
+//! procedural macros use, and this file lexes nothing by hand. Comments and whitespace are gone; a
+//! raw identifier (`r#name`) is the word `name`; the value of a string, byte string or C string is
+//! decoded, so an escape or a line join makes the word it makes; a doc comment is the attribute
+//! `#[doc = ".."]`, whose text is not read as a command. A text that does not lex, a leading shebang
+//! line or dash line, and a literal of a kind that the reading does not know are refused: nothing
+//! is skipped. Every file that this check reads is a file of the recorder program, so a listed name
+//! is refused as a word anywhere in it, whether a call follows or not.
 //!
 //! The limits, in one list. A text that holds one of these passes the check, so the proof that the
-//! program sends nothing is this check, the recorder closures and a person's read of the three
+//! program sends nothing is this check, the recorder closures and a person's read of the four
 //! files, and not the check alone:
 //!
 //! - a name built from parts at run time (a program's own `.concat()` of two literals);
-//! - a computed `include!`, a call through a function pointer, a macro that a dependency defines
-//!   or a derive that a dependency defines (the check allows `derive` at every depth, and finds a
-//!   macro outside a function by the depth of braces, not by the function it stands in);
+//! - an `include!`, `include_str!` or `include_bytes!` whose argument is not a literal (only a
+//!   literal argument is compared with the list of files), a call through a function pointer that
+//!   the text receives from outside, a name that a macro builds, and a macro that a dependency
+//!   defines or a derive that a dependency defines (the check allows `derive` at every depth, and
+//!   finds a macro outside a function by the depth of braces, not by the function it stands in);
 //! - a command word that the shell itself assembles inside a string: a quote, a backslash or a
 //!   glob inside the word (`k''ill`, `k\ill`, `/bin/ki?l`), or a variable;
-//! - an escape inside a character literal;
-//! - a module or item of the text that is itself named `libc` or `signal`, which then stands for
-//!   the library's;
 //! - a kernel path that no listed word names: a trace request that sends a stop (`ptrace`), and an
 //!   owner of a descriptor that is later sent an input signal (`fcntl` with `F_SETOWN`);
 //! - a send function that no list holds. The send words come from a read of the declarations of
@@ -34,18 +37,22 @@
 //!   lists do not hold;
 //! - a function that the check allows on purpose because it signals only the caller or sends no
 //!   signal itself: `abort`, `alarm`, `setitimer` and `pthread_cancel`;
-//! - a bare call of the plain send word, which names an item of the text itself: the check refuses
-//!   to import the word, a glob and a foreign declaration (`extern`), so no bare name stands for
-//!   the library's.
+//! - a form that a newer version of the language or of the lexer reads in another way than the
+//!   pinned lexer does, without making it fail: the shebang line was one, and is refused by its
+//!   first characters.
 
 use std::sync::OnceLock;
 
+use crate::source_scan::{self, Kind, Token};
+
 /// The files of the recorder program, by their path from the crate's root: the program, and the
-/// two files it includes. A file the program names that is not here, and a file here that the
+/// three files it includes (this check, the reader of tokens that it uses, and the containment
+/// facts). A file the program names that is not here, and a file here that the
 /// program does not hand to the guard, are refused.
-pub const RECORDER_FILES: [&str; 3] = [
+pub const RECORDER_FILES: [&str; 4] = [
     "tests/signal_door.rs",
     "tests/support/signal_text.rs",
+    "tests/support/source_scan.rs",
     "tests/support/container_facts_door.rs",
 ];
 
@@ -106,8 +113,9 @@ pub const LITERAL_SEPARATORS: &str = ";&|()'\"`";
 pub const START_UP_ATTRIBUTES: [&str; 4] = ["link_section", "ctor", "dtor", "used"];
 
 /// The attributes a file of the recorder program may use.
-pub const ALLOWED_ATTRIBUTES: [&str; 7] =
-    ["test", "ignore", "cfg", "allow", "expect", "derive", "path"];
+pub const ALLOWED_ATTRIBUTES: [&str; 8] = [
+    "test", "ignore", "cfg", "allow", "expect", "derive", "path", "doc",
+];
 
 /// The send word that the C library and the signal modules of other crates share. It is made from
 /// two parts, as the command words are, so that this file holds none of them whole.
@@ -131,38 +139,6 @@ fn command_words() -> Vec<String> {
     .collect()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Kind {
-    Word(String),
-    Punct(char),
-    /// A literal, with its contents, and what a string that is not raw hides in them, if it hides
-    /// a word that the text does not show: a `\x` or `\u` escape, or a backslash at the end of a line.
-    Literal(String, Option<&'static str>),
-}
-
-/// What the contents of a string literal, as written, can hide: a `\x` or `\u` escape makes a
-/// character that the text does not show, and a backslash at the end of a line joins the line with
-/// the next, so that a word can be split across the two.
-fn hidden_in(contents: &str) -> Option<&'static str> {
-    let mut chars = contents.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            continue;
-        }
-        match chars.next() {
-            Some('x' | 'u') => return Some("a numeric escape in a string"),
-            Some('\n' | '\r') => return Some("a line join in a string"),
-            _ => {}
-        }
-    }
-    None
-}
-
-struct Token {
-    kind: Kind,
-    line: usize,
-}
-
 /// One refused thing: the file, the line and what was found.
 #[derive(Debug)]
 struct Found {
@@ -171,172 +147,8 @@ struct Found {
     word: String,
 }
 
-/// Splits a source into tokens, dropping comments and whitespace.
-fn lex(text: &str) -> Vec<Token> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut tokens = Vec::new();
-    let mut at = 0;
-    let mut line = 1;
-    while at < chars.len() {
-        let c = chars[at];
-        let next = chars.get(at + 1).copied();
-        if c == '\n' {
-            line += 1;
-            at += 1;
-        } else if c.is_whitespace() {
-            at += 1;
-        } else if c == '/' && next == Some('/') {
-            while at < chars.len() && chars[at] != '\n' {
-                at += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let mut depth = 0;
-            while at < chars.len() {
-                if chars[at] == '/' && chars.get(at + 1) == Some(&'*') {
-                    depth += 1;
-                    at += 2;
-                } else if chars[at] == '*' && chars.get(at + 1) == Some(&'/') {
-                    depth -= 1;
-                    at += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    if chars[at] == '\n' {
-                        line += 1;
-                    }
-                    at += 1;
-                }
-            }
-        } else if c == '"' {
-            let (begun, started) = (at + 1, line);
-            at = past_string(&chars, begun, &mut line);
-            let contents: String = chars[begun..at.saturating_sub(1).max(begun)]
-                .iter()
-                .collect();
-            let hidden = hidden_in(&contents);
-            tokens.push(Token {
-                kind: Kind::Literal(contents, hidden),
-                line: started,
-            });
-        } else if c == '\'' {
-            if next == Some('\\') {
-                at += 2;
-                while at < chars.len() && chars[at] != '\'' {
-                    at += 1;
-                }
-                at += 1;
-                tokens.push(Token {
-                    kind: Kind::Literal(String::new(), None),
-                    line,
-                });
-            } else if chars.get(at + 2) == Some(&'\'') {
-                at += 3;
-                tokens.push(Token {
-                    kind: Kind::Literal(String::new(), None),
-                    line,
-                });
-            } else {
-                tokens.push(Token {
-                    kind: Kind::Punct('\''),
-                    line,
-                });
-                at += 1;
-            }
-        } else if c.is_alphabetic() || c == '_' {
-            let begun = at;
-            while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
-                at += 1;
-            }
-            let word: String = chars[begun..at].iter().collect();
-            let hashes = chars[at..].iter().take_while(|&&c| c == '#').count();
-            if (word == "r" || word == "br") && chars.get(at + hashes) == Some(&'"') {
-                let (begun, started) = (at + hashes + 1, line);
-                at = past_raw_string(&chars, begun, hashes, &mut line);
-                let contents = chars[begun..at.saturating_sub(1 + hashes).max(begun)]
-                    .iter()
-                    .collect();
-                tokens.push(Token {
-                    kind: Kind::Literal(contents, None),
-                    line: started,
-                });
-            } else if word == "r"
-                && hashes == 1
-                && chars
-                    .get(at + 1)
-                    .is_some_and(|next| next.is_alphabetic() || *next == '_')
-            {
-                // A raw identifier is the word that follows its `r#`.
-                at += 1;
-                let named = at;
-                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
-                    at += 1;
-                }
-                tokens.push(Token {
-                    kind: Kind::Word(chars[named..at].iter().collect()),
-                    line,
-                });
-            } else {
-                tokens.push(Token {
-                    kind: Kind::Word(word),
-                    line,
-                });
-            }
-        } else {
-            tokens.push(Token {
-                kind: Kind::Punct(c),
-                line,
-            });
-            at += 1;
-        }
-    }
-    tokens
-}
-
-/// Where a string literal whose contents begin at `at` ends.
-fn past_string(chars: &[char], mut at: usize, line: &mut usize) -> usize {
-    while at < chars.len() {
-        match chars[at] {
-            '\\' => {
-                if chars.get(at + 1) == Some(&'\n') {
-                    *line += 1;
-                }
-                at += 2;
-            }
-            '"' => return at + 1,
-            c => {
-                if c == '\n' {
-                    *line += 1;
-                }
-                at += 1;
-            }
-        }
-    }
-    at
-}
-
-/// Where a raw string literal with `hashes` marks whose contents begin at `at` ends.
-fn past_raw_string(chars: &[char], mut at: usize, hashes: usize, line: &mut usize) -> usize {
-    while at < chars.len() {
-        if chars[at] == '"' && chars[at + 1..].iter().take_while(|&&c| c == '#').count() >= hashes {
-            return at + 1 + hashes;
-        }
-        if chars[at] == '\n' {
-            *line += 1;
-        }
-        at += 1;
-    }
-    at
-}
-
 fn word(tokens: &[Token], at: usize) -> Option<&str> {
-    match tokens.get(at) {
-        Some(Token {
-            kind: Kind::Word(word),
-            ..
-        }) => Some(word),
-        _ => None,
-    }
+    tokens.get(at).and_then(Token::word)
 }
 
 fn punct(tokens: &[Token], at: usize) -> Option<char> {
@@ -350,13 +162,7 @@ fn punct(tokens: &[Token], at: usize) -> Option<char> {
 }
 
 fn literal(tokens: &[Token], at: usize) -> Option<&str> {
-    match tokens.get(at) {
-        Some(Token {
-            kind: Kind::Literal(text, _),
-            ..
-        }) => Some(text),
-        _ => None,
-    }
+    tokens.get(at).and_then(Token::literal)
 }
 
 /// Whether the words `parts`, joined by `::`, begin at `at`.
@@ -426,8 +232,24 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
             refuse(found, file, tokens, at, name.to_owned());
         }
         // The name of a signalling tool as a name in the text (a library function of that name, as
-        // the runtime module of rustix has). The plain send word has its own rules below, since
-        // other crates define items of that name.
+        // the runtime module of rustix has).
+        if !name.is_ascii() {
+            // The compiler reads an identifier in its normal form, so a name with a letter that
+            // has other spellings (`Signal` and the Kelvin sign in `SignalKill`) is the listed
+            // name to the compiler and not to this check: no such name is read.
+            refuse(
+                found,
+                file,
+                tokens,
+                at,
+                "a name that is not ASCII".to_owned(),
+            );
+        }
+        if name == plain {
+            // The plain send word names a send of the C library, of a signal module and of a
+            // child, and no file of the recorder program holds it as a name.
+            refuse(found, file, tokens, at, plain.clone());
+        }
         if name != plain && commands.iter().any(|command| command == name) {
             refuse(
                 found,
@@ -437,18 +259,12 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
                 format!("a command word as a name: {name}"),
             );
         }
-        if (name == "libc" || name == "signal") && run(tokens, at, &[name, &plain]) {
-            refuse(found, file, tokens, at, format!("{name}::{plain}"));
-        }
         if name == "use" {
-            // Every `use` is read to its `;`: the plain send word may not be brought in by name
-            // from any path, no name may be brought in under another name (`as _` brings a trait
-            // in and names nothing), and no module may be brought in whole by a glob.
+            // Every `use` is read to its `;`: no name may be brought in under another name (`as _`
+            // brings a trait in and names nothing), and no module may be brought in whole by a
+            // glob.
             let mut next = at + 1;
             while next < tokens.len() && punct(tokens, next) != Some(';') {
-                if word(tokens, next) == Some(plain.as_str()) {
-                    refuse(found, file, tokens, next, format!("use with {plain}"));
-                }
                 if word(tokens, next) == Some("as") && word(tokens, next + 1) != Some("_") {
                     refuse(found, file, tokens, next, "use with as".to_owned());
                 }
@@ -474,22 +290,6 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
             if !plain_form {
                 refuse(found, file, tokens, at, "syscall".to_owned());
             }
-        }
-        if name == plain
-            && punct(tokens, at + 1) == Some('(')
-            && at > 0
-            && punct(tokens, at - 1) == Some('.')
-        {
-            refuse(found, file, tokens, at, format!("a method named {plain}"));
-        }
-        if name == plain
-            && at >= 2
-            && punct(tokens, at - 1) == Some(':')
-            && punct(tokens, at - 2) == Some(':')
-        {
-            // A path that ends in the plain send word, called or not: the end function of a child
-            // (`Child::<word>(child)`), a function item passed on, or any other path.
-            refuse(found, file, tokens, at, format!("a path ending in {plain}"));
         }
         if name == "concat" && punct(tokens, at + 1) == Some('!') {
             refuse(found, file, tokens, at, "concat!".to_owned());
@@ -528,9 +328,16 @@ fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
         match &tokens[at].kind {
             Kind::Punct('{') => depth += 1,
             Kind::Punct('}') => depth = depth.saturating_sub(1),
-            Kind::Literal(text, hidden) => {
-                if let Some(what) = hidden {
-                    refuse(found, file, tokens, at, (*what).to_owned());
+            Kind::Literal(text) => {
+                // The text of a doc comment (the value of a `doc` attribute) is documentation and
+                // is not read as a command.
+                let documentation = at >= 3
+                    && punct(tokens, at - 1) == Some('=')
+                    && word(tokens, at - 2) == Some("doc")
+                    && punct(tokens, at - 3) == Some('[')
+                    && punct(tokens, at + 1) == Some(']');
+                if documentation {
+                    continue;
                 }
                 let named = text
                     .split(|c: char| c.is_whitespace() || LITERAL_SEPARATORS.contains(c))
@@ -608,6 +415,17 @@ fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
                         format!("an attribute the check does not know: {}", path.join("::")),
                     );
                 }
+                if name == "link_name"
+                    && let Some(linked) = (open + 1..end).find_map(|inner| literal(tokens, inner))
+                    && (SEND_WORDS.contains(&linked)
+                        || SYS_WORDS.contains(&linked)
+                        || READ_WORDS.contains(&linked)
+                        || linked == plain_send_word()
+                        || commands.iter().any(|command| command == linked))
+                {
+                    // The name that a foreign declaration links to, written as a string.
+                    refuse(found, file, tokens, at, format!("a link name: {linked}"));
+                }
                 if name == "path"
                     && let Some(relative) = (open + 1..end).find_map(|inner| literal(tokens, inner))
                 {
@@ -638,8 +456,31 @@ fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
                 }
                 if name == "mod"
                     && let Some(module) = word(tokens, at + 1)
+                    && punct(tokens, at + 2) == Some('{')
+                {
+                    // The file a module declaration inside a module names depends on the
+                    // enclosing module's path, which this check does not follow.
+                    refuse(
+                        found,
+                        file,
+                        tokens,
+                        at,
+                        format!("an inline module: {module}"),
+                    );
+                }
+                if name == "mod"
+                    && let Some(module) = word(tokens, at + 1)
                     && punct(tokens, at + 2) == Some(';')
                 {
+                    if depth > 0 {
+                        refuse(
+                            found,
+                            file,
+                            tokens,
+                            at,
+                            format!("a module inside a block: {module}"),
+                        );
+                    }
                     if !path_named {
                         reference(file, &format!("{module}.rs"), tokens[at].line, found);
                     }
@@ -677,7 +518,18 @@ pub fn refused_words(texts: &[(&str, &str)]) -> Vec<String> {
 fn scan_recorder(texts: &[(&str, &str)]) -> Vec<Found> {
     let mut found = Vec::new();
     for (file, text) in texts {
-        let tokens = lex(text);
+        let tokens = match source_scan::read_tokens(text) {
+            Ok(tokens) => tokens,
+            Err(reason) => {
+                // A text that cannot be read is refused, never skipped.
+                found.push(Found {
+                    file: (*file).to_owned(),
+                    line: 0,
+                    word: reason.to_owned(),
+                });
+                continue;
+            }
+        };
         rule_words(file, &tokens, &mut found);
         recorder_words(file, &tokens, &mut found);
         unreadable_forms(file, &tokens, &mut found);
