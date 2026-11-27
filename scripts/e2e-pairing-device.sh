@@ -86,12 +86,14 @@
 # the background and comes back, and when the backgrounded process is ended and the application starts afresh
 # (`XCUIDevice.shared.press(.home)`, a terminate and a launch on the simulator; the Home key and the activity
 # manager's `am kill` on the emulator). Then the phone's path to the host is dropped: on the emulator the phone's
-# networks are switched (the Wi-Fi radio and the mobile data), which the emulator's phone really loses and gets
-# back; the simulator shares this machine's network and has none to switch, so the host is switched off and on
-# while the application is suspended. The phone says the host is out of contact, keeps the draft, shows Send
-# disabled and no "Applied"; with the path back, the draft is bound again within 180 s and sent once, and "Applied"
-# comes only after the host answered. The radios the leg switches are switched on again in this script's exit trap,
-# whatever the result. KR_PAIRING_FAULT=path-stays-down (emulator) or host-stays-down (simulator) leaves the path or
+# networks are taken away through the system's airplane mode, which the emulator's phone really loses and gets
+# back as a new default network (the leg reads the network's number before and after); the simulator shares this
+# machine's network and has none to switch, so the host is switched off and on while the application is
+# suspended. The phone says the host is out of contact, keeps the draft, shows Send disabled and no "Applied";
+# with the path back, the draft is bound again within 180 s and sent once, and "Applied" comes only after the host
+# answered. The airplane mode the leg switches on is switched off again in this script's exit trap, whatever the
+# result. (The emulator's own Wi-Fi network carries no connection to this machine's loopback interface, where the
+# host is, so the leg shows no change between the cellular path and Wi-Fi.) KR_PAIRING_FAULT=path-stays-down (emulator) or host-stays-down (simulator) leaves the path or
 # the host away at the return step, to show the leg stopping on a phone that never gets its host back.
 # KR_PAIRING_SHOTS is where the screenshots go (default /tmp/kr-pair-phone); KR_PAIRING_GRPC_PORT is the
 # port of the Android emulator's controller (default 8754), which must be free: the camera is moved
@@ -225,11 +227,9 @@ finish() {
         if [ "$emulator_checked" = 1 ]; then
             # The screen lock the confirmations case set, taken off again.
             "$emulator_adb" -s "$emulator_serial" shell locksettings clear --old "$screen_lock_pin" >/dev/null 2>&1
-            # The radios the reconnection leg switched off, switched on again whatever the result: the emulator's
-            # settings outlive the run.
+            # The airplane mode the reconnection leg switched on, switched off again whatever the result: the
+            # emulator's settings outlive the run.
             if [ "$radios_touched" = 1 ]; then
-                "$emulator_adb" -s "$emulator_serial" shell svc wifi enable >/dev/null 2>&1
-                "$emulator_adb" -s "$emulator_serial" shell svc data enable >/dev/null 2>&1
                 "$emulator_adb" -s "$emulator_serial" shell cmd connectivity airplane-mode disable >/dev/null 2>&1
             fi
             "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
@@ -575,6 +575,7 @@ reconnect_checks=(
 if [ "$platform" = android ]; then
     reconnect_checks+=(
         "with the phone's networks gone the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied"
+        "the phone's networks came back as a new default network, not the one it lost"
     )
 else
     reconnect_checks+=(

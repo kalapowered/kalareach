@@ -40,9 +40,9 @@ Six commands:
       Runs the reconnection leg against the sessions leg's host (`KR_PAIRING_LEG=reconnect`): the phone is
       paired with the first host, a draft is written in its first session and is kept when the application
       goes to the background and comes back and when its backgrounded process is ended and it starts afresh;
-      then the phone's Wi-Fi radio and mobile data are switched off, the phone says the host is out of contact,
-      and with them switched on again the draft is bound again and sent once. The radios are switched on again
-      whatever the result. Lines are printed as `drive` prints them.
+      then the phone's networks are taken away (airplane mode), the phone says the host is out of contact,
+      and with them given back, as a new default network, the draft is bound again and sent once. The networks
+      are given back whatever the result. Lines are printed as `drive` prints them.
 
   release <adb> <serial> <harness directory> <screenshot directory> <port> <attempts file>
       Drives the minified release build through its pairing screen, for
@@ -2172,20 +2172,28 @@ def reconnect_steps(phone: Phone, directory: Path, port: str) -> None:
     reconnect_network(phone, directory, primed)
 
 
-def set_network(phone: Phone, wifi: bool, data: bool) -> None:
-    """Switches the phone's Wi-Fi radio and its mobile data, which the emulator's phone really loses and gets back."""
-    phone.run("shell", "svc", "wifi", "enable" if wifi else "disable")
-    phone.run("shell", "svc", "data", "enable" if data else "disable")
+def set_network(phone: Phone, lost: bool) -> None:
+    """Takes the phone's networks away, or gives them back, through the system's airplane mode: the emulator's phone
+    really loses its network and gets a new one back. The radios are not switched one by one on purpose: the
+    emulator's Wi-Fi joins a network of its own once its radio is switched on again, and that network carries no
+    connection to this machine's loopback interface, where the host is, so the phone would not get its host back."""
+    phone.run("shell", "cmd", "connectivity", "airplane-mode", "enable" if lost else "disable")
+
+
+def default_network(phone: Phone) -> str:
+    """The number of the phone's default network, which the system gives anew each time the phone gets a network back."""
+    text = phone.run("shell", "dumpsys", "connectivity").stdout.decode("utf-8", "replace")
+    found = re.search(r"Active default network: (\S+)", text)
+    return found.group(1) if found else "unknown"
 
 
 def restore_network(phone: Phone) -> None:
-    """Puts the radios back on, unless the run is asked to leave the path down (`KR_PAIRING_FAULT=path-stays-down`,
-    which shows what the leg says when the phone never gets its path back: the script's exit trap still puts the
-    radios back on when the run ends)."""
+    """Gives the networks back, unless the run is asked to leave the path down (`KR_PAIRING_FAULT=path-stays-down`,
+    which shows what the leg says when the phone never gets its path back: the script's exit trap still gives the
+    networks back when the run ends)."""
     if os.environ.get("KR_PAIRING_FAULT") == "path-stays-down":
         return
-    set_network(phone, wifi=True, data=True)
-    phone.run("shell", "cmd", "connectivity", "airplane-mode", "disable")
+    set_network(phone, lost=False)
 
 
 def holds_within(phone: Phone, holds, timeout: float) -> bool:
@@ -2200,9 +2208,10 @@ def holds_within(phone: Phone, holds, timeout: float) -> bool:
 
 
 def reconnect_network(phone: Phone, directory: Path, primed: str) -> None:
-    # (c) Both of the phone's networks go: the phone says it is out of contact, keeps the draft, cannot send it and
+    # (c) The phone's networks go: the phone says it is out of contact, keeps the draft, cannot send it and
     # says nothing was applied.
-    set_network(phone, wifi=False, data=False)
+    network_before = default_network(phone)
+    set_network(phone, lost=True)
     phone.wait(lambda each: each == LOST_CONTACT, "the words for a draft that lost its host", 90)
     if composer_text(phone) != DRAFT:
         phone.give_up("the draft was changed when the phone lost its networks")
@@ -2219,7 +2228,7 @@ def reconnect_network(phone: Phone, directory: Path, primed: str) -> None:
     if os.environ.get("KR_PAIRING_FAULT") == "path-stays-down":
         print("PAIRING-NOTE KR_PAIRING_FAULT=path-stays-down: the networks are left off, to show how the leg stops", flush=True)
     else:
-        set_network(phone, wifi=True, data=True)
+        set_network(phone, lost=False)
     bound = lambda nodes: not shows(nodes, LOST_CONTACT) and send_is_enabled(nodes)
     if not holds_within(phone, bound, 60):
         # The page did not bind the draft again where it stood: the person leaves the session and opens it again.
@@ -2228,6 +2237,11 @@ def reconnect_network(phone: Phone, directory: Path, primed: str) -> None:
         open_a_session_holding(phone, 1, DRAFT)
     phone.wait_screen(bound, "the draft to be bound again", max(1.0, BOUND_AGAIN_WAIT - (time.monotonic() - started)))
     bound_after = time.monotonic() - started
+    network_after = default_network(phone)
+    if network_after in ("unknown", "none") or network_after == network_before:
+        phone.give_up(f"the phone's default network was {network_before} before the loss and is {network_after} after the return: not a new one")
+    print(f"PAIRING-NOTE the phone's default network was {network_before} before the loss and is {network_after} after the return", flush=True)
+    say("the phone's networks came back as a new default network, not the one it lost")
     if composer_text(phone) != DRAFT:
         phone.give_up("the draft was changed while the phone had no network")
     phone.shot("reconnect-networks-back")
