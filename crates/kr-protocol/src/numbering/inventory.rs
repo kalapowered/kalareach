@@ -1420,7 +1420,7 @@ pub const TABLE: &[Group] = &[
     // draft-revisions
     Group {
         class: Class::Pending(
-            "a draft's revision, which a device echoes to bind an update or an attachment: it counts every change the draft takes, among them the attachment binding that the worker's claim and its outcome both do, so a counted change exists that the owner is not shown; whether it can be kept as it is, and where the copy that goes to the plugin broker leads, is not read",
+            "a draft's revision, which a device echoes to bind an update or an attachment: it counts every change the draft takes, among them the attachment binding that the worker's claim and its outcome both do, so a counted change exists that the owner is not shown (the guard that shows another principal's draft as gone is draft_of in the transfer service, held by the case another_principals_draft_and_a_gone_draft_are_refused_alike_and_the_draft_stands); whether it can be kept as it is, and where the copy that goes to the plugin broker leads, is not read",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &[
@@ -1461,7 +1461,7 @@ pub const TABLE: &[Group] = &[
     // attention-gap
     Group {
         class: Class::Kept {
-            reason: "the first and last position of a range of the attention change log that went missing: it is shown only to a caller whose history reaches every moment, and such a caller may read every position of the environment, so the numbers count nothing it may not see",
+            reason: "the first and last position of a range of the attention change log that went missing: it is shown only to a caller whose history reaches every moment, and such a caller may read every position of the environment, so the numbers count nothing it may not see; the attention tests hold the guard in the case a_viewer_with_a_bound_is_shown_no_range_that_went_missing",
             readers: "attention.read and the omitted range of visit.changed, both of which need a history that reaches every moment; no text names a number",
             unread_holders: &[],
         },
@@ -1501,7 +1501,7 @@ pub const TABLE: &[Group] = &[
     // description-provenance
     Group {
         class: Class::Kept {
-            reason: "the context revision and the first and last event cursor of one session's description, counted by the worker of that session from 0: they count nothing outside the session, and they reach a caller only when its history reaches the whole session, and generated text only through the session's own description or the voice description, which dates generated text at the session's creation",
+            reason: "the context revision and the first and last event cursor of one session's description, counted by the worker of that session from 0: they count nothing outside the session, and they reach a caller only when its history reaches the whole session, and generated text only through the session's own description or the voice description, which dates generated text at the session's creation; the controller's history_reaches_the_session holds the guard for the whole session, and its describe tests hold it in the case generated_text_reaches_only_a_caller_whose_history_covers_the_whole_session",
             readers: "session.describe for a caller whose history reaches the session, and the voice description, admitted on the session's creation date",
             unread_holders: &[],
         },
