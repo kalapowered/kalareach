@@ -531,8 +531,8 @@ pub const PENDING_OMISSION_ROWS: &[&str] = &[
 ];
 
 /// The rows whose class is not known and which the worker numbering work finds out: the numbers of a
-/// session's output and of the drafts, receipts, frames, notifications, alerts and worker statements
-/// that count with it.
+/// session's output and of the drafts, receipts, frames, notifications, alerts, attention gaps and
+/// worker statements that count with it.
 pub const PENDING_WORKER_ROWS: &[&str] = &[
     "AgentDraftAddAttachmentParams.expected_revision",
     "AgentInstanceEvent.sequence",
@@ -542,6 +542,8 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "AttentionApprovalSlice.head",
     "AttentionBarrier.sequence",
     "AttentionBarrierAcknowledged.sequence",
+    "AttentionGap.from_sequence",
+    "AttentionGap.to_sequence",
     "AttentionHostRecord.sequence",
     "AttentionHostSlice.head",
     "AttentionQuestionRecord.sequence",
@@ -1463,12 +1465,10 @@ pub const TABLE: &[Group] = &[
     },
     // attention-gap
     Group {
-        class: Class::Kept {
-            reason: "where a range of one source's records or of the attention change log that the host can no longer read begins, and the first position present again after it (not the last position that is missing, and none when nothing after the range can be read): a gap is shown only to a caller whose history reaches every moment, and such a caller may read every position of the environment, so the numbers count nothing it may not see; the case a_viewer_with_a_bound_is_shown_no_range_that_went_missing holds this for the omitted ranges of visit.changed, and attention.read applies the same rule through the viewer's sees_gap, which that case does not exercise",
-            readers: "attention.read and the omitted range of visit.changed, both of which need a history that reaches every moment; no text names a number",
-            unread_holders: &[],
-        },
-        owner: None,
+        class: Class::Pending(
+            "class not decided: an offset or a token, decided with the output numbers and with the automation journal's numbers per grant. The numbers are the bounds of a range that a source can no longer read, and a gap of the automation journal is shown to any device with the automation right and a full history, while its bounds are positions of the one order that every grant's events share, so they count journal events that came outside that device's grants. The gaps of a session's records and of the semantic sources are correct as kept today (a caller whose history reaches every moment may read every position they count); they wait here only because a class belongs to a row, not to a source",
+        ),
+        owner: Some(Owner::WorkerNumbering),
         fields: &["AttentionGap.from_sequence", "AttentionGap.to_sequence"],
         types: &["U64"],
     },
