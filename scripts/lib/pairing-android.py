@@ -1312,11 +1312,11 @@ def press_clear_of_the_bar(phone: Phone, label: str, timeout: float = 60) -> Non
     phone.give_up(f"timed out waiting for the {label} button to show clear of the tab bar")
 
 
-def leave_session(phone: Phone) -> None:
+def leave_session(phone: Phone, within: float = 30) -> None:
     """Leaves the open session by the system's back, which leaves it as the bar's control does."""
     hide_keyboard(phone)
     phone.run("shell", "input", "keyevent", "KEYCODE_BACK")
-    phone.wait(lambda each: each.startswith("Sessions"), "the tab bar after the session was left", 30)
+    phone.wait(lambda each: each.startswith("Sessions"), "the tab bar after the session was left", within)
 
 
 def open_a_session(phone: Phone, number: int) -> None:
@@ -2005,8 +2005,43 @@ LOST_CONTACT = "Not in contact with this host. The draft is kept here."
 AWAY_SECONDS = 15
 BACKGROUND_WAIT = 90
 KILL_WAIT = 30
-BOUND_AGAIN_WAIT = 180
+# The draft is bound again within this many seconds of a change of network or of the path's return: where it
+# stands for the first IN_PLACE_WAIT of them, and after the session is left and opened again for what is left.
+RECOVERY_LIMIT = 180
+IN_PLACE_WAIT = 60
 NETWORK_WAIT = 90
+# The phone's networks are gone within this many seconds of the command for airplane mode.
+NETWORKS_GONE_WAIT = 30
+# How long the host's answer to the send is held, and the screen is read for "Applied" in that time.
+HELD_WATCH = 8
+
+
+class Limit:
+    """The time a recovery has, counted from `started`: each wait of it is cut to what is left, so that the
+    sum of the waits cannot pass the limit, and a success that came after it is refused."""
+
+    def __init__(self, seconds: float, started: float | None = None):
+        self.seconds = seconds
+        self.started = time.monotonic() if started is None else started
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started
+
+    def left(self) -> float:
+        return self.seconds - self.elapsed()
+
+    def cap(self, phone: "Phone", what: str, seconds: float) -> float:
+        """The time to wait for `what`: `seconds`, or what is left of the limit when that is less. Ends the run
+        when nothing is left."""
+        left = self.left()
+        if left <= 0:
+            phone.give_up(f"the {self.seconds:.0f} s limit had passed before {what}")
+        return min(seconds, left)
+
+    def refuse_late(self, phone: "Phone", what: str) -> None:
+        """Ends the run when `what` came after the limit."""
+        if self.elapsed() > self.seconds:
+            phone.give_up(f"{what} {self.elapsed():.0f} s in, after the {self.seconds:.0f} s limit")
 
 
 def application_is_resumed(phone: Phone) -> bool:
@@ -2064,11 +2099,18 @@ def send_is_enabled(nodes: list[dict]) -> bool:
     return any(each["label"] == "Send" and each["enabled"] for each in nodes)
 
 
-def open_a_session_holding(phone: Phone, number: int, text: str) -> None:
+def open_a_session_holding(phone: Phone, number: int, text: str, limit: Limit | None = None, after: str = "") -> None:
     """Opens the session `number` from the list and waits for its composer, which holds `text` when
-    the session has a draft and its prompt when it has none."""
-    phone.tap(phone.wait(session_row(number), f"session {number} in the list", 90, nudging=True, settle_on="Sessions"))
-    phone.wait(lambda each: each in ("Message this session", text), "the composer", 60)
+    the session has a draft and its prompt when it has none. Under a `limit` each wait is cut to what is left of
+    it, and `after` says what the session is opened after, in the words of a failure."""
+
+    def within(what: str, seconds: float) -> float:
+        return seconds if limit is None else limit.cap(phone, what, seconds)
+
+    row = f"session {number} in the list{after}"
+    phone.tap(phone.wait(session_row(number), row, within(row, 90), nudging=True, settle_on="Sessions"))
+    composer = f"the composer{after}"
+    phone.wait(lambda each: each in ("Message this session", text), composer, within(composer, 60))
 
 
 def type_the_draft(phone: Phone, text: str) -> None:
@@ -2173,16 +2215,48 @@ def reconnect_steps(phone: Phone, directory: Path, port: str) -> None:
     phone.shot("reconnect-after-fresh-start")
     host_recorded(directory, "1:2", "received-1-2-killed.txt", primed, "after the fresh start")
     print(f"PAIRING-NOTE the process {before} was ended by the system's activity manager; the fresh start is process {after}", flush=True)
-    say("a draft was kept when the system ended the backgrounded process and the application started afresh, and the host's agent was sent nothing")
+    say("a draft was kept when the backgrounded process was ended and the application started afresh, and the host's agent was sent nothing")
 
     after_cellular = reconnect_wifi_change(phone, directory)
     reconnect_network(phone, directory, after_cellular)
 
 
-def set_network(phone: Phone, lost: bool) -> None:
+def set_network(phone: Phone, lost: bool) -> subprocess.CompletedProcess:
     """Takes all of the phone's networks away, or gives them back, through the system's airplane mode: the emulator's
-    phone really loses its network and gets new ones back."""
-    phone.run("shell", "cmd", "connectivity", "airplane-mode", "enable" if lost else "disable")
+    phone really loses its network and gets new ones back. Returns the command's result."""
+    return phone.run("shell", "cmd", "connectivity", "airplane-mode", "enable" if lost else "disable")
+
+
+def command_failed(answer: subprocess.CompletedProcess) -> str:
+    """What a command that did not end well said, or nothing when it ended with 0."""
+    if answer.returncode == 0:
+        return ""
+    said = (answer.stdout + answer.stderr).decode("utf-8", "replace").strip()
+    return f"ended with {answer.returncode}{': ' + said[:200] if said else ''}"
+
+
+def lose_networks(phone: Phone) -> str:
+    """Takes the phone's networks away through airplane mode and sees that they are gone: the command ended with 0,
+    and within NETWORKS_GONE_WAIT seconds the phone holds no connected network and no default network. Returns what was
+    seen, for the check's line."""
+    if os.environ.get("KR_PAIRING_FAULT") == "networks-stay-up":
+        print("PAIRING-NOTE KR_PAIRING_FAULT=networks-stay-up: airplane mode is not switched on, to show how the leg stops", flush=True)
+    else:
+        failed = command_failed(set_network(phone, lost=True))
+        if failed:
+            phone.give_up(f"airplane mode was not switched on: the command {failed}")
+    asked = time.monotonic()
+    while time.monotonic() - asked < NETWORKS_GONE_WAIT:
+        if not connected_kinds(phone) and default_network(phone)[0] == "none":
+            seen = f"no connected network and no default network {time.monotonic() - asked:.0f} s after airplane mode was switched on"
+            print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} {seen}", flush=True)
+            return seen
+        time.sleep(1)
+    phone.give_up(
+        f"the phone still holds networks {sorted(connected_kinds(phone))} (default {default_network(phone)[0]}) "
+        f"{NETWORKS_GONE_WAIT} s after airplane mode was switched on"
+    )
+    return ""
 
 
 def default_network(phone: Phone) -> tuple[str, str]:
@@ -2279,19 +2353,12 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     wifi = wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network", NETWORK_WAIT)
     phone.run("shell", "svc", "wifi", "disable")
     mobile = wait_for_default_kind(phone, "MOBILE", "the phone to change to the cellular path", 60)
-    changed = time.monotonic()
+    limit = Limit(RECOVERY_LIMIT)
     print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} the phone's default network changed from {wifi} (WIFI) to {mobile} (MOBILE) when its Wi-Fi radio was switched off", flush=True)
     what = "the change to the cellular path"
-    said = watch_screen(phone, changed, 20, lambda nodes: shows(nodes, LOST_CONTACT), what)
+    said = watch_screen(phone, limit.started, 20, lambda nodes: shows(nodes, LOST_CONTACT), what)
     print(f"PAIRING-NOTE after the change to the cellular path the phone {'said' if said else 'did not say'} within 20 s that the host was out of contact", flush=True)
-    if not watch_screen(phone, changed, 60, stays_in_contact, what):
-        # The page did not bind the draft again where it stood: the person leaves the session and opens it again.
-        phone.shot("reconnect-on-cellular-not-bound")
-        print("PAIRING-NOTE the draft was not bound again within 60 s where it stood after the change to the cellular path; the session was left and opened again", flush=True)
-        leave_session(phone)
-        open_a_session_holding(phone, 1, DRAFT)
-    phone.wait_screen(stays_in_contact, "the draft, an enabled Send and contact with the host after the change to the cellular path", max(1.0, BOUND_AGAIN_WAIT - (time.monotonic() - changed)))
-    print(f"PAIRING-NOTE the draft was bound {time.monotonic() - changed:.0f} s after the change to the cellular path", flush=True)
+    cellular = bind_again(phone, limit, stays_in_contact, what, "reconnect-on-cellular-not-bound")
     phone.shot("reconnect-on-cellular")
     leave_session(phone)
     open_a_session(phone, 2)
@@ -2301,40 +2368,76 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     host_recorded(directory, "1:2", "received-1-2-cellular.txt", after, "after the message sent through the cellular path")
     open_a_session_holding(phone, 1, DRAFT)
     phone.wait_screen(stays_in_contact, "the draft and an enabled Send after the message sent through the cellular path", 60)
-    say("the phone changed from its Wi-Fi network to the cellular path, kept the draft with Send enabled, and the host was sent a message through the cellular path")
+    # The message went through the cellular path: it is still the phone's default network when the host's record shows it.
+    path_now = default_network(phone)[1]
+    if path_now != "MOBILE":
+        phone.give_up(f"the phone's default network is a {path_now} one after the host recorded the message sent through the cellular path")
+    say(f"the phone changed from its Wi-Fi network to the cellular path, kept the draft with Send enabled, and the host was sent a message through the cellular path detail={cellular}")
     phone.run("shell", "svc", "wifi", "enable")
     again = wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network again", NETWORK_WAIT)
-    changed = time.monotonic()
+    limit = Limit(RECOVERY_LIMIT)
     print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} the phone's default network changed from {mobile} (MOBILE) to {again} (WIFI) when its Wi-Fi radio was switched on", flush=True)
-    if not watch_screen(phone, changed, 60, stays_in_contact, "the change back to Wi-Fi"):
-        phone.shot("reconnect-back-on-wifi-not-bound")
-        print("PAIRING-NOTE the draft was not bound again within 60 s where it stood after the change back to Wi-Fi; the session was left and opened again", flush=True)
-        leave_session(phone)
-        open_a_session_holding(phone, 1, DRAFT)
-    phone.wait_screen(stays_in_contact, "the draft and an enabled Send after the change back to Wi-Fi", max(1.0, BOUND_AGAIN_WAIT - (time.monotonic() - changed)))
-    print(f"PAIRING-NOTE the draft was bound {time.monotonic() - changed:.0f} s after the change back to Wi-Fi", flush=True)
+    back = bind_again(phone, limit, stays_in_contact, "after the change back to Wi-Fi", "reconnect-back-on-wifi-not-bound")
     phone.shot("reconnect-back-on-wifi")
-    say("the phone changed back to its Wi-Fi network, kept the draft and Send was still enabled")
+    say(f"the phone changed back to its Wi-Fi network, kept the draft and Send was still enabled detail={back}")
     return after
 
 
-def holds_within(phone: Phone, holds, timeout: float) -> bool:
-    """Whether the screen's nodes are as `holds` says before `timeout` seconds have passed; unlike a wait, it fails
-    quietly, so that a caller can do what a person would do next."""
-    end = time.monotonic() + timeout
+def bind_again(phone: Phone, limit: Limit, bound, what: str, shot: str) -> str:
+    """Waits for the draft to be bound again after `what`, as a person would: it stands where it is for IN_PLACE_WAIT
+    seconds, then the person leaves the session and opens it again. The whole is held to `limit`: each wait is cut to
+    what is left of it, and a success that came after it is refused. Returns how the draft was bound, in words for the
+    check's line."""
+    after = f"after {what}"
+    how = "in place"
+    in_place = limit.cap(phone, f"the draft to be bound again {after}", IN_PLACE_WAIT)
+    if not watch_screen(phone, limit.started, in_place, bound, what):
+        phone.shot(shot)
+        print(f"PAIRING-NOTE the draft was not bound again within {in_place:.0f} s where it stood {after}; the session was left and opened again", flush=True)
+        leave_session(phone, limit.cap(phone, f"the session to be left {after}", 30))
+        open_a_session_holding(phone, 1, DRAFT, limit, f" {after}")
+        how = "after the session was reopened"
+    wanted = f"the draft to be bound again {after}, within the {limit.seconds:.0f} s limit"
+    phone.wait_screen(bound, wanted, limit.cap(phone, wanted, limit.left()))
+    limit.refuse_late(phone, f"the draft was bound again {after}")
+    print(f"PAIRING-NOTE the draft was bound {how} {limit.elapsed():.0f} s {after}", flush=True)
+    return f"bound {how} {limit.elapsed():.0f} s {after} (limit {limit.seconds:.0f} s)"
+
+
+def send_with_the_answer_held(phone: Phone, directory: Path) -> None:
+    """Presses Send while the host's agent holds its answer: the host has the draft (`sent-first.txt`), the phone
+    must not say "Applied" while the answer is held, and must say it once the answer is released."""
+    phone.press("Send")
+    touch(directory, "go-sent")
+    wait_for_file(directory, "sent-first.txt", 90)
+    end = time.monotonic() + HELD_WATCH
+    composers_read = 0
     while time.monotonic() < end:
-        if holds(phone.screen()):
-            return True
+        nodes = phone.screen()
+        if shows(nodes, "Applied"):
+            phone.give_up("the phone says an action was applied while the host's answer was held")
+        # A screen that shows nothing of the session is no evidence that "Applied" is absent.
+        if any(each["class"] == "android.widget.EditText" or each["label"] == "Send" for each in nodes):
+            composers_read += 1
         time.sleep(0.4)
-    return False
+    if composers_read < 3:
+        phone.give_up("the session's screen could not be read while the host's answer was held")
+    phone.shot("reconnect-answer-held")
+    if os.environ.get("KR_PAIRING_FAULT") == "answer-stays-held":
+        print("PAIRING-NOTE KR_PAIRING_FAULT=answer-stays-held: the host's answer is not released, to show how the leg stops", flush=True)
+    else:
+        touch(directory, "go-release")
+    phone.wait_screen(lambda nodes: shows(nodes, "Applied"), "the phone to say the send is applied once the host's answer was released", 60)
 
 
 def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
     # (c) The phone's networks go: the phone says it is out of contact, keeps the draft, cannot send it and
     # says nothing was applied.
     before_number, before_kind = default_network(phone)
-    set_network(phone, lost=True)
+    gone = lose_networks(phone)
     phone.wait(lambda each: each == LOST_CONTACT, "the words for a draft that lost its host", 90)
+    if connected_kinds(phone) or default_network(phone)[0] != "none":
+        phone.give_up("the phone holds a network again while it says it lost its host")
     if composer_text(phone) != DRAFT:
         phone.give_up("the draft was changed when the phone lost its networks")
     send = phone.find(lambda each: each == "Send")
@@ -2343,22 +2446,18 @@ def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
     if phone.find(lambda each: each == "Applied") is not None:
         phone.give_up("the phone says an action was applied while it has no network")
     phone.shot("reconnect-networks-gone")
-    say("with the phone's networks gone the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied")
+    say(f"with the phone's networks gone the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied detail={gone}")
 
     # The networks come back: the draft is bound to its session again within 180 s, and is sent once.
-    started = time.monotonic()
+    limit = Limit(RECOVERY_LIMIT)
     if os.environ.get("KR_PAIRING_FAULT") == "path-stays-down":
         print("PAIRING-NOTE KR_PAIRING_FAULT=path-stays-down: the networks are left off, to show how the leg stops", flush=True)
     else:
-        set_network(phone, lost=False)
+        failed = command_failed(set_network(phone, lost=False))
+        if failed:
+            phone.give_up(f"airplane mode was not switched off: the command {failed}")
     bound = lambda nodes: not shows(nodes, LOST_CONTACT) and send_is_enabled(nodes)
-    if not holds_within(phone, bound, 60):
-        # The page did not bind the draft again where it stood: the person leaves the session and opens it again.
-        print("PAIRING-NOTE the draft was not bound again within 60 s where it stood; the session was left and opened again", flush=True)
-        leave_session(phone)
-        open_a_session_holding(phone, 1, DRAFT)
-    phone.wait_screen(bound, "the draft to be bound again", max(1.0, BOUND_AGAIN_WAIT - (time.monotonic() - started)))
-    bound_after = time.monotonic() - started
+    returned = bind_again(phone, limit, bound, "the networks' return", "reconnect-networks-back-not-bound")
     after_number, after_kind = default_network(phone)
     if after_kind in ("unknown", "none") or after_number == before_number:
         phone.give_up(f"the phone's default network was {before_number} ({before_kind}) before the loss and is {after_number} ({after_kind}) after the return: not a new one")
@@ -2367,19 +2466,15 @@ def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
     if composer_text(phone) != DRAFT:
         phone.give_up("the draft was changed while the phone had no network")
     phone.shot("reconnect-networks-back")
-    phone.press("Send")
-    touch(directory, "go-sent")
-    wait_for_file(directory, "sent-first.txt", 90)
-    # The phone itself says the send is applied once the host has answered it, and sends nothing more for it.
-    phone.wait_screen(lambda nodes: shows(nodes, "Applied"), "the phone to say the send is applied", 60)
+    # The host's agent holds its answer to the draft, so that "Applied" can only come once the answer is released.
+    send_with_the_answer_held(phone, directory)
     phone.shot("reconnect-draft-sent")
     touch(directory, "go-counted")
     wait_for_file(directory, "sent-result.txt", 90)
     if read(directory, "sent-result.txt") != f"prompts=1 text={DRAFT}":
         raise SystemExit(f"the agent was not sent the draft once: {read(directory, 'sent-result.txt')}")
     host_recorded(directory, "1:2", "received-1-2-final.txt", recorded.replace("h1s1=0", "h1s1=1"), "after the draft was sent")
-    print(f"PAIRING-NOTE the draft was bound again {bound_after:.0f} s after the networks came back", flush=True)
-    say("the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered")
+    say(f"the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered detail={returned}; the host's answer was held {HELD_WATCH} s with no Applied and then released")
 
 
 # ---- The release build's verified TLS ----------------------------------------------------------

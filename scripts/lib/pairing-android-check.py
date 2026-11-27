@@ -12,15 +12,22 @@ The page's rule is `spokenAddress`, and its own cases hold it to a table of writ
 what is said for each (`apps/companion/test/service-address.test.ts`): a name, a name with a port, an
 IPv4 address, and an IPv6 literal, each with or without a port. This holds the driver's rule to the
 same table, read from that file, so that neither can change without the other.
+
+It also runs the reconnection leg's loss and return (`reconnect_network`) against a fake phone on a clock the cases
+move, so that the leg's own guards are held to account: the airplane-mode command's result and the phone's networks
+being gone, the 180 s limit on the draft being bound again, and "Applied" staying away while the host's answer is held.
 """
 
+import contextlib
 import importlib.util
+import io
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Loading the driver by path must leave no compiled copy beside it.
 sys.dont_write_bytecode = True
@@ -287,6 +294,248 @@ class PairedPicker(unittest.TestCase):
         self.assertIn("Take a photo", pairing.paired_picker_fault(self.screen(camera=node("Take a photo"))) or "")
         # Nothing says why there is no camera.
         self.assertIsNotNone(pairing.paired_picker_fault(self.screen(notice=None)))
+
+
+class Clock:
+    """The time the cases move: a sleep takes the seconds it is told to, and `on_sleep` is the host's turn."""
+
+    def __init__(self):
+        self.now = 5000.0
+        self.on_sleep = lambda: None
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.on_sleep()
+
+
+class ReconnectFakePhone(pairing.Phone):
+    """A phone in a session that holds the draft, as far as the loss and the return of the leg read it: airplane mode,
+    the system's networks, the session's screen and the list the session is opened from. `how` says what it does:
+    the airplane-mode commands' results, whether the networks follow them, when the page binds the draft where it
+    stands (`bound_in_place_after`, seconds after the return) or in the session opened again (`reopen_bind_after`),
+    when the list shows its rows (`list_row_after`), how long a reopened composer takes, and what a screen read takes."""
+
+    SEND = [100, 1000, 300, 1100]
+    ROW = [100, 300, 900, 500]
+
+    def __init__(self, clock: Clock, shots: Path, **how):
+        super().__init__("adb", "fake", shots)
+        self.clock = clock
+        self.how = {
+            "enable_code": 0,
+            "disable_code": 0,
+            "networks_follow": True,
+            "bound_in_place_after": 6,
+            "reopen_bind_after": None,
+            "list_row_after": 5,
+            "composer_after_tap": 1,
+            "read_takes": 0.5,
+            "applied_at_once": False,
+            "flap_back_after": None,
+            "blank_after_send": False,
+            **how,
+        }
+        self.airplane = False
+        self.present = True
+        self.number = 102
+        self.returned_at = None
+        self.screen_name = "session"
+        self.opened_at = -1e9
+        self.reopened = False
+        self.send_pressed = False
+        self.released = False
+        self.enabled_at = 0.0
+
+    def bound(self) -> bool:
+        if self.airplane or self.returned_at is None and not self.present:
+            return False
+        if self.returned_at is None:
+            return True
+        waited = self.clock.now - self.returned_at
+        if self.reopened:
+            after = self.how["reopen_bind_after"]
+            return after is None or waited >= after
+        after = self.how["bound_in_place_after"]
+        return after is not None and waited >= after
+
+    def connectivity(self) -> bytes:
+        flapped = self.how["flap_back_after"] is not None and self.clock.now - self.enabled_at >= self.how["flap_back_after"]
+        if not self.present and not flapped:
+            return b"Active default network: none\nairplane_mode_on=1\n"
+        return (
+            f"Active default network: {self.number}\n"
+            f"  NetworkAgentInfo{{network{{{self.number}}}  handle{{1}}  ni{{WIFI[] CONNECTED extra: x}} created=now\n"
+        ).encode()
+
+    def run(self, *arguments, timeout=60):
+        done = lambda out=b"", code=0: subprocess.CompletedProcess(arguments, code, out, b"")
+        command = " ".join(arguments)
+        if command == "shell cmd connectivity airplane-mode enable":
+            self.airplane = True
+            self.enabled_at = self.clock.now
+            self.present = self.present and not self.how["networks_follow"]
+            return done(code=self.how["enable_code"])
+        if command == "shell cmd connectivity airplane-mode disable":
+            self.airplane = False
+            # A network the system gave back is a new one; so is the one a network that never went was replaced by.
+            self.present = True
+            self.number += 2
+            self.returned_at = self.clock.now
+            return done(code=self.how["disable_code"])
+        if command == "shell dumpsys connectivity":
+            return done(self.connectivity())
+        if command == "shell dumpsys input_method":
+            return done(b"mInputShown=false")
+        if command == "shell input keyevent KEYCODE_BACK":
+            self.screen_name = "list"
+            return done()
+        if arguments[:3] == ("shell", "input", "tap"):
+            x, y = int(arguments[3]), int(arguments[4])
+            inside = lambda box: box[0] <= x <= box[2] and box[1] <= y <= box[3]
+            if self.screen_name == "session" and inside(self.SEND) and self.bound():
+                self.send_pressed = True
+            if self.screen_name == "list" and inside(self.ROW) and self.row_shown():
+                self.screen_name, self.opened_at, self.reopened = "session", self.clock.now, True
+            return done()
+        if arguments[:2] == ("exec-out", "screencap"):
+            return done(b"png")
+        raise AssertionError(f"the fake phone was given {command}")
+
+    def row_shown(self) -> bool:
+        return self.returned_at is not None and self.clock.now - self.returned_at >= self.how["list_row_after"]
+
+    def screen(self) -> list[dict]:
+        node = lambda label, box, cls="android.widget.TextView", enabled=True: {
+            "label": label, "id": "", "class": cls, "box": box, "enabled": enabled, "focused": False,
+        }
+        nodes = []
+        if self.screen_name == "list":
+            nodes.append(node("Sessions", [0, 2000, 300, 2100]))
+            nodes.append(node("Session 1", self.ROW) if self.row_shown() else node("No host is being reached.", [0, 0, 1, 1]))
+        elif self.send_pressed and self.how["blank_after_send"]:
+            pass
+        elif self.clock.now - self.opened_at >= (self.how["composer_after_tap"] if self.reopened else 0):
+            bound = self.bound()
+            nodes.append(node(pairing.DRAFT, [0, 800, 900, 900], "android.widget.EditText"))
+            nodes.append(node("Send", self.SEND, "android.widget.Button", enabled=bound and not self.send_pressed))
+            if not bound:
+                nodes.append(node(pairing.LOST_CONTACT, [0, 700, 900, 780]))
+            if self.send_pressed and (self.released or self.how["applied_at_once"]):
+                nodes.append(node("Applied", [0, 600, 900, 680]))
+        self.clock.now += self.how["read_takes"]
+        return nodes
+
+
+class FakeHost:
+    """The host's files the leg reads and writes: the draft reaches its agent once Send is pressed and `go-sent` is
+    written; its answer is held until `go-release` is written; the count is written once `go-counted` is."""
+
+    def __init__(self, directory: Path, phone: ReconnectFakePhone):
+        self.directory, self.phone = directory, phone
+
+    def step(self) -> None:
+        if (self.directory / "go-sent").exists() and self.phone.send_pressed:
+            (self.directory / "sent-first.txt").write_text("sent\n")
+        if (self.directory / "go-release").exists():
+            self.phone.released = True
+        if (self.directory / "go-counted").exists():
+            (self.directory / "sent-result.txt").write_text(f"prompts=1 text={pairing.DRAFT}\n")
+
+
+class LossAndReturn(unittest.TestCase):
+    """`reconnect_network` on a fake phone: the networks go, the draft is bound again after they come back, and
+    the draft is sent with the host's answer held."""
+
+    def leg(self, fault: str = "", **how) -> str:
+        """Runs the loss and the return and returns what the leg printed; a stop raises SystemExit."""
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder:
+            directory, shots = Path(folder) / "harness", Path(folder) / "shots"
+            directory.mkdir()
+            shots.mkdir()
+            phone = ReconnectFakePhone(clock, shots, **how)
+            clock.on_sleep = FakeHost(directory, phone).step
+            printed = io.StringIO()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+                stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+                stack.enter_context(mock.patch.object(pairing, "host_recorded", lambda *each, **kept: None))
+                stack.enter_context(mock.patch.dict(pairing.os.environ, {"KR_PAIRING_FAULT": fault}))
+                stack.enter_context(contextlib.redirect_stdout(printed))
+                pairing.reconnect_network(phone, directory, "h1s1=0 h1s2=2 h2s1=0 target=h1s2 text=x")
+            return printed.getvalue()
+
+    def stops(self, fault: str = "", **how) -> str:
+        with self.assertRaises(SystemExit) as stopped:
+            self.leg(fault, **how)
+        return str(stopped.exception)
+
+    def test_a_draft_bound_where_it_stands_is_reported_as_bound_in_place_with_its_seconds(self):
+        said = self.leg()
+        self.assertRegex(said, r"detail=bound in place \d+ s after the networks' return \(limit 180 s\)")
+        self.assertIn("no connected network and no default network", said)
+
+    def test_a_draft_bound_after_the_session_was_reopened_is_reported_as_that(self):
+        said = self.leg(bound_in_place_after=None, list_row_after=70, composer_after_tap=3)
+        self.assertRegex(said, r"detail=bound after the session was reopened \d+ s after the networks' return \(limit 180 s\)")
+
+    def test_a_reopen_that_cannot_finish_within_the_limit_stops_the_leg_at_the_limit(self):
+        # The list shows its row at 140 s and the composer takes 50 s more: each wait alone is inside its own bound,
+        # and the draft is bound at 191 s.
+        said = self.stops(bound_in_place_after=None, list_row_after=140, composer_after_tap=50)
+        self.assertIn("timed out waiting for the composer after the networks' return", said)
+
+    def test_a_draft_bound_after_the_limit_is_refused(self):
+        # Each read of the screen takes 3 s: the one that finds the draft bound began before the limit and ended after it.
+        said = self.stops(bound_in_place_after=None, list_row_after=100, reopen_bind_after=177.5, read_takes=3)
+        self.assertIn("after the 180 s limit", said)
+
+    def test_a_reopen_that_ends_after_the_limit_leaves_no_time_for_the_last_wait(self):
+        # The list shows its row at 110 s and the composer 55 s after the tap, and each read of the screen takes 3 s: the read
+        # that finds the composer began before the limit and ended after it.
+        said = self.stops(bound_in_place_after=None, list_row_after=110, composer_after_tap=55, read_takes=3)
+        self.assertIn("the 180 s limit had passed before the draft to be bound again after the networks' return", said)
+
+    def test_the_wait_for_the_list_row_of_the_reopen_names_the_return(self):
+        said = self.stops(bound_in_place_after=None, list_row_after=500)
+        self.assertIn("session 1 in the list after the networks' return", said)
+
+    def test_airplane_mode_that_the_command_refused_is_not_a_loss(self):
+        said = self.stops(enable_code=1)
+        self.assertIn("airplane mode was not switched on: the command ended with 1", said)
+
+    def test_words_on_the_screen_and_a_new_network_number_are_not_a_loss_while_the_phone_holds_its_networks(self):
+        said = self.stops(networks_follow=False)
+        self.assertIn("the phone still holds networks ['WIFI'] (default 102) 30 s after airplane mode was switched on", said)
+
+    def test_networks_that_are_back_when_the_words_show_are_not_a_loss(self):
+        # They were gone when the command ended and came back before the words were read.
+        said = self.stops(flap_back_after=0.2)
+        self.assertIn("the phone holds a network again while it says it lost its host", said)
+
+    def test_airplane_mode_that_cannot_be_switched_off_ends_the_leg(self):
+        said = self.stops(disable_code=1)
+        self.assertIn("airplane mode was not switched off: the command ended with 1", said)
+
+    def test_a_phone_that_says_applied_while_the_answer_is_held_stops_the_leg(self):
+        said = self.stops(applied_at_once=True)
+        self.assertIn("the phone says an action was applied while the host's answer was held", said)
+
+    def test_a_screen_that_shows_nothing_of_the_session_is_no_evidence_that_applied_is_away(self):
+        said = self.stops(blank_after_send=True)
+        self.assertIn("the session's screen could not be read while the host's answer was held", said)
+
+    def test_a_host_answer_that_is_never_released_leaves_applied_away(self):
+        said = self.stops("answer-stays-held")
+        self.assertIn("the phone to say the send is applied once the host's answer was released", said)
+
+    def test_applied_comes_once_the_answer_is_released_and_the_line_says_so(self):
+        said = self.leg()
+        self.assertIn("Applied came only after the host answered detail=bound in place", said)
+        self.assertIn("the host's answer was held 8 s with no Applied and then released", said)
 
 
 if __name__ == "__main__":
