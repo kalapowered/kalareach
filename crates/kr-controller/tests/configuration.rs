@@ -1774,6 +1774,11 @@ async fn limit_words(controller: &kr_controller::service::Controller, key: &str)
         .map(|said| said.as_str().to_owned())
 }
 
+/// Whether a row's words, when it has any, contain `part`.
+fn says(words: &Option<String>, part: &str) -> bool {
+    words.as_deref().is_some_and(|said| said.contains(part))
+}
+
 /// KR-REQ-09.22: the words about connections that are already open stay on a row whose limit was
 /// lower and is at its maximum again, until the daemon restarts, which ends every connection; a
 /// daemon that never held a lower number never prints them. The host does not know its
@@ -1798,8 +1803,8 @@ async fn the_words_about_open_connections_stay_after_a_limit_is_raised_until_a_r
         })))
         .await
         .expect("limits inside their ranges");
-    let lower = limit_words(&controller, INPUT).await.expect("words");
-    assert!(lower.contains("connections already open keep"), "{lower}");
+    let lower = limit_words(&controller, INPUT).await;
+    assert!(says(&lower, "connections already open keep"), "{lower:?}");
 
     // Back to the maximum by leaving the limits out: the numbers are the compiled ones again.
     controller
@@ -1810,14 +1815,12 @@ async fn the_words_about_open_connections_stay_after_a_limit_is_raised_until_a_r
         controller.limits_in_force().accepted.input_frame_bytes,
         65_536
     );
-    let input = limit_words(&controller, INPUT).await.expect("words stay");
-    assert!(input.contains("connections already open keep"), "{input}");
-    let mutations = limit_words(&controller, MUTATIONS)
-        .await
-        .expect("words stay");
+    let input = limit_words(&controller, INPUT).await;
+    assert!(says(&input, "connections already open keep"), "{input:?}");
+    let mutations = limit_words(&controller, MUTATIONS).await;
     assert!(
-        mutations.contains("holds itself to the value it was told"),
-        "{mutations}"
+        says(&mutations, "holds itself to the value it was told"),
+        "{mutations:?}"
     );
     assert_eq!(
         limit_words(&controller, "limits.control_frame_bytes").await,

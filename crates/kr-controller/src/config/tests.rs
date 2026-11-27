@@ -2927,6 +2927,38 @@ fn a_limit_that_was_lower_keeps_the_words_about_open_connections_at_its_maximum(
     );
 }
 
+/// KR-REQ-09.22: a number below its maximum sets the limit's flag, and raising the numbers keeps
+/// every flag that was set, so that a daemon forgets a lower number only by starting again.
+#[test]
+fn a_flag_set_by_a_lower_number_is_kept_when_the_numbers_are_raised() {
+    let maximum = AcceptedLimits::default();
+    let lower = AcceptedLimits {
+        control_frame_bytes: maximum.control_frame_bytes - 1,
+        input_frame_bytes: maximum.input_frame_bytes - 1,
+        outstanding_mutations: maximum.outstanding_mutations - 1,
+        send_queue_bytes: maximum.send_queue_bytes - 1,
+        ..maximum
+    };
+    let every_flag = LimitsNarrowed {
+        control_frame_bytes: true,
+        input_frame_bytes: true,
+        outstanding_mutations: true,
+        send_queue_bytes: true,
+    };
+    assert_eq!(LimitsNarrowed::of(lower), every_flag);
+    assert_eq!(LimitsNarrowed::of(maximum), LimitsNarrowed::default());
+    assert_eq!(
+        LimitsNarrowed::default().with(lower),
+        every_flag,
+        "a lower number sets its flag"
+    );
+    assert_eq!(
+        every_flag.with(maximum),
+        every_flag,
+        "a raise to the maximum clears none"
+    );
+}
+
 /// KR-REQ-09.22: a count of the running sessions that could not be taken is said to be unknown on
 /// the four rows that carry words, and is not read as none; it replaces the two counts, and the
 /// number still enforced and the open connections' words follow it.
