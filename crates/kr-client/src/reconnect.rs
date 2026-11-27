@@ -68,10 +68,7 @@ impl ReconnectLoop {
     /// A connection that lasted long enough to count as stable resets the ladder; one that died
     /// immediately does not, so a host that accepts and then drops is not retried every 250 ms.
     pub fn disconnected(&mut self) -> Duration {
-        if let Some(connected_at) = self.connected_at.take() {
-            self.backoff.observe_connection(connected_at.elapsed());
-        }
-        self.backoff.next_delay()
+        self.end_connection(Backoff::next_delay)
     }
 
     /// Returns the current ceiling, before jitter.
@@ -83,10 +80,17 @@ impl ReconnectLoop {
     /// Like [`ReconnectLoop::disconnected`], with the draw of the delay chosen by the case.
     #[cfg(test)]
     fn disconnected_with(&mut self, draw: impl FnOnce() -> Option<u64>) -> Duration {
+        self.end_connection(|backoff| backoff.next_delay_with(draw))
+    }
+
+    /// Ends the connection: takes the time it was established, so that it counts once, tells the
+    /// backoff how long it lasted, and returns the next delay as `next_delay` picks it. The shipped
+    /// method and the one that a case gives a draw both end a connection here.
+    fn end_connection(&mut self, next_delay: impl FnOnce(&mut Backoff) -> Duration) -> Duration {
         if let Some(connected_at) = self.connected_at.take() {
             self.backoff.observe_connection(connected_at.elapsed());
         }
-        self.backoff.next_delay_with(draw)
+        next_delay(&mut self.backoff)
     }
 }
 
