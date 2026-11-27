@@ -314,8 +314,9 @@ no valid moment for its generation, as one migrated from an earlier release is u
 change, cannot say when the change took effect: the daemon then carries only what is produced after
 the later of the change and its own start, and counts what that keeps out as "produced before
 privacy mode last changed or this daemon last started, whichever is later". Each of the two counts
-covers only the entries that the caller's history reaches, so a device whose history begins after
-the change is told none of them. The moment is read
+covers only the entries that the caller's history reaches. The first count is drawn at the change
+and the second at the later of the change and the daemon's start. A device whose history begins
+after the line that a count is drawn at is told none of that count. The moment is read
 inside the record's transaction, after every wait the change has, and published as it was stored.
 It is never before the moment the change was asked for, which `kr privacy status` shows, and a
 wait for a reader or for the store can put it later. The daemon carries what is stamped after the
