@@ -134,6 +134,10 @@ pub struct Item {
     /// How many times the condition occurred, including suppressed repeats.
     pub occurrences: u64,
     /// When the condition was first observed: the earliest moment any occurrence of it is dated.
+    ///
+    /// It is the first key of the order the inbox is read in and the second key, after the level,
+    /// of the choice of the item let go of for want of room, so a repeat dated earlier moves the
+    /// item up the list and makes it go sooner among items of its level.
     pub first_seen_ms: TimestampMs,
     /// When it was last observed.
     pub last_seen_ms: TimestampMs,
@@ -394,12 +398,11 @@ pub struct Announcement {
 /// One actor's acknowledgement of one item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemAck {
-    /// The item revision the acknowledgement was made at.
+    /// The host's own revision of the item when it was acknowledged. It is never the number the
+    /// caller named: a caller whose grant starts at a moment names a token, which is not stored.
     ///
     /// A later occurrence, or the condition ending and returning, gives the item a later revision,
-    /// and the acknowledgement does not cover it. A caller whose grant starts at a moment is shown
-    /// a number it can send back and compare for equality and cannot put in order, and a number
-    /// that is not the item's current one records nothing and is not refused.
+    /// and the acknowledgement does not cover it.
     pub revision: u64,
     /// When the actor acknowledged it.
     pub at_ms: TimestampMs,
@@ -713,9 +716,11 @@ impl Engine {
     /// The owner and a device whose grant starts at the beginning of time are shown the host's own
     /// revision. A device whose history has a bound is shown a token of the item's key, its
     /// revision and the bound ([`crate::key::KeySecret::item_token`]): it changes at each
-    /// occurrence, is unrelated across items, and can be compared for equality and for nothing
-    /// else, so it says nothing of how many revisions the host handed out before the device's
-    /// history began.
+    /// occurrence and can be compared for equality and for nothing else, so it says nothing of how
+    /// many revisions the host handed out before the device's history began. It names an item and
+    /// not a device, so two devices with one bound are shown one number for an item, and two
+    /// tokens of different items or revisions are equal with a chance of about 2 to the power of
+    /// minus 60 for a pair.
     #[must_use]
     pub fn shown_revision(&self, viewer: &Viewer<'_>, item: &Item) -> u64 {
         match viewer.numbering_bound() {
@@ -749,7 +754,12 @@ impl Engine {
     /// dispatches an action act on, so a request is refused at admission exactly when it is
     /// refused at execution. A revision past an item's own is one the host never handed out to the
     /// owner or to a device whose grant starts at the beginning of time. A device whose history has
-    /// a bound names tokens, and no number it names is past anything: it is never refused.
+    /// a bound names tokens, and no number it names is past anything, so this check never refuses
+    /// it. A number the store cannot hold (above 9223372036854775807) is refused as an invalid
+    /// argument by the daemon before this check is asked, whoever the caller is; no token is that
+    /// large. A token held
+    /// from a grant with a bound is above every revision the host hands out, so named under a grant
+    /// that starts at the beginning of time it is refused as ahead, and the device reads again.
     ///
     /// # Errors
     ///
@@ -784,7 +794,8 @@ impl Engine {
     /// that has moved on, has gone, or is outside the caller's scope is returned as stale and
     /// nothing is recorded for it, and so is any other number a caller with a bound names, so an
     /// acknowledgement never covers work the caller did not see and never tells a caller anything
-    /// about an item it may not see.
+    /// about an item it may not see. What is recorded is the item's own revision, and never the
+    /// number the caller named.
     ///
     /// Nothing about the host's own reminders changes. Section 23 makes an acknowledgement affect
     /// only the actor that made it, so one device marking an approval seen does not stop the host

@@ -686,7 +686,9 @@ impl Attention {
     ///
     /// A host asks before it dispatches, so a request the store will refuse is a rejection of the
     /// action rather than an outcome nobody can establish. A device whose history has a bound names
-    /// the tokens it was shown, and is never refused for the number it names.
+    /// the tokens it was shown, and this check never refuses it for the number it names; a number
+    /// the store cannot hold (above 9223372036854775807) is refused as an invalid argument by the
+    /// daemon before it, whoever the caller is.
     ///
     /// # Errors
     ///

@@ -3457,7 +3457,7 @@
           "description": "This actor's acknowledgement revision after the change."
         },
         "stale": {
-          "description": "The keys nothing was recorded for, in the order they were given.\n\nAn item that has moved past the revision the caller named, that has gone, or that this\ncaller may not see is stale: the caller saw something that is no longer what the host\nholds, and acknowledging it would cover work nobody has looked at.",
+          "description": "The keys nothing was recorded for, in the order they were given.\n\nAn item that has gone, that this caller may not see, or that is named at a number that is\nnot the item's current one is stale: the caller saw something that is no longer what the\nhost holds, and acknowledging it would cover work nobody has looked at.",
           "items": {
             "$ref": "#/$defs/AttentionKey"
           },
@@ -3897,7 +3897,7 @@
     },
     "AttentionItemRevision": {
       "additionalProperties": false,
-      "description": "One item as the caller saw it: its key and the revision it was at.\n\nA new occurrence of a condition, or the condition ending and coming back, gives the item a\nrevision that no earlier acknowledgement names. A caller whose grant starts at a moment is\nshown a number it can send back and compare for equality and cannot put in order, and a number\nthat is not the item's current one records nothing and is not refused. A key whose item has\ngone, moved past the named revision or is outside what the actor may see records nothing and is\nanswered as stale; for the owner and a device whose grant starts at the beginning of time a\nrevision beyond the item's own refuses the whole request with nothing written.",
+      "description": "One item as the caller saw it: its key and the revision it was at.\n\nA new occurrence of a condition, or the condition ending and coming back, gives the item a\nrevision that no earlier acknowledgement names. A caller whose grant starts at a moment is\nshown a number it can send back and compare for equality and cannot put in order. A key whose\nitem has gone or is outside what the actor may see, and a key named at a number that is not the\nitem's current one, record nothing and are answered as stale. A number above 9223372036854775807\nrefuses the whole request as an invalid argument, for every caller. For the owner and a device whose grant starts at the beginning of time, a revision beyond the item's own,\nbelow that number, refuses the whole request with nothing written; a number a device holds from\na grant that has a bound reads as such a revision under a grant that starts at the beginning of\ntime, and the device reads the items again.",
       "properties": {
         "key": {
           "$ref": "#/$defs/AttentionKey",

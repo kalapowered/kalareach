@@ -156,8 +156,11 @@ impl KeySecret {
 
     /// Returns the token a reader whose history reaches back to `bound` (milliseconds) is shown for
     /// `revision` of the item `key` names: the key's form of [`Domain::Revision`], drawn from the
-    /// item's key and the bound, so it is the same on every read, changes with the revision, and says
-    /// nothing of any other item's.
+    /// item's key and the bound, so it is the same on every read and changes with the revision. It
+    /// depends on those three and on nothing of the device that holds it. Its 60 variable bits make
+    /// two tokens of different items, revisions or bounds equal with a chance of about 2 to the
+    /// power of minus 60 for a pair, and a bound that returns to an earlier value shows the earlier
+    /// tokens again.
     #[must_use]
     pub fn item_token(&self, key: &AttentionKey, revision: u64, bound: u64) -> u64 {
         self.token(

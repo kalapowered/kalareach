@@ -6937,11 +6937,13 @@ export interface AttentionAcknowledgeParams {
  *
  * A new occurrence of a condition, or the condition ending and coming back, gives the item a
  * revision that no earlier acknowledgement names. A caller whose grant starts at a moment is
- * shown a number it can send back and compare for equality and cannot put in order, and a number
- * that is not the item's current one records nothing and is not refused. A key whose item has
- * gone, moved past the named revision or is outside what the actor may see records nothing and is
- * answered as stale; for the owner and a device whose grant starts at the beginning of time a
- * revision beyond the item's own refuses the whole request with nothing written.
+ * shown a number it can send back and compare for equality and cannot put in order. A key whose
+ * item has gone or is outside what the actor may see, and a key named at a number that is not the
+ * item's current one, record nothing and are answered as stale. A number above 9223372036854775807
+ * refuses the whole request as an invalid argument, for every caller. For the owner and a device whose grant starts at the beginning of time, a revision beyond the item's own,
+ * below that number, refuses the whole request with nothing written; a number a device holds from
+ * a grant that has a bound reads as such a revision under a grant that starts at the beginning of
+ * time, and the device reads the items again.
  */
 export interface AttentionItemRevision {
   /**
@@ -6972,9 +6974,9 @@ export interface AttentionAcknowledgeResult {
   /**
    * The keys nothing was recorded for, in the order they were given.
    *
-   * An item that has moved past the revision the caller named, that has gone, or that this
-   * caller may not see is stale: the caller saw something that is no longer what the host
-   * holds, and acknowledging it would cover work nobody has looked at.
+   * An item that has gone, that this caller may not see, or that is named at a number that is
+   * not the item's current one is stale: the caller saw something that is no longer what the
+   * host holds, and acknowledging it would cover work nobody has looked at.
    */
   stale: AttentionKey[]
 }
