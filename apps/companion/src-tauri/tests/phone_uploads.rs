@@ -8887,6 +8887,9 @@ struct Resolved {
     root: PathBuf,
     desk: Arc<Desk>,
     sender: Arc<testing::Hold>,
+    /// Lets the first sender that comes to its first line go on, and answers whether the upload's
+    /// copy existed while that sender was held there.
+    first_sender: tokio::task::JoinHandle<bool>,
     sender_of: Paired,
     adopted: Adopted,
     _phone: Phone,
@@ -8914,6 +8917,7 @@ impl Resolved {
             root,
             desk,
             sender,
+            first_sender,
             sender_of,
             adopted,
             _phone,
@@ -8935,6 +8939,14 @@ impl Resolved {
                 entries: entries_in(&root),
             })
         };
+        if first_sender.is_finished() {
+            assert!(
+                first_sender.await.expect("the watcher of the sender ran"),
+                "the resolution started a sender for an upload whose copy does not exist"
+            );
+        } else {
+            first_sender.abort();
+        }
         if phase == Some("sending") {
             passed(&sender, 1).await;
             assert!(
@@ -8981,6 +8993,22 @@ async fn a_cleanup_whose_work_panics_waits_for_the_send(setup: PanickingCleanup)
     let stopped = testing::hold_at(key, Point::Stopped);
     let tail = testing::hold_awaited(key, Awaited::BeforeTail);
     let sender = testing::hold_at(key, Point::SenderStarting);
+    // A resolution may start a sender for the upload, on the newest connection of its account, while
+    // the next barrier of the forget has not yet taken the key. That barrier then stops the sender
+    // and waits for it, and the sender waits at its hold: a hold that only the end of the case
+    // lets go would keep the desk's tasks running for ever. The watcher lets the first sender go
+    // at once, and reads the copy while the sender is held at its first line.
+    let first_sender = {
+        let (sender, root) = (Arc::clone(&sender), root.clone());
+        tokio::spawn(async move {
+            while sender.passed() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let copy = testing::read_copy(&root, key).is_some();
+            sender.release();
+            copy
+        })
+    };
     let panics = testing::arm(key, Fault::PanicInWork);
     let fault = setup.fault.map(|fault| testing::arm(key, fault));
     let send = {
@@ -9059,6 +9087,7 @@ async fn a_cleanup_whose_work_panics_waits_for_the_send(setup: PanickingCleanup)
         root,
         desk,
         sender,
+        first_sender,
         sender_of,
         adopted,
         _phone: phone,
