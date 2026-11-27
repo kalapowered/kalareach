@@ -88,9 +88,14 @@
 # application's probe reads what native code holds of capture at every look, and the script judges that
 # record against the times of its own action (`scripts/lib/voice-call-capture-silenced.sh`).
 # `KR_SILENCE_ACTION=none` leaves the action out: the control, in which the checks for the changed state
-# fail by their own names. What this shows is what a recording the system silenced does to the
-# application and to its screen; another application's capture, Siri, a call, a headset or a phone's
-# privacy switch need a phone.
+# fail by their own names. `KR_SILENCE_ACTION=hold` makes the action and keeps it through the looks at
+# the recovery, which fail by their own names, and the run's end puts the operation back. The operation
+# is changed only where its first mode can be read and put back, a record of that mode is kept beside the
+# virtual device's own files until the operation reads as it did, and the next start of any leg that
+# checks the device's name puts it back from a record that a run left (`scripts/lib/android-avd.sh`); an
+# operation that cannot be confirmed back fails the run. What this shows is what a recording the system
+# silenced does to the application and to its screen; another application's capture, Siri, a call, a
+# headset or a phone's privacy switch need a phone.
 #
 # `delegating` with no leg runs them all, one after another, with one build and one device. The
 # simulator has no recorder, so a run with the peer's file naming a synthetic recorder gives the call
@@ -189,10 +194,12 @@ peer_token=""
 # The loopback port of the stand-in the run forwarded into the emulator, set once it has, so that
 # only that forward is removed.
 service_forward=""
-# The emulator this script started, by its pid and its serial, and the adb that reaches it.
+# The emulator this script started, by its pid and its serial, and the adb that reaches it, and the
+# virtual device's name (the record of a setting the run changes stands in the device's own folder).
 emulator_pid=""
 emulator_serial=""
 emulator_adb=""
+emulator_avd=""
 # Whether the device on the serial was shown to be KalaReach's virtual device. Until it is, nothing is
 # installed into it, changed in it or stopped through it, and only this script's own emulator process
 # is ended, by its pid.
@@ -240,14 +247,17 @@ begin_run() { # <leg>
 
 # Ends what this run started and removes what it made. The harness is asked to finish; its process is
 # ended only when it does not, and only by the pid this script recorded. A forward made into the
-# emulator is removed through the serial the script took after it found it free.
+# emulator is removed through the serial the script took after it found it free. Returns 1 when the
+# application's recording operation could not be confirmed back to the mode the run found: the record
+# of that mode stays, and the next start puts it back.
 end_run() {
     [ -n "$harness" ] || return 0
+    local restored=0
     touch "$harness/finish" 2>/dev/null
     # A leg that stopped between its steps leaves the virtual device's lock as the leg made it.
     [ "$emulator_checked" != 1 ] || lock_screen_restore
     # A leg that stopped between its steps leaves the application's recording operation as it set it.
-    [ "$emulator_checked" != 1 ] || silence_restore
+    [ "$emulator_checked" != 1 ] || silence_restore || restored=1
     # A later launch of the installed application must not find this run's request or start its peer.
     [ -z "$app_data_directory" ] || rm -f "${app_data_directory:?}/request.json" "${app_data_directory:?}/peer.json"
     if [ -n "$harness_pid" ]; then
@@ -265,13 +275,15 @@ end_run() {
     rm -rf "${harness:?}"
     harness=""
     harness_pid=""
+    return "$restored"
 }
 
 # Ends the run, then the emulator: once its device was shown to be KalaReach's, it is asked to stop
 # through its serial, and is ended by its pid when it does not stop (an emulator not yet shown to be
 # is ended by its pid alone).
 finish() {
-    end_run
+    local status=$?
+    end_run || status=2
     if [ -n "$emulator_pid" ] && kill -0 "$emulator_pid" 2>/dev/null; then
         if [ "$emulator_checked" = 1 ]; then
             "$emulator_adb" -s "$emulator_serial" emu kill >/dev/null 2>&1
@@ -285,6 +297,7 @@ finish() {
         done
         kill -0 "$emulator_pid" 2>/dev/null && kill "$emulator_pid" 2>/dev/null
     fi
+    exit "$status"
 }
 trap finish EXIT
 
@@ -702,7 +715,11 @@ play_leg() { # <leg> <runner> <runner arguments...>
         begin_run "$each"
         rc=0
         "$runner" "$@" || rc=$?
-        end_run
+        if ! end_run; then
+            say "== leg ${each:-the call}: the application's recording operation could not be put back as it was found, so the leg fails"
+            rc=2
+            break
+        fi
         [ "$rc" != 0 ] || break
         leg_is_replayable "$artefacts/$result_name" "$log" "$artefacts/host-judge.rc" || break
         if grep -q '^done=1$' "$artefacts/$result_name" 2>/dev/null; then
@@ -920,6 +937,7 @@ run_android() {
         say "$avd"
         return 3
     fi
+    emulator_avd=$avd
 
     case "${KR_MINIFY_DEBUG:-}" in
         "" | 1) ;;
@@ -969,6 +987,11 @@ run_android() {
         return 3
     fi
     emulator_checked=1
+    # A setting that an earlier run changed on the device and did not put back is put back first, before
+    # anything is installed or started.
+    local left
+    left="$(kr_android_restore_leftover "$adb" "$serial" "$avd")" || { say "$left"; return 2; }
+    [ -z "$left" ] || say "$left"
 
     # Only Wi-Fi carries the run. The emulator's simulated mobile network drops and returns every
     # minute or so, and a loss the run did not make would be read as part of what it measures.

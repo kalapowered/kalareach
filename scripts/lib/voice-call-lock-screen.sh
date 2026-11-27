@@ -20,9 +20,10 @@
 # its credential, so the leg gives the virtual device a credential of its own for the run (a PIN
 # that protects nothing) and clears it again, and puts the lock setting back as it found it.
 #
-# The caller defines `say`, and sets `emulator_adb`, `emulator_serial`, `harness`, `artefacts` and
-# `app_id`. The leg's checks are written to `$harness/script-checks.txt` in the lines the
-# application's own checks have, and the caller adds them to the result.
+# The caller defines `say`, sources `scripts/lib/android-avd.sh` (the bound on a device command is its)
+# and sets `emulator_adb`, `emulator_serial`, `harness`, `artefacts` and `app_id`. The leg's checks are
+# written to `$harness/script-checks.txt` in the lines the application's own checks have, and the
+# caller adds them to the result.
 
 # The credential the virtual device holds while the leg runs.
 lock_pin=2468
@@ -31,7 +32,9 @@ lock_notification_id=19286
 # The channel it belongs to (VoiceCallService.CHANNEL_ID).
 lock_channel_id=kr-voice-call-running
 
-lock_device() { "$emulator_adb" -s "$emulator_serial" "$@"; }
+# A command on the emulator, held to `kr_android_bound` seconds (`scripts/lib/android-avd.sh`): a call that
+# does not return in them ends with status 124 instead of holding the run.
+lock_device() { kr_android_bounded "${kr_android_bound:-30}" "$emulator_adb" -s "$emulator_serial" "$@"; }
 
 lock_check() { # <name> <0|1> <detail>
     printf 'check=%s ok=%s detail=%s\n' "$1" "$2" "$3" >>"$harness/script-checks.txt"

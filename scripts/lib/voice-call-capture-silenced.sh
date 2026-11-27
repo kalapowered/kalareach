@@ -15,19 +15,36 @@
 # application's user id holds, which `Uid mode:` shows; a package-level set leaves it as it was): the
 # system answers it by silencing the application's recording instead of failing it, which is the state
 # a phone shows when another application holds the microphone and which the application reads as
-# `isClientSilenced`. It is a run-time setting of the installed application, put back to the mode the
-# leg read first before the leg ends and again at the run's end if the leg did not get there
-# (`silence_restore`); no setting of the virtual device itself is changed. What this
-# shows is the application's reading of a recording the system silenced and what the call's screen
-# then says. It does not show another application's capture, Siri, a phone call, a headset or a
-# privacy switch of a phone: those need a phone.
+# `isClientSilenced`. It is a run-time setting of the installed application, and the one setting of the
+# virtual device that a leg changes and the virtual device keeps when the run ends, so it is changed
+# only where it can be put back:
+#
+#   - the first read must show the user id's mode, and the mode must be one the leg puts back (allow or
+#     foreground); with no such word the leg makes no change and its check "the system action is
+#     applied" fails with that reason;
+#   - the word is kept in a record beside the virtual device's own files before the change is sent
+#     (`kr_android_keep_record`, in `scripts/lib/android-avd.sh`, which also says where) and is removed
+#     only after the mode has been put back and read back as it was (`silence_restore`);
+#   - a run that ends without putting the mode back leaves the record, and the next start of any leg
+#     that checks the device's name puts the mode back from it first (`kr_android_restore_leftover`);
+#   - every device command is held to a bound (`kr_android_bound`, 30 seconds), and a restore that
+#     cannot be confirmed fails the run.
+#
+# A machine that loses power, or a shell that is killed, between the change and the restore leaves the
+# mode changed and the record in place; the next start restores it. No setting of the virtual device
+# itself is changed. What this shows is the application's reading of a recording the system silenced
+# and what the call's screen then says. It does not show another application's capture, Siri, a phone
+# call, a headset or a privacy switch of a phone: those need a phone.
 #
 # `KR_SILENCE_ACTION=none` leaves the action out. That is the control: the checks for the changed
-# state then fail, each by its own name.
+# state then fail, each by its own name. `KR_SILENCE_ACTION=hold` makes the action and keeps the
+# silence through the looks at the recovery: those checks fail by their own names, and the run's end
+# puts the mode back.
 #
-# The caller defines `say`, and sets `emulator_adb`, `emulator_serial`, `harness`, `artefacts` and
-# `app_id`. The leg's checks are written to `$harness/script-checks.txt` in the lines the
-# application's own checks have, and the caller adds them to the result.
+# The caller defines `say`, sources `scripts/lib/android-avd.sh` and sets `emulator_adb`,
+# `emulator_serial`, `emulator_avd`, `harness`, `artefacts` and `app_id`. The leg's checks are written
+# to `$harness/script-checks.txt` in the lines the application's own checks have, and the caller adds
+# them to the result.
 
 # The application operation the action sets.
 silence_op=RECORD_AUDIO
@@ -35,16 +52,19 @@ silence_op=RECORD_AUDIO
 silence_on_words="Microphone on|Mute microphone"
 # What it says while the system has silenced the recording.
 silence_paused_words="Microphone paused by the system|Nothing spoken while the microphone was not carrying your voice can authorise an action"
+# What the leg read first, and why a change was not made.
+silence_first_mode=""
+silence_why=""
 
 silence_still() { # <name>
     lock_device exec-out screencap -p >"$artefacts/capture-silenced/$1.png" 2>/dev/null
 }
 
 # The mode word of the operation for the application's user id, from the application operations
-# service (`Uid mode: RECORD_AUDIO: foreground`), or the package-level mode where it shows no user id's.
+# service (`Uid mode: RECORD_AUDIO: foreground`). Nothing where the service shows no user id's mode: a
+# package's own mode is not the user id's, and is not taken in its place.
 silence_mode_word() {
-    lock_device shell cmd appops get "$app_id" "$silence_op" 2>/dev/null | tr -d '\r' \
-        | awk '/^Uid mode: RECORD_AUDIO:/ { print $4; found = 1; exit } /^RECORD_AUDIO:/ { sub(/;.*/, "", $2); package = $2 } END { if (!found) print package }'
+    kr_android_appop_get "$emulator_adb" "$emulator_serial" "$app_id" "$silence_op" | kr_android_appop_word "$silence_op"
 }
 
 # What the system itself reports of the call's recording: the audio service's record of each
@@ -67,21 +87,53 @@ silence_record_is() { # <true|false>
     [ "$(silence_record_word)" = "$1" ]
 }
 
-# Puts the application operation back as the leg found it. The leg writes `changed` into its state
-# file before its first change and `put back` once the mode reads as it did, so that the run's end
-# tries again after a failure here. Returns 1 when the mode could not be put back.
+# Puts the application operation back as the record says, and removes the record once the mode reads as
+# it did (`kr_android_restore_leftover`, the one function that every start and this leg use). Returns 0
+# where there is no record or the mode is confirmed, and 1 with the record kept where it is not.
 silence_restore() {
-    [ "$(cat "$harness/silence-state" 2>/dev/null)" = changed ] || return 0
-    local before
-    before="$(cat "$harness/silence-mode-before" 2>/dev/null)"
-    lock_device shell cmd appops set --uid "$app_id" "$silence_op" "$before" >/dev/null 2>&1
-    if [ -n "$before" ] && [ "$(silence_mode_word)" = "$before" ]; then
-        printf 'put back\n' >"$harness/silence-state"
-        say "the application operation $silence_op is put back to $before"
-        return 0
+    local told rc
+    told="$(kr_android_restore_leftover "$emulator_adb" "$emulator_serial" "$emulator_avd")"
+    rc=$?
+    [ -z "$told" ] || say "$told"
+    return "$rc"
+}
+
+# The change, made only where it can be put back. Returns 0 once the mode reads ignore; 1 with no change
+# made, saying why in `silence_why`; 2 when the change was sent and the mode does not read ignore (the
+# record stands and the restore is due). The device's own clock is read right before the change is
+# sent, the earliest instant it can take effect.
+silence_apply() {
+    local first file
+    silence_why=""
+    if ! file="$(kr_android_record_file "$emulator_avd")"; then
+        silence_why="the virtual device's own folder is not found, so there is no place to keep a record of what the leg changes"
+        return 1
     fi
-    say "the application operation $silence_op could not be put back to ${before:-its first mode}"
-    return 1
+    if [ -e "$file" ]; then
+        silence_why="a record of an earlier change stands at $file and the start did not put it back"
+        return 1
+    fi
+    first="$(silence_mode_word)"
+    case "$first" in
+        allow | foreground) ;;
+        "")
+            silence_why="the first read shows no user id mode of $silence_op for $app_id, so there is nothing to put back"
+            return 1
+            ;;
+        *)
+            silence_why="the first read shows the user id's mode $first for $silence_op of $app_id, which the leg does not put back"
+            return 1
+            ;;
+    esac
+    if ! kr_android_keep_record "$emulator_avd" "$app_id" "$silence_op" "$first"; then
+        silence_why="the record of the first mode could not be kept at $file"
+        return 1
+    fi
+    silence_first_mode=$first
+    lock_device shell date +%s%N >"$harness/silence-at.txt"
+    lock_device shell cmd appops set --uid "$app_id" "$silence_op" ignore >/dev/null 2>&1
+    [ "$(silence_mode_word)" = ignore ] || return 2
+    return 0
 }
 
 # Ends the call through the shade, where the call's notification offers Stop, so that a run which
@@ -95,16 +147,16 @@ silence_stop_through_the_shade() {
 
 # The leg. Returns 0 whatever it finds: what it finds is in its checks.
 capture_silenced_leg() {
-    local dir="$artefacts/capture-silenced" ok found action before_mode
+    local dir="$artefacts/capture-silenced" ok found action applied
     local dump="$dir/screen.xml"
     mkdir -p "$dir"
     : >"$harness/script-checks.txt"
-    printf 'untouched\n' >"$harness/silence-state"
+    silence_first_mode=""
     action="${KR_SILENCE_ACTION:-appops}"
     case "$action" in
-        appops | none) ;;
+        appops | hold | none) ;;
         *)
-            lock_check "the system action is applied" 0 "KR_SILENCE_ACTION is $action, and the leg reads appops or none"
+            lock_check "the system action is applied" 0 "KR_SILENCE_ACTION is $action, and the leg reads appops, hold or none"
             silence_stop_through_the_shade
             return 0
             ;;
@@ -134,21 +186,24 @@ capture_silenced_leg() {
         return 0
     fi
 
-    # The action. The device's own clock is read right before it, the earliest instant it can
-    # take effect.
-    before_mode="$(silence_mode_word)"
-    printf '%s\n' "$before_mode" >"$harness/silence-mode-before"
-    lock_device shell date +%s%N >"$harness/silence-at.txt"
-    if [ "$action" = appops ]; then
-        printf 'changed\n' >"$harness/silence-state"
-        lock_device shell cmd appops set --uid "$app_id" "$silence_op" ignore >/dev/null 2>&1
-        if [ "$(silence_mode_word)" = ignore ]; then
-            lock_check "the system action is applied" 1 "the user id's mode of $silence_op for $app_id reads ignore (it read ${before_mode:-no mode} before)"
-        else
-            lock_check "the system action is applied" 0 "the user id's mode of $silence_op for $app_id reads $(silence_mode_word)"
-        fi
+    if [ "$action" = none ]; then
+        lock_device shell date +%s%N >"$harness/silence-at.txt"
+        lock_check "the system action is applied" 1 "the control: no action is made, no change was made to the application operation"
     else
-        lock_check "the system action is applied" 1 "the control: no action is made, the application operation stays $before_mode"
+        silence_apply
+        applied=$?
+        case "$applied" in
+            0) lock_check "the system action is applied" 1 "the user id's mode of $silence_op for $app_id reads ignore (it read $silence_first_mode before, and the record of it is kept)" ;;
+            1)
+                lock_check "the system action is applied" 0 "$silence_why, so no change is made"
+                silence_stop_through_the_shade
+                return 0
+                ;;
+            *)
+                found="$(silence_mode_word)"
+                lock_check "the system action is applied" 0 "the user id's mode of $silence_op for $app_id reads ${found:-no mode} after the change was sent; the record of $silence_first_mode stands and the run's end puts it back"
+                ;;
+        esac
     fi
 
     # What the person sees once the system has silenced the recording.
@@ -168,13 +223,23 @@ capture_silenced_leg() {
         lock_check "the system reports the call's recording silenced after the action" 0 "the audio service's record of the recording of $app_id reads silenced:$(silence_record_text)"
     fi
 
-    # The system gives the recording back.
+    # The system gives the recording back; the control `hold` does not, and the run's end does.
     lock_device shell date +%s%N >"$harness/restore-at.txt"
-    if silence_restore; then
-        lock_check "the application operation is put back as the leg found it" 1 "$silence_op reads ${before_mode:-its first mode} again"
-    else
-        lock_check "the application operation is put back as the leg found it" 0 "$silence_op could not be put back; the run's end tries again"
-    fi
+    case "$action" in
+        appops)
+            if silence_restore; then
+                lock_check "the application operation is put back as the leg found it" 1 "$silence_op reads $silence_first_mode again and the record of it is removed"
+            else
+                lock_check "the application operation is put back as the leg found it" 0 "$silence_op could not be confirmed back to $silence_first_mode; the record stands and the run's end tries again"
+            fi
+            ;;
+        hold)
+            lock_check "the application operation is put back as the leg found it" 0 "the control keeps the silence through the look at the recovery; the record stands and the run's end puts $silence_op back to $silence_first_mode"
+            ;;
+        *)
+            lock_check "the application operation is put back as the leg found it" 1 "no change was made, so nothing was put back"
+            ;;
+    esac
     if screen_says 25 "$silence_on_words" "$dump"; then
         ok=1
         found="the screen says the microphone is on and offers to mute it"
@@ -216,7 +281,9 @@ steps = re.findall(r"([a-z_]+)@(\d+)/(\d+)", detail)
 # capturing (a recorder that was still starting) is not part of the judgement.
 while steps and steps[0][0] != "capturing":
     steps = steps[1:]
-order = [word for word, _, _ in steps[:3]]
+# The whole order from there on: a change after the recovery (the silence returning, or the capture
+# ending before the call's end) is a change the claim does not cover.
+order = [word for word, _, _ in steps]
 if order != ["capturing", "suspended_by_system", "capturing"] or not (action_ns.isdigit() and restore_ns.isdigit()):
     print("0 %s" % (detail or "no record"))
 else:
@@ -224,9 +291,12 @@ else:
     restored = int(restore_ns) // 1_000_000
     silenced_at = int(steps[1][1])
     back_at = int(steps[2][1])
-    ok = silenced_at >= acted and back_at >= restored
+    # Each time is the device's own clock read before the command was sent, so a change first seen at or
+    # after it follows the command only as far as that reading goes: the silence must be seen before the
+    # undoing is sent, and the recovery after it.
+    ok = acted <= silenced_at <= restored <= back_at
     print(
-        "%d capturing, then suspended_by_system first seen %d ms after the action, then capturing first seen %d ms after the action was undone"
+        "%d capturing, then suspended_by_system first seen %d ms after the time read before the action was sent, then capturing first seen %d ms after the time read before the undoing was sent"
         % (ok, silenced_at - acted, back_at - restored)
     )
 PY

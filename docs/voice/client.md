@@ -139,9 +139,14 @@ Android's microphone foreground service:
   sets the application's recording operation to `ignore`, which makes the system silence the call's
   recording. It reads that the audio service lists the recording as silenced, that native code held
   the capture as paused by the system, and that the call's own screen says so and says that nothing
-  spoken can authorise an action. It then puts the operation back and reads all three again. Another
-  application's capture, Siri, a phone call, a headset and a phone's privacy switch are not made
-  there; they need a phone.
+  spoken can authorise an action. It then puts the operation back and reads all three again. It
+  changes the operation only where it reads the application's user id mode first and can put that mode
+  back, keeps a record of the mode beside the virtual device's own files until the mode is read back as
+  it was, and fails the run when it cannot confirm that; the next start of an Android leg puts a mode
+  back from a record that a run left. With `KR_SILENCE_ACTION=hold` the silence is kept through the
+  looks at the recovery, which then fail by their own names, and the run's end puts the mode back.
+  Another application's capture, Siri, a phone call, a headset and a phone's privacy switch are not
+  made there; they need a phone.
 - **Unattended activation forbidden**: building a call makes its offer with the recorder and the
   microphone track off, and opens no audio session and no foreground service. Nothing records until
   the host's answer to a start permits the call. That answer names the voice session and the moment
