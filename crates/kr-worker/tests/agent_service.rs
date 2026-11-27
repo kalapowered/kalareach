@@ -905,27 +905,47 @@ async fn a_receipt_read_the_worker_refuses_as_transient_is_asked_again() {
         "the read that followed the refusal gave the receipt"
     );
     let _ = let_the_thread_go.send(());
+    // The held thread takes the session once it is let go and ends: none is left reading.
+    let began = std::time::Instant::now();
+    while host.service.receipt_threads_alive() != 0 {
+        assert!(
+            began.elapsed() < common::LIVENESS_DEADLINE,
+            "the held read's thread was still alive after it was let go"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
 }
 
 /// Only the worker's transient refusal is asked again. A read that the worker answers with another
-/// error, here that no receipt exists for the action, is the answer at the first ask, and the case
-/// that reads it judges it.
+/// error, here that no receipt exists for the action, is the answer of the ask that got it, and the
+/// case that reads it judges it. The worker may refuse an earlier ask as transient under load, and
+/// that ask is asked again; what the helper must not do is ask again after the worker has answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_receipt_read_the_worker_answers_with_another_error_is_not_asked_again() {
     let host = host().await;
     register(&host, None);
     let mut client = cli(&host).await;
-    let mut asks = 0_u32;
+    let action_id = ActionId::new(kr_ipc::new_uuid());
+    let mut answered = false;
     let outcome = until_not_refused_as_transient(
         "the receipt read",
         std::time::Instant::now() + common::LIVENESS_DEADLINE,
         async || {
-            asks += 1;
-            receipt_answer(&mut client, ActionId::new(kr_ipc::new_uuid())).await
+            assert!(
+                !answered,
+                "the read was asked again after the worker answered it"
+            );
+            let outcome = receipt_answer(&mut client, action_id).await;
+            // Matched on the code here and not through the helper's own test of a refusal, so the
+            // case does not share the predicate it checks.
+            answered = !matches!(
+                &outcome,
+                Outcome::Error(error) if error.code == ErrorCode::StorageUnavailable
+            );
+            outcome
         },
     )
     .await;
-    assert_eq!(asks, 1, "the first answer was the one returned");
     let Outcome::Error(error) = outcome else {
         panic!("an action nobody made has no receipt: {outcome:?}");
     };
