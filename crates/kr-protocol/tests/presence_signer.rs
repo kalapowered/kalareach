@@ -97,8 +97,12 @@ struct OlderProof {
 #[test]
 fn an_old_proof_decodes_and_re_encodes_unchanged() {
     let bytes = hex::decode(OLD_PROOF_HEX).expect("hex");
-    let read: OwnerConfirmationProof =
-        wire::decode(&bytes, &Limits::DEFAULT).expect("a proof stored before the member");
+    let decoded = wire::decode::<OwnerConfirmationProof>(&bytes, &Limits::DEFAULT);
+    assert!(
+        decoded.is_ok(),
+        "a proof stored before the member is read: {decoded:?}"
+    );
+    let read = decoded.expect("read above");
     assert_eq!(read.authenticator, None);
     assert_eq!(read, proof(None));
     assert_eq!(kr_cbor::to_canonical_vec(&read).expect("bytes"), bytes);
