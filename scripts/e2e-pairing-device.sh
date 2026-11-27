@@ -79,6 +79,19 @@
 # upload and the draft that holds it are in the session the phone was in, and that the page shows it as added to the
 # draft. The Android emulator is started read-only for this leg, so that the media rows the leg clears and the
 # files it puts on do not outlive the run. No case of the default leg runs in it.
+# KR_PAIRING_LEG=reconnect runs the reconnection leg: a phone that goes away or loses its host and comes back,
+# against the host the sessions leg uses (the phone is paired with the first host alone). The host's second session
+# is sent a message, so that its agents' record shows the first session's agent was sent nothing, and a draft is
+# written in the first session. The draft is kept, with Send enabled and nothing sent, when the application goes to
+# the background and comes back, and when the backgrounded process is ended and the application starts afresh
+# (`XCUIDevice.shared.press(.home)`, a terminate and a launch on the simulator; the Home key and the activity
+# manager's `am kill` on the emulator). Then the phone's path to the host is dropped: on the emulator the phone's
+# networks are switched (the Wi-Fi radio and the mobile data), which the emulator's phone really loses and gets
+# back; the simulator shares this machine's network and has none to switch, so the host is switched off and on
+# while the application is suspended. The phone says the host is out of contact, keeps the draft, shows Send
+# disabled and no "Applied"; with the path back, the draft is bound again within 180 s and sent once, and "Applied"
+# comes only after the host answered. The radios the leg switches are switched on again in this script's exit trap,
+# whatever the result.
 # KR_PAIRING_SHOTS is where the screenshots go (default /tmp/kr-pair-phone); KR_PAIRING_GRPC_PORT is the
 # port of the Android emulator's controller (default 8754), which must be free: the camera is moved
 # through it, so a port that already answers would move another emulator's.
@@ -105,12 +118,16 @@ case "$platform" in
     ios | android) ;;
     *) printf 'usage: %s ios|android\n' "$0" >&2; exit 2 ;;
 esac
-# The leg: the default one, the sessions leg or the files leg.
+# The leg: the default one, the sessions leg, the files leg or the reconnection leg.
 leg="${KR_PAIRING_LEG:-}"
 case "$leg" in
-    "" | sessions | files) ;;
-    *) printf 'KR_PAIRING_LEG names no leg (it is empty, sessions or files): %s\n' "$leg" >&2; exit 2 ;;
+    "" | sessions | files | reconnect) ;;
+    *) printf 'KR_PAIRING_LEG names no leg (it is empty, sessions, files or reconnect): %s\n' "$leg" >&2; exit 2 ;;
 esac
+# The host the reconnection leg runs against is the sessions leg's: two sessions for the first host, whose agents' record
+# says what each was sent.
+host_leg="$leg"
+[ "$leg" = reconnect ] && host_leg=sessions
 
 # shellcheck source=scripts/lib/android-avd.sh
 . "$here/scripts/lib/android-avd.sh"
@@ -161,6 +178,8 @@ emulator_adb=""
 # installed into it, changed in it or stopped through it, and only this script's own emulator process
 # is ended, by its pid.
 emulator_checked=0
+# Set before the reconnection leg switches the emulator's radios, so that the exit trap switches them on again.
+radios_touched=0
 # Whether the phone's logs were searched for an invitation's text and secret, whether any held one, and
 # the copies of those that did, kept in the output folder for the person to read.
 logs_searched=0
@@ -205,6 +224,13 @@ finish() {
         if [ "$emulator_checked" = 1 ]; then
             # The screen lock the confirmations case set, taken off again.
             "$emulator_adb" -s "$emulator_serial" shell locksettings clear --old "$screen_lock_pin" >/dev/null 2>&1
+            # The radios the reconnection leg switched off, switched on again whatever the result: the emulator's
+            # settings outlive the run.
+            if [ "$radios_touched" = 1 ]; then
+                "$emulator_adb" -s "$emulator_serial" shell svc wifi enable >/dev/null 2>&1
+                "$emulator_adb" -s "$emulator_serial" shell svc data enable >/dev/null 2>&1
+                "$emulator_adb" -s "$emulator_serial" shell cmd connectivity airplane-mode disable >/dev/null 2>&1
+            fi
             "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
             "$emulator_adb" -s "$emulator_serial" uninstall "$app_id" >/dev/null 2>&1
             "$emulator_adb" -s "$emulator_serial" emu kill >/dev/null 2>&1
@@ -272,7 +298,7 @@ start_harness() { # <peer> [<peer of the other service>]
     # of its own, the test thread and the runtime's workers, is given a larger stack.
     RUST_MIN_STACK=67108864 \
         KR_HARNESS_DIR="$harness" KR_HARNESS_PEER="$1" KR_HARNESS_SERVICE_PEER="${2:-$1}" KR_HARNESS_SECONDS=2400 \
-        KR_PAIRING_LEG="$leg" \
+        KR_PAIRING_LEG="$host_leg" \
         host_start "$harness_exe" --ignored --exact a_phone_scans_pairs_and_confirms_against_a_real_host --nocapture \
         >"$artefacts/harness.log" 2>&1 &
     harness_pid=$!
@@ -538,11 +564,65 @@ judge_sessions() { # <driver output>
     return "$bad"
 }
 
+# The checks of the reconnection leg: what the phone's driver reported, and what the host recorded of what its
+# agents were sent. The first host's second session was sent one message before the draft was written in its
+# first, so each answer of the host names the first session's agent (h1s1) and shows what it was sent.
+reconnect_checks=(
+    "a draft was kept when the application went to the background and came back, Send was enabled and the host's agent was sent nothing"
+    "a draft was kept when the system ended the backgrounded process and the application started afresh, and the host's agent was sent nothing"
+)
+if [ "$platform" = android ]; then
+    reconnect_checks+=(
+        "with the phone's networks gone the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied"
+    )
+else
+    reconnect_checks+=(
+        "the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied while the host could not be reached"
+    )
+fi
+reconnect_checks+=(
+    "the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered"
+)
+
+judge_reconnect() { # <driver output>
+    local bad=0 check
+    local priming="List the files changed since yesterday"
+    local primed="h1s1=0 h1s2=1 h2s1=0 target=h1s2 text=$priming"
+    for check in "${reconnect_checks[@]}"; do
+        if grep -q -F "PAIRING $check" "$1"; then
+            say "check=$check ok=1"
+        else
+            say "check=$check ok=0 detail=the driver did not report it"
+            bad=1
+        fi
+    done
+    if [ -s "$harness/host-value.txt" ] && [ -s "$harness/paired.txt" ]; then
+        say "check=the host showed its value and approved the phone as an owner device ok=1 detail=value $(host_file host-value.txt)"
+    else
+        say "check=the host showed its value and approved the phone as an owner device ok=0 detail=no record"
+        bad=1
+    fi
+    host_equals "the host's second session's agent was sent the message written there, and the first session's agent nothing" received-1-2-primed.txt "$primed"
+    host_equals "the first session's agent was sent nothing while the application was in the background and after it came back" received-1-2-background.txt "$primed"
+    host_equals "the first session's agent was sent nothing after the backgrounded process was ended and the application started afresh" received-1-2-killed.txt "$primed"
+    host_equals "the first session's agent was sent the draft once, after the host was reachable again" sent-result.txt "prompts=1 text=Check the release notes before tagging"
+    local after="h1s1=1 h1s2=1 h2s1=0 target=h1s2 text=$priming"
+    host_equals "at the end the first session's agent had been sent one message, the draft, and no other agent anything more" received-1-2-final.txt "$after"
+    if [ "$logs_searched" -ge 1 ] && [ "$logs_found" = 0 ] && [ -z "$log_problem" ]; then
+        say "check=no log holds an invitation's text or secret ok=1 detail=$logs_searched log read whole"
+    else
+        say "check=no log holds an invitation's text or secret ok=0 detail=searched $logs_searched, found $logs_found${log_problem:+, $log_problem}${logs_kept:+; the log that held one is kept whole, for the person to read, at${logs_kept} (the folder and its files are for the account that ran this alone): remove it when read}"
+        bad=1
+    fi
+    return "$bad"
+}
+
 # Judges the run by its leg.
 judge_run() { # <driver output>
     case "$leg" in
         sessions) judge_sessions "$1" ;;
         files) judge_files "$1" ;;
+        reconnect) judge_reconnect "$1" ;;
         *) judge "$1" ;;
     esac
 }
@@ -714,14 +794,17 @@ run_ios() {
     local out="$artefacts/xcodebuild.log" status=0 result_bundle="$artefacts/driving-test.xcresult"
     # xcodebuild refuses a result bundle that is already there.
     /bin/rm -rf "${result_bundle:?}"
-    # The sessions leg and the files leg are one case of the class each, and the default leg does not run them.
+    # The sessions leg, the files leg and the reconnection leg are one case each of the class, and the default leg does not run them.
     local selection=(-only-testing:KalaReachUITests/PairingTests
         -skip-testing:KalaReachUITests/PairingTests/testZSessionsHostChoiceAndCommands
-        -skip-testing:KalaReachUITests/PairingTests/testZZFilesAPictureAndAFileFromTheSystemsPickers)
+        -skip-testing:KalaReachUITests/PairingTests/testZZFilesAPictureAndAFileFromTheSystemsPickers
+        -skip-testing:KalaReachUITests/PairingTests/testZReconnectionAfterSuspensionAndAHostThatComesBack)
     if [ "$leg" = sessions ]; then
         selection=(-only-testing:KalaReachUITests/PairingTests/testZSessionsHostChoiceAndCommands)
     elif [ "$leg" = files ]; then
         selection=(-only-testing:KalaReachUITests/PairingTests/testZZFilesAPictureAndAFileFromTheSystemsPickers)
+    elif [ "$leg" = reconnect ]; then
+        selection=(-only-testing:KalaReachUITests/PairingTests/testZReconnectionAfterSuspensionAndAHostThatComesBack)
     fi
     TEST_RUNNER_KR_PAIRING_DIR="$harness" TEST_RUNNER_KR_PAIRING_SHOTS="$shots" TEST_RUNNER_KR_PAIRING_MARKER="$run_marker" \
         TEST_RUNNER_KR_PAIRING_LEG="$leg" TEST_RUNNER_KR_PAIRING_PHONE_NAME="$phone_name" \
@@ -833,6 +916,8 @@ run_android() {
     # The files leg's driver clears the media rows of the device it is given, and does so only on the emulator
     # this script says it started read-only: the serial, in a file of the run's own.
     [ "${#read_only[@]}" -eq 0 ] || printf '%s\n' "$serial" >"$harness/read-only-emulator"
+    # The reconnection leg switches the phone's radios; the exit trap switches them on again, even if the driver never runs.
+    [ "$leg" = reconnect ] && radios_touched=1
 
     # The camera starts at its first view of the wall's picture. The emulator's camera is a frame of
     # 1280 by 960 pixels and a host's direct invitation is a dense code, so the driver moves the
@@ -867,6 +952,7 @@ run_android() {
     local driver_command=drive
     [ "$leg" = sessions ] && driver_command=sessions
     [ "$leg" = files ] && driver_command=files
+    [ "$leg" = reconnect ] && driver_command=reconnect
     python3 "$here/scripts/lib/pairing-android.py" "$driver_command" "$adb" "$serial" "$harness" "$shots" "$grpc_port" >"$out" 2>&1 || status=$?
     sed 's/^/    /' "$out" | tee -a "$log"
     # The crash buffer, and the main buffer without the compositor's and the screen reader's polling.

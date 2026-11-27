@@ -36,6 +36,13 @@ Six commands:
       lists and puts its own picture and file on it, from the folder `pick` of the harness directory
       (made by `scripts/lib/pairing-files.py`). What the host's own record holds of the two files is
       compared with them by the script. Lines are printed as `drive` prints them.
+  reconnect <adb> <serial> <harness directory> <screenshot directory> <grpc port>
+      Runs the reconnection leg against the sessions leg's host (`KR_PAIRING_LEG=reconnect`): the phone is
+      paired with the first host, a draft is written in its first session and is kept when the application
+      goes to the background and comes back and when its backgrounded process is ended and it starts afresh;
+      then the phone's Wi-Fi radio and mobile data are switched off, the phone says the host is out of contact,
+      and with them switched on again the draft is bound again and sent once. The radios are switched on again
+      whatever the result. Lines are printed as `drive` prints them.
 
   release <adb> <serial> <harness directory> <screenshot directory> <port> <attempts file>
       Drives the minified release build through its pairing screen, for
@@ -1982,6 +1989,263 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
         raise SystemExit("the page did not add a file the phone picked to the draft")
 
 
+# ---- The reconnection leg ----------------------------------------------------------------------
+
+# A message sent in the host's second session before the draft is written in its first: it makes the host's agent
+# record show, for the whole leg, that the first session's agent was sent nothing (the host's record of a session's
+# prompts is only written once something was sent to the session it names).
+PRIMING = "List the files changed since yesterday"
+LOST_CONTACT = "Not in contact with this host. The draft is kept here."
+# How long the application stays in the background before it is brought back: not a wait for a condition but the
+# time a person is away, which is what the system's handling of a cached process needs to be seen.
+AWAY_SECONDS = 15
+BACKGROUND_WAIT = 90
+KILL_WAIT = 30
+BOUND_AGAIN_WAIT = 180
+
+
+def application_is_resumed(phone: Phone) -> bool:
+    """Whether the system's resumed activity is the application's."""
+    shown = phone.run("shell", "dumpsys", "activity", "activities").stdout.decode("utf-8", "replace")
+    return any(APP in each for each in shown.splitlines() if "ResumedActivity" in each)
+
+
+def application_pid(phone: Phone) -> str:
+    """The process number of the application, or nothing when it has no process."""
+    return phone.run("shell", "pidof", APP).stdout.decode("utf-8", "replace").strip()
+
+
+def process_state(phone: Phone) -> str:
+    """The activity manager's line for the application's process: its process state shows a cached
+    process after the application left the screen."""
+    shown = phone.run("shell", "dumpsys", "activity", "processes").stdout.decode("utf-8", "replace")
+    return " ".join(
+        each.strip()[:140] for each in shown.splitlines() if f"{APP}/u0" in each and each.lstrip().startswith("Proc #")
+    )[:300]
+
+
+def go_to_background(phone: Phone, what: str) -> None:
+    """Sends the application to the background as the Home button does, and waits until the system's
+    resumed activity is another one."""
+    hide_keyboard(phone)
+    phone.run("shell", "input", "keyevent", "KEYCODE_HOME")
+    end = time.monotonic() + BACKGROUND_WAIT
+    while time.monotonic() < end:
+        if not application_is_resumed(phone):
+            return
+        time.sleep(0.5)
+    phone.give_up(f"the application did not go to the background ({what})")
+
+
+def come_back(phone: Phone, what: str) -> None:
+    """Brings the application to the front as the launcher does: the main intent of its launcher
+    activity, which resumes the task the application is in and starts one only when there is none."""
+    phone.run(
+        "shell", "am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", f"{APP}/.MainActivity"
+    )
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        if application_is_resumed(phone):
+            return
+        time.sleep(0.5)
+    phone.give_up(f"the application did not come back to the front ({what})")
+
+
+def shows(nodes: list[dict], text: str) -> bool:
+    return any(each["label"] == text for each in nodes)
+
+
+def send_is_enabled(nodes: list[dict]) -> bool:
+    return any(each["label"] == "Send" and each["enabled"] for each in nodes)
+
+
+def open_a_session_holding(phone: Phone, number: int, text: str) -> None:
+    """Opens the session `number` from the list and waits for its composer, which holds `text` when
+    the session has a draft and its prompt when it has none."""
+    phone.tap(phone.wait(session_row(number), f"session {number} in the list", 90, nudging=True, settle_on="Sessions"))
+    phone.wait(lambda each: each in ("Message this session", text), "the composer", 60)
+
+
+def type_the_draft(phone: Phone, text: str) -> None:
+    """Types `text` in the open session's composer, and puts the keyboard away."""
+    phone.wait(lambda each: each in ("Message this session", text), "the composer", 30)
+    for _ in range(3):
+        phone.tap(composer_of(phone))
+        phone.run("shell", "input", "text", text.replace(" ", "%s"))
+        end = time.monotonic() + 10
+        while time.monotonic() < end and phone.find(lambda each: each == text) is None:
+            time.sleep(0.5)
+        if phone.find(lambda each: each == text) is not None:
+            break
+    else:
+        phone.give_up("the composer did not take the draft")
+    hide_keyboard(phone)
+    phone.wait_screen(lambda nodes: shows(nodes, text), "the composer to hold the draft", 30)
+
+
+def host_recorded(directory: Path, session: str, kept: str, expected: str, what: str) -> None:
+    """Asks the host what each agent was sent and keeps its answer under `kept` for the script; the
+    answer must be `expected`."""
+    ask_about(directory, "received", session)
+    got = keep(directory, f"received-{session.replace(':', '-')}.txt", kept)
+    if got != expected:
+        raise SystemExit(f"{what}: the host recorded {got!r}, expected {expected!r}")
+
+
+def reconnect(adb: str, serial: str, directory: Path, shots: Path, port: str) -> None:
+    phone = Phone(adb, serial, shots)
+    shots.mkdir(parents=True, exist_ok=True)
+    try:
+        reconnect_steps(phone, directory, port)
+    finally:
+        # Whatever the steps reached, the radios are put back (the script's exit trap does it too).
+        restore_network(phone)
+
+
+def reconnect_steps(phone: Phone, directory: Path, port: str) -> None:
+    phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
+    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
+    phone.press("Hosts")
+    phone.wait(lambda each: each == "Pair with a host", "the pairing screen")
+    touch(directory, "go-direct")
+    pair_by_scan(phone, directory, "direct", port, "first", ("host-value.txt", "approve"), "Scan code")
+    wait_for_file(directory, "done-direct")
+    phone.press("Done")
+    phone.wait(lambda each: each == "Pair with a host", "the pairing screen after the host")
+
+    # The host's second session is sent a message, so that its agent's record shows what the first session's
+    # agent was sent: nothing, until the draft is sent.
+    start_on(phone, "Sessions")
+    rows_listed(phone, [1, 2], "the host's two sessions")
+    open_a_session(phone, 2)
+    write_and_send(phone, PRIMING)
+    leave_session(phone)
+    primed = f"h1s1=0 h1s2=1 h2s1=0 target=h1s2 text={PRIMING}"
+    host_recorded(directory, "1:2", "received-1-2-primed.txt", primed, "the second session's message")
+
+    # The draft is written in the first session.
+    open_a_session_holding(phone, 1, DRAFT)
+    type_the_draft(phone, DRAFT)
+    phone.shot("reconnect-draft-written")
+
+    # (a) The application goes to the background and comes back.
+    pid = application_pid(phone)
+    if not pid:
+        phone.give_up("the application has no process before it goes to the background")
+    go_to_background(phone, "the first time")
+    time.sleep(AWAY_SECONDS)
+    away = process_state(phone)
+    phone.shot("reconnect-in-background")
+    come_back(phone, "the first time")
+    phone.wait_screen(lambda nodes: shows(nodes, DRAFT) and send_is_enabled(nodes), "the draft and an enabled Send after the return", 60)
+    if application_pid(phone) != pid:
+        phone.give_up(f"the application's process is not the one that went to the background ({pid} before, {application_pid(phone)} after)")
+    phone.shot("reconnect-back-from-background")
+    host_recorded(directory, "1:2", "received-1-2-background.txt", primed, "after the return from the background")
+    print(f"PAIRING-NOTE the process {pid} was in the background {AWAY_SECONDS} s; its state there: {away or 'not listed'}", flush=True)
+    say("a draft was kept when the application went to the background and came back, Send was enabled and the host's agent was sent nothing")
+
+    # (b) The system ends the backgrounded process, and the application starts afresh.
+    go_to_background(phone, "the second time")
+    time.sleep(AWAY_SECONDS)
+    before = application_pid(phone)
+    phone.run("shell", "am", "kill", APP)
+    end = time.monotonic() + KILL_WAIT
+    while time.monotonic() < end and application_pid(phone):
+        time.sleep(0.5)
+    if application_pid(phone):
+        phone.give_up(f"the process {before} of the backgrounded application was not ended")
+    phone.shot("reconnect-process-ended")
+    come_back(phone, "after the process was ended")
+    phone.wait(lambda each: each.startswith("Sessions"), "the shell's tabs after the fresh start", 90)
+    after = application_pid(phone)
+    if not after or after == before:
+        phone.give_up(f"the fresh start has no new process ({before} before, {after or 'none'} after)")
+    open_tab(phone, "Sessions")
+    open_a_session_holding(phone, 1, DRAFT)
+    phone.wait_screen(lambda nodes: shows(nodes, DRAFT) and send_is_enabled(nodes), "the draft and an enabled Send after the fresh start", 60)
+    phone.shot("reconnect-after-fresh-start")
+    host_recorded(directory, "1:2", "received-1-2-killed.txt", primed, "after the fresh start")
+    print(f"PAIRING-NOTE the process {before} was ended by the system's activity manager; the fresh start is process {after}", flush=True)
+    say("a draft was kept when the system ended the backgrounded process and the application started afresh, and the host's agent was sent nothing")
+
+    reconnect_network(phone, directory, primed)
+
+
+def set_network(phone: Phone, wifi: bool, data: bool) -> None:
+    """Switches the phone's Wi-Fi radio and its mobile data, which the emulator's phone really loses and gets back."""
+    phone.run("shell", "svc", "wifi", "enable" if wifi else "disable")
+    phone.run("shell", "svc", "data", "enable" if data else "disable")
+
+
+def restore_network(phone: Phone) -> None:
+    """Puts the radios back on, unless the run is asked to leave the path down (`KR_PAIRING_FAULT=path-stays-down`,
+    which shows what the leg says when the phone never gets its path back: the script's exit trap still puts the
+    radios back on when the run ends)."""
+    if os.environ.get("KR_PAIRING_FAULT") == "path-stays-down":
+        return
+    set_network(phone, wifi=True, data=True)
+    phone.run("shell", "cmd", "connectivity", "airplane-mode", "disable")
+
+
+def holds_within(phone: Phone, holds, timeout: float) -> bool:
+    """Whether the screen's nodes are as `holds` says before `timeout` seconds have passed; unlike a wait, it fails
+    quietly, so that a caller can do what a person would do next."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if holds(phone.screen()):
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def reconnect_network(phone: Phone, directory: Path, primed: str) -> None:
+    # (c) Both of the phone's networks go: the phone says it is out of contact, keeps the draft, cannot send it and
+    # says nothing was applied.
+    set_network(phone, wifi=False, data=False)
+    phone.wait(lambda each: each == LOST_CONTACT, "the words for a draft that lost its host", 90)
+    if composer_text(phone) != DRAFT:
+        phone.give_up("the draft was changed when the phone lost its networks")
+    send = phone.find(lambda each: each == "Send")
+    if send is None or send["enabled"]:
+        phone.give_up("a draft that lost its host can be sent")
+    if phone.find(lambda each: each == "Applied") is not None:
+        phone.give_up("the phone says an action was applied while it has no network")
+    phone.shot("reconnect-networks-gone")
+    say("with the phone's networks gone the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied")
+
+    # The networks come back: the draft is bound to its session again within 180 s, and is sent once.
+    started = time.monotonic()
+    if os.environ.get("KR_PAIRING_FAULT") == "path-stays-down":
+        print("PAIRING-NOTE KR_PAIRING_FAULT=path-stays-down: the networks are left off, to show how the leg stops", flush=True)
+    else:
+        set_network(phone, wifi=True, data=True)
+    bound = lambda nodes: not shows(nodes, LOST_CONTACT) and send_is_enabled(nodes)
+    if not holds_within(phone, bound, 60):
+        # The page did not bind the draft again where it stood: the person leaves the session and opens it again.
+        print("PAIRING-NOTE the draft was not bound again within 60 s where it stood; the session was left and opened again", flush=True)
+        leave_session(phone)
+        open_a_session_holding(phone, 1, DRAFT)
+    phone.wait_screen(bound, "the draft to be bound again", max(1.0, BOUND_AGAIN_WAIT - (time.monotonic() - started)))
+    bound_after = time.monotonic() - started
+    if composer_text(phone) != DRAFT:
+        phone.give_up("the draft was changed while the phone had no network")
+    phone.shot("reconnect-networks-back")
+    phone.press("Send")
+    touch(directory, "go-sent")
+    wait_for_file(directory, "sent-first.txt", 90)
+    # The phone itself says the send is applied once the host has answered it, and sends nothing more for it.
+    phone.wait_screen(lambda nodes: shows(nodes, "Applied"), "the phone to say the send is applied", 60)
+    phone.shot("reconnect-draft-sent")
+    touch(directory, "go-counted")
+    wait_for_file(directory, "sent-result.txt", 90)
+    if read(directory, "sent-result.txt") != f"prompts=1 text={DRAFT}":
+        raise SystemExit(f"the agent was not sent the draft once: {read(directory, 'sent-result.txt')}")
+    host_recorded(directory, "1:2", "received-1-2-final.txt", primed.replace("h1s1=0", "h1s1=1"), "after the draft was sent")
+    print(f"PAIRING-NOTE the draft was bound again {bound_after:.0f} s after the networks came back", flush=True)
+    say("the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered")
+
+
 # ---- The release build's verified TLS ----------------------------------------------------------
 
 
@@ -2169,6 +2433,8 @@ def main() -> None:
         sessions(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5])
     elif len(arguments) == 6 and arguments[0] == "files":
         files(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5])
+    elif len(arguments) == 6 and arguments[0] == "reconnect":
+        reconnect(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5])
     elif len(arguments) == 7 and arguments[0] == "release":
         release(arguments[1], arguments[2], Path(arguments[3]), Path(arguments[4]), arguments[5], Path(arguments[6]))
     else:
