@@ -821,14 +821,21 @@ class ConnectivityReads(unittest.TestCase):
     def test_a_phone_that_says_it_has_no_default_network_is_an_observation(self):
         with tempfile.TemporaryDirectory() as folder:
             phone = self.unreadable(folder, unread_says=self.NONE)
-            self.assertEqual(pairing.default_network(phone), ("none", "none"))
-            self.assertEqual(pairing.connected_kinds(phone), set())
+            try:
+                seen = pairing.default_network(phone), pairing.connected_kinds(phone)
+            except pairing.NotObserved as unread:
+                self.fail(f"the read was refused: {unread}")
+            self.assertEqual(seen, (("none", "none"), set()))
 
     def test_the_wait_for_a_default_network_goes_on_past_a_read_that_failed(self):
         clock = Clock()
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(pairing.time, "monotonic", clock.monotonic), mock.patch.object(pairing.time, "sleep", clock.sleep):
             phone = self.unreadable(folder, clock, unread_until=3, unread_code=1)
-            self.assertEqual(pairing.wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network", 10), "102")
+            try:
+                number = pairing.wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network", 10)
+            except SystemExit as stopped:
+                self.fail(f"the wait stopped: {stopped}")
+        self.assertEqual(number, "102")
 
     def test_a_wait_for_a_default_network_that_cannot_be_read_ends_with_that_sentence(self):
         clock = Clock()
