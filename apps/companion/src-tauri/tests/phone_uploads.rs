@@ -1254,6 +1254,8 @@ async fn kr_req_23_41_a_start_ends_the_drafts_of_sessions_the_host_no_longer_lis
     let (phone, _control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let paired = paired_of(companion).await;
+    // The sweep that the reach started reads the real folder: it ends before the draft is made.
+    first_sweep_ended(&paired).await;
     let gone = SessionId::new(kr_ipc::new_uuid());
     let drafts = companion
         .app
@@ -1735,6 +1737,8 @@ async fn kr_req_13_12_an_entry_of_another_principal_is_dropped_with_its_copy_and
     let (phone, _control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let paired = paired_of(companion).await;
+    // The sweep that the reach started reads the real folder: it ends before the fixtures are made.
+    first_sweep_ended(&paired).await;
     let other = Paired {
         device_id: kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
         ..paired.clone()
@@ -1799,6 +1803,9 @@ async fn kr_req_13_12_an_old_pairings_draft_sweep_pending_across_a_new_pairing_k
     let (phone, _control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let old = paired_of(companion).await;
+    // The sweep that the reach started reads the real pairing record, which still names `old`, and
+    // is the one in force: it ends before the hold, so that it cannot remove the newer draft.
+    first_sweep_ended(&old).await;
     let newer = newer_pairing(&old);
     let session = adopted.workers[0].session_id;
     let drafts = companion
