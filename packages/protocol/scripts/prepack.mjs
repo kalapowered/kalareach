@@ -7,9 +7,9 @@
  *
  * - `types/`, the declarations, so a consumer reads this package's types rather than compiling its
  *   source under its own compiler settings;
- * - `fixtures/`, the cross-language vectors of the protocol this package publishes, so a consumer
- *   can hold the release to the same bytes the Rust implementation is held to without a checkout of
- *   this repository;
+ * - `fixtures/`, the cross-language vectors of the protocol this package publishes: the same bytes
+ *   the Rust implementation is held to, so a release can be held to them without a checkout of this
+ *   repository;
  * - `provenance.json`, which names the revision the release was packed from, so a consumer that
  *   pins a revision can check that the archive it holds is that revision rather than trusting a
  *   file name.

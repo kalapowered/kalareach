@@ -1,10 +1,12 @@
 /**
- * Holds the packed fixtures to the repository's fixture folders.
+ * Holds the list of packed fixture areas to the repository's fixture folders.
  *
  * `scripts/fixture-areas.json` says which folders under `fixtures/` the package carries and, for
  * each folder it does not carry, why not. A folder that stands on neither side fails here, so a
  * new area of vectors is either released with the package or named as one that stays out, and is
- * never left out by being forgotten.
+ * never left out by being forgotten. The pack step takes its list from that file: the case that
+ * reads `scripts/prepack.mjs` holds the statements the script executes, as text, and does not run
+ * the pack.
  */
 
 import { readdirSync, readFileSync } from 'node:fs'
@@ -54,10 +56,17 @@ describe('the fixture areas the protocol package carries', () => {
     expect(unexplained).toEqual([])
   })
 
-  it('is the list the pack step reads', () => {
+  it('is the list the pack step reads for its dirty-tree check, its copy and its provenance', () => {
     const prepack = readFileSync(join(packageScripts, 'prepack.mjs'), 'utf8')
+    const code = prepack.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
 
-    expect(prepack).toContain('fixture-areas.json')
+    expect(code).toMatch(
+      /^const FIXTURES = JSON\.parse\(\s*readFileSync\(join\(packageDirectory, 'scripts', 'fixture-areas\.json'\), 'utf8'\)\s*\)\.released\s*$/m
+    )
+    expect(code.match(/\bFIXTURES\s*=(?!=)/g)).toHaveLength(1)
+    expect(code).toContain('...FIXTURES.map((area) => `fixtures/${area}`)')
+    expect(code).toContain('for (const area of FIXTURES)')
+    expect(code).toContain('fixtures: FIXTURES')
   })
 
   it('is the list the packages page states', () => {

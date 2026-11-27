@@ -25,11 +25,13 @@ The Windows half of that path, and the identity behind every signature on it, is
 `<commit>` is the first twelve characters of the commit the archives were packed from. Both packages
 carry the same version, because one release publishes one version of both.
 
-The protocol package carries every vector area of the protocol, so a consumer's tests read the
-vectors from the release and not from a copy. The other folders under `fixtures/` hold local
-formats that no wire type carries. `packages/protocol/scripts/fixture-areas.json` lists the areas
-the package carries and, for each folder it leaves out, the reason, and a test of the package fails
-for a folder under `fixtures/` that is on neither list.
+The protocol package carries the nine areas that the "Fixtures" section of
+[the protocol reference](../protocol/README.md#fixtures) names. Only this repository's own tests and
+tools read the other folders under `fixtures/`: they hold scenarios and recordings for parts of the
+product, files in the formats of the coding agents and the plugin SDK, and answers recorded from
+third parties. `packages/protocol/scripts/fixture-areas.json` lists the areas the package carries
+and, for each folder it leaves out, the reason, and a test of the package fails for a folder under
+`fixtures/` that is on neither list.
 
 ## How a release is cut
 
