@@ -1161,6 +1161,12 @@ impl Drafts {
     /// Reads the sessions the host lists, and ends the drafts of the ones it does not. `in_force`
     /// says whether `paired` is still the pairing this device holds with the host.
     pub async fn sweep_after_reach(&self, paired: Paired, in_force: &(dyn Fn() -> bool + Sync)) {
+        #[cfg(feature = "testing")]
+        let mut ended = crate::open_transfers::testing::SweepNote {
+            device: paired.device_id.get(),
+            link: paired.link,
+            read_failed: false,
+        };
         let listed: kr_protocol::session::SessionListResult = match paired
             .session
             .read(
@@ -1173,7 +1179,13 @@ impl Drafts {
             .await
         {
             Ok(listed) => listed,
-            Err(_) => return,
+            Err(_) => {
+                #[cfg(feature = "testing")]
+                {
+                    ended.read_failed = true;
+                }
+                return;
+            }
         };
         let ids: Vec<SessionId> = listed
             .sessions

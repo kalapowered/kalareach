@@ -3371,6 +3371,54 @@ pub mod testing {
         }
     }
 
+    /// The draft sweeps that have ended, by the device and the connection (`Paired::link`) whose
+    /// reach started each, and whether the sweep's read of the host's sessions failed. A sweep that
+    /// is dropped again under the same device and connection replaces the earlier entry. An entry
+    /// records that the one sweep of a connection's reach ended; it is no barrier for repeated
+    /// sweeps. A call of `sweep_after_reach` with a connection's own `Paired` writes that
+    /// connection's key again, and a link is unique only within one owner of the contact, so a case
+    /// that waits on a key must be the only one that writes it.
+    static SWEPT: LazyLock<Mutex<HashMap<(Uuid, u64), bool>>> = LazyLock::new(Mutex::default);
+
+    /// Records that the draft sweep of connection `link` of the device `device` has ended, when it
+    /// is dropped. The sweep is not a task of the desk, so the desk's idle does not cover it.
+    ///
+    /// Dropping means that the sweep ended, not that it removed anything: a return, an unwinding
+    /// panic and a cancelled task all drop it, once it exists. A task cancelled before its first
+    /// poll never builds it. `read_failed` is set by the sweep when its read of the host's
+    /// sessions failed, and it then left the folder alone.
+    pub(crate) struct SweepNote {
+        pub(crate) device: Uuid,
+        pub(crate) link: u64,
+        pub(crate) read_failed: bool,
+    }
+
+    impl Drop for SweepNote {
+        fn drop(&mut self) {
+            SWEPT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((self.device, self.link), self.read_failed);
+        }
+    }
+
+    /// Waits until the draft sweep that connection `link` of the device `device` started has
+    /// ended, and says whether its read of the host's sessions failed. It answers at once for a
+    /// sweep that ended before the call, so a case need not be waiting when the sweep ends.
+    pub async fn until_swept(device: Uuid, link: u64) -> bool {
+        loop {
+            let ended = SWEPT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&(device, link))
+                .copied();
+            if let Some(read_failed) = ended {
+                return read_failed;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     /// The threads that came to a [`Point`], and whether they may go on.
     #[derive(Default)]
     pub struct Hold {

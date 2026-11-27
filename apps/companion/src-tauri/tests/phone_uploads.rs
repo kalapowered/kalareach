@@ -5921,6 +5921,28 @@ fn drafts_in(folder: &Path) -> usize {
         .unwrap_or(0)
 }
 
+/// How many entries, copies and drafts the folder holds, in that order: a failure that names the
+/// kind that stayed.
+fn kinds_in(folder: &Path) -> (usize, usize, usize) {
+    (entries_in(folder), copies_in(folder), drafts_in(folder))
+}
+
+/// Waits until the draft sweep that the reach of `first`'s connection started has ended. The
+/// reach starts it in a task of its own after the connection is announced, so when a case first
+/// holds the connection the sweep may not have begun, or may still be reading the host's
+/// sessions. A case that holds a draft sweep, or counts what a sweep leaves, waits for this first
+/// and before it makes a fixture, so that the only sweeps at work after it are the ones it means.
+/// The wait covers the sweep of the connection `first` names. It does not cover a third
+/// connection that the phone makes later, and it is no barrier for a sweep that a case calls itself.
+async fn first_sweep_ended(first: &Paired) {
+    tokio::time::timeout(
+        WATCHDOG,
+        testing::until_swept(first.device_id.get(), first.link),
+    )
+    .await
+    .expect("the draft sweep of the first reach ends");
+}
+
 /// KR-REQ-13.12, KR-REQ-23.41: an account replacement, end to end. When the host is reached as the
 /// device is now, an upload still sent as the earlier principal is stopped with its copy, and an
 /// entry, a copy and a draft that a process of the earlier principal left when it stopped before it
@@ -5934,6 +5956,7 @@ async fn kr_req_13_12_a_reach_as_another_principal_stops_what_it_sent_and_drops_
     let companion = &phone.companion;
     let desk = desk_of(companion);
     let paired = paired_of(companion).await;
+    first_sweep_ended(&paired).await;
     let session = adopted.workers[0].session_id;
     let earlier = Paired {
         device_id: kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
@@ -5987,10 +6010,17 @@ async fn kr_req_13_12_a_reach_as_another_principal_stops_what_it_sent_and_drops_
     assert_eq!(drafts_in(&folder(&phone)), 1);
     let status_reads = control.sent(Method::UploadStatus);
 
+    // The draft sweep of the reach is not a task of the desk: the desk's idle does not cover it, and
+    // it starts with a read of the host's sessions. It is held before it reads the folder, so that
+    // the draft is dropped after the desk's work has ended, the order the case must wait for. The
+    // sweep of the first connection ended before the fixtures were made, and the end of the sweep
+    // that this case waits for is told by the connection that started it.
+    let sweeping = testing::hold_awaited(paired.device_id.get(), testing::Awaited::Sweeping);
+
     // The host is reached again, as the device is now.
     let old = Arc::clone(&paired.session);
     old.transport().close();
-    on_another_connection(companion, &old).await;
+    let reach = on_another_connection(companion, &old).await;
     connected(companion).await;
     // The reach has registered what it starts. The sender is held in its content: the content is let
     // go once the stop was asked, or, when no stop is ever asked, once what the reach started is
@@ -6004,10 +6034,36 @@ async fn kr_req_13_12_a_reach_as_another_principal_stops_what_it_sent_and_drops_
     }
     gate.release();
     desk.idle().await;
+    // The desk's work has ended, and the entries and copies are dropped by it. This is the point at
+    // which the case counted them before it waited for the draft sweep, and the wait below comes
+    // after it, so the desk's removal is not left to the sweep's end.
     assert_eq!(
-        entries_in(&folder(&phone)) + copies_in(&folder(&phone)) + drafts_in(&folder(&phone)),
-        0,
-        "every entry, copy and draft of the earlier principal is dropped"
+        (entries_in(&folder(&phone)), copies_in(&folder(&phone))),
+        (0, 0),
+        "the desk dropped every entry and copy of the earlier principal by the time it was idle; kept (entries, copies)"
+    );
+    // The draft goes in the reach's draft sweep, which is let go now, before or after it came to
+    // the hold, and waited for by the connection that started it. A failure says which of two
+    // things it is: the sweep did not end within the bound, or it ended and something was still
+    // kept, and then whether its read of the host's sessions had failed. The sweep's end says that
+    // it ended, not that it removed anything, so the folder is read after it.
+    sweeping.release();
+    let kept = || kinds_in(&folder(&phone));
+    let Ok(read_failed) = tokio::time::timeout(
+        WATCHDOG,
+        testing::until_swept(paired.device_id.get(), reach.link),
+    )
+    .await
+    else {
+        panic!(
+            "SWEEP-LATE: the draft sweep of the reach did not end within the bound; kept (entries, copies, drafts): {:?}",
+            kept()
+        );
+    };
+    assert_eq!(
+        kept(),
+        (0, 0, 0),
+        "SWEEP-ENDED-NOT-EMPTY read_failed={read_failed}: the draft sweep of the reach ended and every entry, copy and draft of the earlier principal is to be dropped; kept (entries, copies, drafts)"
     );
     let stopped = tokio::time::timeout(WATCHDOG, running)
         .await
@@ -6020,6 +6076,73 @@ async fn kr_req_13_12_a_reach_as_another_principal_stops_what_it_sent_and_drops_
         status_reads,
         "nothing of the earlier principal is read from the host or resumed"
     );
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12, KR-REQ-23.41: the draft sweep of a reach ends, and says so, when it cannot read the
+/// host's sessions. It removes nothing then, so a draft of the earlier principal is still kept, and
+/// what a case that waits for the sweep reads names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_draft_sweep_that_cannot_read_the_hosts_sessions_ends_and_leaves_the_draft()
+{
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let companion = &phone.companion;
+    let paired = paired_of(companion).await;
+    first_sweep_ended(&paired).await;
+    let session = adopted.workers[0].session_id;
+    let earlier = Paired {
+        device_id: kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
+        ..paired.clone()
+    };
+    // A sweep that the phone's own reconnection starts waits before it reads the folder, so that it
+    // removes nothing while the case reads.
+    let sweeping = testing::hold_awaited(paired.device_id.get(), testing::Awaited::Sweeping);
+    let drafts = companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .paired_drafts();
+    drafts.keep_for_test(
+        &earlier,
+        session,
+        &net_support::on_the_session(&adopted.host, session),
+        Some(kr_protocol::ids::DraftId::new(kr_ipc::new_uuid())),
+        Some(kr_protocol::ids::DraftRevision::new(1)),
+    );
+    assert_eq!(kinds_in(&folder(&phone)), (0, 0, 1));
+    // The reach is on a connection that has ended: the host's sessions cannot be read. Its link is
+    // a number that no connection of this phone has, so that its sweep is told from the sweeps that
+    // the phone's own reconnection starts.
+    let ended = Arc::clone(&paired.session);
+    ended.transport().close();
+    let on_ended = Paired {
+        session: ended,
+        link: u64::MAX,
+        ..paired.clone()
+    };
+    companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .paired_drafts()
+        .sweep_after_reach(on_ended, &pairing_in_force)
+        .await;
+    let read_failed = tokio::time::timeout(
+        WATCHDOG,
+        testing::until_swept(paired.device_id.get(), u64::MAX),
+    )
+    .await
+    .expect("the draft sweep that cannot read the host's sessions ends");
+    assert!(
+        read_failed,
+        "the sweep's exit is the failed read of the host's sessions; kept (entries, copies, drafts): {:?}",
+        kinds_in(&folder(&phone))
+    );
+    assert_eq!(
+        kinds_in(&folder(&phone)),
+        (0, 0, 1),
+        "a sweep that cannot read the host's sessions removes nothing: the draft is still kept, kept (entries, copies, drafts)"
+    );
+    sweeping.release();
     adopted.stop().await;
 }
 
