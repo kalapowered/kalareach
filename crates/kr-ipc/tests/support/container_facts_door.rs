@@ -1,10 +1,11 @@
 //! The facts that hold in a contained run, and the stop that follows when one does not.
 //!
-//! The containment tool is not in the repository at this head. It starts a program as the first
-//! process of a new process namespace under `bwrap`, puts a read-only file `/contained-id` in the
-//! run that names it, and passes the hash of that file in the variable `KR_CONTAINED_HASH`. This
-//! file holds the facts that such a run has and the stop for a program that finds one missing; the
-//! cases here decide each fact by values and send no signal.
+//! The containment tool is not in the repository at this head. A contained run has `bwrap` as the
+//! first process of a new process namespace, and the program's own process is a child of it. The
+//! run has a read-only file `/contained-id` that holds a line `policy-sha256=<hash>`, and the
+//! variable `KR_CONTAINED_HASH` holds that hash: the check compares the variable with that line and
+//! does not hash the file. This file holds the facts that such a run has and the stop for a
+//! program that finds one missing; the cases here decide each fact by values and send no signal.
 //!
 //! A program that sends a real signal checks these first. Each fact is a condition on the first
 //! process of the program's namespace and on the numbers of the program's own process. The check

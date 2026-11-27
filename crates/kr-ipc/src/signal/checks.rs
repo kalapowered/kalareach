@@ -14,7 +14,12 @@
 //!
 //! The group door asks the system no question after its checks. On Linux and Android the system
 //! does not give the number of a group that still has a member to a new process or thread, so a
-//! number that names a thread, or nothing, names no group, and a send to it finds no group.
+//! thread that does not lead its process cannot share its number with a group that exists while
+//! the thread lives. That is all this says. A group can outlive its leader, so a number that
+//! names no process and no thread can still name a group, and the absence of a process or thread
+//! proves nothing about a group. The send finds the group, or none, as the system has it when the
+//! send runs; a number can be given to another process or thread between the checks and the send
+//! (the paragraph on what remains, in the module's documentation).
 //!
 //! A number is compared only through [`ProcessSetReading::number`], never one reading with
 //! another. A group or session outside this process's namespace equals no number, and the checks
