@@ -6361,6 +6361,160 @@ fn a_bounded_device_that_names_a_number_ahead_of_what_it_was_shown_learns_and_ch
     assert_eq!(shown_number(&attention, 90, &shown_key), shown);
 }
 
+/// A bounded device's acknowledgement is recorded at the host's own revision of the item, and not
+/// at the number the device named. That number is a token far above any revision the host hands
+/// out; recorded as it stands it would cover every later occurrence, and a repeat of the condition
+/// would never be outstanding again for the device that acknowledged the first.
+#[test]
+fn a_bounded_device_s_acknowledgement_is_recorded_at_the_host_s_revision_so_a_repeat_is_outstanding_again()
+ {
+    let mut attention = engine();
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let device = device_from(&admits_one, NOON + 90);
+    let phone = actor("device:phone");
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    let key = req_key(&attention, "req-1");
+    let first = shown_number(&attention, 90, &key);
+
+    let taken = attention
+        .acknowledge(&phone, &device, &[naming(&key, first)], reading(1_000))
+        .expect("the current token is answered");
+    assert_eq!(taken.acknowledged, vec![key.clone()]);
+    assert_eq!(taken.revision, U64::new(1));
+    assert!(
+        attention
+            .inbox(&phone, &device, false)
+            .expect("the store is this owner's")
+            .is_empty(),
+        "the occurrence the device saw is acknowledged"
+    );
+
+    attention
+        .apply(&approval(2, 150, "req-1"), reading(2_000))
+        .expect("the store records the decision");
+    let outstanding = attention
+        .inbox(&phone, &device, false)
+        .expect("the store is this owner's");
+    assert_eq!(
+        outstanding.len(),
+        1,
+        "the condition occurred again inside the device's history, so the item is outstanding again"
+    );
+    let second = shown_number(&attention, 90, &key);
+    assert_ne!(first, second, "the repeat is shown under a new token");
+    assert_eq!(outstanding[0].revision.get(), second);
+
+    let old = attention
+        .acknowledge(&phone, &device, &[naming(&key, first)], reading(3_000))
+        .expect("the earlier token is answered and not refused");
+    assert!(old.acknowledged.is_empty());
+    assert_eq!(old.stale, vec![key.clone()]);
+    assert_eq!(old.revision, U64::new(1), "nothing was recorded");
+    assert_eq!(
+        attention
+            .inbox(&phone, &device, false)
+            .expect("the store is this owner's")
+            .len(),
+        1
+    );
+
+    let taken = attention
+        .acknowledge(&phone, &device, &[naming(&key, second)], reading(4_000))
+        .expect("the new token is answered");
+    assert_eq!(taken.acknowledged, vec![key]);
+    assert!(taken.stale.is_empty());
+    assert_eq!(taken.revision, U64::new(2));
+    assert!(
+        attention
+            .inbox(&phone, &device, false)
+            .expect("the store is this owner's")
+            .is_empty()
+    );
+}
+
+/// A token is drawn from an item's key, its revision and a bound, and from nothing of the device
+/// that holds it, so two devices with one bound are shown one number for an item. A device that is
+/// not shown the item learns and records nothing by naming that number, whatever the other device
+/// was shown, and it is answered as it is for a key the host never held.
+#[test]
+fn a_token_shown_to_one_device_acknowledges_nothing_for_another_device_of_the_same_bound() {
+    let mut attention = engine();
+    let admits_one = |candidate: SessionId| candidate == session(1);
+    let admits_two = |candidate: SessionId| candidate == session(2);
+    let first_device = device_from(&admits_one, NOON + 90);
+    let second_device = Viewer::Device(DeviceScope {
+        grant_id: GrantId::new(Uuid::from_bytes([2; 16])),
+        session_view: true,
+        automation_manage: false,
+        host_manage: false,
+        admits_session: &admits_two,
+        history_from_ms: NOON + 90,
+    });
+    let (phone, tablet) = (actor("device:phone"), actor("device:tablet"));
+    attention
+        .apply(&approval(1, 100, "req-1"), reading(0))
+        .expect("the store records the decision");
+    let key = req_key(&attention, "req-1");
+    let never_raised = req_key(&attention, "req-never");
+    let token = shown_number(&attention, 90, &key);
+    assert!(
+        attention
+            .inbox(&tablet, &second_device, true)
+            .expect("the store is this owner's")
+            .is_empty(),
+        "the second device is not shown the item"
+    );
+
+    let answer = attention
+        .acknowledge(
+            &tablet,
+            &second_device,
+            &[naming(&key, token)],
+            reading(1_000),
+        )
+        .expect("a token another device was shown is answered and not refused");
+    assert!(answer.acknowledged.is_empty(), "nothing is acknowledged");
+    assert_eq!(answer.stale, vec![key.clone()]);
+    assert_eq!(answer.revision, U64::new(0), "nothing was recorded");
+    let unknown = attention
+        .acknowledge(
+            &tablet,
+            &second_device,
+            &[naming(&never_raised, token)],
+            reading(1_000),
+        )
+        .expect("a key the host never held is answered");
+    assert_eq!(
+        AttentionAcknowledgeResult {
+            stale: vec![key.clone()],
+            ..unknown
+        },
+        answer,
+        "the item reads as a key the host never held"
+    );
+    assert_eq!(
+        attention
+            .inbox(&tablet, &Viewer::Owner, false)
+            .expect("the store is this owner's")
+            .len(),
+        1,
+        "the item is outstanding for the second device's actor"
+    );
+
+    let taken = attention
+        .acknowledge(
+            &phone,
+            &first_device,
+            &[naming(&key, token)],
+            reading(2_000),
+        )
+        .expect("the token is answered for the device that was shown it");
+    assert_eq!(taken.acknowledged, vec![key]);
+    assert_eq!(taken.revision, U64::new(1));
+}
+
 // ----- One place an item is dropped -------------------------------------------------------------
 
 /// Letting go of an item for want of room is one function of the engine, and the count of what has
