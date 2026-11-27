@@ -2239,6 +2239,33 @@ def restore_network(phone: Phone) -> None:
     set_network(phone, lost=False)
 
 
+HEADER_IN_CONTACT = "In contact with this host"
+
+
+def watch_screen(phone: Phone, since: float, timeout: float, holds, what: str) -> bool:
+    """Polls the screen until `holds` is true of it or `timeout` seconds have passed, and prints each change of what
+    the line at the top of the session, the composer's line about the host and Send show, with the time of day and
+    the seconds since `since` (the moment of `what`). Returns whether `holds` came true."""
+    end = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < end:
+        nodes = phone.screen()
+        seen = (shows(nodes, HEADER_IN_CONTACT), shows(nodes, LOST_CONTACT), send_is_enabled(nodes))
+        if seen != last:
+            print(
+                f"PAIRING-NOTE {time.strftime('%H:%M:%S')} ({time.monotonic() - since:.0f} s after {what}): "
+                f"the top line '{HEADER_IN_CONTACT}' is {'shown' if seen[0] else 'not shown'}, "
+                f"the composer's line '{LOST_CONTACT}' is {'shown' if seen[1] else 'not shown'}, "
+                f"Send is {'enabled' if seen[2] else 'disabled'}",
+                flush=True,
+            )
+            last = seen
+        if holds(nodes):
+            return True
+        time.sleep(0.4)
+    return False
+
+
 def stays_in_contact(nodes: list[dict]) -> bool:
     """Whether the screen holds the draft with Send enabled and without the words for a lost host."""
     return shows(nodes, DRAFT) and send_is_enabled(nodes) and not shows(nodes, LOST_CONTACT)
@@ -2252,11 +2279,12 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     wifi = wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network", NETWORK_WAIT)
     phone.run("shell", "svc", "wifi", "disable")
     mobile = wait_for_default_kind(phone, "MOBILE", "the phone to change to the cellular path", 60)
-    print(f"PAIRING-NOTE the phone's default network changed from {wifi} (WIFI) to {mobile} (MOBILE) when its Wi-Fi radio was switched off", flush=True)
     changed = time.monotonic()
-    said = holds_within(phone, lambda nodes: shows(nodes, LOST_CONTACT), 20)
+    print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} the phone's default network changed from {wifi} (WIFI) to {mobile} (MOBILE) when its Wi-Fi radio was switched off", flush=True)
+    what = "the change to the cellular path"
+    said = watch_screen(phone, changed, 20, lambda nodes: shows(nodes, LOST_CONTACT), what)
     print(f"PAIRING-NOTE after the change to the cellular path the phone {'said' if said else 'did not say'} within 20 s that the host was out of contact", flush=True)
-    if not holds_within(phone, stays_in_contact, 60):
+    if not watch_screen(phone, changed, 60, stays_in_contact, what):
         # The page did not bind the draft again where it stood: the person leaves the session and opens it again.
         phone.shot("reconnect-on-cellular-not-bound")
         print("PAIRING-NOTE the draft was not bound again within 60 s where it stood after the change to the cellular path; the session was left and opened again", flush=True)
@@ -2277,7 +2305,8 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     phone.run("shell", "svc", "wifi", "enable")
     again = wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network again", NETWORK_WAIT)
     changed = time.monotonic()
-    if not holds_within(phone, stays_in_contact, 60):
+    print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} the phone's default network changed from {mobile} (MOBILE) to {again} (WIFI) when its Wi-Fi radio was switched on", flush=True)
+    if not watch_screen(phone, changed, 60, stays_in_contact, "the change back to Wi-Fi"):
         phone.shot("reconnect-back-on-wifi-not-bound")
         print("PAIRING-NOTE the draft was not bound again within 60 s where it stood after the change back to Wi-Fi; the session was left and opened again", flush=True)
         leave_session(phone)
@@ -2285,7 +2314,6 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     phone.wait_screen(stays_in_contact, "the draft and an enabled Send after the change back to Wi-Fi", max(1.0, BOUND_AGAIN_WAIT - (time.monotonic() - changed)))
     print(f"PAIRING-NOTE the draft was bound {time.monotonic() - changed:.0f} s after the change back to Wi-Fi", flush=True)
     phone.shot("reconnect-back-on-wifi")
-    print(f"PAIRING-NOTE the phone's default network changed from {mobile} (MOBILE) to {again} (WIFI) when its Wi-Fi radio was switched on", flush=True)
     say("the phone changed back to its Wi-Fi network, kept the draft and Send was still enabled")
     return after
 
