@@ -847,6 +847,29 @@ fn a_channel_with_nothing_newer_has_no_release_read() {
     assert_staging_is_empty(&host);
 }
 
+/// A release shorter than the length the channel signed for it is refused though its digest is the
+/// file's own: the stream's length is the signed one, whatever the library found of the digest.
+#[test]
+fn a_release_shorter_than_its_signed_length_is_refused() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let host = installed();
+    let files = host.scratch("channel");
+    let mut claims = Signed::honest(&two);
+    claims.claims_more = 100;
+    publish_entries(&files, &[claims], 1, FAR);
+    let server = ChannelServer::start(&files);
+    choose_channel(&host, &server.address());
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("served less than it signed"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+}
+
 /// A release that is not what the channel signed, by one byte or by more bytes than its length, is
 /// refused, and nothing of it is admitted or left.
 #[test]
@@ -1111,6 +1134,10 @@ fn a_check_over_the_channel_reads_the_release_and_installs_nothing() {
         server.asked_for_a_release(),
         "the release was read to be checked"
     );
+    assert!(
+        !host.store.release_directory(two.name()).exists(),
+        "a check admits nothing into the store"
+    );
     assert_not_admitted(&host, &two);
     assert_staging_is_empty(&host);
 
@@ -1176,7 +1203,8 @@ async fn an_update_left_part_way_is_settled_while_the_channel_is_out_of_reach() 
 
 /// An entry of a channel is a release for this host only when its file's name, the release it
 /// signs, its sequence and its platform agree, and are not the current release's: the entries that
-/// disagree are passed over whatever sequence they carry, and the one that agrees is taken.
+/// disagree, and the one that names the release this host runs under a higher sequence, are passed
+/// over whatever sequence they carry, and the one that agrees is taken.
 #[test]
 fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_host() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1187,6 +1215,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         sequence: 3,
         platform: platform.to_owned(),
         archive: &two,
+        claims_more: 0,
     };
     let for_another_platform = Signed {
         file: "kalareach-another-platform-0.4.0+dddddddddddd.tar.gz".to_owned(),
@@ -1194,6 +1223,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         sequence: 4,
         platform: "another-platform".to_owned(),
         archive: &two,
+        claims_more: 0,
     };
     let not_newer = Signed {
         file: format!("kalareach-{platform}-0.5.0+eeeeeeeeeeee.tar.gz"),
@@ -1201,12 +1231,27 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         sequence: 1,
         platform: platform.to_owned(),
         archive: &two,
+        claims_more: 0,
+    };
+    let current = first();
+    let already_current = Signed {
+        file: format!("kalareach-{platform}-{}.tar.gz", current.name()),
+        release: current.name().to_string(),
+        sequence: 5,
+        platform: platform.to_owned(),
+        archive: &two,
+        claims_more: 0,
     };
     let host = installed();
     let files = host.scratch("channel");
     publish_entries(
         &files,
-        &[named_elsewhere, for_another_platform, not_newer],
+        &[
+            named_elsewhere,
+            for_another_platform,
+            not_newer,
+            already_current,
+        ],
         1,
         FAR,
     );
@@ -1229,6 +1274,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
                 sequence: 3,
                 platform: platform.to_owned(),
                 archive: &two,
+                claims_more: 0,
             },
         ],
         2,

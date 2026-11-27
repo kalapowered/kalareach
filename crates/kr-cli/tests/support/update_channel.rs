@@ -271,13 +271,16 @@ impl tough::key_source::KeySource for MetadataKey {
 }
 
 /// One entry of a channel as a test signs it: the file's name under `targets/`, the release, the
-/// sequence and the platform it states, and the release whose archive the file holds.
+/// sequence and the platform it states, the release whose archive the file holds, and how many bytes
+/// more than the file holds its signed length claims (none for an honest entry; the digest is the
+/// file's own).
 struct Signed<'a> {
     file: String,
     release: String,
     sequence: u64,
     platform: String,
     archive: &'a Assembled,
+    claims_more: u64,
 }
 
 impl<'a> Signed<'a> {
@@ -290,6 +293,7 @@ impl<'a> Signed<'a> {
             sequence: release.manifest.sequence.get(),
             platform: platform.to_owned(),
             archive: release,
+            claims_more: 0,
         }
     }
 }
@@ -319,6 +323,7 @@ fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &
             entry.sequence,
             entry.release.clone(),
             entry.platform.clone(),
+            entry.claims_more,
         ));
     }
     let expires: jiff::Timestamp = expires.parse().expect("a time");
@@ -342,10 +347,11 @@ fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &
                             .snapshot_expires(expires)
                             .timestamp_version(version)
                             .timestamp_expires(expires);
-                        for (name, path, sequence, release, platform) in &entries {
+                        for (name, path, sequence, release, platform, claims_more) in &entries {
                             let mut target = tough::schema::Target::from_path(path)
                                 .await
                                 .expect("a target");
+                            target.length += *claims_more;
                             target.custom = HashMap::from([
                                 ("release".to_owned(), Value::from(release.as_str())),
                                 ("sequence".to_owned(), Value::from(*sequence)),
