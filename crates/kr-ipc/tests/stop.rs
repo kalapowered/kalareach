@@ -457,13 +457,14 @@ fn a_paused_process_stops_and_a_resumed_one_runs_on() {
     {
         let read = waitpid(Some(pid), WaitOptions::NOHANG | WaitOptions::CONTINUED)
             .expect("reads the status");
+        // Any end of the child, by an exit of any code or by a signal, is collected by this read, so
+        // the flag is set before an assertion or a panic can leave the case.
+        if let Some((_, status)) = read {
+            held.collected = status.exited() || status.signaled();
+        }
         match read {
             Some((_, status)) if status.continued() => {}
-            Some((_, status)) if status.exit_status() == Some(37) => {
-                // Ended by its trap already, and collected by this read.
-                held.collected = true;
-                return;
-            }
+            Some((_, status)) if status.exit_status() == Some(37) => return,
             other => panic!("the resumed child is continued or has ended: {other:?}"),
         }
     }
