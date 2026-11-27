@@ -26,6 +26,7 @@
 //! | `scan` | The detector scan of an invocation's end: every process, looked at once |
 //! | `lifecycle` | One invocation's life: the phases, the one ending function, and recovery's process half |
 //! | `walk` | The anchored walk: objects reached by identifier from a held directory |
+//! | `grant` | The grant of a held tree to one invocation: an entry for its group on every object |
 //! | `pipe` | The broker's local pipe |
 //! | `proof` | The proof that the boundary is in force, and that it was released |
 //! | `broker` | The broker service |
@@ -43,6 +44,7 @@ pub mod channel;
 pub mod client;
 pub mod ffi;
 pub mod fresh;
+pub mod grant;
 pub mod hold;
 pub mod install;
 pub mod job;

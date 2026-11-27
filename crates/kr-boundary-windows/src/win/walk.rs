@@ -23,8 +23,8 @@ use std::ptr::null;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT,
-    FILE_SYNCHRONOUS_IO_NONALERT, FileFsDeviceInformation, NtCreateFile,
+    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT,
+    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileFsDeviceInformation, NtCreateFile,
     NtQueryVolumeInformationFile,
 };
 use windows_sys::Win32::Foundation::{
@@ -909,6 +909,14 @@ impl DirHandle {
             SecurityDescriptor: null(),
             SecurityQualityOfService: null(),
         };
+        // An open of an existing name asks to complete at once on an opportunistic lock: where the
+        // open owes a break to the holder of a lock, the call returns the success status that says
+        // so, with the handle, and does not wait for the holder to answer.
+        let complete_at_once = if disposition == FILE_OPEN {
+            FILE_COMPLETE_IF_OPLOCKED
+        } else {
+            0
+        };
         let mut raw: HANDLE = std::ptr::null_mut();
         let mut status_block = IO_STATUS_BLOCK::default();
         // SAFETY: the name, the attributes and the status block live through the call, the
@@ -925,7 +933,8 @@ impl DirHandle {
                 disposition,
                 FILE_OPEN_REPARSE_POINT
                     | FILE_OPEN_FOR_BACKUP_INTENT
-                    | FILE_SYNCHRONOUS_IO_NONALERT,
+                    | FILE_SYNCHRONOUS_IO_NONALERT
+                    | complete_at_once,
                 null(),
                 0,
             )

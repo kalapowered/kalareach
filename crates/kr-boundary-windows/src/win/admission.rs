@@ -297,7 +297,7 @@ fn probe_of(manifest: &Manifest, class: Class) -> Result<ImpersonationToken, Ref
     probe_token(manifest, class).map_err(|failure| failed(&failure))
 }
 
-fn failed(failure: &dyn std::fmt::Display) -> Refusal {
+pub(super) fn failed(failure: &dyn std::fmt::Display) -> Refusal {
     Refusal::new(
         RefusedKind::Admission,
         RULE_FAILED,
@@ -361,7 +361,7 @@ fn right_refusal(rule: &'static str, path: &str, right: Right, words: &str) -> R
     )
 }
 
-fn object_refusal(rule: &'static str, path: &str, words: &str) -> Refusal {
+pub(super) fn object_refusal(rule: &'static str, path: &str, words: &str) -> Refusal {
     Refusal::new(
         RefusedKind::Admission,
         rule,
@@ -389,7 +389,7 @@ pub(super) fn chain_paths(tree_path: &str) -> Vec<String> {
 }
 
 /// The refusal for a tree beyond the bounds of the walk.
-fn too_large() -> Refusal {
+pub(super) fn too_large() -> Refusal {
     Refusal::new(RefusedKind::Admission, RULE_TOO_LARGE, TOO_LARGE_WORDS)
 }
 
@@ -751,7 +751,7 @@ impl Checking<'_> {
 
 /// The path of an object of the walk as the person spelled the tree's: the tree's path, then what
 /// lies between the tree's root and the object's directory, then the object's name.
-fn path_of(hold: &TreeHold, root: &DirHandle, entry: &Entry<'_>) -> String {
+pub(super) fn path_of(hold: &TreeHold, root: &DirHandle, entry: &Entry<'_>) -> String {
     let directory = entry.dir.path();
     let below = directory.get(root.path().len()..).unwrap_or(&[]);
     format!(

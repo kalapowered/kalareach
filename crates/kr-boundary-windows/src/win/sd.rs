@@ -15,17 +15,20 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Wdk::Storage::FileSystem::NtSetSecurityObject;
+use windows_sys::Win32::Foundation::{LocalFree, RtlNtStatusToDosError};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
-    ACE_HEADER, ACL, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorLength, GetSecurityDescriptorOwner, LABEL_SECURITY_INFORMATION,
-    SECURITY_ATTRIBUTES,
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorLength, GetSecurityDescriptorOwner,
+    LABEL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 
 use super::ffi::{Handle, Result, Sid, error, last, wide};
+use crate::acl_edit::{self, EditError, Reach};
 use crate::acl_entries::{self, Malformed};
 
 const SDDL_REVISION_1: u32 = 1;
@@ -274,7 +277,8 @@ pub struct Summary {
     pub entries: Option<Vec<Entry>>,
 }
 
-const SE_DACL_PROTECTED: u16 = 0x1000;
+/// The control flag of a list that takes nothing from the parent.
+pub(super) const SE_DACL_PROTECTED: u16 = 0x1000;
 const SE_FILE_OBJECT: i32 = 1;
 const SE_REGISTRY_KEY: i32 = 4;
 const OWNER_AND_DACL: u32 = 0x1 | 0x4;
@@ -306,12 +310,24 @@ unsafe fn list_bytes<'a>(descriptor: *mut c_void, list: *mut ACL) -> Option<&'a 
     Some(unsafe { std::slice::from_raw_parts(list.cast::<u8>(), size) })
 }
 
-/// Reads the summary of a descriptor the platform gave.
+/// What the stored descriptor of an object holds that a grant needs: its owner, its control flags
+/// and the bytes of its permission list, which are copied out of the platform's block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    /// The owner, as text.
+    pub owner: String,
+    /// The descriptor's control flags.
+    pub control: u16,
+    /// The permission list as the platform stores it, or none when the descriptor has no list.
+    pub list: Option<Vec<u8>>,
+}
+
+/// Reads the owner, the control flags and the list of a descriptor the platform gave.
 ///
 /// # Safety
 ///
 /// `descriptor` must point at a valid absolute or self-relative descriptor.
-unsafe fn summarise(descriptor: *mut c_void) -> Result<Summary> {
+unsafe fn read_stored(descriptor: *mut c_void) -> Result<Stored> {
     let mut owner: *mut c_void = null_mut();
     let mut defaulted = 0;
     // SAFETY: the caller promises the descriptor is valid; the out-parameters are local.
@@ -348,21 +364,49 @@ unsafe fn summarise(descriptor: *mut c_void) -> Result<Summary> {
         // text: sd_summarise-4
         return Err(last("reading a descriptor's list"));
     }
-    let entries = if present == 0 || list.is_null() {
+    let list = if present == 0 || list.is_null() {
         None
     } else {
         // SAFETY: the list pointer is the one the platform gave for this valid descriptor.
-        let read = unsafe { list_bytes(descriptor, list) }
-            .ok_or(Malformed)
-            .and_then(acl_entries::entries);
-        // text: sd_summarise-6
-        Some(read.map_err(|Malformed| error(0, "a permission list does not fit its own sizes"))?)
+        match unsafe { list_bytes(descriptor, list) } {
+            Some(bytes) => Some(bytes.to_vec()),
+            // text: sd_stored-1
+            None => return Err(error(0, "a permission list does not fit its own sizes")),
+        }
+    };
+    Ok(Stored {
+        owner,
+        control,
+        list,
+    })
+}
+
+/// What a stored descriptor says that an access check uses.
+fn summary_of(stored: Stored) -> Result<Summary> {
+    let entries = match stored.list {
+        None => None,
+        Some(bytes) => {
+            let read = acl_entries::entries(&bytes);
+            // text: sd_summarise-6
+            let sizes = |Malformed| error(0, "a permission list does not fit its own sizes");
+            Some(read.map_err(sizes)?)
+        }
     };
     Ok(Summary {
-        owner,
-        protected: control & SE_DACL_PROTECTED != 0,
+        owner: stored.owner,
+        protected: stored.control & SE_DACL_PROTECTED != 0,
         entries,
     })
+}
+
+/// Reads the summary of a descriptor the platform gave.
+///
+/// # Safety
+///
+/// `descriptor` must point at a valid absolute or self-relative descriptor.
+unsafe fn summarise(descriptor: *mut c_void) -> Result<Summary> {
+    // SAFETY: the caller promises the descriptor is valid.
+    summary_of(unsafe { read_stored(descriptor) }?)
 }
 
 impl OwnedSd {
@@ -456,6 +500,20 @@ pub fn summary_of_key(key: *mut c_void) -> Result<Summary> {
 }
 
 fn summary_of_object(object: *mut c_void, kind: i32) -> Result<Summary> {
+    summary_of(stored_of_object(object, kind)?)
+}
+
+/// What the stored descriptor of an open object holds: its owner, its control flags and its
+/// permission list as bytes. The handle needs the right to read the descriptor.
+///
+/// # Errors
+///
+/// Returns an error when the platform cannot read the object's descriptor.
+pub fn stored_of_handle(handle: &Handle) -> Result<Stored> {
+    stored_of_object(handle.raw(), SE_FILE_OBJECT)
+}
+
+fn stored_of_object(object: *mut c_void, kind: i32) -> Result<Stored> {
     let mut descriptor: *mut c_void = null_mut();
     // SAFETY: the handle is open with the right to read the descriptor; the out-parameter is local
     // and the block it receives is freed below.
@@ -476,10 +534,70 @@ fn summary_of_object(object: *mut c_void, kind: i32) -> Result<Summary> {
         return Err(error(code, "reading an object's descriptor"));
     }
     // SAFETY: the call returned a valid descriptor, which is freed once after it is read.
-    let summary = unsafe { summarise(descriptor) };
+    let stored = unsafe { read_stored(descriptor) };
     // SAFETY: the block came from the platform's allocator.
     unsafe {
         LocalFree(descriptor);
     }
-    summary
+    stored
+}
+
+/// The list with an entry for the group added: an allow entry that gives the group `reach`, which is
+/// inherited by what is made in a folder later and is the object's own on a file. Every other byte
+/// of the list stays as it is.
+///
+/// # Errors
+///
+/// Returns why the list cannot take the entry.
+pub fn add_group_entry(
+    list: &[u8],
+    group: &Sid,
+    reach: Reach,
+    directory: bool,
+) -> std::result::Result<Vec<u8>, EditError> {
+    let (mask, flags) = acl_edit::entry_for(reach, directory);
+    acl_edit::add_allow_entry(list, &group.to_bytes(), mask, flags)
+}
+
+/// Writes the permission list of an open object through its handle with `NtSetSecurityObject`,
+/// which changes this one object and passes nothing on to others. Only the list is written: the
+/// owner stays, and whether the list takes entries from the parent stays as `control` says. The
+/// handle needs the right to change the list.
+///
+/// # Errors
+///
+/// Returns an error when the platform refuses the write.
+pub fn write_list(handle: &Handle, list: &[u8], control: u16) -> Result<()> {
+    let bytes = acl_edit::self_relative(control, list);
+    // The platform reads a descriptor from memory that is aligned to its 32-bit fields.
+    let mut aligned = vec![0_u32; bytes.len().div_ceil(4)];
+    // SAFETY: the buffer holds at least `bytes.len()` bytes and the two do not overlap.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            aligned.as_mut_ptr().cast::<u8>(),
+            bytes.len(),
+        );
+    }
+    let protection = if control & SE_DACL_PROTECTED != 0 {
+        PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        UNPROTECTED_DACL_SECURITY_INFORMATION
+    };
+    // SAFETY: the handle is open with the right to change the list; the descriptor is a whole
+    // self-relative one in memory that outlives the call, which keeps neither.
+    let status = unsafe {
+        NtSetSecurityObject(
+            handle.raw(),
+            DACL_SECURITY_INFORMATION | protection,
+            aligned.as_mut_ptr().cast::<c_void>(),
+        )
+    };
+    if status < 0 {
+        // SAFETY: converts a status code to a Windows error number; it reads nothing else.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        // text: sd_write_list-1
+        return Err(error(code, "writing an object's permission list"));
+    }
+    Ok(())
 }

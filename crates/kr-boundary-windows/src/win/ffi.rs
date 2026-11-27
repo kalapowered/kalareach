@@ -711,6 +711,15 @@ impl Sid {
         self.storage.as_ptr().cast_mut().cast()
     }
 
+    /// The identifier's bytes, as the platform stores them in an entry of a permission list.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        // SAFETY: the identifier is valid and lives as long as `self`.
+        let length = unsafe { GetLengthSid(self.as_ptr()) } as usize;
+        // SAFETY: the storage holds the whole identifier, copied from the platform's own.
+        unsafe { std::slice::from_raw_parts(self.as_ptr().cast::<u8>(), length) }.to_vec()
+    }
+
     /// The account that has this identifier, as the system resolves it: `Some` where an account has
     /// it, `None` where the system answers that no account has it (its "no mapping" answer).
     ///

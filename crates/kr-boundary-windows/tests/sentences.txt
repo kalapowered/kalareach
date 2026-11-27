@@ -567,12 +567,14 @@ registry_delete_value-1 | deleting the value {name} | deleting the value {name}:
 registry_subkey_names-1 | listing the subkeys | listing the subkeys: Windows error N | read: the step that the words name, in `subkey_names`, returned an error
 sd_from_text-1 | reading the descriptor {text} | reading the descriptor {text}: Windows error N | read: the step that the words name, in `from_text`, returned an error
 sd_needed-1 | a descriptor needs {what} and none was given | a descriptor needs {what} and none was given | read: the setup program's own check found this, and no call returned an error, so no number is printed
-sd_summarise-1 | reading a descriptor's owner | reading a descriptor's owner: Windows error N | read: the step that the words name, in `summarise`, returned an error
+sd_summarise-1 | reading a descriptor's owner | reading a descriptor's owner: Windows error N | read: the step that the words name, in `read_stored`, returned an error
 sd_summarise-2 | the descriptor has no owner | the descriptor has no owner | read: the setup program's own check found this, and no call returned an error, so no number is printed
-sd_summarise-3 | reading a descriptor's flags | reading a descriptor's flags: Windows error N | read: the step that the words name, in `summarise`, returned an error
-sd_summarise-4 | reading a descriptor's list | reading a descriptor's list: Windows error N | read: the step that the words name, in `summarise`, returned an error
+sd_summarise-3 | reading a descriptor's flags | reading a descriptor's flags: Windows error N | read: the step that the words name, in `read_stored`, returned an error
+sd_summarise-4 | reading a descriptor's list | reading a descriptor's list: Windows error N | read: the step that the words name, in `read_stored`, returned an error
 sd_summarise-6 | a permission list does not fit its own sizes | a permission list does not fit its own sizes: Windows error 0 | read: the list's bytes, as its own size field gives them, are not inside the descriptor or fail the checks of `acl_entries::entries` (the revision, an entry's size, a field of an entry or an identifier's length)
-sd_summary_of_object-1 | reading an object's descriptor | reading an object's descriptor: Windows error N | read: the step that the words name, in `summary_of_object`, returned an error
+sd_summary_of_object-1 | reading an object's descriptor | reading an object's descriptor: Windows error N | read: the step that the words name, in `stored_of_object`, returned an error
+sd_stored-1 | does not fit its own sizes | a permission list does not fit its own sizes: Windows error 0 | read: `list_bytes` found that the list's size field or its place lies outside the descriptor that the platform gave
+sd_write_list-1 | writing an object's permission list | writing an object's permission list: Windows error N | read: the status of `NtSetSecurityObject` on the object's handle, as a Windows error number
 sd_has_label-1 | reading an object's label | reading an object's label: Windows error N | read: GetSecurityInfo for the label on the open object returned a nonzero code
 sd_has_label-2 | reading a label entry | reading a label entry: Windows error N | read: GetAce on the object's system access list returned 0
 service_manager-1 | opening the service manager | opening the service manager: Windows error N | read: the step that the words name, in `manager`, returned an error
@@ -808,6 +810,7 @@ listed | pub const | standing.rs | 8 | names of rules, for cases and documents; 
 listed | pub const | repository/readers.rs | 8 | names, keys, limits, encodings and paths; no sentence for a person
 listed | pub const | win/hold.rs | 15 | names of rules, for cases and documents; no sentence for a person
 listed | pub const | win/admission.rs | 22 | names of rules, for cases and documents; no sentence for a person
+listed | pub const | win/grant.rs | 2 | names of rules, for cases and documents; no sentence for a person
 listed | pub const | win/install.rs | 3 | names, keys, limits, encodings and paths; no sentence for a person
 listed | pub const | win/verify.rs | 1 | names, keys, limits, encodings and paths; no sentence for a person
 listed | pub fn | env.rs | 2 | names, keys, limits, encodings and paths; no sentence for a person
@@ -865,3 +868,11 @@ token_read_back-3 | the invocation's group is not among the token's groups | the
 listed | pub const | lifecycle.rs | 6 | names of rules, for cases and documents; no sentence for a person
 listed | pub fn | lifecycle.rs | 1 | the name of an object of the private root, a path and no sentence for a person
 listed | pub fn | win/lifecycle/recovery.rs | 1 | the reason that the journals cannot be read, in the words of the journal's own error
+
+# ---- win/grant.rs (the grant of a held tree: what an object is refused for)
+NO_LIST_WORDS | this object has no permission list, and the broker does not add one | X: this object has no permission list, and the broker does not add one | read: the descriptor read from the object's handle (GetSecurityInfo, owner and list) holds no list
+NAMED_ALREADY_WORDS | already names the group of this run | X: this object's permission list already names the group of this run | read: `add_allow_entry` found an entry of the stored list that names the invocation's group (EditError::AlreadyNamed)
+LIST_FORM_WORDS | does not fit its own sizes | X: this object's permission list does not fit its own sizes | read: `add_allow_entry` read the stored list with `acl_entries::entries` and the list or the group's identifier failed its checks (EditError::Malformed)
+LIST_FULL_WORDS | too long to take one more entry | X: this object's permission list is too long to take one more entry | read: the list with the group's entry would pass the 16-bit size of a list (EditError::TooLong)
+RECORD_WORDS | could not record the change it was about to make | X: the broker could not record the change it was about to make to this object: the journal's reason | read: the rows closure answered an error for the object's `Grant` row (the journal refused it or could not write it), and nothing was written to the object
+RECORD_COMPLETE_WORDS | could not record that every object of the project was granted | the broker could not record that every object of the project was granted: the journal's reason | read: the rows closure answered an error for the `GrantComplete` row
