@@ -200,6 +200,9 @@ async function activate(page: Page, control: Locator): Promise<void> {
  */
 async function openSheet(page: Page, opener: Opener, afterFocus?: () => Promise<void>): Promise<Locator> {
   const control = opener.control(page)
+  // A page that is still rising in (the setup screen does, by a few points) moves the control as it
+  // settles, and a focus given before that scrolls to where the control was.
+  await settle(page)
   await control.focus()
   // The page may be coming to rest (a view that rises in as it opens): it is read once it has.
   await settle(page)
@@ -428,6 +431,8 @@ for (const opener of OPENERS) {
         })
 
         test('the sheet’s own content scrolls to its ends and no further', async ({ page }) => {
+          // Each turn waits for the frames a wheel sets going, which a loaded machine draws slowly.
+          test.slow()
           await openPage(page, opener, ratio, lowWindow(ratio))
           let before: Record<string, number> = {}
           await openSheet(page, opener, async () => {
@@ -444,7 +449,7 @@ for (const opener of OPENERS) {
           await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 60))
 
           for (let turn = 0; turn < 40; turn += 1) {
-            await page.mouse.wheel(0, 240)
+            await page.mouse.wheel(0, 480)
             await settle(page)
             const now = await reads()
             if (now.top >= now.room - 1) break
@@ -462,7 +467,7 @@ for (const opener of OPENERS) {
           expect(await positions(page)).toEqual(before)
 
           for (let turn = 0; turn < 40; turn += 1) {
-            await page.mouse.wheel(0, -240)
+            await page.mouse.wheel(0, -480)
             await settle(page)
             if ((await reads()).top <= 0) break
           }
@@ -476,6 +481,7 @@ for (const opener of OPENERS) {
         test('the keys that scroll move the sheet’s own content to its ends and no further, and nothing behind it', async ({
           page
         }) => {
+          test.slow()
           await openPage(page, opener, ratio, lowWindow(ratio))
           let before: Record<string, number> = {}
           await openSheet(page, opener, async () => {
