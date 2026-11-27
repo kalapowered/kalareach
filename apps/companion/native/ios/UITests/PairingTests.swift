@@ -1314,7 +1314,12 @@ final class PairingTests: DeviceTestCase {
 
         // The host comes back while the application is suspended again, and the draft is bound again on its return.
         goToBackground("the host comes back")
-        askHost("up", timeout: 180)
+        if ProcessInfo.processInfo.environment["KR_PAIRING_FAULT"] == "host-stays-down" {
+            // The run is asked to leave the host away, to show how the leg stops when the host never comes back.
+            say("PAIRING-NOTE KR_PAIRING_FAULT=host-stays-down: the host is not switched on again, to show how the leg stops")
+        } else {
+            askHost("up", timeout: 180)
+        }
         comeBack("with the host back")
         let end = Date().addingTimeInterval(180)
         let boundAgain = { !self.shows(lost) && self.sendIsEnabled() }

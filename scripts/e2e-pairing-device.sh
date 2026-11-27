@@ -91,7 +91,8 @@
 # while the application is suspended. The phone says the host is out of contact, keeps the draft, shows Send
 # disabled and no "Applied"; with the path back, the draft is bound again within 180 s and sent once, and "Applied"
 # comes only after the host answered. The radios the leg switches are switched on again in this script's exit trap,
-# whatever the result.
+# whatever the result. KR_PAIRING_FAULT=path-stays-down (emulator) or host-stays-down (simulator) leaves the path or
+# the host away at the return step, to show the leg stopping on a phone that never gets its host back.
 # KR_PAIRING_SHOTS is where the screenshots go (default /tmp/kr-pair-phone); KR_PAIRING_GRPC_PORT is the
 # port of the Android emulator's controller (default 8754), which must be free: the camera is moved
 # through it, so a port that already answers would move another emulator's.
@@ -808,6 +809,7 @@ run_ios() {
     fi
     TEST_RUNNER_KR_PAIRING_DIR="$harness" TEST_RUNNER_KR_PAIRING_SHOTS="$shots" TEST_RUNNER_KR_PAIRING_MARKER="$run_marker" \
         TEST_RUNNER_KR_PAIRING_LEG="$leg" TEST_RUNNER_KR_PAIRING_PHONE_NAME="$phone_name" \
+        TEST_RUNNER_KR_PAIRING_FAULT="${KR_PAIRING_FAULT:-}" \
         TEST_RUNNER_KR_PAIRING_NAME_LIBRARY="$name_library" \
         xcodebuild test-without-building -xctestrun "$plan" \
         -destination "platform=iOS Simulator,id=$udid" "${selection[@]}" \
