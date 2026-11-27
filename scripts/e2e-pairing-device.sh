@@ -233,6 +233,7 @@ finish() {
             # emulator's settings outlive the run.
             if [ "$radios_touched" = 1 ]; then
                 "$emulator_adb" -s "$emulator_serial" shell svc wifi enable >/dev/null 2>&1
+                "$emulator_adb" -s "$emulator_serial" shell svc data enable >/dev/null 2>&1
                 "$emulator_adb" -s "$emulator_serial" shell cmd connectivity airplane-mode disable >/dev/null 2>&1
             fi
             "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1

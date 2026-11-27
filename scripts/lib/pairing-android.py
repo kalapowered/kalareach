@@ -2108,6 +2108,7 @@ def reconnect(adb: str, serial: str, directory: Path, shots: Path, port: str) ->
 
 
 def reconnect_steps(phone: Phone, directory: Path, port: str) -> None:
+    start_from_known_networks(phone)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
     phone.press("Hosts")
@@ -2205,6 +2206,27 @@ def wait_for_default_kind(phone: Phone, kind: str, what: str, timeout: float) ->
         time.sleep(1)
     phone.give_up(f"{what}: the phone's default network is {default_network(phone)}, not a {kind} one")
     return ""
+
+
+def connected_kinds(phone: Phone) -> set[str]:
+    """The kinds (`WIFI`, `MOBILE`) of the networks the phone holds that are connected."""
+    text = phone.run("shell", "dumpsys", "connectivity").stdout.decode("utf-8", "replace")
+    return set(re.findall(r"ni\{([A-Z]+)(?:\[[^\]]*\])? CONNECTED", text))
+
+
+def start_from_known_networks(phone: Phone) -> None:
+    """Starts from the networks a new phone has: airplane mode off, the Wi-Fi radio and the mobile data on, and both
+    networks connected. The emulator's settings outlive a run, so a run that came before on the same device may have
+    left its mobile data off; this leg sets its own start rather than read the last one's."""
+    phone.run("shell", "cmd", "connectivity", "airplane-mode", "disable")
+    phone.run("shell", "svc", "wifi", "enable")
+    phone.run("shell", "svc", "data", "enable")
+    end = time.monotonic() + 120
+    while time.monotonic() < end:
+        if connected_kinds(phone) >= {"WIFI", "MOBILE"}:
+            return
+        time.sleep(2)
+    phone.give_up(f"the phone has not both of its networks (connected: {sorted(connected_kinds(phone))})")
 
 
 def restore_network(phone: Phone) -> None:
