@@ -873,9 +873,11 @@ store keeps none. The lines are checked when the message is composed, against th
 that sends it, as far as each is about a session: a line naming a session the grant does not reach
 is left out and counted in the message, and a line dated before the history the grant reaches (for a
 grant with no history bound, before the grant began, whether or not it includes the live screen) is
-left out and the message says so without a number, and a notice about a session the grant does not
-reach produces no message for that destination at all. A line that names no session is the host's
-own words about the host or an automation, and the grant's
+left out and the message says so without a number. For a destination whose history starts at a
+moment the date is decided first. A line that names a session the grant does not reach, and is also
+dated before its history or has no recorded date, is left out for its date and is not counted. A
+notice about a session the grant does not reach produces no message for that destination at all. A
+line that names no session is the host's own words about the host or an automation, and the grant's
 right to be told of that is all it needs. A recovery that produces from the same event again
 composes from the same input lines and applies the destination's current grant to them again.
 
