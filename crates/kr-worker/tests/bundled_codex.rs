@@ -2,10 +2,14 @@
 //! it over.
 //!
 //! The package under `fixtures/plugins/released/kalareach/codex/0.3.0/` is a byte copy of every file
-//! of the release. These cases read it through the package check the host runs, pin its identity,
+//! of that release. These cases read it through the package check the host runs, pin its identity,
 //! and show what the worker makes of it: a table the gateway interprets, a reading that names the
 //! thread, the turn and the cleared request, the four decisions the package's answer action
 //! labels, and a rich table that lists exactly the operations the package declares.
+//!
+//! The package the host ships is a later release, read from `bundled-plugins/` itself: the last
+//! case shows that the index shipped with it lists the build its table is qualified for, and what
+//! the table compiler does with that build's digest and with others.
 //!
 //! Not claimed: Windows, where no gateway runs.
 
@@ -14,6 +18,8 @@
 use std::path::{Path, PathBuf};
 
 use kr_plugin_sdk::capability::PluginCapability;
+use kr_plugin_sdk::catalogue::CatalogueIndex;
+use kr_plugin_sdk::matching::{Architecture, OperatingSystem};
 use kr_plugin_sdk::validate::validate_package_directory;
 use kr_protocol::gateway::RichOperation;
 use kr_protocol::rights::ActionRight;
@@ -247,5 +253,190 @@ fn the_released_table_compiles_to_what_the_package_declares() {
             .method
             .as_str(),
         "turn/interrupt"
+    );
+}
+
+/// The bytes of the catalogue this repository ships, which the host compiles in.
+fn bundle() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bundled-plugins")
+}
+
+/// KR-REQ-11.30, KR-REQ-11.33 and KR-REQ-12.12: the Codex package the host ships serves the gateway
+/// for the one build its shipped index lists, and for no other executable.
+///
+/// Everything is read from `bundled-plugins/`: the index that lists the build, the package it lists
+/// the build for, and the table that package declares. The index lists one Codex build, for macOS on
+/// arm64 and for no other system or architecture. The package declares the application server the
+/// gateway serves the terminal through, and its table's qualified range admits that build's version.
+/// The table compiler then takes the build's digest, and refuses a digest that no listed build has,
+/// the digest of an interpreter's script (the launcher npm puts on the path, which the worker never
+/// reads an identity for), and the listed digest under a version the range does not admit.
+#[test]
+fn the_shipped_codex_package_serves_the_gateway_for_the_build_its_index_lists_and_no_other() {
+    let bundle = bundle();
+    let index: CatalogueIndex = serde_json::from_slice(
+        &std::fs::read(bundle.join("targets/index.json")).expect("the shipped index"),
+    )
+    .expect("an index");
+    let entries: Vec<_> = index
+        .entries
+        .iter()
+        .filter(|entry| entry.plugin_id.as_str() == "kalareach/codex")
+        .collect();
+    assert_eq!(entries.len(), 1, "one release of the Codex package ships");
+    let entry = entries[0];
+
+    // One build is listed, and it is the one this system and architecture finds: no other system
+    // or architecture has a build to be served.
+    assert_eq!(entry.builds.len(), 1, "builds listed: {:?}", entry.builds);
+    for (os, architecture) in [
+        (OperatingSystem::Linux, Architecture::X86_64),
+        (OperatingSystem::Linux, Architecture::Aarch64),
+        (OperatingSystem::MacOs, Architecture::X86_64),
+        (OperatingSystem::Windows, Architecture::X86_64),
+        (OperatingSystem::Windows, Architecture::Aarch64),
+    ] {
+        assert_eq!(
+            entry.builds_for(os, architecture).count(),
+            0,
+            "a build is listed for {os:?} on {architecture:?}"
+        );
+    }
+    let listed: Vec<_> = entry
+        .builds_for(OperatingSystem::MacOs, Architecture::Aarch64)
+        .collect();
+    assert_eq!(listed.len(), 1, "builds listed for macOS on arm64");
+    let build = listed[0];
+    assert_eq!(build.application.as_str(), "codex");
+    let digest = Digest256::from_bytes(*build.executable_digest.as_bytes());
+    let version = build.version.to_string();
+
+    // The package is the one the index lists: the directory its version names holds the manifest
+    // whose digest the index records, and the package check accepts it.
+    let directory = bundle
+        .join("targets/packages/kalareach/codex")
+        .join(entry.version.to_string());
+    let package_digest = digest_of(&directory.join("plugin.json"));
+    assert_eq!(
+        package_digest,
+        Digest256::from_bytes(*entry.manifest_digest.as_bytes()),
+        "the package in the bundle is the one the index names"
+    );
+    let checked = validate_package_directory(&directory);
+    assert!(
+        checked.report.is_valid(),
+        "the package check refuses the shipped package: {:?}",
+        checked.report.findings
+    );
+
+    // What an installation hands the worker for it: every capability it asks for, and the builds
+    // the signed index lists for this system and architecture.
+    let source = |qualified: Vec<QualifiedExecutable>| ConnectorSource {
+        package_digest,
+        package_dir: directory.clone(),
+        bridge: None,
+        granted: entry
+            .capabilities
+            .iter()
+            .map(|request| request.capability)
+            .collect(),
+        qualified,
+    };
+    let connector = InstalledConnector::read(source(vec![QualifiedExecutable {
+        digest,
+        version: version.clone(),
+    }]))
+    .expect("the worker reads the shipped package");
+
+    // The package declares the server the gateway serves the terminal through and a tested
+    // volatile forwarding mode, and its table's range admits the listed build's version.
+    let declared = connector
+        .manifest()
+        .command_integration
+        .as_ref()
+        .expect("the package declares a command integration");
+    assert_eq!(declared.command, "codex");
+    let backend = declared
+        .backend
+        .as_ref()
+        .expect("the integration declares a backend");
+    assert_eq!(backend.arguments, ["app-server", "--listen", "stdio://"]);
+    assert!(
+        connector.volatile_forwarding_refusal().is_none(),
+        "the table declares a tested volatile forwarding mode"
+    );
+    let range = &connector.table().protocol.qualified_range;
+    assert!(
+        range.admits(&build.version),
+        "the table's qualified range {range:?} admits {version}"
+    );
+    assert_eq!(connector.qualified_version(&digest), Some(version.as_str()));
+
+    // The listed digest is served.
+    let tables = match connector.native_tables(&digest) {
+        Ok(tables) => tables,
+        Err(refusal) => panic!(
+            "the table is not compiled for the listed build: {}",
+            refusal.detail
+        ),
+    };
+    assert!(
+        tables.table.entries.len() >= 195,
+        "{} methods are classified",
+        tables.table.entries.len()
+    );
+
+    // A digest that no listed build has runs as typed.
+    let other = Digest256::from_bytes([3; 32]);
+    assert_ne!(other, digest);
+    let refused = match connector.native_tables(&other) {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("a table is compiled for a digest no listed build has"),
+    };
+    assert!(
+        refused
+            .detail
+            .contains("no signed qualification record names the executable running"),
+        "{}",
+        refused.detail
+    );
+
+    // So does the launcher npm puts on the path: a script, whose own bytes no listed build names.
+    let scratch = tempfile::tempdir().expect("a folder");
+    let launcher = scratch.path().join("codex");
+    std::fs::write(
+        &launcher,
+        b"#!/usr/bin/env node\nrequire('./vendor/codex');\n",
+    )
+    .expect("a launcher script");
+    let launcher_digest = digest_of(&launcher);
+    assert_ne!(launcher_digest, digest);
+    let refused = match connector.native_tables(&launcher_digest) {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("a table is compiled for the digest of a script"),
+    };
+    assert!(
+        refused
+            .detail
+            .contains("no signed qualification record names the executable running"),
+        "{}",
+        refused.detail
+    );
+
+    // The listed digest under a version the table's range excludes is refused too: the table is
+    // qualified for the listed version alone.
+    let newer = InstalledConnector::read(source(vec![QualifiedExecutable {
+        digest,
+        version: "0.156.1".to_owned(),
+    }]))
+    .expect("the worker reads the shipped package");
+    let refused = match newer.native_tables(&digest) {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("a table is compiled for a version its range excludes"),
+    };
+    assert!(
+        refused.detail.contains("not qualified for version 0.156.1"),
+        "{}",
+        refused.detail
     );
 }
