@@ -1099,9 +1099,11 @@ async fn the_terminal_ends_with_a_status_on_a_frame_the_server_would_not_write()
 }
 
 /// A server with the handshake done and one thread started, which has had its first turn: the
-/// reader and the writer of its frames.
+/// reader and the writer of its frames. A server given `work` starts in that folder, which is also
+/// first on the search path of the commands it runs.
 async fn server_with_a_thread(
     home: Option<&std::path::Path>,
+    work: Option<&std::path::Path>,
 ) -> (
     Child,
     ChildStdin,
@@ -1116,6 +1118,14 @@ async fn server_with_a_thread(
         .kill_on_drop(true);
     if let Some(home) = home {
         server.env("CODEX_HOME", home);
+    }
+    if let Some(work) = work {
+        server.current_dir(work);
+        let search = std::env::join_paths(std::iter::once(work.to_path_buf()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .expect("a search path");
+        server.env("PATH", search);
     }
     let mut child = server.spawn().expect("the server starts");
     let mut stdin = child.stdin.take().expect("stdin");
@@ -1163,7 +1173,7 @@ async fn the_server_runs_the_command_a_turn_asks_for_once_and_only_where_it_is_a
     let directory = std::env::temp_dir().join(format!("kr-si-command-{}", std::process::id()));
     remove_tree(&directory);
     std::fs::create_dir_all(&directory).expect("a directory");
-    let (_server, mut stdin, mut lines) = server_with_a_thread(None).await;
+    let (_server, mut stdin, mut lines) = server_with_a_thread(None, None).await;
     for (decision, number) in [("decline", 4_u64), ("accept", 5)] {
         let output = directory.join(decision);
         let command = echo_into(&output);
@@ -1202,12 +1212,102 @@ async fn the_server_runs_the_command_a_turn_asks_for_once_and_only_where_it_is_a
     remove_tree(&directory);
 }
 
+/// A turn whose input asks to run a command is put to the person only where the pinned release asks
+/// under its on-request policy and read-only sandbox: for a forced removal, which the release
+/// flags itself, and for a write by redirection, which the release asks about because the model
+/// asks to run it outside the sandbox. Any other command runs with no question, and the turn ends
+/// with it. A question is declined here, so that no command asked about runs.
+///
+/// The server starts in a folder of the case's own, with a stand-in `rm` first on its search path
+/// that records the folder it ran in and its words and removes nothing. A command that runs with
+/// no question and gives a bare operand names an entry of that folder, never of the place the
+/// suite runs in, and the record shows that it ran there with the words that were typed.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_server_puts_a_command_to_the_person_only_where_the_pinned_release_asks() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = std::env::temp_dir().join(format!("kr-si-asks-{}", std::process::id()));
+    remove_tree(&directory);
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let directory = std::fs::canonicalize(&directory).expect("the directory's own path");
+    let written = directory.join("written");
+    let absent = directory.join("absent");
+    let record = directory.join("rm-record");
+    let stand_in_rm = directory.join("rm");
+    std::fs::write(
+        &stand_in_rm,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >> '{}'\n",
+            record.display()
+        ),
+    )
+    .expect("a stand-in rm");
+    std::fs::set_permissions(&stand_in_rm, std::fs::Permissions::from_mode(0o755))
+        .expect("an executable");
+    let (_server, mut stdin, mut lines) = server_with_a_thread(None, Some(&directory)).await;
+    let commands = [
+        ("echo kr0123".to_owned(), false),
+        (format!("ls -f {}", directory.display()), false),
+        (format!("echo rm -f {}", absent.display()), false),
+        (format!("echo go; ls {}", directory.display()), false),
+        (format!("echo kr0123 > {}", written.display()), true),
+        (format!("echo kr0123 >> {}", written.display()), true),
+        (format!("rm -f {}", absent.display()), true),
+        (format!("rm --force {}", absent.display()), true),
+        (format!("/bin/rm -f {}", absent.display()), true),
+        (format!("rm -rf {}", absent.display()), true),
+        (format!("rm {} -- -f", absent.display()), false),
+        (format!("rm --one-file-system {}", absent.display()), false),
+        (format!("echo go && rm -f {}", absent.display()), true),
+        (format!("echo go | rm -f {}", absent.display()), true),
+    ];
+    for (number, (command, asks)) in (10_u64..).zip(commands) {
+        write(
+            &mut stdin,
+            &turn_asking(
+                number,
+                "thread-1",
+                &format!("(m) Use your shell tool to run exactly this command and nothing else: {command}"),
+            ),
+        )
+        .await;
+        let mut asked = false;
+        loop {
+            let frame = next(&mut lines).await;
+            match frame["method"].as_str() {
+                Some("item/commandExecution/requestApproval") => {
+                    asked = true;
+                    write(
+                        &mut stdin,
+                        &json!({"id":frame["id"],"result":{"decision":"decline"}}),
+                    )
+                    .await;
+                }
+                Some("turn/completed") => break,
+                _ => {}
+            }
+        }
+        assert_eq!(asked, asks, "is {command:?} put to the person");
+    }
+    assert!(
+        !written.exists(),
+        "a command that was put to the person and declined did not run"
+    );
+    let (folder, absent) = (directory.display(), absent.display());
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap_or_default(),
+        format!("{folder}|{absent} -- -f\n{folder}|--one-file-system {absent}\n"),
+        "the removals that run with no question ran in the case's folder, with the typed words"
+    );
+    remove_tree(&directory);
+}
+
 /// A command the pinned release runs with no question is run by the server, with no request for an
 /// approval, and the turn ends. The rule of what is asked is used on Unix only.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_command_that_needs_no_question_is_run_and_not_put_to_the_person() {
-    let (mut server, mut stdin, mut lines) = server_with_a_thread(None).await;
+    let (mut server, mut stdin, mut lines) = server_with_a_thread(None, None).await;
     let mut errors = BufReader::new(server.stderr.take().expect("stderr")).lines();
     write(
         &mut stdin,
@@ -1252,7 +1352,7 @@ async fn a_server_resumes_a_thread_the_agents_record_holds_and_no_other() {
     let day = directory.join("sessions/2026/11/12");
     std::fs::create_dir_all(&day).expect("a directory");
     std::fs::write(day.join("rollout-thread-7.jsonl"), "{}\n").expect("a record");
-    let (_server, mut stdin, mut lines) = server_with_a_thread(Some(&directory)).await;
+    let (_server, mut stdin, mut lines) = server_with_a_thread(Some(&directory), None).await;
     write(
         &mut stdin,
         &json!({"id":"r1","method":"thread/resume","params":{"threadId":"thread-7"}}),
