@@ -4,16 +4,16 @@
 //! number. Other parts of the product send a signal by a number without them still. Each of the two
 //! refuses, before any signal leaves this process, the numbers that its checks name: a number of 1
 //! or less, this process's own group, session or parent, and the others that the sentences of
-//! [`Reason`] name. A number that passes every check can still name more than the one process or
-//! group the caller holds, as the paragraph on what remains says. A refusal is a value
-//! ([`Refused`]), and nothing is sent for it.
+//! [`Reason`] name. A number that passes every check can still name a process or group that the
+//! caller does not hold, and the paragraph on what remains says which kinds the checks do not see.
+//! A refusal is a value ([`Refused`]), and nothing is sent for it.
 //!
 //! A target is a signed 32-bit number. The door refuses 0 and every negative number first, before
 //! it reads this process's own numbers and before it asks the system anything. A caller that holds
 //! a number in another width converts it with `i32::try_from` and does not call the door for a
 //! number that has no form there. An `as` cast keeps only the low bits of a wider number, which can
-//! name another process, and turns an unsigned number above `i32::MAX` into a negative one, which
-//! the door refuses as too low.
+//! name another process; an unsigned 32-bit number above `i32::MAX` becomes a negative one, which
+//! the door refuses as too low, and a wider number can become any number, a valid target too.
 //!
 //! # What holds a check and its send together
 //!
@@ -27,10 +27,22 @@
 //! no call. That list holds names in source: it does not see a call that a dependency makes, a raw
 //! system call, or a name made from parts.
 //!
-//! What remains after every check passed: the target can end, and its number can pass to another
-//! process, between the check and the send; the parent's numbers are a snapshot, and the parent can
-//! change its own group after they were read; and the sentences of a refusal speak of the moment
-//! of the reading.
+//! What remains after every check passed, and what the checks do not see:
+//!
+//! - The target can end, and its number can pass to another process, between the check and the
+//!   send.
+//! - A number that named nothing when the system was asked can name a thread of this process, or
+//!   of another, when the send runs: the system gives out a free number to the next new thread or
+//!   process. The question about the thread group does not hold a number, so no check closes this
+//!   window. The door narrows it: a number that the question found unused is not sent to at all.
+//! - A number that the question found to lead its group can end and be collected, and its number
+//!   can be taken by a thread after the system's numbers wrap, which the send then reaches as a
+//!   whole process.
+//! - The parent's numbers are a snapshot, and the parent can change its own group after they
+//!   were read.
+//! - The checks name this process's own numbers and its parent's: the group, the session or the
+//!   parent of any other ancestor is not compared.
+//! - The sentences of a refusal speak of the moment of the reading.
 //!
 //! The checks are in `checks` and the two raw calls are in `send`. The split is a help to a reader
 //! of the code.

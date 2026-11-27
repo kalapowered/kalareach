@@ -670,8 +670,8 @@ fn d25_the_largest_number_the_door_takes_passes_and_the_cast_of_a_larger_one_is_
 
 /// The question about the thread group is the last check of the process door. A number that every
 /// other check passes is refused when the system says it names a thread that leads nothing, and
-/// when the answer could not be read; it is sent when the number leads its group, and when it
-/// names nothing (the send then says it is gone).
+/// when the answer could not be read; it is sent when the number leads its group, and the send
+/// then says whether the process is gone. A number that names nothing is not sent to (d32).
 #[test]
 fn d26_a_process_number_that_leads_no_thread_group_is_refused_last() {
     text_guard();
@@ -697,16 +697,29 @@ fn d26_a_process_number_that_leads_no_thread_group_is_refused_last() {
         assert!(calls.is_empty(), "nothing was sent: {calls:?}");
         assert_eq!(asked, [4001], "the system was asked about the number");
     }
-    for leads in [Leads::Leader, Leads::NotInUse] {
-        let (answer, calls, asked) = process_leads(&own(), 4001, Signal::URG, Ok(()), leads);
-        assert_eq!(answer, Ok(Sent::Delivered), "{leads:?}");
-        assert_eq!(calls, [(4001, Signal::URG)], "{leads:?}");
-        assert_eq!(asked, [4001], "{leads:?}");
-    }
+    let (answer, calls, asked) = process_leads(&own(), 4001, Signal::URG, Ok(()), Leads::Leader);
+    assert_eq!(answer, Ok(Sent::Delivered));
+    assert_eq!(calls, [(4001, Signal::URG)]);
+    assert_eq!(asked, [4001]);
     let (answer, calls, _) =
-        process_leads(&own(), 4001, Signal::URG, Err(Errno::SRCH), Leads::NotInUse);
+        process_leads(&own(), 4001, Signal::URG, Err(Errno::SRCH), Leads::Leader);
     assert_eq!(answer, Ok(Sent::Gone));
     assert_eq!(calls, [(4001, Signal::URG)]);
+}
+
+/// A process number that the system finds in use by no process and no thread is answered as gone,
+/// and the send is not called: a send to it could reach whatever takes the number before the
+/// send. The answer does not depend on what the send would have said, and the system is asked once.
+#[test]
+fn d32_a_process_number_that_nothing_holds_is_gone_and_nothing_is_sent() {
+    text_guard();
+    for outcome in [Ok(()), Err(Errno::SRCH), Err(Errno::PERM)] {
+        let (answer, calls, asked) =
+            process_leads(&own(), 4001, Signal::URG, outcome, Leads::NotInUse);
+        assert!(calls.is_empty(), "the recorder holds the send: {calls:?}");
+        assert_eq!(answer, Ok(Sent::Gone), "{outcome:?}");
+        assert_eq!(asked, [4001], "{outcome:?}: the system was asked once");
+    }
 }
 
 /// Every other check decides before the question, and none of them asks it: the number is refused
@@ -885,6 +898,46 @@ fn d30_the_child_with_a_thread_of_its_own() {
     thread.join().expect("the thread ends");
 }
 
+/// How long d30 waits for the child to say its numbers, and how many lines it reads before it
+/// stops looking for them.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const D30_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const D30_LINES: usize = 200;
+
+/// What the child said from its mark on, in the first line of its output that holds the mark. The
+/// mark need not stand at the start of the line: a child that runs one test at a time has the
+/// test harness print the test's name first, and the mark follows on the same line. The output
+/// is read by a thread of its own, so that the wait is bounded; when the wait or the number of
+/// lines runs out, or the output ends without the mark, the answer is what was read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn said_by(output: std::process::ChildStdout) -> Result<String, String> {
+    let (lines, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let Ok(line) = line else { break };
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + D30_WAIT;
+    let mut read = Vec::new();
+    while read.len() < D30_LINES {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(line) = heard.recv_timeout(left) else {
+            break;
+        };
+        if let Some(at) = line.find(D30_MARK) {
+            return Ok(line[at..].to_owned());
+        }
+        read.push(line);
+    }
+    Err(format!(
+        "the child did not say its numbers within {D30_WAIT:?} or {D30_LINES} lines; it said {read:?}"
+    ))
+}
+
 /// A thread of another process, on Linux and Android: the case starts this program again as a
 /// child that has a thread of its own, takes the thread's number from what the child says, and the
 /// live door refuses it with the recorder empty. The child's own number is never given to the
@@ -904,11 +957,7 @@ fn d30_the_number_of_a_thread_of_another_process_is_refused_by_the_live_form() {
             .expect("runs this program again"),
     );
     let output = child.0.stdout.take().expect("the output is piped");
-    let said = BufReader::new(output)
-        .lines()
-        .map(|line| line.expect("the child's output is read"))
-        .find(|line| line.starts_with(D30_MARK))
-        .expect("the child says its numbers");
+    let said = said_by(output).unwrap_or_else(|read| panic!("{read}"));
     let numbers: Vec<i32> = said
         .split_whitespace()
         .skip(1)

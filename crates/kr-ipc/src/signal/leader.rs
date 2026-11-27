@@ -43,9 +43,12 @@ fn answered(result: libc::c_long) -> rustix::io::Result<()> {
 ///
 /// `group` is the answer of asking whether the number is a thread of the thread group with that
 /// same number: it holds exactly for a number that leads its group. A permission error means that
-/// the leader exists and the caller may not signal it, which is still a leader. A refusal of
-/// existence is ambiguous (no such number, or a thread that leads nothing), so `process` asks
-/// whether the number exists as any process or thread, and is called only then.
+/// the leader exists and the caller may not signal it, which is still a leader, when the kernel
+/// gives it: the kernel tests the group before the permission. A filter that answers a permission
+/// error for the whole call (a system-call filter, for one) acts before the kernel's test, and the
+/// answer then reads as a leader whatever the number is. A refusal of existence is ambiguous (no
+/// such number, or a thread that leads nothing), so `process` asks whether the number exists as any
+/// process or thread, and is called only then.
 pub(super) fn classify(
     group: rustix::io::Result<()>,
     process: impl FnOnce() -> rustix::io::Result<()>,
