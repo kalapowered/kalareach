@@ -1051,6 +1051,10 @@ force is refused and reported as refused.
 | `disable_policy` | not an intersection but the administrator's own setting: what happens to a live binding whose release its repository revokes. `warn_only` (the default), `disable_at_next_admission` or `disable_at_once` |
 | `description_budgets.process_memory_bytes`, `description_budgets.reserve_bytes` | section 22's own figures for session descriptions: the 4 GiB the description process may use, and the memory this host keeps free while it runs, which is the larger of 1 GiB and a fifth of this machine's memory. The owner may only narrow them: a ceiling of 0 or above 4 GiB is refused, and so is a reserve below 1 GiB; a reserve between 1 GiB and this machine's floor is refused and reported with the floor as what is in force. An edit is refused only for a budget it changes: a reserve the document already holds, that this machine's memory has since made the lesser of the two, does not stop the owner's other edits |
 | `enrolment` | section 11's own budgets: what one repository's metadata, kept generations and cached payloads may cost, how large one package may be and how many bytes one synchronisation may transfer; a cached payload budget above 1 GiB is a full mirror and needs `full_offline_mirror` set explicitly |
+| `limits.control_frame_bytes` | the largest control frame this host reads from a local client or a paired device, in bytes. A client is told the value when it connects and refuses a larger request itself; the host refuses a larger frame after its length, before it reads the rest. A paired device's connection carries one size in both directions, so the host sends a device no control frame larger: a read whose answer is larger is refused, and a change whose answer is larger is reported as possibly made, without its result, and a notification too large for the connection is replaced and the connection stays. A device that declares less than 262144 is refused when it connects. A local client receives what the worker builds within the size it declared and what the daemon encodes within the compiled codec's limits; the client's own reader is the compiled one |
+| `limits.input_frame_bytes` | the largest input frame this host reads from a local client or a paired device, in bytes. A local input write is counted in raw bytes; a client is told the value when it connects. On a paired device's input stream, a refusal that does not fit the frame size is sent in fixed short words with the same code |
+| `limits.outstanding_mutations` | the most changes one actor can have in flight in one session. A running session applies a lower value to each change it begins to admit afterwards. A client or a paired device that is already connected holds itself to the value it was told, so a higher value reaches it up to that value at once and beyond it when it reconnects |
+| `limits.send_queue_bytes` | the most this host holds queued for one connection, in total across its streams, in bytes. A connection that falls behind by more than that is told to resynchronise. For a paired device the host holds two queues at this value, one in the session's worker and one in the daemon's relay, and a device that falls behind in the relay is disconnected |
 
 A ceiling is applied where the thing it restricts reads it, and an edit whose value the intersection
 would refuse is refused before it is written rather than recorded and then silently read back
@@ -1148,6 +1152,22 @@ memory than the owner allowed. Restoring a backup never sets or clears it. A doc
 absent, or that this build cannot read, decides nothing about the budgets: the ones this host last
 accepted stay in force, as the session number does, and the report says so. The daemon takes the
 budgets from the same reading the report describes.
+
+The `limits` members are the owner's own choice too, written in the document: there is no command
+that sets them. Each is a number, and each may be left out or written as `null` for the compiled
+maximum. `control_frame_bytes` is from 262144 to 1048576, `input_frame_bytes` from 1024 to 65536,
+`outstanding_mutations` from 1 to 8 and `send_queue_bytes` from 2101248 to 8388608. An edit that
+changes a limit to a number outside its range is refused with the range in its words, and a limit
+the document already holds and the edit leaves alone does not stop the owner's other edits. A
+document that holds such a number leaves that limit at the number this host last accepted, and the
+report prints the refusal on the limit's row. `attachments_per_host` is refused whatever its value,
+because this release limits attachments for each session and does not count them for the whole
+host. The members raised the document's version to 5, and a release that lacks them refuses a
+document that holds them rather than run without the limits the owner chose. So an update to such a
+release is refused while the configuration file, or the copy of it that the environment's registry
+keeps as the one accepted, holds a `limits` member in any form, `null` and empty included.
+Restoring a backup never sets or clears them. A document that is absent, or that this build cannot
+read, decides nothing about the limits: the ones this host last accepted stay in force.
 
 A secret is never in the document. `secrets` holds named references: what this configuration calls
 it, which secure store it lives in and its name inside that store. There is no field a value would

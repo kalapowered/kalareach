@@ -2457,7 +2457,7 @@ async fn a_kit_that_names_several_services_restores_from_the_one_this_host_is_co
 fn backed_up_configuration() -> Vec<u8> {
     use kr_protocol::desktop::SleepInhibitionSetting;
     use kr_protocol::hostinfo::configuration::{
-        ConfigurationDocument, ControllerStartup, contents,
+        ConfigurationDocument, ConfiguredLimits, ControllerStartup, contents,
     };
 
     let mut document = ConfigurationDocument::empty();
@@ -2481,6 +2481,10 @@ fn backed_up_configuration() -> Vec<u8> {
     );
     // What no restore may move: a restriction, the service this host selects, how its daemon starts.
     document.ceilings.session_limit = Nullable::some(1);
+    document.ceilings.limits = Some(ConfiguredLimits {
+        outstanding_mutations: Nullable::some(4),
+        ..ConfiguredLimits::default()
+    });
     document.storage.origin = Nullable::some("https://elsewhere.example".to_owned());
     document.startup.controller = Nullable::some(ControllerStartup::Standalone);
     contents(&document).into_bytes()
@@ -2521,6 +2525,7 @@ async fn a_restore_applies_the_devices_configuration_and_nothing_that_restricts_
     let into_arg = into.display().to_string();
     let before = host_document(&rig);
     assert_eq!(before.preferences.sleep_inhibition, Nullable::null());
+    assert_eq!(before.ceilings.limits, None, "the host sets no limits");
 
     // Without the option the file is a file to read, and the host's document is as it was.
     let plain = rig
@@ -2785,6 +2790,10 @@ async fn a_restore_applies_the_devices_configuration_and_nothing_that_restricts_
     assert_eq!(
         after.ceilings, before.ceilings,
         "a restriction is not restored"
+    );
+    assert_eq!(
+        after.ceilings.limits, None,
+        "the backup's limits are not restored"
     );
     assert_eq!(
         after.storage, before.storage,
