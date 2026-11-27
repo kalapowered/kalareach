@@ -564,8 +564,40 @@ pub struct ReviewState {
     /// What is being reviewed, at the version the host currently holds.
     pub subject: ReviewSubject,
     /// The current version of that subject.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
+    ///
+    /// For a change set, a version, as above; `acknowledged_version` is empty when that version lies
+    /// before the caller's history, and a change set whose current version is not shown to the
+    /// caller is not listed to it at all. For a completed turn, a number that stands for a version
+    /// of the subject: a caller whose history starts at a moment is shown a number it can send back
+    /// and compare for equality, and nothing else, and it can acknowledge only the turn's current
+    /// version or the version it last acknowledged.
     pub current_version: U64,
     /// The version this actor acknowledged, when it has acknowledged one.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
+    ///
+    /// For a change set, a version, as above; `acknowledged_version` is empty when that version lies
+    /// before the caller's history, and a change set whose current version is not shown to the
+    /// caller is not listed to it at all. For a completed turn, a number that stands for a version
+    /// of the subject: a caller whose history starts at a moment is shown a number it can send back
+    /// and compare for equality, and nothing else, and it can acknowledge only the turn's current
+    /// version or the version it last acknowledged.
     pub acknowledged_version: Nullable<U64>,
     /// When this actor acknowledged it.
     pub acknowledged_at_ms: Nullable<TimestampMs>,
@@ -810,6 +842,10 @@ pub struct ReviewAcknowledgeParams {
     ///
     /// A version the host does not hold is refused. Acknowledging a version nobody produced would
     /// close review work that was never presented.
+    ///
+    /// The number that the review state showed this caller as the subject's current version: a
+    /// change set's version, or a turn's token. A caller sends back the number as it was shown. A
+    /// caller whose history starts at a moment was shown numbers of its own, and it sends those.
     pub version: U64,
 }
 

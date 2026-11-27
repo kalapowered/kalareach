@@ -12323,6 +12323,15 @@ export interface ChangeSetVersionRecord {
   summary: TreeSummary
   /**
    * Which version it is, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
   /**
@@ -12491,6 +12500,15 @@ export interface Provenance {
    *
    * A version derived from a modified materialisation names the version that was materialised.
    * A version derived from an apply names the version that was applied.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   derived_from: VersionRef | null
   /**
@@ -12520,6 +12538,15 @@ export interface VersionRef {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -12604,10 +12631,28 @@ export interface ChangeSetVersionSummary {
   content_digest: string
   /**
    * The version it is derived from, when it is derived.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   derived_from: VersionRef | null
   /**
    * Which version it is.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -12827,6 +12872,15 @@ export interface ChangeSetVersionRecord1 {
   summary: TreeSummary
   /**
    * Which version it is, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
   /**
@@ -12853,6 +12907,15 @@ export interface ChangesetMaterializeParams {
   purpose: 'test' | 'review' | 'inspection'
   /**
    * The exact version to materialise.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -12972,6 +13035,15 @@ export interface VersionRef1 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -12985,6 +13057,15 @@ export interface ChangesetReadParams {
   change_set_id: string
   /**
    * The version to read, or nothing for the latest.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: ChangeSetVersion | null
 }
@@ -13042,6 +13123,15 @@ export interface VersionRef2 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -13119,6 +13209,15 @@ export interface MaterialisationResult {
    * A version of its own, with its own identity, recorded from one reading of the directory. It
    * is **not** an attestation: it says what was there when this host looked, which is the
    * nearest thing to the tested source that a host outside the execution can establish.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   derived_output_version: VersionRef | null
   /**
@@ -13152,6 +13251,15 @@ export interface MaterialisationResult {
    *
    * The input version for [`TestedSource::UnmodifiedVersion`], and nothing at all for
    * [`TestedSource::Indeterminate`].
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   tested_version: VersionRef | null
   tool: ToolIdentity
@@ -13166,6 +13274,15 @@ export interface VersionRef3 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -13309,6 +13426,15 @@ export interface ChangeSetVersionRecord2 {
   summary: TreeSummary
   /**
    * Which version it is, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
   /**
@@ -15337,6 +15463,15 @@ export interface DiffApplyResult {
   progress: PathProgress[]
   /**
    * The immutable proposal a proposal apply produced.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   proposal_version: VersionRef | null
   recovery: RecoveryObjects
@@ -15359,6 +15494,15 @@ export interface VersionRef4 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -15422,10 +15566,28 @@ export interface PathProgress {
 export interface RecoveryObjects {
   /**
    * The immutable version of the destination as it stands after the apply.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   after_version: VersionRef | null
   /**
    * The version the apply carried.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   applied_version: VersionRef | null
   /**
@@ -15433,6 +15595,15 @@ export interface RecoveryObjects {
    *
    * Captured before anything is written, so a person can see exactly what was replaced and a
    * revert has something to put back.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   before_version: VersionRef | null
   /**
@@ -15531,6 +15702,15 @@ export interface DiffReadParams {
   change_set_id: ChangeSetId | null
   /**
    * The version of it to read, or nothing for the latest.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: ChangeSetVersion | null
   /**
@@ -15585,6 +15765,15 @@ export interface DiffReadResult {
   repository_identity: FilesystemIdentity3
   /**
    * The version this read is of, when it reads a captured version rather than a live tree.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   source_version: VersionRef | null
   /**
@@ -21096,6 +21285,15 @@ export interface VersionRef5 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -21109,6 +21307,15 @@ export interface VersionRef6 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -21122,6 +21329,15 @@ export interface VersionRef7 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -21135,6 +21351,15 @@ export interface VersionRef8 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -21148,6 +21373,15 @@ export interface VersionRef9 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -28655,6 +28889,15 @@ export interface VersionRef10 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -28820,6 +29063,22 @@ export interface ReviewState {
   acknowledged_at_ms: TimestampMs | null
   /**
    * The version this actor acknowledged, when it has acknowledged one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
+   *
+   * For a change set, a version, as above; `acknowledged_version` is empty when that version lies
+   * before the caller's history, and a change set whose current version is not shown to the
+   * caller is not listed to it at all. For a completed turn, a number that stands for a version
+   * of the subject: a caller whose history starts at a moment is shown a number it can send back
+   * and compare for equality, and nothing else, and it can acknowledge only the turn's current
+   * version or the version it last acknowledged.
    */
   acknowledged_version: U64 | null
   /**
@@ -28914,6 +29173,22 @@ export interface ReviewState1 {
   acknowledged_at_ms: TimestampMs | null
   /**
    * The version this actor acknowledged, when it has acknowledged one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
+   *
+   * For a change set, a version, as above; `acknowledged_version` is empty when that version lies
+   * before the caller's history, and a change set whose current version is not shown to the
+   * caller is not listed to it at all. For a completed turn, a number that stands for a version
+   * of the subject: a caller whose history starts at a moment is shown a number it can send back
+   * and compare for equality, and nothing else, and it can acknowledge only the turn's current
+   * version or the version it last acknowledged.
    */
   acknowledged_version: U64 | null
   /**
@@ -29936,6 +30211,15 @@ export interface VersionRef11 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }
@@ -32627,6 +32911,15 @@ export interface TestReportsParams {
   materialisation_id: MaterialisationId | null
   /**
    * The version to read, or nothing for the latest.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: ChangeSetVersion | null
 }
@@ -32655,6 +32948,15 @@ export interface VersionRef12 {
   change_set_id: string
   /**
    * The version within it, counting from one.
+   *
+   * A caller whose history starts at a moment is shown versions that do not say how many came
+   * before. A version is shown to such a caller only when it and every later retained version of
+   * the change set were recorded at or after that moment; on data an earlier release stored out
+   * of order, a version dated inside the history but numbered below one dated before it is not
+   * shown. A reference to a version that is not shown is empty where it may be, and where it is
+   * required the entry that holds it is left out. A version left out because its session is
+   * outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+   * after it took the number, still leaves a gap in the numbers.
    */
   version: string
 }

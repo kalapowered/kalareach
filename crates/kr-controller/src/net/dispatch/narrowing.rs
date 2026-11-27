@@ -17,6 +17,10 @@ use super::{RemoteConnection, failure, outcome_not_shown};
 use crate::changeset::{ScopedEnvironments, VersionNumbers, VersionScope};
 use crate::given::Recorded;
 
+/// The words a device whose history has a bound is told for a version a workspace has pinned, in
+/// place of the host's own, which name the version and its change set.
+const PINNED_FOR_A_BOUND: &str = "a version of a change set is pinned against this workspace";
+
 impl RemoteConnection {
     /// Narrows an answer to what this device's grant admits.
     ///
@@ -85,6 +89,7 @@ impl RemoteConnection {
                         summary
                             .bound_sessions
                             .retain(|s| session_selector.admits(*s));
+                        self.tell_pins(&mut summary);
                         summary
                     })
                     .collect(),
@@ -110,6 +115,7 @@ impl RemoteConnection {
             workspace
                 .bound_sessions
                 .retain(|session| session_selector.admits(*session));
+            self.tell_pins(&mut workspace);
             return encoded(
                 request_id,
                 &kr_protocol::project::WorkspaceReadResult { workspace },
@@ -130,6 +136,7 @@ impl RemoteConnection {
                         summary
                             .bound_sessions
                             .retain(|session| session_selector.admits(*session));
+                        self.tell_pins(&mut summary);
                         summary
                     })
                     .collect(),
@@ -214,6 +221,29 @@ impl RemoteConnection {
                 request_id,
                 ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()),
             ),
+        }
+    }
+
+    /// Tells a workspace's pinned versions in words that name no version, unless this device's
+    /// history reaches every moment.
+    ///
+    /// The host's own words name the version a pin holds and its change set, which a device whose
+    /// history has a bound, or that has no lower bound at all, is not shown the numbers of.
+    fn tell_pins(&self, workspace: &mut kr_protocol::project::WorkspaceSummary) {
+        let reaches_every_moment = self
+            .device
+            .grant
+            .history
+            .lower_bound_ms
+            .0
+            .is_some_and(|bound| bound.get() == 0);
+        if reaches_every_moment {
+            return;
+        }
+        for item in &mut workspace.retained {
+            if item.kind == kr_protocol::project::RetainedKind::PinnedChangeSet {
+                item.detail = PINNED_FOR_A_BOUND.to_owned();
+            }
         }
     }
 

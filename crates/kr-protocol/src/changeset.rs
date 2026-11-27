@@ -337,6 +337,15 @@ pub struct VersionRef {
     /// The change set.
     pub change_set_id: ChangeSetId,
     /// The version within it, counting from one.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: ChangeSetVersion,
 }
 
@@ -356,6 +365,15 @@ pub struct Provenance {
     ///
     /// A version derived from a modified materialisation names the version that was materialised.
     /// A version derived from an apply names the version that was applied.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub derived_from: Nullable<VersionRef>,
     /// Why it is derived, in this host's own words.
     pub derivation: String,
@@ -391,6 +409,15 @@ pub struct ChangeSetVersionRecord {
     /// The change set this version belongs to.
     pub change_set_id: ChangeSetId,
     /// Which version it is, counting from one.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: ChangeSetVersion,
     /// The digest that identifies this version exactly.
     ///
@@ -461,6 +488,15 @@ pub struct ChangeSetVersionSummary {
     /// The change set.
     pub change_set_id: ChangeSetId,
     /// Which version it is.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: ChangeSetVersion,
     /// The digest that identifies it exactly.
     pub content_digest: Digest256,
@@ -469,6 +505,15 @@ pub struct ChangeSetVersionSummary {
     /// The revision it was captured against.
     pub base_revision: String,
     /// The version it is derived from, when it is derived.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub derived_from: Nullable<VersionRef>,
     /// When it was captured.
     pub captured_at_ms: TimestampMs,
@@ -519,6 +564,15 @@ pub struct MaterialisationRecord {
     /// Its identity.
     pub materialisation_id: MaterialisationId,
     /// The version it holds.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: VersionRef,
     /// The digest of the version it was written from.
     pub content_digest: Digest256,
@@ -623,6 +677,15 @@ pub struct MaterialisationResult {
     /// The materialisation it ran against.
     pub materialisation_id: MaterialisationId,
     /// The version that was materialised.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub input_version: VersionRef,
     /// What was actually tested.
     pub tested_source: TestedSource,
@@ -630,12 +693,30 @@ pub struct MaterialisationResult {
     ///
     /// The input version for [`TestedSource::UnmodifiedVersion`], and nothing at all for
     /// [`TestedSource::Indeterminate`].
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub tested_version: Nullable<VersionRef>,
     /// What the materialisation held when the result was recorded, when that was not the version.
     ///
     /// A version of its own, with its own identity, recorded from one reading of the directory. It
     /// is **not** an attestation: it says what was there when this host looked, which is the
     /// nearest thing to the tested source that a host outside the execution can establish.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub derived_output_version: Nullable<VersionRef>,
     /// The command that was executed, as the caller names it.
     pub command: String,
@@ -674,6 +755,15 @@ pub enum EvidenceKind {
 #[serde(deny_unknown_fields)]
 pub struct EvidenceReference {
     /// The version it names.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: VersionRef,
     /// What kind of evidence it is.
     pub kind: EvidenceKind,
@@ -915,10 +1005,37 @@ pub struct RecoveryObjects {
     ///
     /// Captured before anything is written, so a person can see exactly what was replaced and a
     /// revert has something to put back.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub before_version: Nullable<VersionRef>,
     /// The immutable version of the destination as it stands after the apply.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub after_version: Nullable<VersionRef>,
     /// The version the apply carried.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub applied_version: Nullable<VersionRef>,
     /// The staging directory the validated content was written through, while it is still there.
     pub staged_path: Nullable<String>,
@@ -980,6 +1097,15 @@ pub struct ChangesetReadParams {
     /// The change set to read.
     pub change_set_id: ChangeSetId,
     /// The version to read, or nothing for the latest.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: Nullable<ChangeSetVersion>,
 }
 
@@ -1010,6 +1136,15 @@ pub struct ChangesetMaterializeParams {
     /// The change set.
     pub change_set_id: ChangeSetId,
     /// The exact version to materialise.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: ChangeSetVersion,
     /// What the materialisation is for.
     pub purpose: MaterialisationPurpose,
@@ -1039,6 +1174,15 @@ pub struct DiffReadParams {
     /// The change set to read.
     pub change_set_id: Nullable<ChangeSetId>,
     /// The version of it to read, or nothing for the latest.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: Nullable<ChangeSetVersion>,
 }
 
@@ -1089,6 +1233,15 @@ pub struct DiffReadResult {
     /// The reference `HEAD` is on now, when it is on one.
     pub head_reference: Nullable<String>,
     /// The version this read is of, when it reads a captured version rather than a live tree.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub source_version: Nullable<VersionRef>,
     /// The tracked paths with a change, bounded by [`MAX_CHANGESET_ENTRIES`].
     pub tracked: Vec<DiffEntry>,
@@ -1111,6 +1264,15 @@ pub struct DiffApplyParams {
     /// The change set whose content is applied.
     pub change_set_id: ChangeSetId,
     /// The exact version of it.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: ChangeSetVersion,
     /// Where it goes. Explicit, with no default.
     pub destination: DestinationClass,
@@ -1154,8 +1316,26 @@ pub struct DiffApplyResult {
     /// Where it was applied.
     pub destination: DestinationClass,
     /// The version the request carried.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub applied_version: VersionRef,
     /// The immutable proposal a proposal apply produced.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub proposal_version: Nullable<VersionRef>,
     /// What became of the reference, for a versioned Git reference.
     pub reference: Nullable<ReferenceOutcome>,

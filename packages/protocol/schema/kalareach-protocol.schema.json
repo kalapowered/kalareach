@@ -8474,7 +8474,7 @@
         },
         "version": {
           "$ref": "#/$defs/ChangeSetVersion",
-          "description": "Which version it is, counting from one."
+          "description": "Which version it is, counting from one.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceId",
@@ -8545,11 +8545,11 @@
               "type": "null"
             }
           ],
-          "description": "The version it is derived from, when it is derived."
+          "description": "The version it is derived from, when it is derived.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "version": {
           "$ref": "#/$defs/ChangeSetVersion",
-          "description": "Which version it is."
+          "description": "Which version it is.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -8731,7 +8731,7 @@
         },
         "version": {
           "$ref": "#/$defs/ChangeSetVersion",
-          "description": "The exact version to materialise."
+          "description": "The exact version to materialise.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -8781,7 +8781,7 @@
               "type": "null"
             }
           ],
-          "description": "The version to read, or nothing for the latest."
+          "description": "The version to read, or nothing for the latest.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -14139,7 +14139,7 @@
         },
         "version": {
           "$ref": "#/$defs/ChangeSetVersion",
-          "description": "The exact version of it."
+          "description": "The exact version of it.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "workspace_id": {
           "anyOf": [
@@ -14176,7 +14176,7 @@
         },
         "applied_version": {
           "$ref": "#/$defs/VersionRef",
-          "description": "The version the request carried."
+          "description": "The version the request carried.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "changed_paths": {
           "description": "Exactly the paths this host confirmed it changed.",
@@ -14238,7 +14238,7 @@
               "type": "null"
             }
           ],
-          "description": "The immutable proposal a proposal apply produced."
+          "description": "The immutable proposal a proposal apply produced.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "recovery": {
           "$ref": "#/$defs/RecoveryObjects",
@@ -14370,7 +14370,7 @@
               "type": "null"
             }
           ],
-          "description": "The version of it to read, or nothing for the latest."
+          "description": "The version of it to read, or nothing for the latest.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "workspace_id": {
           "anyOf": [
@@ -14468,7 +14468,7 @@
               "type": "null"
             }
           ],
-          "description": "The version this read is of, when it reads a captured version rather than a live tree."
+          "description": "The version this read is of, when it reads a captured version rather than a live tree.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "tracked": {
           "description": "The tracked paths with a change, bounded by [`MAX_CHANGESET_ENTRIES`].",
@@ -17372,7 +17372,7 @@
         },
         "version": {
           "$ref": "#/$defs/VersionRef",
-          "description": "The version it names."
+          "description": "The version it names.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -23244,7 +23244,7 @@
         },
         "version": {
           "$ref": "#/$defs/VersionRef",
-          "description": "The version it holds."
+          "description": "The version it holds.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -23285,7 +23285,7 @@
               "type": "null"
             }
           ],
-          "description": "What the materialisation held when the result was recorded, when that was not the version.\n\nA version of its own, with its own identity, recorded from one reading of the directory. It\nis **not** an attestation: it says what was there when this host looked, which is the\nnearest thing to the tested source that a host outside the execution can establish."
+          "description": "What the materialisation held when the result was recorded, when that was not the version.\n\nA version of its own, with its own identity, recorded from one reading of the directory. It\nis **not** an attestation: it says what was there when this host looked, which is the\nnearest thing to the tested source that a host outside the execution can establish.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "environment_id": {
           "$ref": "#/$defs/EnvironmentId",
@@ -23293,7 +23293,7 @@
         },
         "input_version": {
           "$ref": "#/$defs/VersionRef",
-          "description": "The version that was materialised."
+          "description": "The version that was materialised.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "materialisation_id": {
           "$ref": "#/$defs/MaterialisationId",
@@ -23331,7 +23331,7 @@
               "type": "null"
             }
           ],
-          "description": "The version the result attests, when it attests one.\n\nThe input version for [`TestedSource::UnmodifiedVersion`], and nothing at all for\n[`TestedSource::Indeterminate`]."
+          "description": "The version the result attests, when it attests one.\n\nThe input version for [`TestedSource::UnmodifiedVersion`], and nothing at all for\n[`TestedSource::Indeterminate`].\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "tool": {
           "$ref": "#/$defs/ToolIdentity",
@@ -32080,7 +32080,7 @@
               "type": "null"
             }
           ],
-          "description": "The version this one is derived from, when it is derived.\n\nA version derived from a modified materialisation names the version that was materialised.\nA version derived from an apply names the version that was applied."
+          "description": "The version this one is derived from, when it is derived.\n\nA version derived from a modified materialisation names the version that was materialised.\nA version derived from an apply names the version that was applied.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "method": {
           "description": "The method that produced it.",
@@ -34360,7 +34360,7 @@
               "type": "null"
             }
           ],
-          "description": "The immutable version of the destination as it stands after the apply."
+          "description": "The immutable version of the destination as it stands after the apply.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "applied_version": {
           "anyOf": [
@@ -34371,7 +34371,7 @@
               "type": "null"
             }
           ],
-          "description": "The version the apply carried."
+          "description": "The version the apply carried.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "before_version": {
           "anyOf": [
@@ -34382,7 +34382,7 @@
               "type": "null"
             }
           ],
-          "description": "The immutable version of the destination as it stood before the apply.\n\nCaptured before anything is written, so a person can see exactly what was replaced and a\nrevert has something to put back."
+          "description": "The immutable version of the destination as it stood before the apply.\n\nCaptured before anything is written, so a person can see exactly what was replaced and a\nrevert has something to put back.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "detail": {
           "description": "What these objects are and are not, in this host's own words.",
@@ -35744,7 +35744,7 @@
         },
         "version": {
           "$ref": "#/$defs/VersionRef",
-          "description": "The immutable change-set version the review reads, which its result binds to."
+          "description": "The immutable change-set version the review reads, which its result binds to.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         },
         "workspace": {
           "$ref": "#/$defs/WorkspaceKind",
@@ -36303,7 +36303,7 @@
         },
         "version": {
           "$ref": "#/$defs/U64",
-          "description": "The exact version that was read.\n\nA version the host does not hold is refused. Acknowledging a version nobody produced would\nclose review work that was never presented."
+          "description": "The exact version that was read.\n\nA version the host does not hold is refused. Acknowledging a version nobody produced would\nclose review work that was never presented.\n\nThe number that the review state showed this caller as the subject's current version: a\nchange set's version, or a turn's token. A caller sends back the number as it was shown. A\ncaller whose history starts at a moment was shown numbers of its own, and it sends those."
         }
       },
       "required": [
@@ -36438,11 +36438,11 @@
               "type": "null"
             }
           ],
-          "description": "The version this actor acknowledged, when it has acknowledged one."
+          "description": "The version this actor acknowledged, when it has acknowledged one.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers.\n\nFor a change set, a version, as above; `acknowledged_version` is empty when that version lies\nbefore the caller's history, and a change set whose current version is not shown to the\ncaller is not listed to it at all. For a completed turn, a number that stands for a version\nof the subject: a caller whose history starts at a moment is shown a number it can send back\nand compare for equality, and nothing else, and it can acknowledge only the turn's current\nversion or the version it last acknowledged."
         },
         "current_version": {
           "$ref": "#/$defs/U64",
-          "description": "The current version of that subject."
+          "description": "The current version of that subject.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers.\n\nFor a change set, a version, as above; `acknowledged_version` is empty when that version lies\nbefore the caller's history, and a change set whose current version is not shown to the\ncaller is not listed to it at all. For a completed turn, a number that stands for a version\nof the subject: a caller whose history starts at a moment is shown a number it can send back\nand compare for equality, and nothing else, and it can acknowledge only the turn's current\nversion or the version it last acknowledged."
         },
         "outstanding": {
           "description": "Whether review work is outstanding for this actor.\n\nTrue when nothing has been acknowledged, and true again after a new version appears: a new\nchange is new review work, and an acknowledgement of an earlier version does not cover it.",
@@ -37645,7 +37645,7 @@
         },
         "version": {
           "$ref": "#/$defs/VersionRef",
-          "description": "The immutable change-set version the tests run against, which their result binds to."
+          "description": "The immutable change-set version the tests run against, which their result binds to.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -40868,7 +40868,7 @@
               "type": "null"
             }
           ],
-          "description": "The version to read, or nothing for the latest."
+          "description": "The version to read, or nothing for the latest.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -40895,7 +40895,7 @@
         },
         "version": {
           "$ref": "#/$defs/VersionRef",
-          "description": "The version that was asked for."
+          "description": "The version that was asked for.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [
@@ -41890,7 +41890,7 @@
         },
         "version": {
           "$ref": "#/$defs/ChangeSetVersion",
-          "description": "The version within it, counting from one."
+          "description": "The version within it, counting from one.\n\nA caller whose history starts at a moment is shown versions that do not say how many came\nbefore. A version is shown to such a caller only when it and every later retained version of\nthe change set were recorded at or after that moment; on data an earlier release stored out\nof order, a version dated inside the history but numbered below one dated before it is not\nshown. A reference to a version that is not shown is empty where it may be, and where it is\nrequired the entry that holds it is left out. A version left out because its session is\noutside the caller's grant, or deleted, or lost to a capture that an earlier release failed\nafter it took the number, still leaves a gap in the numbers."
         }
       },
       "required": [

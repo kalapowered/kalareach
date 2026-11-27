@@ -86,15 +86,28 @@ pub struct Change {
     pub at_ms: TimestampMs,
 }
 
+/// The words a reader whose history has a bound is told for a captured version of a change set:
+/// the host's own words name the version's number and its change set, which the numbers that
+/// reader is shown do not carry.
+pub const CAPTURED_VERSION_FOR_A_BOUND: &str = "a version of a change set was recorded";
+
 impl Change {
     /// Returns this change as the wire type, with the host's own words and without a session's.
+    ///
+    /// A reader whose history reaches every moment is told the words the host recorded. Any other
+    /// reader is told [`CAPTURED_VERSION_FOR_A_BOUND`] for a captured version.
     #[must_use]
-    pub fn to_wire(&self) -> SemanticChange {
+    pub fn to_wire(&self, every_moment: bool) -> SemanticChange {
         SemanticChange {
             cursor: U64::new(self.cursor),
             kind: self.kind,
             session_id: self.session_id,
             summary: Nullable(match &self.text {
+                Text::Host(_)
+                    if !every_moment && self.kind == SemanticChangeKind::ChangeSetCaptured =>
+                {
+                    Some(CAPTURED_VERSION_FOR_A_BOUND.to_owned())
+                }
                 Text::Host(text) => Some(text.clone()),
                 Text::Record(_) => None,
             }),
@@ -398,7 +411,7 @@ impl SessionLog {
             .iter()
             .filter(|change| change.cursor >= start && reaches(change.at_ms))
             .take(limit)
-            .map(|change| (change.to_wire(), change.text.record()))
+            .map(|change| (change.to_wire(reach.every_moment), change.text.record()))
             .collect();
         // Where the page ends. A reader that may be shown every change is carried to the end of
         // the log, past what is no longer retained. A reader whose history has a bound is carried

@@ -181,6 +181,15 @@ pub struct RunTestsParams {
     /// [`MAX_TEST_SUITE_BYTES`] bytes.
     pub suite: String,
     /// The immutable change-set version the tests run against, which their result binds to.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: VersionRef,
 }
 
@@ -194,6 +203,15 @@ pub struct RequestReviewParams {
     /// The agent that reviews, by the identifier of the connector that runs it.
     pub reviewer_id: PluginId,
     /// The immutable change-set version the review reads, which its result binds to.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: VersionRef,
     /// The kind of workspace the separate reviewer session works in.
     pub workspace: WorkspaceKind,

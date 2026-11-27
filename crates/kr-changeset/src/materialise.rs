@@ -526,6 +526,10 @@ pub struct Outputs {
     ancestors: std::collections::BTreeSet<String>,
 }
 
+/// Where the attestation of a result goes on to name the output paths that were declared, which
+/// were left out of what the result compares and are recorded as references.
+pub const DECLARED_OUTPUTS_NOTE: &str = ". The declared output paths ";
+
 /// The most paths a suite may declare.
 pub const MAX_DECLARED_OUTPUTS: usize = kr_protocol::hostinfo::configuration::MAX_SUITE_OUTPUTS;
 
@@ -1443,7 +1447,7 @@ pub fn record_result(
         attestation
     } else {
         format!(
-            "{attestation}. The declared output paths {} were left out of that comparison and are \
+            "{attestation}{DECLARED_OUTPUTS_NOTE}{} were left out of that comparison and are \
              recorded as references",
             declared
                 .iter()

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use kr_changeset::ChangeSetService;
+use kr_changeset::materialise::DECLARED_OUTPUTS_NOTE;
 use kr_protocol::changeset::{
     ChangeSetVersionRecord, ChangeSetVersionSummary, ChangesetCaptureResult, ChangesetReadResult,
     DiffApplyResult, DiffReadResult, EvidenceReference, MaterialisationRecord,
@@ -23,6 +24,35 @@ use kr_protocol::numbering::{OFFSET_FLOOR, Offset};
 use kr_protocol::scalars::{Nullable, TimestampMs};
 
 use crate::attention::AttentionModule;
+
+/// The words a device whose history has a bound is told for the proposal an apply made, in place
+/// of the host's own, which name the version that was applied and its change set.
+const APPLY_PROPOSAL: &str =
+    "an apply of a version of a change set to a proposal, which wrote to no working tree";
+
+/// The words a device whose history has a bound is told for the attestation of a result whose
+/// materialisation was changed while it was in use, in place of the host's own, which name the
+/// two versions it speaks of.
+const CHANGED_MATERIALISATION: &str = "this materialisation was changed while it was in use, so \
+this result attests no version at all: it says nothing about the version it was made from, and it \
+does not say that the version the directory held is what the run read either. The directory's \
+version is what it held when the result was recorded, read and stored then, and which of them a \
+command actually read is not something this host can show";
+
+/// Whether a version was made by an apply or a revert.
+fn made_by_an_apply(method: &str) -> bool {
+    matches!(method, "diff.apply" | "diff.revert")
+}
+
+/// The attestation of a result whose materialisation was changed, told in words that name no
+/// version. The host's sentence that names the declared output paths follows the attestation
+/// proper and holds no version, so it stays.
+fn changed_materialisation(attestation: &str) -> String {
+    match attestation.find(DECLARED_OUTPUTS_NOTE) {
+        Some(at) => format!("{CHANGED_MATERIALISATION}{}", &attestation[at..]),
+        None => CHANGED_MATERIALISATION.to_owned(),
+    }
+}
 
 /// What the versions of one change set are shown as.
 #[derive(Clone, Copy, Debug)]
@@ -174,12 +204,15 @@ impl VersionNumbers {
     }
 
     /// A provenance whose source version is not shown names no source and gives no sentence about
-    /// it, because both would name it.
+    /// it, because both would name it. The proposal an apply made is told in words that name no
+    /// version, because the host's own words name the one that was applied and its change set.
     fn provenance(&self, mut provenance: Provenance) -> Provenance {
         if provenance.derived_from.0.is_some() {
             provenance.derived_from = self.nullable(provenance.derived_from);
             if provenance.derived_from.0.is_none() {
                 provenance.derivation.clear();
+            } else if self.source.is_some() && made_by_an_apply(&provenance.method) {
+                provenance.derivation = APPLY_PROPOSAL.to_owned();
             }
         }
         provenance
@@ -211,7 +244,12 @@ impl VersionNumbers {
         Some(record)
     }
 
+    /// A result in the device's numbers. The attestation of a result whose materialisation was
+    /// changed is told in words that name no version, because the host's own words name two.
     fn result(&self, mut result: MaterialisationResult) -> Option<MaterialisationResult> {
+        if self.source.is_some() && result.derived_output_version.0.is_some() {
+            result.attestation = changed_materialisation(&result.attestation);
+        }
         result.input_version = self.shown_ref(result.input_version)?;
         result.tested_version = self.nullable(result.tested_version);
         result.derived_output_version = self.nullable(result.derived_output_version);

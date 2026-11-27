@@ -163,6 +163,15 @@ pub struct TestReportsParams {
     /// The change set to read.
     pub change_set_id: ChangeSetId,
     /// The version to read, or nothing for the latest.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: Nullable<ChangeSetVersion>,
     /// One run of the version, to read the reports of that run alone, or nothing for the newest
     /// runs of the version.
@@ -174,6 +183,15 @@ pub struct TestReportsParams {
 #[serde(deny_unknown_fields)]
 pub struct TestReportsResult {
     /// The version that was asked for.
+    ///
+    /// A caller whose history starts at a moment is shown versions that do not say how many came
+    /// before. A version is shown to such a caller only when it and every later retained version of
+    /// the change set were recorded at or after that moment; on data an earlier release stored out
+    /// of order, a version dated inside the history but numbered below one dated before it is not
+    /// shown. A reference to a version that is not shown is empty where it may be, and where it is
+    /// required the entry that holds it is left out. A version left out because its session is
+    /// outside the caller's grant, or deleted, or lost to a capture that an earlier release failed
+    /// after it took the number, still leaves a gap in the numbers.
     pub version: crate::changeset::VersionRef,
     /// The reports of the version's runs, the newest result's first, at most
     /// [`MAX_REPORTS_PER_ANSWER`].
