@@ -64,7 +64,8 @@ const CATEGORY = new Map<string, HostError['retry']>([
   ['QUESTION_EXPIRED', 'no_retry'],
   ['OWNER_CONFIRMATION_REQUIRED', 'no_retry'],
   ['CAUSAL_LIMIT', 'no_retry'],
-  ['SOURCE_CHANGED', 'no_retry']
+  ['SOURCE_CHANGED', 'no_retry'],
+  ['LIBRARY_UNAVAILABLE', 'no_retry']
 ])
 
 /** The retry category of `code`. */

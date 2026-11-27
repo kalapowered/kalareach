@@ -16903,6 +16903,11 @@
           "const": "SOURCE_CHANGED",
           "description": "The source revision changed under a staging snapshot or capture.",
           "type": "string"
+        },
+        {
+          "const": "LIBRARY_UNAVAILABLE",
+          "description": "The program's security library did not start, so the program did not run. A second attempt in the same process cannot succeed, and the client has nothing to do.",
+          "type": "string"
         }
       ]
     },

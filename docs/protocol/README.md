@@ -600,7 +600,7 @@ that settlement from minting a new grace period.
 ## Error codes
 
 An error carries a stable code, a plain message, a retry category and an optional opaque diagnostic
-identifier. The 48 codes are defined in `crates/kr-protocol/src/error.rs` and appear in the
+identifier. The 49 codes are defined in `crates/kr-protocol/src/error.rs` and appear in the
 generated schema as the `ErrorCode` enumeration.
 
 | Retry category | What a client may do |

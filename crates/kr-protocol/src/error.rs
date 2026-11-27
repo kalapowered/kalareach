@@ -193,6 +193,9 @@ error_codes! {
         "The causal budget for this chain of automated runs is exhausted.";
     SourceChanged => "SOURCE_CHANGED", NoRetry,
         "The source revision changed under a staging snapshot or capture.";
+    LibraryUnavailable => "LIBRARY_UNAVAILABLE", NoRetry,
+        "The program's security library did not start, so the program did not run. A second \
+         attempt in the same process cannot succeed, and the client has nothing to do.";
 }
 
 impl fmt::Display for ErrorCode {

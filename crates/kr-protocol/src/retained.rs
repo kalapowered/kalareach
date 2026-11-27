@@ -461,6 +461,12 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  declares the role to one. Nothing at this level sends it.",
         },
         Compatible {
+            at: "ErrorCode#const:LIBRARY_UNAVAILABLE",
+            reason: "A code that only `kr --json` writes, on the standard output of its own host, \
+                 for a `kr` whose security library did not start. No frame carries it, so a \
+                 daemon or a worker of the retained level never decodes it.",
+        },
+        Compatible {
             at: "SessionReadResult.held",
             reason: "A member that is absent from the wire unless this build's worker answered a \
                  read of its session while a storage call held the session, and a worker of the \

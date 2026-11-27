@@ -132,7 +132,7 @@ impl RequestClass {
 ///
 /// Section 23: the interface translates a code into a direct action and does not display raw
 /// protocol internals by default. This is that translation, and it is deliberately small: a person
-/// has a handful of things they can actually do, and a client that showed forty-eight of them
+/// has a handful of things they can actually do, and a client that showed forty-nine of them
 /// would be showing the code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum UserAction {
@@ -392,7 +392,8 @@ pub const fn entry(code: ErrorCode) -> Entry {
         | ErrorCode::QuestionExpired
         | ErrorCode::OwnerConfirmationRequired
         | ErrorCode::CausalLimit
-        | ErrorCode::SourceChanged => (Step::Stop, UserAction::Nothing),
+        | ErrorCode::SourceChanged
+        | ErrorCode::LibraryUnavailable => (Step::Stop, UserAction::Nothing),
     };
     Entry { step, action }
 }

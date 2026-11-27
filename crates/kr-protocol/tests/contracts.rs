@@ -263,6 +263,7 @@ fn every_required_error_code_is_defined_with_a_stable_string() {
         "OWNER_CONFIRMATION_REQUIRED",
         "CAUSAL_LIMIT",
         "SOURCE_CHANGED",
+        "LIBRARY_UNAVAILABLE",
     ];
     for name in required {
         let code = ErrorCode::from_wire(name).unwrap_or_else(|| panic!("{name} is missing"));
