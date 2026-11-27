@@ -25,23 +25,21 @@ use serde_json::{Map, Value};
 
 use super::Domain;
 
-/// The numbering work that builds the tool for a field, or, for [`Owner::Open`], none: no work is
-/// assigned the field yet.
+/// The numbering work that builds the tool for a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     /// Item revisions and tokens.
     ItemRevisions,
     /// Change-set versions, reviews and the stored version fields.
     ChangeSetVersions,
-    /// The attention change log and the log views.
+    /// The attention change log's visit cursors.
     ChangeLog,
-    /// The worker's numbering: output positions, ordinals and counters.
+    /// The numbering of a session's output: positions, ordinals and counters, and the offsets of the
+    /// log views.
     WorkerNumbering,
     /// The omission counts a device that has a history bound reads: how many entries or items the
     /// reader's own history filter withheld.
     OmissionCounts,
-    /// Not assigned to any work yet.
-    Open,
 }
 
 /// What a change-set version field is, so that the door that turns it back knows what it holds.
@@ -477,50 +475,6 @@ pub const NAMED_PLAIN_FIELDS: &[&str] = &[
     "VoiceWithheld.count",
 ];
 
-/// The rows whose class is not known and which no numbering work has been assigned. A row leaves
-/// this list only by an edit of it, and a new numbered field cannot enter the table as one of
-/// these without the case that holds the table to the lists failing.
-pub const PENDING_OPEN_ROWS: &[&str] = &[
-    "ActionObservation.subject_revision",
-    "AgentDraftAddAttachmentParams.expected_revision",
-    "AnswerRecord.question_revision",
-    "DescriptionFacts.revision",
-    "DescriptionFactsRequest.after",
-    "DescriptionProvenance.context_revision",
-    "DescriptionProvenance.profile_revision",
-    "DraftFacts.revision",
-    "DraftRecord.revision",
-    "DraftUpdateParams.expected_revision",
-    "FrameId.revision",
-    "FrameId.round",
-    "HeldShare.display_number",
-    "LocalAccess.sequence",
-    "LocalAccessAck.sequence",
-    "NamedQuestionPreview.revision",
-    "Notification.sequence",
-    "Question.revision",
-    "QuestionAnswerParams.expected_revision",
-    "QuestionCancelParams.expected_revision",
-    "QuestionResolveResult.revision",
-    "Receipt.revision",
-    "SessionSummary.display_number",
-    "ShareOffer.display_number",
-    "WorkerDescriptor.display_number",
-    "WorkerLaunchSpec.display_number",
-];
-
-/// The rows whose class is not known and which the change-log work finds out.
-pub const PENDING_CHANGE_LOG_ROWS: &[&str] = &[
-    "ActionObservation.source_cursor",
-    "AttentionGap.from_sequence",
-    "AttentionGap.to_sequence",
-    "DescriptionEvent.cursor",
-    "DescriptionProvenance.source_cursor_from",
-    "DescriptionProvenance.source_cursor_to",
-    "LogViewState.source_offset",
-    "RetainedLogView.requested_offset",
-];
-
 /// The rows whose class is not known and which the omission work finds out.
 pub const PENDING_OMISSION_ROWS: &[&str] = &[
     "AgentSnapshotResult.withheld_entries",
@@ -528,24 +482,27 @@ pub const PENDING_OMISSION_ROWS: &[&str] = &[
     "VoiceWithheld.count",
 ];
 
-/// The rows that are tokens in a domain that does not exist yet, which the numbering work that
-/// owns them adds.
-pub const PENDING_TOKEN_ROWS: &[&str] = &["WorkflowAlert.sequence"];
-
-/// The rows whose class is not known and which the worker numbering work finds out.
+/// The rows whose class is not known and which the worker numbering work finds out: the numbers of a
+/// session's output and of the drafts, receipts, frames, notifications and alerts that count with it.
 pub const PENDING_WORKER_ROWS: &[&str] = &[
+    "AgentDraftAddAttachmentParams.expected_revision",
     "AgentInstanceEvent.sequence",
     "AgentInstanceList.sequence",
     "AttachmentViewportResult.window_revision",
     "CommandBackend.prompt_generation",
     "DecoderLedgerEntry.source_generation",
     "DownstreamRequestId.connection",
+    "DraftFacts.revision",
+    "DraftRecord.revision",
+    "DraftUpdateParams.expected_revision",
     "EditorFence.prompt_generation",
     "EditorFence.reader_revision",
     "EditorState.buffer_revision",
     "FenceAcknowledgement.cwd_revision",
     "FenceAcknowledgement.prompt_generation",
     "FenceAcknowledgement.reader_revision",
+    "FrameId.revision",
+    "FrameId.round",
     "HyperlinkRange.row",
     "InputAck.accepted_through",
     "InputAck.sequence",
@@ -557,6 +514,7 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "LaunchEditor.buffer_revision",
     "LaunchEditor.cwd_revision",
     "LaunchEditor.prompt_generation",
+    "Notification.sequence",
     "PendingResource.source_generation",
     "PluginAdmissionsAck.report_seq",
     "ProjectedRow.row",
@@ -570,6 +528,7 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "ProjectionRowPage.oldest_retained_row",
     "ProjectionSnapshot.oldest_retained_row",
     "ProjectionSnapshot.window_revision",
+    "Receipt.revision",
     "RootCommandAcceptedParams.prompt_generation",
     "RootCommandBlockParams.cwd_revision",
     "RootCommandBlockParams.prompt_generation",
@@ -591,6 +550,14 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "ViewportPosition.above",
     "ViewportPosition.line",
     "ViewportPosition.row",
+    "WorkflowAlert.sequence",
+];
+
+/// The rows whose class is not known, by the work that finds it out. Only these owners may hold a
+/// row of that kind: a row leaves its list only by an edit of it.
+pub const PENDING_ROWS: &[(Owner, &[&str])] = &[
+    (Owner::WorkerNumbering, PENDING_WORKER_ROWS),
+    (Owner::OmissionCounts, PENDING_OMISSION_ROWS),
 ];
 
 /// The sites that are not fields of the schema.
@@ -685,6 +652,7 @@ pub const TABLE: &[Group] = &[
             "HistoryTimesParams.from_cursor",
             "HistoryTimesParams.to_cursor",
             "HistoryTimesResult.next_cursor",
+            "LogViewState.source_offset",
             "OutputEvent.cursor",
             "OutputTime.from_cursor",
             "OutputTime.to_cursor",
@@ -692,6 +660,7 @@ pub const TABLE: &[Group] = &[
             "ProjectionSnapshot.output_cursor",
             "ResyncRequired.cursor",
             "ResyncRequired.oldest_retained_cursor",
+            "RetainedLogView.requested_offset",
             "SessionAttachResult.output_cursor",
         ],
         types: &["U64"],
@@ -972,9 +941,9 @@ pub const TABLE: &[Group] = &[
     // workflow-alert-sequence
     Group {
         class: Class::Pending(
-            "the journal position of an alert, which is a token in a domain of its own and not yet built: the automation journal gives every event of every grant the next position, so the gaps between the positions a paired device is shown count the journal events that came outside its grants; the device only compares the number, and the work that adds the alert domain draws it",
+            "class not decided: an offset or a token, decided with the output numbers. The journal position of an alert: the automation journal gives every event of every grant the next position, so the gaps between the positions a paired device is shown count the journal events that came outside its grants",
         ),
-        owner: Some(Owner::ItemRevisions),
+        owner: Some(Owner::WorkerNumbering),
         fields: &["WorkflowAlert.sequence"],
         types: &["U64"],
     },
@@ -1389,80 +1358,26 @@ pub const TABLE: &[Group] = &[
         ],
         types: &["U64"],
     },
-    // attention-sequences
+    // draft-revisions
     Group {
         class: Class::Pending(
-            "a position in the session's semantic stream or a log view's source: the daemon clamps a log view's offsets and gives them no domain yet, and it is not read whether the other positions are the attention change log's own cursors",
+            "a draft's revision, which a device echoes to bind an update or an attachment: it counts every change the draft takes, among them the attachment binding that the worker's claim and its outcome both do, so a counted change exists that the owner is not shown; whether it can be kept as it is, and where the copy that goes to the plugin broker leads, is not read",
         ),
-        owner: Some(Owner::ChangeLog),
-        fields: &[
-            "ActionObservation.source_cursor",
-            "AttentionGap.from_sequence",
-            "AttentionGap.to_sequence",
-            "DescriptionEvent.cursor",
-            "DescriptionProvenance.source_cursor_from",
-            "DescriptionProvenance.source_cursor_to",
-            "LogViewState.source_offset",
-            "RetainedLogView.requested_offset",
-        ],
-        types: &["U64"],
-    },
-    // question-draft-revisions
-    Group {
-        class: Class::Pending(
-            "a question or draft revision a device echoes to bind an answer or an update: the `revision` domain is for attention items only, and no numbering work is assigned these",
-        ),
-        owner: Some(Owner::Open),
+        owner: Some(Owner::WorkerNumbering),
         fields: &[
             "AgentDraftAddAttachmentParams.expected_revision",
-            "AnswerRecord.question_revision",
             "DraftFacts.revision",
             "DraftRecord.revision",
             "DraftUpdateParams.expected_revision",
-            "NamedQuestionPreview.revision",
-            "Question.revision",
-            "QuestionAnswerParams.expected_revision",
-            "QuestionCancelParams.expected_revision",
-            "QuestionResolveResult.revision",
         ],
-        types: &["DraftRevision", "QuestionRevision"],
-    },
-    // display-number
-    Group {
-        class: Class::Pending(
-            "a session alias allocated in increasing order per environment (the type's own text): it counts the sessions the environment created, and no tool is assigned to it",
-        ),
-        owner: Some(Owner::Open),
-        fields: &[
-            "HeldShare.display_number",
-            "SessionSummary.display_number",
-            "ShareOffer.display_number",
-            "WorkerDescriptor.display_number",
-            "WorkerLaunchSpec.display_number",
-        ],
-        types: &["DisplayNumber"],
-    },
-    // description-revisions
-    Group {
-        class: Class::Pending(
-            "the revision of a description fact, a description's context or profile, or an observed subject: no tool is assigned to any of these records",
-        ),
-        owner: Some(Owner::Open),
-        fields: &[
-            "ActionObservation.subject_revision",
-            "DescriptionFacts.revision",
-            "DescriptionFactsRequest.after",
-            "DescriptionProvenance.context_revision",
-            "DescriptionProvenance.profile_revision",
-        ],
-        types: &["U64"],
+        types: &["DraftRevision"],
     },
     // receipt-revision
     Group {
         class: Class::Pending(
             "whether a receipt's revision counts the receipt's own updates or the host's receipts",
         ),
-        owner: Some(Owner::Open),
+        owner: Some(Owner::WorkerNumbering),
         fields: &["Receipt.revision"],
         types: &["U64"],
     },
@@ -1471,7 +1386,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Pending(
             "whether the admission revision a local frame carries is the host authority revision",
         ),
-        owner: Some(Owner::Open),
+        owner: Some(Owner::WorkerNumbering),
         fields: &["FrameId.revision", "FrameId.round"],
         types: &["U64"],
     },
@@ -1480,16 +1395,122 @@ pub const TABLE: &[Group] = &[
         class: Class::Pending(
             "a notification event's position in its stream: whether the stream counts from the host's start or from the subscriber's",
         ),
-        owner: Some(Owner::Open),
+        owner: Some(Owner::WorkerNumbering),
         fields: &["Notification.sequence"],
         types: &["EventSequence"],
     },
+    // attention-gap
+    Group {
+        class: Class::Kept {
+            reason: "the first and last position of a range of the attention change log that went missing: it is shown only to a caller whose history reaches every moment, and such a caller may read every position of the environment, so the numbers count nothing it may not see",
+            readers: "attention.read and the omitted range of visit.changed, both of which need a history that reaches every moment; no text names a number",
+        },
+        owner: None,
+        fields: &["AttentionGap.from_sequence", "AttentionGap.to_sequence"],
+        types: &["U64"],
+    },
+    // action-observation
+    Group {
+        class: Class::Kept {
+            reason: "the subject revision and the source position of a late observation that the worker writes to its journal: no protocol type holds the record, the journal's list of observations has no reader outside tests, and the binding revision the record copies keeps its own row",
+            readers: "the worker's journal only; no method and no notification carries the record",
+        },
+        owner: None,
+        fields: &[
+            "ActionObservation.source_cursor",
+            "ActionObservation.subject_revision",
+        ],
+        types: &["U64"],
+    },
+    // description-facts-link
+    Group {
+        class: Class::Kept {
+            reason: "counters of the worker's description facts, between the worker and the daemon: the daemon reads the revision once and asks for the facts after it, the frames that hold them travel only on the daemon's descriptions connection, which the worker checks and refuses without naming a number, and the event cursor drives duplicate drop and order and reaches a device only inside a description's provenance, under that row's rule",
+            readers: "the daemon's description link; no device reads these rows from the host",
+        },
+        owner: None,
+        fields: &[
+            "DescriptionEvent.cursor",
+            "DescriptionFacts.revision",
+            "DescriptionFactsRequest.after",
+        ],
+        types: &["U64"],
+    },
+    // description-provenance
+    Group {
+        class: Class::Kept {
+            reason: "the context revision and the first and last event cursor of one session's description, counted by the worker of that session from 0: they count nothing outside the session, and they reach a caller only when its history reaches the whole session, and generated text only through the session's own description or the voice description, which dates generated text at the session's creation",
+            readers: "session.describe for a caller whose history reaches the session, and the voice description, admitted on the session's creation date",
+        },
+        owner: None,
+        fields: &[
+            "DescriptionProvenance.context_revision",
+            "DescriptionProvenance.source_cursor_from",
+            "DescriptionProvenance.source_cursor_to",
+        ],
+        types: &["U64"],
+    },
+    // profile-revision
+    Group {
+        class: Class::Kept {
+            reason: "the revision of a signed description profile, chosen by the profile's author: it counts the author's releases and no activity of the host, so no session date reaches it",
+            readers: "the provenance of a description, and the change summary's model text (the profile's id and revision), which a caller of visit.changed with a history bound may be shown",
+        },
+        owner: None,
+        fields: &["DescriptionProvenance.profile_revision"],
+        types: &["U64"],
+    },
+    // question-revisions
+    Group {
+        class: Class::Kept {
+            reason: "a question's revision: it is written once when the question is created and once more when it is answered or cancelled, so it is 1 or 2 and the question's state shows which; it counts only that question's own changes and the reader is shown every one",
+            readers: "question.read, question.answer and question.cancel, the question preview, and the text of the refusal that names the revision",
+        },
+        owner: None,
+        fields: &[
+            "AnswerRecord.question_revision",
+            "NamedQuestionPreview.revision",
+            "Question.revision",
+            "QuestionAnswerParams.expected_revision",
+            "QuestionCancelParams.expected_revision",
+            "QuestionResolveResult.revision",
+        ],
+        types: &["QuestionRevision"],
+    },
+    // display-number
+    Group {
+        class: Class::Kept {
+            reason: "a session's alias, allocated in increasing order per environment and used even when the creation fails, so it counts the sessions the environment created: a reader can learn from the gaps how many sessions the environment allocated, and that is the named limit of this row",
+            readers: "every reader of a session summary, a share offer or a held share: grant.held, the command line, voice and exports; an archive import fences an endpoint by it",
+        },
+        owner: None,
+        fields: &[
+            "HeldShare.display_number",
+            "SessionSummary.display_number",
+            "ShareOffer.display_number",
+        ],
+        types: &["DisplayNumber"],
+    },
+    // display-number-local
+    Group {
+        class: Class::Kept {
+            reason: "the same number as the session's display number, written by the daemon into the descriptor and the launch spec of that session's worker: it adds nothing beyond the limit of the display number, even where the launch spec reaches a text such as the worker's endpoint name",
+            readers: "the daemon and the one worker of that session: the launch frame, the worker's own check and the endpoint's name",
+        },
+        owner: None,
+        fields: &[
+            "WorkerDescriptor.display_number",
+            "WorkerLaunchSpec.display_number",
+        ],
+        types: &["DisplayNumber"],
+    },
     // local-access-sequence
     Group {
-        class: Class::Pending(
-            "a local-access statement's position within the generation that sent it: whether any device is shown it",
-        ),
-        owner: Some(Owner::Open),
+        class: Class::Kept {
+            reason: "a local-access statement's position within the generation that sent it, written by the daemon and kept by the worker as the highest it has applied: the frames that hold it are accepted only on the daemon's authority connection, and the refusal texts name no number",
+            readers: "the daemon and the worker over the authority connection; no device",
+        },
+        owner: None,
         fields: &["LocalAccess.sequence", "LocalAccessAck.sequence"],
         types: &["U64"],
     },
@@ -2021,7 +2042,7 @@ mod tests {
                 }
                 Class::Offset(_) | Class::Token(_) | Class::Log | Class::Version(_) => {
                     assert!(
-                        matches!(group.owner, Some(owner) if owner != Owner::Open),
+                        group.owner.is_some(),
                         "{:?} names no owner that builds it",
                         group.fields
                     );
@@ -2030,22 +2051,23 @@ mod tests {
         }
     }
 
-    /// KR-REQ-10.49: the rows whose class is not known are the rows the three lists name, by
-    /// owner: a row leaves a list only by an edit of the list, and a new numbered field cannot
-    /// enter the table as a pending row, or as one without an owner, without this case failing.
+    /// KR-REQ-10.49: the rows whose class is not known are the rows the lists name, by owner: a
+    /// row leaves a list only by an edit of it, a new numbered field cannot enter the table as a
+    /// pending row, or as one under an owner that has no list, without this case failing, and the
+    /// owners that may hold such a row are these two and no others.
     #[test]
     fn the_rows_whose_class_is_not_known_are_the_ones_named() {
-        for (owner, pinned) in [
-            (Owner::Open, PENDING_OPEN_ROWS),
-            (Owner::ChangeLog, PENDING_CHANGE_LOG_ROWS),
-            (Owner::WorkerNumbering, PENDING_WORKER_ROWS),
-            (Owner::OmissionCounts, PENDING_OMISSION_ROWS),
-            (Owner::ItemRevisions, PENDING_TOKEN_ROWS),
-        ] {
+        let owners: Vec<Owner> = PENDING_ROWS.iter().map(|(owner, _)| *owner).collect();
+        assert_eq!(
+            owners,
+            [Owner::WorkerNumbering, Owner::OmissionCounts],
+            "the owners that may hold a row whose class is not known"
+        );
+        for (owner, pinned) in PENDING_ROWS {
             let in_table: BTreeSet<&str> = TABLE
                 .iter()
                 .filter(|group| {
-                    matches!(group.class, Class::Pending(_)) && group.owner == Some(owner)
+                    matches!(group.class, Class::Pending(_)) && group.owner == Some(*owner)
                 })
                 .flat_map(|group| group.fields.iter().copied())
                 .collect();
@@ -2056,24 +2078,8 @@ mod tests {
         for group in TABLE {
             if matches!(group.class, Class::Pending(_)) {
                 assert!(
-                    matches!(
-                        group.owner,
-                        Some(
-                            Owner::Open
-                                | Owner::ChangeLog
-                                | Owner::WorkerNumbering
-                                | Owner::OmissionCounts
-                                | Owner::ItemRevisions
-                        )
-                    ),
+                    matches!(group.owner, Some(owner) if owners.contains(&owner)),
                     "{:?}: a pending row has an owner that no list names",
-                    group.fields
-                );
-            }
-            if group.owner == Some(Owner::Open) {
-                assert!(
-                    matches!(group.class, Class::Pending(_)),
-                    "{:?}: a row with no owner is pending",
                     group.fields
                 );
             }
