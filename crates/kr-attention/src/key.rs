@@ -22,7 +22,7 @@
 
 use core::fmt::Write;
 
-use kr_crypto::kdf::hmac_sha256;
+use kr_crypto::kdf::{hmac_sha256, hmac_sha256_secret};
 use kr_crypto::numbering::{self, NumberingKey, Subject};
 use kr_crypto::secret::Secret;
 use kr_protocol::attention::{AttentionKey, AttentionRule};
@@ -118,10 +118,15 @@ impl KeySecret {
     /// A session digests what a notice says under a secret of its own and hands the store the
     /// digest whether or not the text travels with it, so the item's identity does not change
     /// with whether its text was served. The whole keyed digest is the fingerprint.
+    ///
+    /// The digest is also used as a key: the controller hands it to a worker, which keys its own
+    /// hash with it. It is computed in the wiped form, so its allocation is wiped where it stands;
+    /// the copies made after it are not (`Fingerprint::from_bytes`, and the controller's by-value
+    /// hand-over to the worker).
     #[must_use]
     pub fn fingerprint(&self, subject: &str) -> crate::event::Fingerprint {
-        let digest = hmac_sha256(&self.0, subject.as_bytes());
-        crate::event::Fingerprint::from_bytes(*digest.as_bytes())
+        let digest = hmac_sha256_secret(self.0.expose(), subject.as_bytes());
+        crate::event::Fingerprint::from_bytes(*digest.expose())
     }
 
     /// Returns the key the numbers of `subject` are drawn under for readers whose history reaches
