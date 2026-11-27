@@ -1,0 +1,53 @@
+# Every call in the product's source that can change a process's own group or session, and the calls
+# that look like one, as read by own_group_calls.rs. The signal door compares a number with the
+# caller's own group and session and sends a moment later; it holds only while no call here changes
+# them in between.
+#
+# Product source is every crate under `crates` and the application under `apps`. The door is linked
+# directly into kr-automation, kr-changeset, kr-cli, kr-client, kr-controller, kr-describe, kr-hook,
+# kr-pairing, kr-plugin-host, kr-plugin-runtime, kr-plugin-service, kr-project,
+# kr-shell-integration, kr-transfer, kr-worker and the companion application, and through them into
+# the crates that depend on those; all of those sources are read.
+#
+# Classes:
+#   own-at-start   changes the group or session of the process that makes the call, and runs as
+#                  the first work of that process, before any thread exists and before any use of
+#                  the door. A new row of this class needs a person's decision.
+#   child-only     runs in a forked child before its exec, or sets a child's group there; the
+#                  process that made the child keeps its own group and session.
+#   terminal-only  sets the foreground group or the controlling terminal of a terminal; it changes
+#                  neither the group nor the session of any process.
+#
+# kind | name | classes a site of it may have | what the call does
+kind | setsid | own-at-start,child-only | Makes the calling process the leader of a new session and a new group.
+kind | setpgid | own-at-start,child-only | Moves a process into a group; with the caller's own number or 0 it changes the caller's group.
+kind | setpgrp | own-at-start,child-only | Makes the calling process the leader of a new group.
+kind | daemon | own-at-start | Detaches the calling process into a new session.
+kind | fork | child-only | Makes a child that shares the caller's group and session; the caller's are unchanged.
+kind | forkpty | child-only | Makes a child with a new session on a new terminal; the caller's are unchanged.
+kind | login_tty | own-at-start,child-only | Makes the calling process a session leader with a terminal; used in a child.
+kind | posix_spawn | child-only | Starts a program; its attributes can give the child a group or session.
+kind | posix_spawnp | child-only | As posix_spawn, with the program found on the search path.
+kind | process_group | child-only | Sets the child's group in the child before exec; the parent keeps its own.
+kind | pre_exec | child-only | A closure that runs in the forked child between fork and exec; a call in it changes the child's group or session, never the parent's.
+kind | tcsetpgrp | terminal-only | Sets which group is the foreground group of a terminal; no process changes group or session.
+kind | ioctl_tiocspgrp | terminal-only | The same request through ioctl.
+kind | ioctl_tiocsctty | terminal-only | Makes a terminal the controlling terminal of the caller's session; no process changes group or session.
+kind | TIOCSCTTY | terminal-only | The request code of the controlling-terminal call.
+kind | TIOCSPGRP | terminal-only | The request code of the foreground-group call.
+kind | TIOCNOTTY | terminal-only | The request code that gives a controlling terminal up; no process changes group or session.
+#
+# site | file | function | name | count | class | when it runs
+site | crates/kr-worker/src/bin/kr-worker.rs | detach_from_the_launcher | setsid | 1 | own-at-start | Called at the first statement of `serve`, which `main` calls first: before any thread and before the release hold, so before any use of the door.
+site | crates/kr-controller/src/bin/kr-controller.rs | main | setsid | 1 | own-at-start | In `main` after the argument parse and before any thread exists and before the release is held; skipped when the process already leads its session. The re-exec that follows keeps both.
+site | crates/kr-worker/src/pty/spawn.rs | start | setsid | 1 | child-only | Inside the `pre_exec` closure of the shell's start: it runs in the forked child, so it makes the child's session.
+site | crates/kr-worker/src/pty/spawn.rs | start | pre_exec | 1 | child-only | The closure that holds that `setsid`; it runs in the forked child.
+site | crates/kr-worker/src/pty/spawn.rs | start | ioctl_tiocsctty | 1 | terminal-only | In the same closure: gives the child's new session the terminal; no group or session of the parent changes.
+site | crates/kr-worker/src/broker/server.rs | spawn | process_group | 1 | child-only | Std sets the child's group in the child.
+site | crates/kr-worker/src/broker/probe.rs | start | process_group | 1 | child-only | Std sets the child's group in the child.
+site | crates/kr-worker/src/desktop/children.rs | in_a_group_of_its_own | process_group | 1 | child-only | Std sets the child's group in the child.
+site | crates/kr-cli/src/attach.rs | detached | process_group | 1 | child-only | Std sets the child's group in the child.
+site | crates/kr-controller/src/supervision.rs | detached_command | process_group | 1 | child-only | Std sets the child's group in the child.
+site | crates/kr-project/src/git.rs | ask | process_group | 1 | child-only | Std sets the child's group in the child.
+site | crates/kr-project/src/boundary/unix.rs | start | process_group | 1 | child-only | Std sets the child's group in the child.
+site | crates/kr-project/src/boundary/unix.rs | start | pre_exec | 1 | child-only | A closure that moves the child into a directory and applies its rules; it runs in the forked child and calls no group or session function.

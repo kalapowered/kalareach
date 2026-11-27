@@ -11,6 +11,23 @@
 //! with `i32::try_from`: a number above `i32::MAX` has no form here, and its `as` cast is negative
 //! and is refused as too low.
 //!
+//! # What holds a check and its send together
+//!
+//! The door reads this process's group, session and parent, compares the number it was given with
+//! them, and then sends. The check is a snapshot, and it holds only while this process leaves its
+//! own group and session alone: no thread of it may call `setsid`, `setpgid` or a call like them
+//! after the process's first statements. The product has two such calls, each the first work of its
+//! process (the worker's start and the daemon's start). They, and every call that looks like one,
+//! are listed in `tests/own_group_calls.txt`, and `tests/own_group_calls.rs` fails when a call in
+//! the source of a crate under `crates` or of the application under `apps` has no row, or a row has
+//! no call. That list holds names in source: it does not see a call that a dependency makes, a raw
+//! system call, or a name made from parts.
+//!
+//! What remains after every check passed: the target can end, and its number can pass to another
+//! process, between the check and the send; the parent's numbers are a snapshot, and the parent can
+//! change its own group after they were read; and the sentences of a refusal speak of the moment
+//! of the reading.
+//!
 //! The checks are in `checks` and the two raw calls are in `send`. The split is a help to a reader
 //! of the code.
 //!

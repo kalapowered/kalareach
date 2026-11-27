@@ -193,27 +193,57 @@ pub fn closing(tokens: &[Token], open: usize) -> usize {
     tokens.len()
 }
 
+/// Whether the expression of a `cfg` attribute is true only in a test build: `test`, or `all(..)`
+/// with `test` among its members.
+fn only_in_test_builds(expression: &[Token]) -> bool {
+    match expression {
+        [only] => only.is_word("test"),
+        [head, open, inner @ .., close]
+            if head.is_word("all") && open.is_punct('(') && close.is_punct(')') =>
+        {
+            let mut members: Vec<Vec<&Token>> = vec![Vec::new()];
+            let mut depth = 0_usize;
+            for token in inner {
+                match token.kind {
+                    Kind::Punct('(' | '[' | '{') => depth += 1,
+                    Kind::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+                    Kind::Punct(',') if depth == 0 => {
+                        members.push(Vec::new());
+                        continue;
+                    }
+                    _ => {}
+                }
+                if let Some(last) = members.last_mut() {
+                    last.push(token);
+                }
+            }
+            members
+                .iter()
+                .any(|member| matches!(member.as_slice(), [one] if one.is_word("test")))
+        }
+        _ => false,
+    }
+}
+
 /// The tokens of `text` without the items that only a test build compiles: each item after an
-/// attribute `#[cfg(test)]`, to its closing brace or its semicolon.
+/// attribute `#[cfg(test)]` or `#[cfg(all(test, ..))]`, to its closing brace or its semicolon.
 pub fn product_tokens(text: &str) -> Vec<Token> {
     let all = tokens(text);
     let mut kept = Vec::new();
     let mut at = 0;
     while at < all.len() {
-        let attribute = ["#", "[", "cfg", "(", "test", ")", "]"];
-        let is_test_attribute = attribute.iter().enumerate().all(|(offset, want)| {
-            all.get(at + offset).is_some_and(|token| match &token.kind {
-                Kind::Word(word) => word == want,
-                Kind::Punct(mark) => want.starts_with(*mark),
-                Kind::Literal => false,
-            })
-        });
-        if !is_test_attribute {
+        let opens = all[at].is_punct('#')
+            && all.get(at + 1).is_some_and(|token| token.is_punct('['))
+            && all.get(at + 2).is_some_and(|token| token.is_word("cfg"))
+            && all.get(at + 3).is_some_and(|token| token.is_punct('('));
+        let expression_end = if opens { closing(&all, at + 3) } else { 0 };
+        if !opens || !only_in_test_builds(&all[at + 4..expression_end]) {
             kept.push(all[at].clone());
             at += 1;
             continue;
         }
-        at += attribute.len();
+        // The attribute ends at the `]` after the parenthesis.
+        at = expression_end + 2;
         // More attributes may stand between this one and the item.
         while all.get(at).is_some_and(|token| token.is_punct('#')) {
             at = closing(&all, at + 1) + 1;
