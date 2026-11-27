@@ -1063,4 +1063,49 @@ mod tests {
             assert_eq!(hex::encode(tag), expected);
         }
     }
+
+    /// The bytes of a slot's storage, read one at a time so that the compiler assumes nothing
+    /// about them. A value is built in the slot whole, so every byte has been written.
+    fn storage_bytes<T>(slot: &std::mem::MaybeUninit<T>) -> Vec<u8> {
+        let start = slot.as_ptr().cast::<u8>();
+        (0..std::mem::size_of::<T>())
+            // SAFETY: the slot is borrowed, so its storage is live, and `index` is inside it.
+            .map(|index| unsafe { start.add(index).read_volatile() })
+            .collect()
+    }
+
+    /// The state of an HMAC computation holds the two hash states that the key was folded into,
+    /// which are enough to compute a tag under the key. Dropping it wipes all of it: the state is
+    /// built in storage that stays alive, dropped in place, and the storage's own bytes are read.
+    #[test]
+    fn the_hmac_state_is_wiped_when_it_is_dropped() {
+        initialise().expect("libsodium is available");
+        let mut slot = std::mem::MaybeUninit::<HmacSha256State>::uninit();
+        slot.write(HmacSha256State(sodium::crypto_auth_hmacsha256_state {
+            ictx: empty_hash_state(),
+            octx: empty_hash_state(),
+        }));
+        let key = [0x5a_u8; 32];
+        // SAFETY: the slot holds a live value of the library's own state type, and the key pointer
+        // and length come from one array.
+        let code = unsafe {
+            sodium::crypto_auth_hmacsha256_init(
+                &raw mut (*slot.as_mut_ptr()).0,
+                key.as_ptr(),
+                key.len(),
+            )
+        };
+        assert_eq!(code, 0, "the state is initialised under the key");
+        assert!(
+            storage_bytes(&slot).iter().any(|byte| *byte != 0),
+            "the state holds the key's hash states before it is dropped"
+        );
+        // SAFETY: the slot holds a live value that is dropped once and not used again; only its
+        // storage is read afterwards.
+        unsafe { std::ptr::drop_in_place(slot.as_mut_ptr()) };
+        assert!(
+            storage_bytes(&slot).iter().all(|byte| *byte == 0),
+            "every byte of the dropped state is zero"
+        );
+    }
 }
