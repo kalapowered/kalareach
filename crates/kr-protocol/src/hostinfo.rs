@@ -4828,6 +4828,12 @@ pub mod configuration {
         /// `relay_trust_anchors`, `relay_only`, `local_discovery`, `mainline_dht` and `proxy_url`)
         /// and every other section are left as they are.
         Network(Option<ServiceSelection>),
+        /// Choose how this host takes releases and where it reads them from, or take the choice
+        /// out.
+        ///
+        /// The whole section: what this names becomes what the document says, and the default
+        /// section, which is what a manual host has, takes the section out of the document.
+        Updates(UpdatesSelection),
     }
 
     impl Change {
@@ -4849,6 +4855,7 @@ pub mod configuration {
                 Self::ShellMode(_) => SHELL_MODE.key,
                 Self::PushGateways(_) => PUSH_GATEWAYS_KEY,
                 Self::Network(_) => "network",
+                Self::Updates(_) => "updates",
             }
         }
 
@@ -4870,7 +4877,9 @@ pub mod configuration {
                 | Self::CommandIntegration { .. }
                 | Self::DeviceConfiguration(_)
                 | Self::ShellMode(_) => ValueEffect::NewSessionsOnly,
-                Self::ControllerStartup(_) | Self::Network(_) => Selection::EFFECT,
+                Self::ControllerStartup(_) | Self::Network(_) | Self::Updates(_) => {
+                    Selection::EFFECT
+                }
             }
         }
     }
@@ -5258,6 +5267,9 @@ pub mod configuration {
             }
             Change::PushGateways(gateways) => {
                 document.push.gateways = Nullable(gateways.clone());
+            }
+            Change::Updates(selection) => {
+                document.updates = selection.clone();
             }
             Change::Network(selection) => {
                 let selected = selection.as_ref();
@@ -5906,8 +5918,23 @@ pub mod configuration {
                 starts nothing and answers that the host is not configured",
     };
 
+    /// Whether this host takes the releases an update channel publishes without being asked each
+    /// time.
+    pub const UPDATES_POLICY: Selection = Selection {
+        key: "updates.policy",
+        about: "whether this host may switch itself to the releases its update channel \
+                publishes without being asked each time; manual changes release only when a \
+                person runs kr host update",
+    };
+
+    /// The update channel this host reads releases from.
+    pub const UPDATES_SOURCE: Selection = Selection {
+        key: "updates.source",
+        about: "the update channel this host reads the releases it may switch to from",
+    };
+
     /// Every selection this host reads when it starts, in the order `kr doctor` prints them.
-    pub const SELECTIONS: [Selection; 17] = [
+    pub const SELECTIONS: [Selection; 19] = [
         NETWORK_ENABLED,
         NETWORK_BIND_ADDRESS,
         NETWORK_RELAY_URLS,
@@ -5925,6 +5952,8 @@ pub mod configuration {
         MAILBOX_ORIGIN,
         RELAY_ORIGIN,
         STARTUP_CONTROLLER,
+        UPDATES_POLICY,
+        UPDATES_SOURCE,
     ];
 
     /// The words a selection's value is reported in when it is not a location or a path: the two
@@ -6362,6 +6391,21 @@ pub mod configuration {
                         .controller()
                         .map_or("none", ControllerStartup::as_str),
                 ),
+            ),
+            row(
+                UPDATES_POLICY,
+                document.updates.policy.is_present(),
+                Declared::term(
+                    document
+                        .updates
+                        .policy()
+                        .map_or(UpdatePolicy::Manual.as_str(), UpdatePolicy::as_str),
+                ),
+            ),
+            row(
+                UPDATES_SOURCE,
+                document.updates.source.is_present(),
+                location(document.updates.source()),
             ),
         ]
     }
@@ -6912,6 +6956,7 @@ pub mod configuration {
             || crate::desktop::CAPABILITIES.contains(&value)
             || crate::desktop::SleepInhibitionSetting::from_wire(value).is_some()
             || ControllerStartup::from_wire(value).is_some()
+            || UpdatePolicy::from_wire(value).is_some()
             || crate::session::ShellMode::from_wire(value).is_some()
             || value.parse::<crate::rights::ActionRight>().is_ok()
     }

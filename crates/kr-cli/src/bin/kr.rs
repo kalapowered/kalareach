@@ -1477,13 +1477,24 @@ async fn run(cli: Cli) -> Result<Completion> {
                 Ok(Completion::Done)
             }
             HostCommand::Update(update) => {
-                let updated =
-                    kr_cli::update::update(update.archive.as_deref(), update.check).await?;
-                if cli.json {
-                    output::document(&updated.document());
+                if let Some(policy) = update.policy.as_deref() {
+                    let chosen =
+                        kr_cli::update::policy::run(&paths, policy, update.source.as_deref())
+                            .await?;
+                    if cli.json {
+                        output::document(&chosen.document());
+                    } else {
+                        output::lines(&chosen.lines());
+                    }
                 } else {
-                    for line in updated.lines() {
-                        output::say(&line);
+                    let updated =
+                        kr_cli::update::update(update.archive.as_deref(), update.check).await?;
+                    if cli.json {
+                        output::document(&updated.document());
+                    } else {
+                        for line in updated.lines() {
+                            output::say(&line);
+                        }
                     }
                 }
                 Ok(Completion::Done)

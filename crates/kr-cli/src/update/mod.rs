@@ -57,6 +57,7 @@ pub mod archive;
 pub(crate) mod formats;
 pub(crate) mod handover;
 pub(crate) mod inventory;
+pub mod policy;
 pub mod release;
 
 use std::path::PathBuf;

@@ -2472,3 +2472,166 @@ fn the_updates_section_is_refused_by_name_when_its_source_is_not_a_channel_addre
         );
     }
 }
+
+/// A change of the updates section names the section whole. Choosing automatic writes the policy
+/// and its source, and the document is stamped at level 8; choosing manual takes the section out,
+/// so the document is stamped at the level its other sections need and a release at level 7 can
+/// edit it again. The change is refused by name when it chooses automatic with no source.
+#[test]
+fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall() {
+    use crate::hostinfo::configuration::{UpdatePolicy, UpdatesSelection, ValueEffect};
+
+    let mut earlier = ConfigurationDocument::empty();
+    earlier.push.gateways = Nullable::some(vec!["https://push.builder.example".to_owned()]);
+    let before = contents_in(&earlier, &THIS_RELEASE);
+    let loaded = load_in(Some(before.as_bytes()), &THIS_RELEASE);
+
+    let chosen = Change::Updates(UpdatesSelection {
+        policy: Nullable::some(UpdatePolicy::Automatic),
+        source: Nullable::some(SOURCE.to_owned()),
+    });
+    assert_eq!(chosen.key(), "updates");
+    assert_eq!(chosen.effect(), ValueEffect::NextStart);
+    let automatic = edit_in(&loaded, &chosen, &THIS_RELEASE).expect("the choice is accepted");
+    assert_eq!(
+        automatic.document.updates.policy(),
+        Some(UpdatePolicy::Automatic)
+    );
+    assert_eq!(automatic.document.updates.source(), Some(SOURCE));
+    assert_eq!(
+        json(&automatic.contents)["level"],
+        8,
+        "{}",
+        automatic.contents
+    );
+    assert_eq!(
+        json(&automatic.contents)["push"]["gateways"][0],
+        "https://push.builder.example",
+        "the rest of the document is kept"
+    );
+
+    let loaded = load_in(Some(automatic.contents.as_bytes()), &THIS_RELEASE);
+    let manual = edit_in(
+        &loaded,
+        &Change::Updates(UpdatesSelection::default()),
+        &THIS_RELEASE,
+    )
+    .expect("the section is cleared");
+    assert_eq!(manual.document.updates.policy(), None);
+    assert_eq!(manual.document.updates.source(), None);
+    assert!(
+        json(&manual.contents).get("updates").is_none(),
+        "{}",
+        manual.contents
+    );
+    assert_eq!(json(&manual.contents)["level"], 7, "{}", manual.contents);
+    let at_level_7 = load_in(Some(manual.contents.as_bytes()), &BEFORE_UPDATES);
+    assert!(at_level_7.newer.is_none(), "{:?}", at_level_7.newer);
+    assert!(
+        edit_in(&at_level_7, &Change::SessionLimit(Some(2)), &BEFORE_UPDATES).is_ok(),
+        "a release at level 7 edits the document again"
+    );
+
+    let no_source = Change::Updates(UpdatesSelection {
+        policy: Nullable::some(UpdatePolicy::Automatic),
+        source: Nullable::null(),
+    });
+    let Err(EditRefused::Invalid(sentences)) = edit_in(&loaded, &no_source, &THIS_RELEASE) else {
+        panic!("automatic with no source is refused");
+    };
+    assert!(
+        sentences
+            .iter()
+            .any(|sentence| sentence.to_string().contains("updates.policy")),
+        "{sentences:?}"
+    );
+}
+
+/// The effective-value report names the two settings of the updates section. Each reports what the
+/// document wrote, or the default: a host that chose nothing updates only when a person runs the
+/// update command, so its policy reads as manual. The policy leaves this host as a word of this
+/// build's own and the source as a location.
+#[test]
+fn the_update_policy_and_source_are_reported_and_exported_as_selections() {
+    use crate::hostinfo::EffectiveConfiguration;
+    use crate::hostinfo::configuration::{
+        SELECTIONS, UPDATES_POLICY, UPDATES_SOURCE, UpdatePolicy, ValueSource, selection_rows,
+    };
+    use crate::hostinfo::export::{self, ContentClass};
+
+    assert!(
+        SELECTIONS
+            .iter()
+            .any(|selection| selection.key == "updates.policy")
+    );
+    assert!(
+        SELECTIONS
+            .iter()
+            .any(|selection| selection.key == "updates.source")
+    );
+    assert_eq!(UPDATES_POLICY.key, "updates.policy");
+    assert_eq!(UPDATES_SOURCE.key, "updates.source");
+    let origin = "/home/someone/.config/kalareach/config.json";
+    let reported = |rows: &[crate::hostinfo::EffectiveValue], key: &str| {
+        rows.iter()
+            .find(|row| row.key == key)
+            .map(|row| (row.value().to_owned(), row.source, row.class()))
+            .expect("the row")
+    };
+
+    let defaults = selection_rows(None, origin);
+    assert_eq!(
+        reported(&defaults, "updates.policy"),
+        (
+            "manual".to_owned(),
+            ValueSource::Default,
+            ContentClass::Term
+        )
+    );
+    assert_eq!(
+        reported(&defaults, "updates.source"),
+        ("none".to_owned(), ValueSource::Default, ContentClass::Term)
+    );
+
+    let document = with_an_update_policy();
+    assert_eq!(document.updates.policy(), Some(UpdatePolicy::Automatic));
+    let rows = selection_rows(Some(&document), origin);
+    assert_eq!(
+        reported(&rows, "updates.policy"),
+        (
+            "automatic".to_owned(),
+            ValueSource::HostConfiguration,
+            ContentClass::Term
+        )
+    );
+    assert_eq!(
+        reported(&rows, "updates.source"),
+        (
+            SOURCE.to_owned(),
+            ValueSource::HostConfiguration,
+            ContentClass::Location
+        )
+    );
+
+    let mut effective = EffectiveConfiguration::unread();
+    effective.values = rows;
+    let exported = export::ForExport::for_export(effective);
+    let value = |key: &str| {
+        exported
+            .get()
+            .values
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.value().to_owned())
+            .expect("the row")
+    };
+    assert_eq!(
+        value("updates.policy"),
+        "automatic",
+        "a word of this build's own"
+    );
+    assert_eq!(
+        value("updates.source"),
+        format!("[location withheld, {} bytes]", SOURCE.len())
+    );
+}

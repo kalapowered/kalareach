@@ -1759,6 +1759,21 @@ pub struct UpdateArguments {
     /// Check the release and what holds an update now, and change nothing.
     #[arg(long)]
     pub check: bool,
+    /// Choose whether this host may switch itself to the releases an update channel publishes,
+    /// instead of updating: `automatic` is chosen at a terminal outside every session, with the
+    /// channel's address in `--source`, and is confirmed by a typed word; `manual` takes the choice
+    /// out, and asks for neither.
+    #[arg(
+        long,
+        value_name = "POLICY",
+        value_parser = ["automatic", "manual"],
+        conflicts_with_all = ["archive", "check"]
+    )]
+    pub policy: Option<String>,
+    /// The update channel's address, for `--policy automatic`: an `https` address, or an `http`
+    /// address on this machine, whose `metadata/` and `targets/` folders hold the channel.
+    #[arg(long, requires = "policy")]
+    pub source: Option<String>,
 }
 
 /// `kr host rollback`.

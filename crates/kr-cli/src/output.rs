@@ -97,6 +97,9 @@ pub enum Request {
     /// The labels, programs and arguments of the launch commands saved on this host, as their owner
     /// wrote them: `kr launch`.
     LaunchCommands,
+    /// The address of the update channel an owner chose, shown back to them: `kr host update
+    /// --policy`.
+    Updates,
 }
 
 /// Content the person asked to read.
