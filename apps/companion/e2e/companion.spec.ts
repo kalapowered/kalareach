@@ -982,6 +982,52 @@ test.describe('nothing claimed before the first answer', () => {
   })
 })
 
+test.describe('the words of a live connection in the desktop bar', () => {
+  /** Where a screenshot for this browser goes, so each engine keeps its own. */
+  const shotFor = (name: string): string => shot(`${name}-${test.info().project.name}`)
+
+  const LONG_NAME =
+    'The shared build machine in the second floor lab, rack four, left side, behind the printers and the old plotter'
+
+  test('names a paired host and not this machine, and wraps a long name under the state', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await open(page)
+    const connection = page.locator('.topbar .connection')
+
+    // The host on this computer keeps its words.
+    await expect(connection).toHaveText('Connected to this machine')
+
+    await page.evaluate(() => {
+      window.krTestHost?.reachAsPairedDevice()
+    })
+    await expect(connection).toHaveText('Connected to Studio')
+    await expect(connection.locator('.status-dot')).toHaveCount(1)
+    await page.screenshot({ path: shotFor('desktop-connection-paired-1280'), fullPage: true })
+
+    // A name as long as a sentence, at a narrow window: the state stays first, the whole name is in
+    // the words, and the bar does not widen the page.
+    await page.setViewportSize({ width: 320, height: 720 })
+    await page.evaluate((name) => {
+      window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name })
+    }, LONG_NAME)
+    await expect(connection).toHaveText(`Connected to ${LONG_NAME}`)
+    expect(await connection.locator('.status-words').textContent()).toBe(`Connected to ${LONG_NAME}`)
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
+    ).toBe(true)
+    await page.screenshot({ path: shotFor('desktop-connection-paired-long-320'), fullPage: true })
+
+    // The host on this computer again.
+    await page.evaluate(() => {
+      window.krTestHost?.reachAsOwner()
+      window.krTestHost?.setHostInUse({ kind: 'local' })
+    })
+    await expect(connection).toHaveText('Connected to this machine')
+  })
+})
+
 test.describe('closing a session', () => {
   // KR-REQ-07.54: the built application shows what closing does before the close is committed.
   test('says what closing does before it is committed', async ({ page }) => {

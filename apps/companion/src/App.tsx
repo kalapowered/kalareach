@@ -36,7 +36,8 @@ import { setupLinkFor, usePlatform } from './setup/platform'
 import { Setup } from './setup/Setup'
 import { KeptDrafts } from './views/KeptDrafts'
 import { useRebind } from './app/drafts'
-import { failureMessage, type ConnectionState, type StillReaching } from './host/port'
+import { failureMessage, type ConnectionState, type HostLabel, type StillReaching } from './host/port'
+import { inContactWords } from './app/connection-words'
 import { useConfirmations } from './pairing/Confirmations'
 
 const NAVIGATION: readonly { readonly place: Place; readonly label: string }[] = [
@@ -163,6 +164,8 @@ export function App(): ReactNode {
     readonly reaching: StillReaching | null
     readonly rights: readonly ActionRight[] | null
     readonly paired: boolean
+    // The host in use, which names the host in the bar's words while the connection is live.
+    readonly host: HostLabel | null
   } | null>(null)
   // The connection's latest state whole, which the inbox draws its row of contact from.
   const [latest, setLatest] = useState<ConnectionState | null>(null)
@@ -205,7 +208,8 @@ export function App(): ReactNode {
             reason: state.reason,
             reaching: state.still_reaching,
             rights: state.connected ? state.rights : null,
-            paired: state.connected && state.paired
+            paired: state.connected && state.paired,
+            host: state.host
           })
         },
         // A failure to answer is itself an answer: the window says it is not connected, and why.
@@ -215,7 +219,8 @@ export function App(): ReactNode {
             reason: failureMessage(failure),
             reaching: null,
             rights: null,
-            paired: false
+            paired: false,
+            host: null
           })
         }
       ),
@@ -457,7 +462,9 @@ export function App(): ReactNode {
                 'Checking the connection…'
               ) : (
                 <StatusLine connected={connection.connected}>
-                  {connection.connected ? 'Connected to this machine' : lostLine(connection).words}
+                  {connection.connected
+                    ? inContactWords(connection.paired, connection.host)
+                    : lostLine(connection).words}
                 </StatusLine>
               )}
             </span>
