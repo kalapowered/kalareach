@@ -20,7 +20,7 @@ import {
 import type { ActionRight } from '@kalareach/protocol'
 
 import { AccountPanel, useAccount } from './components/AccountPanel'
-import { Brand, Button, INERT_SUPPORTED, Sheet, StatusDot, Toast, closeWithSheets, useModalSurface } from './components/ui'
+import { Brand, Button, INERT_SUPPORTED, Sheet, StatusLine, Toast, closeWithSheets, useModalSurface } from './components/ui'
 import { isSigningIn, type AccountView } from './model/account'
 import { lostLine } from './model/connection-line'
 import { ShellConnection } from './app/rights'
@@ -456,10 +456,9 @@ export function App(): ReactNode {
               {connection === null ? (
                 'Checking the connection…'
               ) : (
-                <>
-                  <StatusDot connected={connection.connected} />
+                <StatusLine connected={connection.connected}>
                   {connection.connected ? 'Connected to this machine' : lostLine(connection).words}
-                </>
+                </StatusLine>
               )}
             </span>
           </span>

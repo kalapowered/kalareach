@@ -26,7 +26,7 @@ import {
 import { HostMark } from '../components/HostMark'
 import { sayingAddresses, ServiceAddress, spokenAddress } from '../components/ServiceAddress'
 import { TechnicalWord } from '../components/TechnicalWord'
-import { Button, Card, StatusDot, Switch } from '../components/ui'
+import { Button, Card, StatusLine, Switch } from '../components/ui'
 import { useApp } from '../app/state'
 import {
   failureMessage,
@@ -977,8 +977,9 @@ function PairedHosts({
             </div>
             {host.in_contact === null ? null : (
               <span className="small muted">
-                <StatusDot connected={host.in_contact} />
-                {host.in_contact ? 'In contact' : 'Not in contact'}
+                <StatusLine connected={host.in_contact}>
+                  {host.in_contact ? 'In contact' : 'Not in contact'}
+                </StatusLine>
               </span>
             )}
             {asking === host.reference && forgetHost !== undefined ? (

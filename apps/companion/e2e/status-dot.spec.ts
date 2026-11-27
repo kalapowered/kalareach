@@ -5,12 +5,15 @@
  * bar, the phone's connection line and a paired host's row. It is one thing and it sits one way in
  * all three. It is a circle of `max(6px, 0.46em)`, centred on the middle of the lowercase letters of
  * the first line of its words and `0.5em` from the first letter, the em being its own line's font
- * size, whether the words are on one line or wrap and at every text size. The desktop's footer says
- * no state, so it has no dot.
+ * size, whether the words are on one line or wrap and at every text size. Where the words wrap, the
+ * dot hangs in front of them: every later line starts under the first line's words, not under the
+ * dot. The desktop's footer says no state, so it has no dot.
  *
  * The measure does not read the style under test. The level of the lowercase letters comes from the
  * baseline of the first line (the bottom of a probe with no size that stands in it) and the height
- * of the glyph `x` in the line's own font, never from a CSS unit.
+ * of the glyph `x` in the line's own font, never from a CSS unit. It counts the lines that show:
+ * those inside the box of the block that holds the words, so a block that a rule cuts to two lines
+ * shows two, whatever text lies beyond the cut.
  */
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
@@ -51,7 +54,7 @@ const HOSTS = [
   }
 ] as const
 
-/** What one dot and the first line of its words measure, in CSS pixels. */
+/** What one dot and the visible lines of its words measure, in CSS pixels. */
 interface DotMeasure {
   readonly width: number
   readonly height: number
@@ -62,9 +65,19 @@ interface DotMeasure {
   readonly level: number
   /** The dot's right edge to the left edge of the first letter. */
   readonly gap: number
-  /** How many lines the words take. */
+  /** The dot's right edge. */
+  readonly dotRight: number
+  /** How many lines of the words show: the lines inside the box of the block that holds the words. */
   readonly lines: number
-  /** How many lines of the words the dot's box covers. */
+  /** How many more lines the text has beyond that box, which a cut on the block hides. */
+  readonly hidden: number
+  /** The height of the block's box. */
+  readonly boxHeight: number
+  /** The distance from the top of the first visible line to the top of the second (0 with one). */
+  readonly pitch: number
+  /** The left edge of each visible line, the first line's first. */
+  readonly starts: readonly number[]
+  /** How many visible lines of the words the dot's box covers. */
   readonly overlaps: number
 }
 
@@ -92,7 +105,12 @@ async function open(page: Page, url: string, width: number, height: number, rati
   await page.waitForSelector('.app-shell, .m-shell')
 }
 
-/** The dot of one line and the first line of its words, measured with no help from the dot's style. */
+/**
+ * The dot of one line and the visible lines of its words, measured with no help from the dot's style.
+ * The words are the text node's own parent, whatever its class: its box is what shows, so a line of
+ * text that lies beyond that box (a block cut to two lines still has the rest of its text laid out)
+ * is not a line that a person sees and is counted apart.
+ */
 async function measure(line: Locator): Promise<DotMeasure> {
   return line.evaluate((element): DotMeasure => {
     const dot = element.querySelector('.status-dot') as Element
@@ -104,22 +122,30 @@ async function measure(line: Locator): Promise<DotMeasure> {
     if (words === null) throw new Error('the line has no words')
     const holder = words.parentElement as HTMLElement
     const style = getComputedStyle(holder)
-    // The words' first line, whose left edge is the first letter's. A range over the letter alone is
+    const block = holder.getBoundingClientRect()
+    // The words' lines, whose left edge is the first letter's. A range over the letter alone is
     // snapped to whole pixels by WebKit, a range over the words is not.
     const all = document.createRange()
     all.selectNodeContents(words)
     const dotBox = dot.getBoundingClientRect()
-    const tops: number[] = []
+    const shown: { top: number; left: number }[] = []
+    const beyond: number[] = []
     let first: DOMRect | undefined
     let overlaps = 0
     for (const rect of Array.from(all.getClientRects())) {
       if (rect.width <= 0) continue
+      if (rect.bottom > block.bottom + 1) {
+        if (!beyond.some((top) => Math.abs(top - rect.top) < 2)) beyond.push(rect.top)
+        continue
+      }
       first ??= rect
-      if (!tops.some((top) => Math.abs(top - rect.top) < 2)) tops.push(rect.top)
+      const row = shown.find((entry) => Math.abs(entry.top - rect.top) < 2)
+      if (row === undefined) shown.push({ top: rect.top, left: rect.left })
+      else row.left = Math.min(row.left, rect.left)
       const across = dotBox.left < rect.right && dotBox.right > rect.left
       if (across && dotBox.top < rect.bottom && dotBox.bottom > rect.top) overlaps += 1
     }
-    if (first === undefined) throw new Error('the words have no box')
+    if (first === undefined) throw new Error('the words have no visible box')
     // The baseline of the first line: the bottom of an inline box with no size, set in that line.
     const probe = document.createElement('span')
     probe.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline'
@@ -136,7 +162,12 @@ async function measure(line: Locator): Promise<DotMeasure> {
       font: parseFloat(style.fontSize),
       level: dotBox.top + dotBox.height / 2 - (baseline - xHeight / 2),
       gap: first.left - dotBox.right,
-      lines: tops.length,
+      dotRight: dotBox.right,
+      lines: shown.length,
+      hidden: beyond.length,
+      boxHeight: block.height,
+      pitch: shown.length > 1 ? (shown[1] as { top: number }).top - (shown[0] as { top: number }).top : 0,
+      starts: shown.map((entry) => entry.left),
       overlaps
     }
   })
@@ -148,6 +179,8 @@ interface Scenario {
   /** The box of the line with the dot, whose text must stay inside it and whole; not the controls beside it. */
   readonly root: string
   readonly state: 'on one line' | 'wrapped'
+  /** The words' block is cut to two lines by a rule of the place, and its text is longer than that. */
+  readonly cut?: boolean
   readonly url: string
   readonly width: number
   readonly height: number
@@ -210,6 +243,21 @@ const SCENARIOS: readonly Scenario[] = [
     line: topBar
   },
   {
+    // At 480 points and the largest size the two words that say the connection need two lines.
+    place: 'the top bar, connected',
+    root: '.topbar',
+    state: 'wrapped',
+    url: '/harness.html',
+    width: 480,
+    height: 800,
+    ratios: [LARGEST],
+    prepare: async (page) => {
+      await setConnected(page, true)
+      await expect(topBar(page)).toContainText('Connected to this machine')
+    },
+    line: topBar
+  },
+  {
     place: "the phone's connection line",
     root: '.m-topbar',
     state: 'on one line',
@@ -227,6 +275,7 @@ const SCENARIOS: readonly Scenario[] = [
     place: "the phone's connection line",
     root: '.m-topbar',
     state: 'wrapped',
+    cut: true,
     url: '/harness.html?surface=ios&tab=sessions',
     width: 390,
     height: 844,
@@ -272,7 +321,7 @@ test.describe('the status dot', () => {
   for (const scenario of SCENARIOS) {
     for (const [size, ratio] of SIZES) {
       if (!scenario.ratios.includes(ratio)) continue
-      test(`${scenario.place}: the dot is one size, level and distance with words ${scenario.state}, at ${size}`, async ({
+      test(`${scenario.place}: the dot is one size, level and distance and a later line starts under the words, with words ${scenario.state}, at ${size}`, async ({
         page
       }) => {
         await open(page, scenario.url, scenario.width, scenario.height, ratio)
@@ -281,9 +330,28 @@ test.describe('the status dot', () => {
         const em = dot.font
         const note = `${scenario.place}, ${scenario.state}, font ${em.toFixed(1)} px`
         if (scenario.state === 'wrapped') {
-          expect.soft(dot.lines, `${note}: the words take more than one line`).toBeGreaterThan(1)
+          expect.soft(dot.lines, `${note}: the words show more than one line`).toBeGreaterThan(1)
         } else {
-          expect.soft(dot.lines, `${note}: the words take one line`).toBe(1)
+          expect.soft(dot.lines, `${note}: the words show one line`).toBe(1)
+        }
+        if (scenario.cut === true) {
+          // What shows is two lines: the block's box is two lines high, and the rest of the text lies beyond it.
+          expect.soft(dot.lines, `${note}: the cut block shows two lines`).toBe(2)
+          expect.soft(dot.hidden, `${note}: the text has lines beyond the cut`).toBeGreaterThan(0)
+          expect.soft(
+            Math.abs(dot.boxHeight - 2 * dot.pitch),
+            `${note}: the block is ${dot.boxHeight.toFixed(2)} px high against two lines of ${dot.pitch.toFixed(2)} px`
+          ).toBeLessThanOrEqual(1)
+        }
+        // A line of the words after the first starts under the first line's words, never under the dot.
+        const first = dot.starts[0]
+        for (const [index, start] of dot.starts.entries()) {
+          if (index === 0) continue
+          expect.soft(
+            Math.abs(start - first),
+            `${note}: line ${index + 1} of the words starts ${start.toFixed(2)} px, the first line's words at ${first.toFixed(2)} px`
+          ).toBeLessThanOrEqual(1)
+          expect.soft(start, `${note}: line ${index + 1} starts under the dot, which ends at ${dot.dotRight.toFixed(2)} px`).toBeGreaterThanOrEqual(dot.dotRight)
         }
         const expected = Math.max(6, 0.46 * em)
         expect.soft(Math.abs(dot.width - expected), `${note}: the dot's width ${dot.width.toFixed(2)} against max(6px, 0.46em) = ${expected.toFixed(2)}`).toBeLessThanOrEqual(0.5)

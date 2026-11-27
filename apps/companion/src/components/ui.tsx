@@ -358,8 +358,32 @@ export function Badge({
  * The dot before the words that say whether a host is in contact. The words carry the state, so the
  * dot is hidden from assistive technology; `.status-dot` sets its size, level and distance.
  */
-export function StatusDot({ connected }: { readonly connected: boolean }): ReactNode {
+function StatusDot({ connected }: { readonly connected: boolean }): ReactNode {
   return <span className={connected ? 'status-dot' : 'status-dot offline'} aria-hidden="true" />
+}
+
+/**
+ * The words that say a state, with the dot that shows it hanging in front of them. The words are a
+ * block of their own beside the dot (`.status-words`), so a line of them that wraps starts under the
+ * first line's words and not under the dot, and a rule that bounds the block's height cuts the
+ * words and leaves the dot on the first line.
+ */
+export function StatusLine({
+  connected,
+  wordsClass,
+  children
+}: {
+  readonly connected: boolean
+  /** A class for the block of words alone, for a rule that treats one line's words unlike the others. */
+  readonly wordsClass?: string
+  readonly children: ReactNode
+}): ReactNode {
+  return (
+    <span className="status-line">
+      <StatusDot connected={connected} />
+      <span className={wordsClass === undefined ? 'status-words' : `status-words ${wordsClass}`}>{children}</span>
+    </span>
+  )
 }
 
 /** A card. */

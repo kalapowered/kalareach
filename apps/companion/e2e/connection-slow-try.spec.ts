@@ -128,8 +128,8 @@ function movement(line: Locator): Promise<{ animations: number; bar: string; lin
   return line.evaluate((element) => {
     const transition = (of: Element): string => getComputedStyle(of).transitionDuration
     const bar = element.closest('.m-topbar, .topbar') as Element
-    // The desktop's line holds its words directly; the phone's holds them in the span after the dot.
-    const words = element.classList.contains('connection') ? element : (element.lastElementChild as Element)
+    // The desktop's line holds its words directly; the phone's holds them in the block after the dot.
+    const words = element.classList.contains('connection') ? element : (element.querySelector('.status-words') as Element)
     return {
       animations: bar.getAnimations({ subtree: true }).length,
       bar: transition(bar),
@@ -196,7 +196,7 @@ test.describe("the phone's line, while a slow try is still running", () => {
   test('wraps a sentence that needs three lines in full, inside the bar and above the content', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 844 })
     await page.goto('/harness.html?surface=ios')
-    await page.addStyleTag({ content: `.m-connection > span:last-child { letter-spacing: ${WIDE_FACE}em; }` })
+    await page.addStyleTag({ content: `.m-connection .status-words { letter-spacing: ${WIDE_FACE}em; }` })
     const line = page.locator('.m-connection')
     await expect(line).toHaveText('In contact with this host')
 
@@ -239,7 +239,7 @@ test.describe("the phone's line, while a slow try is still running", () => {
     })
     await expect(line).toHaveText(SAID)
     expect(await line.getAttribute('title')).toBe(SAID)
-    expect(await line.locator('span').last().getAttribute('class')).toBeNull()
+    expect(await line.locator('span').last().getAttribute('class')).toBe('status-words')
     expect(await line.locator('span').last().evaluate((element) => getComputedStyle(element).overflow)).toBe(
       'hidden'
     )

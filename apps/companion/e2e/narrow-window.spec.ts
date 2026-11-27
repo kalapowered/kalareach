@@ -895,9 +895,14 @@ test.describe('the connection line', () => {
       page
     }) => {
       await openWindow(page, 721, ratio)
-      // The distance from the dot's right edge to the left edge of the first letter of the words, and
-      // the font size of the line that holds that letter.
-      const distance = (): Promise<{ readonly gap: number; readonly font: number }> =>
+      // The distance from the dot's right edge to the left edge of the first letter of the words, the
+      // font size of the line that holds that letter, and how far the left edge of each later line of
+      // the words is from the first line's (none: the dot hangs in front of the words).
+      const distance = (): Promise<{
+        readonly gap: number
+        readonly font: number
+        readonly later: readonly number[]
+      }> =>
         page.evaluate(() => {
           const holder = document.querySelector('.topbar .connection') as Element
           const mark = (holder.querySelector('.status-dot') as Element).getBoundingClientRect()
@@ -905,13 +910,15 @@ test.describe('the connection line', () => {
           for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
             const range = document.createRange()
             range.selectNodeContents(node)
-            const first = Array.from(range.getClientRects()).find((line) => line.width > 0)
+            const lines = Array.from(range.getClientRects()).filter((line) => line.width > 0)
+            const first = lines[0]
             if (first !== undefined) {
               const font = parseFloat(getComputedStyle(node.parentElement as Element).fontSize)
-              return { gap: first.left - mark.right, font }
+              const later = lines.filter((line) => line.top > first.top + 2).map((line) => line.left - first.left)
+              return { gap: first.left - mark.right, font, later }
             }
           }
-          return { gap: NaN, font: NaN }
+          return { gap: NaN, font: NaN, later: [] }
         })
       await expect(page.locator('.topbar .connection')).toContainText('Connected to this machine')
       const wide = await distance()
@@ -922,6 +929,9 @@ test.describe('the connection line', () => {
         const now = await distance()
         expect(now.gap, `the distance at ${width} points against half of ${now.font.toFixed(1)}`).toBeCloseTo(0.5 * now.font, 0)
         expect(now.gap, `the distance at ${width} points against ${wide.gap.toFixed(1)} at 721`).toBeCloseTo(wide.gap, 0)
+        for (const [index, offset] of now.later.entries()) {
+          expect(Math.abs(offset), `line ${index + 2} of the words at ${width} points starts ${offset.toFixed(1)} px from the first line's words`).toBeLessThanOrEqual(1)
+        }
       }
     })
   }

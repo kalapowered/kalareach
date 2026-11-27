@@ -129,8 +129,6 @@
 
 .m-connection {
   grid-column: 1 / -1;
-  display: flex;
-  align-items: baseline;
   font-size: calc(var(--chrome-unit) * 0.8125);
   line-height: 1.4;
   color: var(--muted);
@@ -139,9 +137,10 @@
 /*
  * A host's own words about why there is no connection can be a sentence or a path. Two lines is
  * the most a title bar can give it before the bar stops being a bar; the whole of it stays on the
- * element, so a screen reader and a long press still get all of it.
+ * element, so a screen reader and a long press still get all of it. The cut is on the words only:
+ * the dot stands outside it, on the first line's baseline.
  */
-.m-connection > span:last-child {
+.m-connection .status-words {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -153,9 +152,10 @@
 /*
  * The sentence that says a slow try is still running is this application's own, a fixed one of
  * about sixty characters, and it has no title to fall back on: at a large text size it wraps in
- * full and the bar grows with it, so the whole sentence is always on the screen.
+ * full and the bar grows with it, so the whole sentence is always on the screen. The words'
+ * block lifts the cut above; the dot stays where it is.
  */
-.m-connection > span.m-connection-whole:last-child {
+.m-connection .status-words.m-connection-whole {
   display: block;
   -webkit-line-clamp: none;
   line-clamp: none;

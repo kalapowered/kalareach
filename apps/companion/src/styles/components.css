@@ -204,9 +204,8 @@ main {
  * The dot before the words that say a state: a circle of max(6px, 0.46em), with its centre level
  * with the middle of the lowercase letters of the first line of its words and half an em from the
  * first letter, the em being the font size of its own line. Its bottom edge sits on that line's
- * baseline and it moves down by half its height less half the x-height, which puts its centre half
- * an x-height above the baseline. `vertical-align` sets the baseline in a line of text and
- * `align-self` in a flex row, where `vertical-align: middle` has no effect. The words take no space
+ * baseline (`align-self: baseline` in the row below) and it moves down by half its height less half
+ * the x-height, which puts its centre half an x-height above the baseline. The words take no space
  * or gap of their own after it.
  */
 .status-dot {
@@ -220,7 +219,6 @@ main {
   margin-inline-end: 0.5em;
   border-radius: 50%;
   background: var(--success);
-  vertical-align: baseline;
   align-self: baseline;
 }
 
@@ -230,6 +228,18 @@ main {
 
 .status-dot.offline {
   background: var(--faint);
+}
+
+/*
+ * The dot hangs in front of a block of words: `.status-line` is a row of the dot and
+ * `.status-words`, the words as a block of their own, so a second line of them starts under the
+ * first line's words and not under the dot. The row aligns the two on their first baselines, which
+ * keeps the dot on the first line's letters when another rule cuts or bounds the block of words;
+ * no such rule may bound `.status-line`, which would take the dot with it.
+ */
+.status-line {
+  display: flex;
+  align-items: baseline;
 }
 
 .page-heading {

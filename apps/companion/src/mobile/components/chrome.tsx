@@ -11,7 +11,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 
 import type { StillReaching } from '../../host/port'
 import { lostLine } from '../../model/connection-line'
-import { StatusDot } from '../../components/ui'
+import { StatusLine } from '../../components/ui'
 import { minimumTarget, showsBackControl, type Surface } from '../platform'
 
 /**
@@ -259,12 +259,12 @@ export function TopBar({
           // Before the first answer there is no state to show, so there is no dot to colour.
           <span>Checking the connection…</span>
         ) : (
-          <>
-            <StatusDot connected={connection.connected} />
-            <span className={lost?.marked === true ? 'm-connection-whole' : undefined}>
-              {lost === null ? 'In contact with this host' : lost.words}
-            </span>
-          </>
+          <StatusLine
+            connected={connection.connected}
+            wordsClass={lost?.marked === true ? 'm-connection-whole' : undefined}
+          >
+            {lost === null ? 'In contact with this host' : lost.words}
+          </StatusLine>
         )}
       </p>
     </header>

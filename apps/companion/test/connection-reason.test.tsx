@@ -237,8 +237,8 @@ describe("the phone's bar, while a slow try to reach the host is still running",
     )
   }
 
-  /** The element that holds the line's words. */
-  const words = () => bar()?.querySelector('span:last-child')
+  /** The element that holds the line's words: the block beside the dot. */
+  const words = () => bar()?.querySelector('.status-words')
 
   // The shell copies each state before it hands it to the bar, so a field the copy leaves out
   // never reaches the line.
@@ -269,6 +269,23 @@ describe("the phone's bar, while a slow try to reach the host is still running",
     expect(bar()?.textContent).toBe(SAID)
     expect(bar()?.getAttribute('title')).toBe(SAID)
     expect(words()?.classList.contains('m-connection-whole')).toBe(false)
+  })
+
+  // The two-line cut is a rule on the words' block (`.status-words`), and the dot stands outside it:
+  // a class on the row would leave the cut in place on the words, and one on the dot would not reach them.
+  it('puts the whole-sentence class on the words only, and the dot stays outside them', async () => {
+    const { port, controls } = fakeHost()
+    open(port)
+    await waitFor(() => {
+      expect(bar()?.textContent).toBe('In contact with this host')
+    })
+    act(() => {
+      controls.setConnected(false, SAID)
+      controls.setStillReaching('paired')
+    })
+    expect(words()?.classList.contains('m-connection-whole')).toBe(true)
+    expect(bar()?.querySelectorAll('.m-connection-whole')).toHaveLength(1)
+    expect(bar()?.querySelector('.status-dot')?.closest('.status-words')).toBeNull()
   })
 
   // A guard: the bar's rule is the same on the phone, and a refusal keeps its title.
