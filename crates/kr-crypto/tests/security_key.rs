@@ -332,8 +332,9 @@ fn enrolled_default() -> SecurityKey {
 
 #[test]
 fn the_vector_transcripts_are_the_bytes_the_product_builds() {
-    // The signed bytes are what the signing-transcript type builds, so the vector tests the bytes
-    // the host signs over and not a look-alike.
+    // The signed bytes are what the signing-transcript type builds from a domain and two elements,
+    // so the vector tests that framing. The elements are stand-ins, not a real request or a real
+    // declaration: the vector does not show the bytes of a real confirmation.
     let built = SigningTranscript::from_elements(
         CONFIRM_DOMAIN,
         vec![
