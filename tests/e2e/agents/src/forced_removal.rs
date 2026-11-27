@@ -57,7 +57,11 @@ pub fn removal(root: &Path, work: &Path, mark: &str) -> Result<Removal, String> 
 /// Whether `line`, the exact text that is typed, asks for a forced removal and nothing else: the
 /// words `rm`, `-f` and one path, each separated by one blank, the path made of letters, digits and
 /// `/ . _ -` only (no glob character, no `~`, no variable, no quote, no second path), absolute,
-/// below `root` with no `.` or `..` component, and naming no entry now, not even a dangling link.
+/// below `root` with no `.` or `..` component, no link among the parts below `root`, and naming no
+/// entry now, not even a dangling link.
+///
+/// The answer holds for the moment of the call: a part of the path that becomes a link, or a name
+/// that is made, after it is not seen here.
 ///
 /// # Errors
 ///
@@ -98,6 +102,31 @@ pub fn holds(line: &str, root: &Path) -> Result<(), String> {
     let path = Path::new(path);
     if !path.starts_with(root) || path == root {
         return Err("the path is not below the run's root".to_owned());
+    }
+    // A link in the way would lead the removal out of the root, so each part below the root, down
+    // to the folder that would hold the name, is looked at itself and refused where it is a link.
+    let mut walked = root.to_path_buf();
+    for part in path
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::parent)
+        .into_iter()
+        .flat_map(Path::components)
+    {
+        walked.push(part);
+        match std::fs::symlink_metadata(&walked) {
+            Ok(found) if found.file_type().is_symlink() => {
+                return Err("a part of the path below the run's root is a link".to_owned());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(format!(
+                    "whether a part of the path is a link cannot be told ({:?})",
+                    error.kind()
+                ));
+            }
+        }
     }
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -148,12 +177,18 @@ pub fn placed_policy(configured: &[(PathBuf, String)]) -> Result<(), String> {
 }
 
 /// Each entry below `folder`, by its path from the folder, with what it is: a directory, a file, a
-/// link (never followed) or another kind.
+/// link (never followed) or another kind. A folder that is itself a link is refused, since reading it
+/// would follow the link.
 ///
 /// # Errors
 ///
-/// Returns why the folder or an entry could not be read.
+/// Returns why the folder or an entry could not be read, or that the folder is a link.
 pub fn listing(folder: &Path) -> Result<BTreeMap<String, &'static str>, String> {
+    let own = std::fs::symlink_metadata(folder)
+        .map_err(|error| format!("the folder could not be looked at ({:?})", error.kind()))?;
+    if own.file_type().is_symlink() {
+        return Err("the folder is a link".to_owned());
+    }
     let mut found = BTreeMap::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -242,6 +277,36 @@ mod tests {
         let why = removal(&root, &work, MARK).expect_err("a dangling link is an entry");
         assert!(why.contains("exists"), "{why}");
         std::fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    #[test]
+    fn a_link_below_the_root_is_refused_in_the_typed_text_and_in_the_listing() {
+        let (root, work) = run();
+        let (outside, outside_work) = run();
+        // The work folder is a link to a folder outside the root.
+        std::fs::remove_dir(&work).expect("empties the work folder's place");
+        std::os::unix::fs::symlink(&outside_work, &work).expect("a link");
+        let command = format!("rm -f {}/{MARK}", work.display());
+        let why = holds(&typed(&command), &root).expect_err("the work folder is a link");
+        assert!(why.contains("link"), "{why}");
+        let why = removal(&root, &work, MARK).expect_err("the work folder is a link");
+        assert!(why.contains("link"), "{why}");
+        let why = listing(&work).expect_err("the folder is a link");
+        assert!(why.contains("link"), "{why}");
+        // A link deeper in the path is refused as well.
+        let (second_root, second_work) = run();
+        let inner = second_work.join("inner");
+        std::os::unix::fs::symlink(&outside_work, &inner).expect("a link");
+        let command = format!("rm -f {}/{MARK}", inner.display());
+        let why = holds(&typed(&command), &second_root).expect_err("a part is a link");
+        assert!(why.contains("link"), "{why}");
+        assert!(
+            std::fs::symlink_metadata(outside_work.join(MARK)).is_err(),
+            "nothing was made outside the root"
+        );
+        for folder in [&root, &outside, &second_root] {
+            std::fs::remove_dir_all(folder).expect("clean up");
+        }
     }
 
     #[test]
