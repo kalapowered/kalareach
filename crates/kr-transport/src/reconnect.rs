@@ -56,8 +56,9 @@ pub const STABLE_CONNECTION: Duration = Duration::from_millis(INACTIVITY_THRESHO
 /// unchanged.
 ///
 /// A draw fails only when the cryptography library is unusable. The schedule does not rely on its
-/// callers having stopped before that: a failed draw waits the longest delay of its step, the
-/// ceiling, so a failure delays a retry and never hurries one.
+/// callers having stopped before that: a failed draw waits the longest delay of its step, the top
+/// of its range, so a failure delays a retry and never hurries one. That is the ceiling, except at
+/// a spread first delay, where it is the bound of that delay.
 #[derive(Clone, Debug)]
 pub struct Backoff {
     ceiling: Duration,
@@ -113,6 +114,19 @@ impl Backoff {
         self.delay_with(draw)
     }
 
+    /// The next delay, from the draw given, and the next ceiling.
+    ///
+    /// The arithmetic is in whole milliseconds. It holds for the bounds that every caller passes:
+    /// a minimum above zero and not above the maximum, both a whole number of milliseconds that a
+    /// `u64` holds, and a ceiling whose double a `Duration` holds. They are 250 ms and 30 s (the
+    /// default: the device's reconnect loops and the controller's loops), 1 s and 60 s (the
+    /// organisation lease), 60 s and 300 s (the organisation refresh), 100 ms and 5 s (the
+    /// request retry), and 60 s and one hour (backup production). Other pairs are not supported:
+    /// a minimum above the maximum gives the minimum, above the maximum; a minimum of zero keeps
+    /// every ceiling at zero; a range that spans every `u64` millisecond loses its last
+    /// millisecond to saturation; fractions of a millisecond are cut; and doubling a ceiling
+    /// above half of `Duration::MAX` panics. These faults are older than the failed draw and the
+    /// spread, and no caller reaches them.
     fn delay_with(&mut self, draw: impl FnOnce() -> Option<u64>) -> Duration {
         let ceiling = self.ceiling;
         let upper = if self.at_start {
@@ -128,7 +142,7 @@ impl Backoff {
         // Held at the minimum so a failing endpoint is never retried immediately. The draw comes
         // from the same generator as everything else in this crate rather than from a second
         // random source. The range holds `span` values, so its largest offset is `span - 1`, which
-        // is what a failed draw takes: the delay is then the ceiling and never beyond it.
+        // is what a failed draw takes: the delay is then the top of its range and never beyond it.
         let offset = draw().map_or(span - 1, |value| value % span);
         Duration::from_millis(floor.saturating_add(offset))
     }
