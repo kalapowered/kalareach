@@ -48,7 +48,8 @@ The first:
   a grant.
 - The coordinator applies the grant's history lower bound again to every item it is handed. A host
   that filtered incorrectly does not get that mistake past the coordinator, and what the second
-  check drops is reported as withheld rather than hidden.
+  check drops is dropped without a count. No answer says how many entries a caller's history bound
+  cut, because that number would say how much history lies before it.
 - Every item carries the moment its content was **produced**, which is what the bound is checked
   against. A fact the host cannot place in time is named as missing rather than carried under the
   moment it was read, so a retained summary of a session that closed long ago cannot pass a bound
@@ -312,7 +313,9 @@ same record draws its line there and does not count its own start as a change. A
 no valid moment for its generation, as one migrated from an earlier release is until its next
 change, cannot say when the change took effect: the daemon then carries only what is produced after
 the later of the change and its own start, and counts what that keeps out as "produced before
-privacy mode last changed or this daemon last started, whichever is later". The moment is read
+privacy mode last changed or this daemon last started, whichever is later". Each of the two counts
+covers only the entries that the caller's history reaches, so a device whose history begins after
+the change is told none of them. The moment is read
 inside the record's transaction, after every wait the change has, and published as it was stored.
 It is never before the moment the change was asked for, which `kr privacy status` shows, and a
 wait for a reader or for the store can put it later. The daemon carries what is stamped after the
