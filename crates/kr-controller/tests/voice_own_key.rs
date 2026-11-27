@@ -416,7 +416,9 @@ async fn an_own_key_start_the_registry_refuses_after_the_hold_row_leaves_no_row_
     assert_eq!(again.code, ErrorCode::DraftConflict);
     assert_eq!(daemon.stand_in.recorded().creates.len(), 1);
 
-    daemon.host.controller().close_host_calls_for_stop().await;
+    // The provider ends the first call, which is a closure the host recognises: its row goes and
+    // the registry is free. A stop would end it too, but a stop prohibits every later start.
+    daemon.stand_in.event(&closed_event("expired", None));
     until("the first call's row is gone", || {
         rows_of(&daemon).is_empty()
     })
