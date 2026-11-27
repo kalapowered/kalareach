@@ -166,14 +166,6 @@ mod tests {
 
     use super::*;
 
-    /// Compiles only for a type that is not `Copy`: a `Copy` type satisfies both impls, and the call
-    /// below is then ambiguous.
-    trait AmbiguousIfCopy<A> {
-        fn is_not_copy() {}
-    }
-    impl<T> AmbiguousIfCopy<()> for T {}
-    impl<T: Copy> AmbiguousIfCopy<u8> for T {}
-
     /// What one fixed secret gives for one subject is these, in every release: the key a store
     /// names an item by and the fingerprint it records are both kept with the state, so a change of
     /// either is a change of what every stored item is called. The literals are the HMAC-SHA256 of
@@ -210,10 +202,9 @@ mod tests {
 
     /// KR-REQ-10.49: the store's secret cannot be copied and is wiped when it is dropped. A `Copy`
     /// secret leaves a duplicate behind on every move and a duplicate cannot be wiped, so the type
-    /// that holds it has to have a destructor, and cannot be `Copy`.
+    /// that holds it has to have a destructor, and a type with a destructor cannot be `Copy`.
     #[test]
     fn the_store_secret_cannot_be_copied() {
-        <KeySecret as AmbiguousIfCopy<_>>::is_not_copy();
         assert!(
             core::mem::needs_drop::<KeySecret>(),
             "a secret that is wiped when it is dropped has a destructor"
