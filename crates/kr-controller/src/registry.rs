@@ -4823,6 +4823,49 @@ mod tests {
         }
     }
 
+    /// The accepted copies are read after the registry's log is taken in: a copy that a daemon
+    /// ended by a signal left in the log alone is found, and the file by itself holds none.
+    #[test]
+    fn an_accepted_copy_that_stands_in_the_log_alone_is_read_with_what_the_log_holds() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("registry.sqlite3");
+        assert_eq!(
+            recorded_accepted_documents(&path).expect("no file, no copies"),
+            Vec::<String>::new()
+        );
+        drop(Registry::open(&path, environment()).expect("a registry"));
+        assert_eq!(
+            recorded_accepted_documents(&path).expect("no copy recorded"),
+            Vec::<String>::new()
+        );
+        // A daemon ended by a signal: its connection is never closed, and its log holds the copy.
+        let copy = r#"{"version":5,"ceilings":{"limits":{"outstanding_mutations":8}}}"#;
+        let mut daemon = Registry::open(&path, environment()).expect("a registry");
+        daemon
+            .connection
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .expect("no checkpoint");
+        daemon
+            .record_accepted_configuration(&AcceptedConfiguration {
+                revision: 3,
+                document: Some(copy.to_owned()),
+            })
+            .expect("a write the log holds");
+        let file_alone: Option<String> = open_immutable(&path)
+            .expect("opens")
+            .query_row("SELECT accepted_document FROM environment", [], |row| {
+                row.get(0)
+            })
+            .expect("reads");
+        assert_eq!(file_alone, None, "the file by itself holds no copy");
+        assert_eq!(
+            recorded_accepted_documents(&path).expect("reads the copies"),
+            vec![copy.to_owned()],
+            "the copy in the log is found"
+        );
+        std::mem::forget(daemon);
+    }
+
     /// A registry in the shape the previous build left (version 3's), with the version it records
     /// set to `version`, the worker of session 1 and a spawned reservation for session 5. A test
     /// that brings it forward needs `version` to be 3; one that only reads it may say any.
