@@ -3,10 +3,15 @@
 //! The signal door compares a number with the group and the session of the process that calls it,
 //! and sends a moment later. That holds only while no call changes the process's own group or
 //! session between the two. This program holds the list of every place in the product's source that
-//! makes such a call (`own_group_calls.txt`) against the source. It reads the key `members` of the
-//! table `[workspace]` in the root manifest, as TOML, and the `src` directory of each member that
-//! is not under `tests` (a glob among the members, or a manifest without the key, fails):
-//! the crates under `crates`, the companion application and its native platform and preview
+//! makes such a call (`own_group_calls.txt`) against the source. The members and their targets come
+//! from Cargo itself (`cargo metadata --no-deps`, which the test starts, and which reads the
+//! manifests and signals and removes nothing): for each workspace member that is not under `tests`,
+//! the directory of the root file of each target that is not a test, a benchmark or an example is
+//! read whole, and each build script is read as a file. A file outside those directories that a
+//! `#[path = ".."]` module declaration of a read file names, or a plain `mod x;` of such a file,
+//! is read too; a path attribute that is not a plain literal, and one inside an inline module
+//! or a block, fail the case. The companion application's native crates are members too. A case
+//! compares what is read with a walk of the checkout that uses no help from Cargo.
 //! crates. Each call of the names below is found, and a call that has no row, or a row that has no
 //! call, fails the case until the roster says what the call is and when it runs.
 //!
@@ -35,8 +40,9 @@
 #[path = "support/source_scan.rs"]
 mod source_scan;
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use source_scan::{Kind, Token, functions, product_tokens};
 
@@ -146,73 +152,359 @@ fn sites_in(file: &str, text: &str) -> BTreeMap<Site, Seen> {
     found
 }
 
-/// The paths that the key `members` of the table `[workspace]` in the root manifest `manifest`
-/// names, in order. The manifest is read as TOML, so no other key that holds those letters
-/// (`default-members`, the key of another table), no comment and no string elsewhere is read. A
-/// manifest that is not TOML, one without that key, an entry that is not a string and a glob are
-/// errors: this scan does not expand a glob, and a member that it cannot read must not be skipped.
-fn members(manifest: &str) -> Result<Vec<String>, String> {
-    let table: toml::Table = manifest
-        .parse()
-        .map_err(|error| format!("the root manifest is not TOML: {error}"))?;
-    let list = table
-        .get("workspace")
-        .and_then(toml::Value::as_table)
-        .and_then(|workspace| workspace.get("members"))
-        .and_then(toml::Value::as_array)
-        .ok_or("the root manifest has no `members` list in its `[workspace]` table")?;
-    let mut found = Vec::new();
-    for entry in list {
-        let Some(member) = entry.as_str() else {
-            return Err(format!("a workspace member is not a string: {entry}"));
-        };
-        if member.contains(['*', '?', '[']) {
-            return Err(format!(
-                "the workspace member {member} is a glob, which this scan does not expand"
-            ));
-        }
-        found.push(member.to_owned());
-    }
-    if found.is_empty() {
+/// One target root file of a workspace member, as Cargo's metadata gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Root {
+    /// The member's directory.
+    package: PathBuf,
+    /// The root file of the target.
+    file: PathBuf,
+    /// Whether the target is a build script, which is read as that one file.
+    build_script: bool,
+}
+
+/// The kinds of target that are compiled into a program or a library of the product.
+const PRODUCT_KINDS: [&str; 8] = [
+    "lib",
+    "rlib",
+    "dylib",
+    "cdylib",
+    "staticlib",
+    "proc-macro",
+    "bin",
+    "custom-build",
+];
+
+/// The kinds of target that only a test run or a benchmark run builds.
+const TEST_KINDS: [&str; 3] = ["test", "bench", "example"];
+
+/// The roots of the product's targets, from the output of `cargo metadata --no-deps` for the
+/// workspace at `root`: every target of every workspace member that is not under `tests`, but the
+/// tests, benchmarks and examples. A member without a package record, a target of a kind that is
+/// neither a product kind nor a test kind, a root file that sits in its member's own directory (that
+/// directory holds the tests), a text that is not the metadata and a workspace with no member are
+/// errors. `canonical` makes a path of the metadata comparable with `root`.
+fn roots_from(
+    json: &str,
+    root: &Path,
+    canonical: &dyn Fn(&Path) -> Result<PathBuf, String>,
+) -> Result<Vec<Root>, String> {
+    let metadata: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| format!("the metadata is not JSON: {error}"))?;
+    let members = metadata["workspace_members"]
+        .as_array()
+        .ok_or("the metadata has no `workspace_members` list")?;
+    if members.is_empty() {
         return Err("the workspace names no member".to_owned());
     }
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("the metadata has no `packages` list")?;
+    let mut found = Vec::new();
+    for member in members {
+        let id = member
+            .as_str()
+            .ok_or("a workspace member id is not a string")?;
+        let package = packages
+            .iter()
+            .find(|package| package["id"].as_str() == Some(id))
+            .ok_or_else(|| format!("the member {id} has no package record"))?;
+        let manifest = package["manifest_path"]
+            .as_str()
+            .ok_or_else(|| format!("the member {id} has no manifest path"))?;
+        let directory = canonical(
+            Path::new(manifest)
+                .parent()
+                .ok_or_else(|| format!("the manifest path of {id} has no directory"))?,
+        )?;
+        if directory.starts_with(root.join("tests")) {
+            continue;
+        }
+        let targets = package["targets"]
+            .as_array()
+            .ok_or_else(|| format!("the member {id} has no `targets` list"))?;
+        for target in targets {
+            let kinds: Vec<&str> = target["kind"]
+                .as_array()
+                .ok_or_else(|| format!("a target of {id} has no kind"))?
+                .iter()
+                .map(|kind| {
+                    kind.as_str()
+                        .ok_or_else(|| format!("a kind of {id} is not text"))
+                })
+                .collect::<Result<_, _>>()?;
+            if kinds.iter().any(|kind| TEST_KINDS.contains(kind)) {
+                continue;
+            }
+            if kinds.is_empty() || !kinds.iter().all(|kind| PRODUCT_KINDS.contains(kind)) {
+                return Err(format!(
+                    "a target of {id} has a kind that the scan does not know: {kinds:?}"
+                ));
+            }
+            let file = canonical(Path::new(
+                target["src_path"]
+                    .as_str()
+                    .ok_or_else(|| format!("a target of {id} has no `src_path`"))?,
+            ))?;
+            let build_script = kinds == ["custom-build"];
+            if !build_script && file.parent() == Some(directory.as_path()) {
+                return Err(format!(
+                    "the root file {} sits in the directory of its member, which holds the tests",
+                    file.display()
+                ));
+            }
+            found.push(Root {
+                package: directory.clone(),
+                file,
+                build_script,
+            });
+        }
+    }
+    if found.is_empty() {
+        return Err("the workspace has no product target".to_owned());
+    }
+    found.sort_by(|left, right| left.file.cmp(&right.file));
+    found.dedup();
     Ok(found)
 }
 
-/// The directories whose source is product code: the `src` directory of each workspace member that
-/// is not under `tests`. A member without one is a fault of the scan, not a member to skip.
-fn product_directories(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml"))
-        .map_err(|error| format!("the root manifest does not read: {error}"))?;
+/// What the scan reads of the product: directories read whole (the directory of each root file that
+/// is not a build script, without one that stands inside another) and the build scripts, each one
+/// file.
+#[derive(Debug, PartialEq, Eq)]
+struct Reach {
+    directories: Vec<PathBuf>,
+    scripts: Vec<PathBuf>,
+}
+
+fn reach_from(roots: &[Root]) -> Reach {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    let mut scripts = Vec::new();
+    for root in roots {
+        if root.build_script {
+            scripts.push(root.file.clone());
+        } else if let Some(directory) = root.file.parent() {
+            directories.push(directory.to_path_buf());
+        }
+    }
+    directories.sort();
+    directories.dedup();
+    let all = directories.clone();
+    directories.retain(|directory| {
+        !all.iter()
+            .any(|other| other != directory && directory.starts_with(other))
+    });
+    scripts.sort();
+    scripts.dedup();
+    Reach {
+        directories,
+        scripts,
+    }
+}
+
+/// The text of `cargo metadata --no-deps` for the workspace at `root`. The command reads the
+/// manifests and the lock and prints; `--frozen` forbids the network and a change of the lock. The
+/// program that this starts is Cargo itself (the one that runs this test), and it signals and
+/// removes nothing.
+fn metadata_of(root: &Path) -> Result<String, String> {
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--no-deps",
+            "--frozen",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
+        .arg(root.join("Cargo.toml"))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("cargo metadata does not start: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|error| format!("the metadata is not text: {error}"))
+}
+
+fn canonicalised(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|error| format!("{} does not resolve: {error}", path.display()))
+}
+
+/// What the scan reads of the workspace at `root`, a canonical path.
+fn reach_of(root: &Path) -> Result<Reach, String> {
+    let json = metadata_of(root)?;
+    Ok(reach_from(&roots_from(&json, root, &canonicalised)?))
+}
+
+/// The files that the module declarations of `tokens`, the product tokens of `file`, name:
+/// each `#[path = ".."]` that stands on a `mod x;` (relative to the directory of `file`), and, for
+/// a file outside the directories read whole, each plain `mod x;` (`x.rs` or `x/mod.rs` in the
+/// directory of `file`: a build script and a file named by a path attribute own their directory).
+/// A path attribute that is not a plain `path = ".."`, one inside an inline module or a block, and
+/// a plain `mod x;` in such a place of an outside file are errors, since the file they name can not
+/// be told from the text.
+fn declared(file: &Path, outside: bool, tokens: &[Token]) -> Result<Vec<PathBuf>, String> {
+    let directory = file.parent().ok_or("a source file has no directory")?;
     let mut found = Vec::new();
-    for member in members(&manifest)? {
-        if member.starts_with("tests/") {
+    let mut depth = 0_usize;
+    for (at, token) in tokens.iter().enumerate() {
+        if token.is_punct('{') {
+            depth += 1;
+        } else if token.is_punct('}') {
+            depth = depth.saturating_sub(1);
+        }
+        let named = tokens.get(at + 1).and_then(Token::word);
+        let item = token.is_word("mod")
+            && named.is_some()
+            && tokens.get(at + 2).is_some_and(|next| next.is_punct(';'));
+        if !item {
             continue;
         }
-        let source = root.join(&member).join("src");
-        if !source.is_dir() {
-            return Err(format!(
-                "the workspace member {member} has no src directory"
-            ));
+        let place = format!("{}:{}", file.display(), token.line);
+        let attribute = path_attribute(tokens, at).map_err(|error| format!("{place}: {error}"))?;
+        match attribute {
+            Some(relative) if depth > 0 => {
+                return Err(format!(
+                    "{place}: the path attribute {relative:?} stands inside a block or an inline module"
+                ));
+            }
+            Some(relative) => found.push(directory.join(relative)),
+            None if outside && depth > 0 => {
+                return Err(format!(
+                    "{place}: a module is declared inside a block or an inline module of a file outside the directories read whole"
+                ));
+            }
+            None if outside => {
+                let module = named.unwrap_or_default();
+                let candidates = [
+                    directory.join(format!("{module}.rs")),
+                    directory.join(module).join("mod.rs"),
+                ];
+                let mut existing = candidates.iter().filter(|candidate| candidate.is_file());
+                match (existing.next(), existing.next()) {
+                    (Some(only), None) => found.push(only.clone()),
+                    _ => return Err(format!("{place}: the module {module} is not one file")),
+                }
+            }
+            None => {}
         }
-        found.push(source);
     }
     Ok(found)
 }
 
-/// Every site in the product's source under `root`.
-fn sites_of(root: &Path) -> BTreeMap<Site, Seen> {
-    let mut found = BTreeMap::new();
-    for directory in product_directories(root).expect("the members are read") {
-        for path in source_scan::rust_files(&directory).expect("a member directory reads") {
-            let file = path
-                .strip_prefix(root)
-                .expect("a file under the root")
-                .to_string_lossy()
-                .into_owned();
-            let text = std::fs::read_to_string(&path).expect("a source file reads");
-            found.extend(sites_in(&file, &text));
+/// The literal path of the attribute `#[path = ".."]` among the attributes before the `mod` at
+/// `at`, if there is one; any attribute there that holds the word `path` and is not exactly that
+/// form, and two such attributes, are errors.
+fn path_attribute(tokens: &[Token], at: usize) -> Result<Option<String>, String> {
+    let mut start = at;
+    // A visibility: `pub`, or `pub(..)`.
+    if start > 0 && tokens[start - 1].is_punct(')') {
+        let open = opening(tokens, start - 1);
+        if open > 0 && tokens[open - 1].is_word("pub") {
+            start = open - 1;
         }
+    } else if start > 0 && tokens[start - 1].is_word("pub") {
+        start -= 1;
+    }
+    let mut found = None;
+    while start > 1 && tokens[start - 1].is_punct(']') {
+        let open = opening(tokens, start - 1);
+        if open == 0 || !tokens[open - 1].is_punct('#') {
+            break;
+        }
+        let content = &tokens[open + 1..start - 1];
+        if let [name, equals, value] = content
+            && name.is_word("path")
+            && equals.is_punct('=')
+            && let Some(relative) = value.literal()
+        {
+            if found.replace(relative.to_owned()).is_some() {
+                return Err("two path attributes on one module".to_owned());
+            }
+        } else if content.iter().any(|token| token.is_word("path")) {
+            return Err("a path attribute that is not a plain `path = \"..\"`".to_owned());
+        }
+        start = open - 1;
+    }
+    Ok(found)
+}
+
+/// The index of the bracket that opens the one that `tokens[close]` closes, or 0.
+fn opening(tokens: &[Token], close: usize) -> usize {
+    let mut depth = 0_usize;
+    for at in (0..=close).rev() {
+        if matches!(tokens[at].kind, Kind::Punct(')' | ']' | '}')) {
+            depth += 1;
+        } else if matches!(tokens[at].kind, Kind::Punct('(' | '[' | '{')) {
+            depth -= 1;
+            if depth == 0 {
+                return at;
+            }
+        }
+    }
+    0
+}
+
+/// Every file that the scan reads: each `.rs` file under the directories read whole, each build
+/// script, and each file outside them that a module declaration of one of these files names.
+fn product_files(reach: &Reach) -> Result<Vec<PathBuf>, String> {
+    let inside = |file: &Path| {
+        reach
+            .directories
+            .iter()
+            .any(|directory| file.starts_with(directory))
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut pending: Vec<(PathBuf, bool)> = Vec::new();
+    for directory in &reach.directories {
+        for file in source_scan::rust_files(directory)? {
+            files.push(file.clone());
+            pending.push((file, false));
+        }
+    }
+    for script in &reach.scripts {
+        if !files.contains(script) {
+            files.push(script.clone());
+            pending.push((script.clone(), true));
+        }
+    }
+    while let Some((file, outside)) = pending.pop() {
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("{} does not read: {error}", file.display()))?;
+        let tokens = product_tokens(&file.to_string_lossy(), &text);
+        for named in declared(&file, outside, &tokens)? {
+            let named = canonicalised(&named)?;
+            if !inside(&named) && !files.contains(&named) {
+                files.push(named.clone());
+                pending.push((named, true));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Every site in the product's source under `root`, a canonical path.
+fn sites_of(root: &Path) -> BTreeMap<Site, Seen> {
+    let root = &canonicalised(root).expect("the root resolves");
+    let reach = reach_of(root).expect("the members are read");
+    let mut found = BTreeMap::new();
+    for path in product_files(&reach).expect("the files are read") {
+        let file = path
+            .strip_prefix(root)
+            .expect("a file under the root")
+            .to_string_lossy()
+            .into_owned();
+        let text = std::fs::read_to_string(&path).expect("a source file reads");
+        found.extend(sites_in(&file, &text));
     }
     found
 }
@@ -381,23 +673,56 @@ fn only_the_two_starts_of_a_process_change_its_own_session() {
     );
 }
 
-/// The scan reads the `src` directory of each workspace member that is not under `tests`, the
-/// companion application's native crates among them, and the list of members is read from the root
-/// manifest's text.
+/// The product's source as a plain walk of the checkout finds it, with no help from Cargo: below
+/// `crates` and `apps`, each `build.rs` and each `.rs` file that has a directory named `src` above
+/// it, leaving out the directories of built output and, outside `src`, the directories of
+/// packages' tests, benchmarks, examples and fixtures.
+fn walked_sources(root: &Path) -> Vec<PathBuf> {
+    fn walk(directory: &Path, in_src: bool, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).expect("a directory reads") {
+            let path = entry.expect("an entry reads").path();
+            let name = path
+                .file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                let built = ["target", "node_modules", "dist", "dist-harness", ".git"];
+                let tests = ["tests", "benches", "examples", "fixtures"];
+                if !built.contains(&name.as_str()) && (in_src || !tests.contains(&name.as_str())) {
+                    walk(&path, in_src || name == "src", found);
+                }
+            } else if name.ends_with(".rs") && (in_src || name == "build.rs") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for top in ["crates", "apps"] {
+        walk(&root.join(top), false, &mut found);
+    }
+    found.sort();
+    found
+}
+
+/// The scan reads the directories of the product's targets (the companion application's native
+/// crates among them) from Cargo's own list of the workspace's members, each build script, and each
+/// file outside those directories that a module declaration of theirs names, and what a plain walk
+/// of the checkout finds as product source is all read.
 #[test]
 fn the_scan_reads_every_workspace_member_outside_tests() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let directories = product_directories(&root).expect("the members are read");
-    let names: Vec<String> = directories
-        .iter()
-        .map(|directory| {
-            directory
-                .strip_prefix(&root)
-                .expect("a directory under the root")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the root resolves");
+    let reach = reach_of(&root).expect("the members are read");
+    let relative = |path: &PathBuf| {
+        path.strip_prefix(&root)
+            .expect("a path under the root")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let names: Vec<String> = reach.directories.iter().map(relative).collect();
     for member in [
         "apps/companion/src-tauri/src",
         "apps/companion/native/platform/src",
@@ -414,74 +739,195 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
         names.iter().all(|name| !name.starts_with("tests/")),
         "no member under tests is read: {names:?}"
     );
-    let sample = "[workspace]\nresolver = \"3\"\nmembers = [\n    \"apps/a\",\n    \"crates/b\",\n    \"tests/c\",\n]\n\n[workspace.package]\nname = \"x\"\n";
-    assert_eq!(
-        members(sample),
-        Ok(vec![
-            "apps/a".to_owned(),
-            "crates/b".to_owned(),
-            "tests/c".to_owned()
-        ])
-    );
-    // Only the key `members` of the table `[workspace]` is read.
-    let listed =
-        |text: &str| members(text).map_err(|error| error.chars().take(60).collect::<String>());
-    let right = Ok(vec!["crates/right".to_owned(), "crates/more".to_owned()]);
-    assert_eq!(
-        listed(
-            "[workspace]\ndefault-members = [\"crates/wrong\"]\nmembers = [\"crates/right\", \"crates/more\"]\n"
-        ),
-        right,
-        "an earlier default-members array"
-    );
-    assert_eq!(
-        listed(
-            "# the members of the workspace: [\"crates/wrong\"]\n[workspace]\nmembers = [\"crates/right\", \"crates/more\"]\n"
-        ),
-        right,
-        "an earlier comment that holds the word, with a quoted array"
-    );
-    assert_eq!(
-        listed(
-            "[workspace]\nmembers = [\n    \"crates/right\", # [\"crates/wrong\"]\n    \"crates/more\",\n]\n"
-        ),
-        right,
-        "a comment inside the array"
-    );
-    assert_eq!(
-        listed(
-            "[package.metadata]\nmembers = [\"crates/wrong\"]\n[workspace]\nmembers = [\"crates/right\", \"crates/more\"]\n"
-        ),
-        right,
-        "the key of another table before the workspace"
-    );
-    assert_eq!(
-        listed("workspace.members = [\"crates/right\", \"crates/more\"]\n"),
-        right,
-        "the dotted key"
-    );
-    // What it refuses: a glob, a duplicate key, a manifest without the key, an entry that is not a
-    // string, an empty list.
-    for (text, what) in [
-        ("[workspace]\nmembers = [\"crates/*\"]\n", "is a glob"),
-        (
-            "[workspace]\nmembers = [\"crates/a\"]\nmembers = [\"crates/b\"]\n",
-            "is not TOML",
-        ),
-        ("[package]\nname = \"x\"\n", "has no `members` list"),
-        (
-            "[workspace]\ndefault-members = [\"crates/a\"]\n",
-            "has no `members` list",
-        ),
-        ("[workspace]\nmembers = [1]\n", "is not a string"),
-        ("[workspace]\nmembers = []\n", "names no member"),
+    let scripts: Vec<String> = reach.scripts.iter().map(relative).collect();
+    for script in [
+        "crates/kr-crypto/build.rs",
+        "crates/kr-describe-model/build.rs",
+        "apps/companion/src-tauri/build.rs",
     ] {
-        let error = members(text).expect_err(text);
         assert!(
-            error.contains(what),
-            "`{text}` is refused with `{what}`, not `{error}`"
+            scripts.iter().any(|name| name == script),
+            "{script} is read: {scripts:?}"
         );
     }
+    let scanned: BTreeSet<String> = product_files(&reach)
+        .expect("the files are read")
+        .iter()
+        .map(relative)
+        .collect();
+    let walked: BTreeSet<String> = walked_sources(&root).iter().map(relative).collect();
+    let missing: Vec<&String> = walked.difference(&scanned).collect();
+    assert!(
+        missing.is_empty(),
+        "a walk of the checkout finds source that the scan does not read: {missing:?}"
+    );
+    // What the scan reads and the walk does not find: the files that a build script names outside
+    // its own directories, and the one that a test module of the product's source names.
+    let reached: Vec<&String> = scanned.difference(&walked).collect();
+    assert_eq!(
+        reached,
+        [
+            "apps/companion/src-tauri/build_push_gateway.rs",
+            "apps/companion/src-tauri/build_windows_runtime.rs",
+            "crates/kr-controller/tests/voice_provider/mod.rs",
+            "crates/kr-crypto/build/static_runtime.rs",
+            "crates/kr-describe-model/build/guard.rs",
+        ]
+    );
+}
+
+/// Each form of the metadata and of the module declarations that the scan reads is shown on a
+/// sample, and each form it refuses is refused with its own reason.
+#[test]
+fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
+    let root = Path::new("/r");
+    let same = |path: &Path| Ok(path.to_path_buf());
+    let metadata = |members: &str, packages: &str| {
+        format!(r#"{{"workspace_members":[{members}],"packages":[{packages}]}}"#)
+    };
+    let package = |id: &str, directory: &str, targets: &str| {
+        format!(r#"{{"id":"{id}","manifest_path":"{directory}/Cargo.toml","targets":[{targets}]}}"#)
+    };
+    let target = |kinds: &str, file: &str| format!(r#"{{"kind":[{kinds}],"src_path":"{file}"}}"#);
+    let a = "/r/crates/a";
+    // Every product kind is a root, a test, a benchmark and an example are not, a build script is
+    // one file, a member under `tests` is left out, a package that is not a member is not read, and
+    // a directory inside another is read once.
+    let targets = [
+        target("\"lib\"", &format!("{a}/src/lib.rs")),
+        target("\"cdylib\",\"rlib\"", &format!("{a}/src/lib.rs")),
+        target("\"bin\"", &format!("{a}/src/bin/x.rs")),
+        target("\"bin\"", &format!("{a}/tools/t.rs")),
+        target("\"custom-build\"", &format!("{a}/build.rs")),
+        target("\"test\"", &format!("{a}/tests/t.rs")),
+        target("\"bench\"", &format!("{a}/benches/b.rs")),
+        target("\"example\"", &format!("{a}/examples/e.rs")),
+    ]
+    .join(",");
+    let packages = [
+        package("a", a, &targets),
+        package(
+            "t",
+            "/r/tests/support/t",
+            &target("\"lib\"", "/r/tests/support/t/src/lib.rs"),
+        ),
+        package(
+            "z",
+            "/r/crates/z",
+            &target("\"weird\"", "/r/crates/z/src/lib.rs"),
+        ),
+    ]
+    .join(",");
+    let roots =
+        roots_from(&metadata("\"a\",\"t\"", &packages), root, &same).expect("the metadata is read");
+    assert_eq!(roots.len(), 4, "{roots:?}");
+    assert_eq!(
+        reach_from(&roots),
+        Reach {
+            directories: vec![
+                PathBuf::from("/r/crates/a/src"),
+                PathBuf::from("/r/crates/a/tools")
+            ],
+            scripts: vec![PathBuf::from("/r/crates/a/build.rs")],
+        }
+    );
+    let refused = |members: &str, packages: &str| {
+        roots_from(&metadata(members, packages), root, &same).expect_err(packages)
+    };
+    let lib = |file: &str| package("a", a, &target("\"lib\"", file));
+    assert!(refused("\"b\"", &lib(&format!("{a}/src/lib.rs"))).contains("has no package record"));
+    assert!(refused("", &lib(&format!("{a}/src/lib.rs"))).contains("names no member"));
+    assert!(
+        refused(
+            "\"a\"",
+            &package("a", a, &target("\"weird\"", &format!("{a}/src/lib.rs")))
+        )
+        .contains("a kind that the scan does not know")
+    );
+    assert!(refused("\"a\"", &lib(&format!("{a}/lib.rs"))).contains("sits in the directory"));
+    assert!(
+        refused(
+            "\"t\"",
+            &package(
+                "t",
+                "/r/tests/t",
+                &target("\"lib\"", "/r/tests/t/src/lib.rs")
+            )
+        )
+        .contains("no product target")
+    );
+    for text in ["not json", "{}", r#"{"workspace_members":["a"]}"#] {
+        assert!(roots_from(text, root, &same).is_err(), "{text}");
+    }
+    // The module declarations: a path attribute is followed, a plain module only in a file outside
+    // the directories read whole, and a form that cannot be told is refused.
+    let script = Path::new("/r/crates/a/build.rs");
+    let named =
+        |text: &str, outside: bool| declared(script, outside, &product_tokens("build.rs", text));
+    let guard = Ok(vec![PathBuf::from("/r/crates/a/build/guard.rs")]);
+    assert_eq!(
+        named("#[path = \"build/guard.rs\"] mod guard;", true),
+        guard
+    );
+    assert_eq!(
+        named("#[path = \"build/guard.rs\"] mod guard;", false),
+        guard
+    );
+    assert_eq!(
+        named("#[path = \"build/guard.rs\"] pub(crate) mod guard;", false),
+        guard
+    );
+    assert_eq!(
+        named(
+            "#[cfg(unix)] #[path = \"build/guard.rs\"] mod guard;",
+            false
+        ),
+        guard
+    );
+    assert_eq!(
+        named(
+            "#[cfg(test)] #[path = \"build/guard.rs\"] mod guard;",
+            false
+        ),
+        Ok(vec![]),
+        "an item that only a test build compiles is not read here"
+    );
+    assert_eq!(named("mod inside { fn a() {} }", false), Ok(vec![]));
+    assert_eq!(named("mod plain;", false), Ok(vec![]));
+    let error = |text: &str, outside: bool| named(text, outside).expect_err(text);
+    assert!(error("#[path = concat!(\"a\", \"b\")] mod x;", false).contains("not a plain"));
+    assert!(error("#[cfg_attr(unix, path = \"x.rs\")] mod x;", false).contains("not a plain"));
+    assert!(
+        error("#[path = \"a.rs\"] #[path = \"b.rs\"] mod x;", false)
+            .contains("two path attributes")
+    );
+    assert!(
+        error("mod a { #[path = \"x.rs\"] mod x; }", false)
+            .contains("inside a block or an inline module")
+    );
+    assert!(
+        error("fn a() { #[path = \"x.rs\"] mod x; }", false)
+            .contains("inside a block or an inline module")
+    );
+    assert!(error("fn a() { mod x; }", true).contains("inside a block or an inline module"));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let from_source = |text: &str| {
+        declared(
+            &source.join("lib.rs"),
+            true,
+            &product_tokens("lib.rs", text),
+        )
+    };
+    assert_eq!(
+        from_source("mod signal;"),
+        Ok(vec![source.join("signal/mod.rs")]),
+        "a plain module of a file outside the directories read whole is `x/mod.rs` or `x.rs`"
+    );
+    assert!(
+        from_source("mod absent_module;")
+            .expect_err("absent")
+            .contains("is not one file")
+    );
 }
 
 /// Each form the scan reads is read on a sample, and each form it leaves out is left out.
