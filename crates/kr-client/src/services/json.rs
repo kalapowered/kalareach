@@ -208,7 +208,10 @@ mod tests {
     /// the code it excused.
     const NOT_AN_ANSWER: [(&str, &str); 4] = [
         // A header value this client sends, which is not JSON at all.
-        ("http.rs", "reqwest::header::HeaderValue::from_str(value)"),
+        (
+            "http.rs",
+            "reqwest::header::HeaderValue::from_str(header.value)",
+        ),
         // The sign-in this device stored.
         (
             "account.rs",
@@ -240,10 +243,11 @@ mod tests {
     /// The types a service module parses text into. None of them is JSON. A `parse` into any other
     /// type, or into one the compiler infers, fails the walk: `Value` implements `FromStr`, and an
     /// inferred type or another name for it could be it.
-    const PARSED_INTO: [&str; 7] = [
+    const PARSED_INTO: [&str; 8] = [
         "u32",
         "u64",
         "Uuid",
+        "DeviceId",
         "ProxyUrl",
         "jiff::Timestamp",
         "std::net::Ipv4Addr",

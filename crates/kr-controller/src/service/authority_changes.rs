@@ -20,7 +20,7 @@ use kr_protocol::sharing::{
     MAX_NAMED_RESOURCES, NamedApprovalPreview, NamedQuestionPreview, RoleSelection,
 };
 
-use kr_client::services::own_voice::{StoredCalls, words};
+use kr_client::services::own_voice::{Settled as StartSettled, StoredCalls, words};
 
 use crate::error::{ControllerError, Result};
 use crate::given::{Given, Recorded, Settled};
@@ -1532,19 +1532,20 @@ impl Controller {
         let registry = self.registry.lock().await;
         self.check_admission(&registry, &carried)?;
         // A key in use is not replaced: a call that is starting, running or not confirmed closed
-        // is paid for with it, and its closure needs the key that made it.
-        if self.own_voice.registry().state() != kr_client::services::RegistryState::Idle
-            || self
-                .own_voice
-                .ledger()
-                .rows()
-                .map_err(|_| refused_voice(words::RECORD_UNREADABLE))?
-                .iter()
-                .any(|row| row.state.blocks_a_start())
-        {
-            return Err(refused_voice(words::KEY_IN_USE));
-        }
-        self.voice_credentials.put(params.kind, &params.key)?;
+        // is paid for with it, and its closure needs the key that made it. The check and the
+        // write are one step under the registry's own lock, which a start takes to be admitted,
+        // so no start reads the old key and has it replaced before it is done with it.
+        let put = self
+            .own_voice
+            .registry()
+            .while_idle(|| self.voice_credentials.put(params.kind, &params.key))
+            .map_err(|refusal| match refusal {
+                kr_client::services::StartRefusal::RecordUnreadable(_) => {
+                    refused_voice(words::RECORD_UNREADABLE)
+                }
+                _ => refused_voice(words::KEY_IN_USE),
+            })?;
+        put?;
         drop(registry);
         encode(&kr_protocol::voice_credential::VoiceCredentialSetResult {
             kind: params.kind,
@@ -1572,13 +1573,37 @@ impl Controller {
         // Settle before delete: nothing starts, the calls this host controls end, a start in
         // flight is waited for, and each stored call is closed with the key still in the store.
         let provider = &self.own_voice;
-        if provider.registry().fence().is_none() {
-            return Err(refused_voice(words::SETTLING));
+        if provider
+            .registry()
+            .fence_after_reconcile(kr_client::services::own_voice::SETTLE_BOUND)
+            .await
+            .is_none()
+        {
+            return Err(refused_voice(words::STILL_CLOSING));
         }
+        // A start in flight is waited for first, through the publication of its call, so that the
+        // call it gives out is one the next step finds and ends.
+        let settled = provider.settle().await;
         self.end_host_calls(kr_protocol::voice_host::VoiceEndReason::CredentialRemoved)
             .await;
-        let settled = provider.settle().await;
+        if !provider.registry().quiesce(CLEANUP_BOUND).await {
+            // A task that still runs may read the key and write a row, and the call it holds may
+            // not be in the record yet. The key and every row stay as they are, and the fence
+            // stays until that task has ended: no start is admitted and no key is put meanwhile.
+            // A call the end did not close is hung up once, so that it does not run to its
+            // deadline at the owner's cost.
+            provider.hang_up_live_calls().await;
+            provider.registry().unfence_when_quiet();
+            return Err(refused_voice(words::STILL_CLOSING));
+        }
         let left = provider.close_stored_calls().await;
+        // No stored call with a session id stands, so each was confirmed closed: a late session
+        // that was hung up is closed, whatever the start reported.
+        let settled = if left == StoredCalls::NoneLeft && settled == StartSettled::MayStillRun {
+            StartSettled::LateSessionClosed
+        } else {
+            settled
+        };
         let outcome = match left {
             StoredCalls::NoneLeft => {
                 // The admission is asked again under the registry lock, which is held across the
@@ -1619,17 +1644,28 @@ impl Controller {
             self.check_admission(&registry, &carried)?;
         }
         let provider = &self.own_voice;
-        if provider.registry().fence().is_none() {
-            return Err(refused_voice(words::SETTLING));
-        }
-        let sessions = provider.live_sessions();
-        self.end_host_calls(kr_protocol::voice_host::VoiceEndReason::CredentialRemoved)
-            .await;
-        // One bounded best-effort hangup of each call that was live, before its record goes.
-        for session in &sessions {
-            let _ = provider.cleanup_hangup(session).await;
+        if provider
+            .registry()
+            .fence_after_reconcile(kr_client::services::own_voice::SETTLE_BOUND)
+            .await
+            .is_none()
+        {
+            return Err(refused_voice(words::STILL_CLOSING));
         }
         let settled = provider.settle().await;
+        self.end_host_calls(kr_protocol::voice_host::VoiceEndReason::CredentialRemoved)
+            .await;
+        if !provider.registry().quiesce(CLEANUP_BOUND).await {
+            // A task that still runs may read the key and write a row: every row stays as it is
+            // and the fence stays until that task has ended. A call the end did not close is hung
+            // up once, so that it does not run to its deadline at the owner's cost.
+            provider.hang_up_live_calls().await;
+            provider.registry().unfence_when_quiet();
+            return Err(refused_voice(words::STILL_CLOSING));
+        }
+        // A call whose close was confirmed is hung up no more. One bounded best-effort hangup of
+        // each call that is still live, before its record goes.
+        provider.hang_up_live_calls().await;
         let forgotten = provider.ledger().forget_all();
         provider.registry().unfence();
         let forgotten = forgotten.map_err(|_| refused_voice(words::NOT_FORGOTTEN))?;
@@ -3301,6 +3337,9 @@ fn late_start_of(
         Settled::MayStillRun => VoiceLateStart::MayStillRun,
     }
 }
+
+/// How long a removal waits for the tasks of the calls it ended to finish their records.
+const CLEANUP_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The one refusal of parameters that do not read as `voice.credential.remove`'s.
 const VOICE_REMOVE_PARAMS_REFUSAL: &str = "voice.credential.remove takes one provider: {kind: \

@@ -1022,19 +1022,10 @@ pub enum VoiceProviderTerms {
     OwnKey(VoiceOwnKeyTerms),
 }
 
-impl fmt::Debug for VoiceProviderTerms {
-    /// Which kind of provider it is, and none of the terms.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unquoted => formatter.write_str("Unquoted"),
-            Self::Managed(_) => formatter.write_str("Managed(..)"),
-            Self::OwnKey(terms) => formatter.debug_tuple("OwnKey").field(terms).finish(),
-        }
-    }
-}
+crate::debug_as_name!(VoiceProviderTerms);
 
 /// What a call on the owner's own provider account would be, in this host's own words.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VoiceOwnKeyTerms {
     /// The model the call runs on.
     pub model: String,
@@ -1043,6 +1034,8 @@ pub struct VoiceOwnKeyTerms {
     /// Whether this host holds the key a call needs. A call is not offered without it.
     pub held: bool,
 }
+
+crate::debug_fields!(VoiceOwnKeyTerms { held });
 
 /// What a provider holds between the two halves of a start.
 ///
@@ -1179,6 +1172,11 @@ pub trait VoiceProviderService: Send + Sync + fmt::Debug {
     /// Returns a transport or protocol error, or the service's refusal. A caller then does not know
     /// and holds the call open.
     fn call_is_open<'a>(&'a self, call_id: &'a str) -> ServiceFuture<'a, bool>;
+
+    /// Tells the provider that its caller has published the call `call_id`, which a start gave
+    /// out, or refused it. A provider that holds the start open until then lets it go here; the
+    /// call is the caller's from this point. It does nothing for a provider that holds nothing.
+    fn start_published(&self, _call_id: &str) {}
 
     /// What this provider is, for a caller holding calls from more than one.
     ///
@@ -3234,5 +3232,77 @@ mod tests {
             })),
             "Refused(VoiceRefusal{reason:InvalidRequest,..})",
         );
+    }
+
+    /// The managed control's frames are what they were: each command's frame has the same members in
+    /// the same order, and a text over 500 bytes is refused locally in the same words.
+    #[test]
+    fn the_managed_frames_and_the_managed_500_byte_refusal_are_byte_for_byte_what_they_were() {
+        let golden = [
+            (
+                VoiceCommand::Mute,
+                None,
+                None,
+                r#"{"type":"context","id":"req-1","command":"mute","delegationId":null}"#,
+            ),
+            (
+                VoiceCommand::Unmute,
+                None,
+                None,
+                r#"{"type":"context","id":"req-1","command":"unmute","delegationId":null}"#,
+            ),
+            (
+                VoiceCommand::Close,
+                None,
+                None,
+                r#"{"type":"context","id":"req-1","command":"close","delegationId":null}"#,
+            ),
+            (
+                VoiceCommand::Instructions,
+                None,
+                Some("Say hi."),
+                r#"{"type":"context","id":"req-1","command":"instructions","delegationId":null,"content":"Say hi."}"#,
+            ),
+            (
+                VoiceCommand::Thinking,
+                Some("item_1"),
+                Some("a thought"),
+                r#"{"type":"context","id":"req-1","command":"thinking","delegationId":"item_1","content":"a thought"}"#,
+            ),
+            (
+                VoiceCommand::Commentary,
+                Some("item_1"),
+                Some("done"),
+                r#"{"type":"context","id":"req-1","command":"commentary","delegationId":"item_1","content":"done"}"#,
+            ),
+        ];
+        for (command, delegation, content, expected) in golden {
+            let frame = VoiceContextFrame::new(
+                "req-1",
+                command,
+                delegation.map(str::to_owned),
+                content.map(str::to_owned),
+            )
+            .expect("a frame");
+            assert_eq!(
+                serde_json::to_string(&frame).expect("serialises"),
+                expected,
+                "{command:?}"
+            );
+        }
+        assert!(
+            VoiceContextFrame::new("r", VoiceCommand::Instructions, None, Some("a".repeat(500)))
+                .is_ok(),
+            "exactly 500 bytes is taken"
+        );
+        let refused =
+            VoiceContextFrame::new("r", VoiceCommand::Instructions, None, Some("a".repeat(501)))
+                .expect_err("501 bytes are refused");
+        let (code, message) = match refused {
+            ClientError::Host(error) => (error.code, error.message),
+            other => panic!("a refusal made here: {other}"),
+        };
+        assert_eq!(code, ErrorCode::InvalidArgument);
+        assert_eq!(message, "an append is at most 500 UTF-8 bytes");
     }
 }

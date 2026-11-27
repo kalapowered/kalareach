@@ -237,6 +237,21 @@ struct Created {
     control: VoiceSessionControl,
     disclosure: Vec<String>,
     replayed: bool,
+    /// Held until the start has written the call's record or refused it, so that a provider that
+    /// keeps the start open until then does not let go while the call is half published.
+    _published: Option<Published>,
+}
+
+/// Tells the provider that a start's caller is done with the call it was given.
+struct Published {
+    provider: Arc<dyn VoiceProviderService>,
+    call_id: String,
+}
+
+impl Drop for Published {
+    fn drop(&mut self) {
+        self.provider.start_published(&self.call_id);
+    }
 }
 
 /// What running every check produced.
@@ -572,6 +587,30 @@ impl Coordinator {
         })
     }
 
+    /// The live voice sessions whose call spends the owner's own key, which a removal of that key
+    /// ends. A session counts from the moment its record is written, before any host call is
+    /// registered for it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a thread holding the coordinator's lock panicked.
+    #[must_use]
+    pub fn own_key_session_ids(&self) -> Vec<VoiceSessionId> {
+        self.state
+            .lock()
+            .expect("the coordinator's state")
+            .sessions
+            .iter()
+            .filter(|record| {
+                record
+                    .provider
+                    .as_ref()
+                    .is_some_and(|provider| provider.spends_the_owners_key())
+            })
+            .map(|record| record.voice_session_id)
+            .collect()
+    }
+
     /// How many voice sessions are live.
     ///
     /// # Panics
@@ -632,9 +671,30 @@ impl Coordinator {
     ///
     /// Panics when a thread holding the coordinator's lock panicked.
     pub async fn end_calls_that_are_over(&self, now_ms: u64) -> usize {
+        self.end_over(now_ms, false).await
+    }
+
+    /// The account's own sweep: [`Self::end_calls_that_are_over`] for the calls bound to the
+    /// account alone. A call on the owner's own key is not bound to it, so a change of account
+    /// neither ends it nor waits for it; the general sweep, which the voice tick runs, ends it at
+    /// its own deadline.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a thread holding the coordinator's lock panicked.
+    pub async fn end_account_calls_that_are_over(&self, now_ms: u64) -> usize {
+        self.end_over(now_ms, true).await
+    }
+
+    async fn end_over(&self, now_ms: u64, account_only: bool) -> usize {
         let live: Vec<VoiceSessionRecord> = {
             let state = self.state.lock().expect("the coordinator's state");
-            state.sessions.iter().cloned().collect()
+            state
+                .sessions
+                .iter()
+                .filter(|record| !account_only || is_account_bound(record.provider.as_ref()))
+                .cloned()
+                .collect()
         };
         let mut over = Vec::new();
         for record in live {
@@ -1370,6 +1430,7 @@ impl Coordinator {
                 model: session.model,
                 disclosure: session.disclosure,
                 replayed: session.replayed,
+                _published: None,
             },
             // A call on the owner's own account: the host controls it, so the device is told to
             // send its writes and heartbeats here. It is never a replay: the host minted its
@@ -1380,6 +1441,7 @@ impl Coordinator {
                 // is a call somebody is paying for: it is closed, and the start is answered as a
                 // host with no voice service is.
                 let effect = self.closed_or_open(provider, &own.call_id).await;
+                provider.start_published(&own.call_id);
                 return (
                     Err(VoiceError::NotConfigured(NO_VOICE_SERVICE.to_owned())),
                     effect,
@@ -1389,6 +1451,10 @@ impl Coordinator {
                 control: VoiceSessionControl::Host {
                     heartbeat_seconds: HOST_HEARTBEAT_SECONDS,
                 },
+                _published: Some(Published {
+                    provider: Arc::clone(&provider),
+                    call_id: own.call_id.clone(),
+                }),
                 call_id: own.call_id,
                 provider_session_id: own.provider_session_id,
                 answer_sdp: own.answer_sdp,

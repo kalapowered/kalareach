@@ -1114,16 +1114,20 @@ impl Controller {
         kr_protocol::metrics::MetricsReport::joined(parts)
     }
 
-    /// The doctor's checks of what this host serves a paired device in repository operations:
-    /// whether it qualifies, and what it shows of the mount residual that remains where it does.
-    ///
-    /// The proof is made again here and held in place of the last one, so the door and the report
-    /// say the same thing.
     /// One line for each call on the owner's own key that is not confirmed closed, with the
-    /// command that clears it.
+    /// command that clears it, or one line when the record of calls cannot be read.
     fn own_key_call_checks(&self) -> Vec<DoctorCheck> {
         let Ok(rows) = self.own_voice.ledger().rows() else {
-            return Vec::new();
+            return vec![DoctorCheck::new(
+                "voice-own-key-calls",
+                "The record of calls on the owner's own key",
+                DoctorStatus::Warning,
+                Sentence::new().stated(
+                    "the record of own-key voice calls cannot be read, so a call that is not \
+                     confirmed closed would not be shown here",
+                ),
+                None,
+            )];
         };
         rows.iter()
             .filter(|row| row.state.blocks_a_start())
@@ -1147,6 +1151,11 @@ impl Controller {
             .collect()
     }
 
+    /// The doctor's checks of what this host serves a paired device in repository operations:
+    /// whether it qualifies, and what it shows of the mount residual that remains where it does.
+    ///
+    /// The proof is made again here and held in place of the last one, so the door and the report
+    /// say the same thing.
     async fn device_repository_checks(&self) -> Vec<DoctorCheck> {
         use kr_project::service::Refusal;
 

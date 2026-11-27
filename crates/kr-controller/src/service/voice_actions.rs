@@ -60,10 +60,11 @@ impl crate::account::Calls for VoiceCalls {
             else {
                 return;
             };
-            // The time every voice deadline is decided on.
+            // The time every voice deadline is decided on. Only the calls bound to the account:
+            // a call on the owner's own key is the voice tick's.
             module
                 .coordinator()
-                .end_calls_that_are_over(daemon.settled_now_ms())
+                .end_account_calls_that_are_over(daemon.settled_now_ms())
                 .await;
         })
     }
@@ -100,7 +101,15 @@ impl Controller {
             self.sharing.host_device_id(),
             self.me.clone(),
         ));
-        let provider = self.clients.managed_inference.clone();
+        // One choice over what the document names: the owner's own key when it selects one,
+        // the managed broker otherwise. The own-key provider is never among the managed
+        // services this host reports.
+        let provider: Option<Arc<dyn kr_client::services::voice::VoiceProviderService>> =
+            if self.started.own_voice.provider().is_some() {
+                Some(Arc::clone(&self.own_voice) as _)
+            } else {
+                self.clients.managed_inference.clone()
+            };
         let module = crate::voice::VoiceModule::new(
             Arc::new(crate::voice::ControllerFacts::new(self.me.clone())),
             authority,
@@ -140,10 +149,20 @@ impl Controller {
     /// Closes the calls this host controls itself before the daemon exits, within a bound. A
     /// crash, a sleep or a lost network leaves their records for the next start to reconcile.
     pub async fn close_host_calls_for_stop(&self) {
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(25),
-            self.end_host_calls(kr_protocol::voice_host::VoiceEndReason::Stop),
-        )
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            // The serving tasks still run while the daemon stops, so no start is admitted from
+            // here on: the prohibition is taken first and is permanent for this registry,
+            // whatever fence a removal, the start-time reconcile or a drain holds, and whichever
+            // of them ends.
+            let registry = self.own_voice.registry();
+            registry.fence_for_stop();
+            // A start in flight is waited for, so the call it gives out is one this ends.
+            self.own_voice.settle().await;
+            self.end_host_calls(kr_protocol::voice_host::VoiceEndReason::Stop)
+                .await;
+            // The calls' tasks have finished their records before the daemon exits.
+            registry.quiesce(std::time::Duration::from_secs(20)).await;
+        })
         .await;
     }
 
@@ -153,6 +172,21 @@ impl Controller {
     #[must_use]
     pub fn own_key_registry_state(&self) -> kr_client::services::RegistryState {
         self.own_voice.registry().state()
+    }
+
+    /// What a call's task holds while it runs, as a test takes it: a removal, a forget and a stop
+    /// wait for it, and the key is not replaced while it is held.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn own_key_task_token(&self) -> kr_client::services::TaskToken {
+        self.own_voice.registry().track()
+    }
+
+    /// Makes every revocation of a voice grant fail, or lets them through again, so that a call
+    /// the host ends keeps running.
+    #[cfg(feature = "testing")]
+    pub fn own_key_refuse_grant_revocations(&self, on: bool) {
+        self.voice().refuse_grant_revocations(on);
     }
 
     /// The environment's voice service.
@@ -778,10 +812,13 @@ impl Controller {
         // came to under it, and a retry after a dropped connection is answered from that record.
         // So does a change of the voice grant that waits for the workers before it answers: the
         // grant is revoked once it has committed, and the answer is owed under the claim whether
-        // or not the link it was asked on is still there to carry it.
+        // or not the link it was asked on is still there to carry it. So does a start, managed or
+        // on the owner's own key: the call it creates at the service is an effect that a dropped
+        // link must not leave unaccounted for, and the start carries it to its end.
         if matches!(
             method,
-            Method::VoiceDelegate
+            Method::VoiceStart
+                | Method::VoiceDelegate
                 | Method::VoiceStop
                 | Method::VoiceGrant
                 | Method::VoiceControl
@@ -806,7 +843,7 @@ impl Controller {
     /// It holds the daemon weakly, and only while it reads the clock.
     fn keep_voice_ticking(self: &Arc<Self>) {
         let module = Arc::clone(self.voice());
-        if module.host_calls().is_empty() || !module.claim_tick() {
+        if !module.needs_tick() || !module.claim_tick() {
             return;
         }
         let daemon = Arc::downgrade(self);
@@ -819,10 +856,10 @@ impl Controller {
                     return;
                 };
                 module.tick(now_ms).await;
-                if module.host_calls().is_empty() {
+                if !module.needs_tick() {
                     module.release_tick();
                     // A call registered after the last look still needs the tick.
-                    if module.host_calls().is_empty() || !module.claim_tick() {
+                    if !module.needs_tick() || !module.claim_tick() {
                         return;
                     }
                 }
@@ -1024,15 +1061,15 @@ impl Controller {
         // A read that recorded no action is one this host cannot say what it read: it is not given
         // back as kept, because it may carry content, and not read again, because nothing says
         // what to read.
-        let Some(action) = receipt.action.0 else {
+        if receipt.action.0.is_none() {
             return Err(ControllerError::Uncertain {
                 detail:
                     "that delegation was performed, and this host did not record what it read, \
                          so it is neither given again nor read again"
                         .to_owned(),
             });
-        };
-        if crate::voice::method_for(action) != Some(Method::SessionRead) {
+        }
+        if !crate::voice::rereads(&receipt) {
             return Ok(answered);
         }
         self.voice()
@@ -1556,12 +1593,12 @@ fn answer_keeps_nothing(method: Method, outcome: &Result<ParamsValue>) -> bool {
                 })
         }
         Method::VoiceControl => answer
-            .to_typed::<kr_protocol::voice_host::VoiceControlResult>()
+            .to_typed::<kr_protocol::voice_host::VoiceControlAnswer>()
             .ok()
             .is_some_and(|result| {
                 matches!(
                     result,
-                    kr_protocol::voice_host::VoiceControlResult::Heartbeat { .. }
+                    kr_protocol::voice_host::VoiceControlAnswer::Heartbeat { .. }
                 )
             }),
         _ => false,
@@ -2448,5 +2485,235 @@ mod a_start_hold_on_clocks_moved_by_hand {
                 .is_none(),
             "the closure ended the row after the claim had settled"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use kr_client::services::ServiceFuture;
+    use kr_client::services::voice::{
+        VoiceClosure, VoiceProviderService, VoiceProviderTerms, VoiceSessionRequest, VoiceStart,
+    };
+    use kr_protocol::rights::ActionRight;
+    use kr_protocol::voice::VoiceAction;
+
+    use crate::service::a_delegation_that_is_asked_again::{OfflineProvider, call_over_on};
+    use crate::service::a_read_that_meets_a_worker_on_its_way_out::{Scripted, scripted};
+    use crate::service::a_voice_grant_on_the_floor::paired_holding;
+
+    /// A provider whose service says every call is over, that counts the closures it is told of,
+    /// and that is bound to the account or spends the owner's own key.
+    #[derive(Debug)]
+    struct Shut {
+        account: bool,
+        closed: AtomicUsize,
+    }
+
+    impl Shut {
+        fn new(account: bool) -> Arc<Self> {
+            Arc::new(Self {
+                account,
+                closed: AtomicUsize::new(0),
+            })
+        }
+
+        fn closed(&self) -> usize {
+            self.closed.load(Ordering::SeqCst)
+        }
+    }
+
+    impl VoiceProviderService for Shut {
+        fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
+            OfflineProvider.terms()
+        }
+
+        fn account_bound(&self) -> bool {
+            self.account
+        }
+
+        fn spends_the_owners_key(&self) -> bool {
+            !self.account
+        }
+
+        fn call_is_open<'a>(&'a self, _call_id: &'a str) -> ServiceFuture<'a, bool> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn provider(&self) -> String {
+            format!("the shut provider, account {}", self.account)
+        }
+
+        fn begin<'a>(
+            &'a self,
+            request: &'a VoiceSessionRequest,
+        ) -> ServiceFuture<'a, kr_client::services::StartAttempt> {
+            OfflineProvider.begin(request)
+        }
+
+        fn abandon<'a>(
+            &'a self,
+            attempt: kr_client::services::StartAttempt,
+        ) -> ServiceFuture<'a, ()> {
+            OfflineProvider.abandon(attempt)
+        }
+
+        fn dispatch<'a>(
+            &'a self,
+            attempt: kr_client::services::StartAttempt,
+            request: &'a VoiceSessionRequest,
+        ) -> ServiceFuture<'a, VoiceStart> {
+            OfflineProvider.dispatch(attempt, request)
+        }
+
+        fn close<'a>(&'a self, call_id: &'a str) -> ServiceFuture<'a, VoiceClosure> {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+            OfflineProvider.close(call_id)
+        }
+    }
+
+    /// The live voice grants a device holds in the host's own store.
+    fn live_voice_grants(
+        controller: &crate::service::Controller,
+        device: kr_protocol::ids::DeviceId,
+    ) -> usize {
+        controller
+            .sharing()
+            .grants()
+            .records_for_device(device)
+            .expect("the store answers")
+            .into_iter()
+            .filter(|record| record.is_active() && record.revoked_at_ms.is_none())
+            .filter(|record| record.grant.permits(ActionRight::VoiceUse))
+            .count()
+    }
+
+    /// The account's callback ends the calls bound to the account and no other: a call on the
+    /// owner's own key is the voice tick's, so the callback leaves it standing when the service
+    /// says it is over, and the general sweep then ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_account_callback_ends_the_calls_bound_to_the_account_and_leaves_one_on_the_owners_key()
+     {
+        let script = Scripted::new();
+        let world = scripted(&script).await;
+        let controller = Arc::clone(&world.controller);
+        let managed = Shut::new(true);
+        let own = Shut::new(false);
+        let managed_device = paired_holding(&controller, 61, &[ActionRight::SessionView], None);
+        let own_device = paired_holding(
+            &controller,
+            62,
+            &[ActionRight::SessionView, ActionRight::HostManage],
+            None,
+        );
+        let actions = [VoiceAction::Status];
+        let _ = call_over_on(
+            &controller,
+            managed.clone(),
+            managed_device.device_id,
+            world.session_id,
+            &actions,
+            600,
+            61,
+        )
+        .await;
+        let _ = call_over_on(
+            &controller,
+            own.clone(),
+            own_device.device_id,
+            world.session_id,
+            &actions,
+            600,
+            62,
+        )
+        .await;
+        let coordinator = controller.voice().coordinator();
+        assert_eq!(coordinator.live_sessions(), 2);
+        // The baselines are read once both calls stand: each call made a standing voice grant of
+        // its own device's, which the end of a call leaves.
+        let managed_grants = live_voice_grants(&controller, managed_device.device_id);
+        let own_grants = live_voice_grants(&controller, own_device.device_id);
+
+        let callback = super::VoiceCalls {
+            module: Arc::downgrade(controller.voice()),
+            daemon: Arc::downgrade(&controller),
+        };
+        crate::account::Calls::end_those_that_are_over(&callback).await;
+        assert_eq!(
+            coordinator.live_sessions(),
+            1,
+            "the call on the owner's own key stands"
+        );
+        assert_eq!(managed.closed(), 1, "the account's call ended");
+        assert_eq!(own.closed(), 0, "the own-key call was not closed");
+        assert_eq!(
+            live_voice_grants(&controller, managed_device.device_id),
+            managed_grants - 1,
+            "the account call's grant is revoked"
+        );
+        assert_eq!(
+            live_voice_grants(&controller, own_device.device_id),
+            own_grants,
+            "the own-key call keeps its grant"
+        );
+
+        coordinator
+            .end_calls_that_are_over(controller.settled_now_ms())
+            .await;
+        assert_eq!(coordinator.live_sessions(), 0);
+        assert_eq!(own.closed(), 1, "the general sweep ends the own-key call");
+        assert_eq!(
+            live_voice_grants(&controller, own_device.device_id),
+            own_grants - 1,
+            "the sweep revokes the own-key call's grant"
+        );
+    }
+
+    /// A call on the owner's own key that the provider closed, with no host call registered for
+    /// it, still needs the voice tick, and one pass of the tick ends it in the coordinator (the
+    /// call's grant is revoked in the daemon case that runs the real provider).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_tick_ends_an_own_key_call_the_provider_closed_though_no_host_call_is_left() {
+        let script = Scripted::new();
+        let world = scripted(&script).await;
+        let controller = Arc::clone(&world.controller);
+        let own = Shut::new(false);
+        let device = paired_holding(
+            &controller,
+            63,
+            &[ActionRight::SessionView, ActionRight::HostManage],
+            None,
+        );
+        let _ = call_over_on(
+            &controller,
+            own.clone(),
+            device.device_id,
+            world.session_id,
+            &[VoiceAction::Status],
+            600,
+            63,
+        )
+        .await;
+        let module = controller.voice();
+        let coordinator = module.coordinator();
+        assert!(module.host_calls().is_empty());
+        assert_eq!(coordinator.live_sessions(), 1);
+        let grants = live_voice_grants(&controller, device.device_id);
+        assert!(
+            module.needs_tick(),
+            "a call the coordinator holds on the owner's own key needs the tick"
+        );
+
+        module.tick(controller.settled_now_ms()).await;
+        assert_eq!(coordinator.live_sessions(), 0);
+        assert_eq!(own.closed(), 1);
+        assert_eq!(
+            live_voice_grants(&controller, device.device_id),
+            grants - 1,
+            "the call's grant is revoked"
+        );
+        assert!(!module.needs_tick(), "nothing is left to watch");
     }
 }

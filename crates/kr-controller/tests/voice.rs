@@ -4541,7 +4541,7 @@ impl RawVoice {
         voice_session_id: kr_protocol::ids::VoiceSessionId,
         arm: kr_protocol::voice_host::VoiceControlArm,
     ) -> std::result::Result<
-        kr_protocol::voice_host::VoiceControlResult,
+        kr_protocol::voice_host::VoiceControlAnswer,
         kr_protocol::error::ProtocolError,
     > {
         self.raw
@@ -4566,7 +4566,7 @@ impl RawVoice {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_heartbeat_is_a_write_through_the_ordinary_path_whose_claim_is_given_back_and_a_mute_is_kept()
  {
-    use kr_protocol::voice_host::{VoiceControlArm, VoiceControlResult, VoiceHostCallState};
+    use kr_protocol::voice_host::{VoiceControlAnswer, VoiceControlArm, VoiceHostCallState};
     let (provider, voice, call) = own_key_call().await;
     let beat = ActionId::new(kr_ipc::new_uuid());
 
@@ -4580,11 +4580,12 @@ async fn a_heartbeat_is_a_write_through_the_ordinary_path_whose_claim_is_given_b
         )
         .await
         .expect("a heartbeat is answered");
-    let VoiceControlResult::Heartbeat {
+    let VoiceControlAnswer::Heartbeat {
         state,
         remaining_seconds,
         news,
         dropped,
+        provider_close,
     } = first
     else {
         panic!("a heartbeat answer");
@@ -4592,6 +4593,11 @@ async fn a_heartbeat_is_a_write_through_the_ordinary_path_whose_claim_is_given_b
     assert_eq!(state, VoiceHostCallState::Open);
     assert!(remaining_seconds > 0 && remaining_seconds <= 600);
     assert!(news.is_empty() && !dropped);
+    assert_eq!(
+        provider_close,
+        Nullable::null(),
+        "an open call names no provider close"
+    );
     // The same identifier with another payload is a first request again, not a conflict.
     let again = voice
         .control(
@@ -4603,7 +4609,7 @@ async fn a_heartbeat_is_a_write_through_the_ordinary_path_whose_claim_is_given_b
         )
         .await
         .expect("a heartbeat identifier is not kept");
-    assert!(matches!(again, VoiceControlResult::Heartbeat { .. }));
+    assert!(matches!(again, VoiceControlAnswer::Heartbeat { .. }));
 
     // A mute is kept under its identifier: a repeat is answered from the record and writes
     // nothing, and the same identifier with another payload is the claim's conflict.
@@ -4613,7 +4619,7 @@ async fn a_heartbeat_is_a_write_through_the_ordinary_path_whose_claim_is_given_b
             .control(mute, call, VoiceControlArm::Mute { muted: true })
             .await
             .expect("a mute is answered");
-        assert!(matches!(answered, VoiceControlResult::Admitted { .. }));
+        assert!(matches!(answered, VoiceControlAnswer::Admitted { .. }));
     }
     assert_eq!(
         provider.sideband().written(),
@@ -4631,7 +4637,7 @@ async fn a_heartbeat_is_a_write_through_the_ordinary_path_whose_claim_is_given_b
 /// side channel is the table's text, as instructions when it names no delegation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_note_through_the_daemon_is_written_as_the_hosts_own_words() {
-    use kr_protocol::voice_host::{VoiceControlArm, VoiceControlResult, VoiceNote};
+    use kr_protocol::voice_host::{VoiceControlAnswer, VoiceControlArm, VoiceNote};
     let (provider, voice, call) = own_key_call().await;
     let answered = voice
         .control(
@@ -4646,7 +4652,7 @@ async fn a_note_through_the_daemon_is_written_as_the_hosts_own_words() {
         .expect("a note is answered");
     assert_eq!(
         answered,
-        VoiceControlResult::Admitted {
+        VoiceControlAnswer::Admitted {
             note: Nullable::some(VoiceNote::HostActionsUnavailable)
         }
     );
@@ -4667,7 +4673,7 @@ async fn a_note_through_the_daemon_is_written_as_the_hosts_own_words() {
 async fn a_heartbeat_after_a_stop_is_answered_from_the_final_status_and_the_other_arms_are_refused()
 {
     use kr_protocol::voice_host::{
-        VoiceControlArm, VoiceControlResult, VoiceEndReason, VoiceHostCallState, VoiceHostRefusal,
+        VoiceControlAnswer, VoiceControlArm, VoiceEndReason, VoiceHostCallState, VoiceHostRefusal,
         VoiceNewsItem,
     };
     let (provider, voice, call) = own_key_call().await;
@@ -4687,7 +4693,12 @@ async fn a_heartbeat_after_a_stop_is_answered_from_the_final_status_and_the_othe
         .expect("a stop result");
     assert_eq!(provider.closed(), ["own-1"]);
 
-    let VoiceControlResult::Heartbeat { state, news, .. } = voice
+    let VoiceControlAnswer::Heartbeat {
+        state,
+        news,
+        provider_close,
+        ..
+    } = voice
         .control(
             ActionId::new(kr_ipc::new_uuid()),
             call,
@@ -4705,6 +4716,10 @@ async fn a_heartbeat_after_a_stop_is_answered_from_the_final_status_and_the_othe
         VoiceHostCallState::Closed {
             reason: VoiceEndReason::Stop
         }
+    );
+    assert_eq!(
+        provider_close,
+        Nullable::some(kr_protocol::voice_host::VoiceProviderClose::Confirmed)
     );
     let ended = news.last().expect("the ended item");
     assert_eq!(
@@ -4724,7 +4739,7 @@ async fn a_heartbeat_after_a_stop_is_answered_from_the_final_status_and_the_othe
         .expect("a refusal is an answer");
     assert_eq!(
         mute,
-        VoiceControlResult::Refused {
+        VoiceControlAnswer::Refused {
             reason: VoiceHostRefusal::UnknownCall
         }
     );
@@ -4751,7 +4766,7 @@ async fn a_heartbeat_after_a_stop_is_answered_from_the_final_status_and_the_othe
             )
             .await
             .expect("a heartbeat for a forgotten call is answered"),
-        VoiceControlResult::Refused {
+        VoiceControlAnswer::Refused {
             reason: VoiceHostRefusal::UnknownCall
         }
     );
@@ -4795,7 +4810,7 @@ async fn voice_delegate_on_a_host_call_refuses_an_id_its_side_channel_never_hear
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_not_heard_from_for_two_minutes_has_its_call_closed_by_the_hosts_tick_as_silence() {
     use kr_protocol::voice_host::{
-        HostNote, VoiceControlArm, VoiceControlResult, VoiceEndReason, VoiceHostCallState,
+        HostNote, VoiceControlAnswer, VoiceControlArm, VoiceEndReason, VoiceHostCallState,
     };
     let (provider, voice, call) = own_key_call().await;
     let module = Arc::clone(voice.host.controller().voice());
@@ -4824,7 +4839,11 @@ async fn a_phone_not_heard_from_for_two_minutes_has_its_call_closed_by_the_hosts
         "the provider was asked to close the call"
     );
 
-    let VoiceControlResult::Heartbeat { state, .. } = voice
+    let VoiceControlAnswer::Heartbeat {
+        state,
+        provider_close,
+        ..
+    } = voice
         .control(
             ActionId::new(kr_ipc::new_uuid()),
             call,
@@ -4842,5 +4861,250 @@ async fn a_phone_not_heard_from_for_two_minutes_has_its_call_closed_by_the_hosts
         VoiceHostCallState::Closed {
             reason: VoiceEndReason::Silence
         }
+    );
+    assert_eq!(
+        provider_close,
+        Nullable::some(kr_protocol::voice_host::VoiceProviderClose::Confirmed)
+    );
+}
+
+/// A beat from the phone on the call, asked through `voice.control`.
+async fn beat(
+    voice: &RawVoice,
+    call: kr_protocol::ids::VoiceSessionId,
+) -> kr_protocol::voice_host::VoiceControlAnswer {
+    voice
+        .control(
+            ActionId::new(kr_ipc::new_uuid()),
+            call,
+            kr_protocol::voice_host::VoiceControlArm::Heartbeat {
+                after_seq: U64::new(0),
+            },
+        )
+        .await
+        .expect("a heartbeat is answered")
+}
+
+/// A second call of the same provider has a side channel of its own: it registers open, though
+/// the first call's channel closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_call_of_the_same_stand_in_registers_open_after_the_first_closed() {
+    use kr_protocol::voice_host::{VoiceControlAnswer, VoiceHostCallState};
+    let (provider, voice, first) = own_key_call().await;
+    let _: kr_protocol::voice::VoiceStopResult = voice
+        .raw
+        .mutate(
+            Method::VoiceStop,
+            ActionId::new(kr_ipc::new_uuid()),
+            voice.target.clone(),
+            &kr_protocol::voice::VoiceStopParams {
+                voice_session_id: first,
+            },
+        )
+        .await
+        .expect("the first call is stopped")
+        .to_typed()
+        .expect("a stop result");
+    assert_eq!(provider.closed(), ["own-1"]);
+    let started: kr_protocol::voice::VoiceStartResult = voice
+        .raw
+        .mutate(
+            Method::VoiceStart,
+            ActionId::new(kr_ipc::new_uuid()),
+            voice.target.clone(),
+            &voice.start,
+        )
+        .await
+        .expect("a second call is created")
+        .to_typed()
+        .expect("a start result");
+    let VoiceStartOutcome::Started { session } = started.outcome else {
+        panic!("the second call runs: {:?}", started.outcome);
+    };
+    assert_ne!(session.voice_session_id, first);
+    let VoiceControlAnswer::Heartbeat { state, .. } = beat(&voice, session.voice_session_id).await
+    else {
+        panic!("a heartbeat answer");
+    };
+    assert_eq!(state, VoiceHostCallState::Open);
+}
+
+/// The stand-in shows the side channel of the call it started last, also from the tenth call on,
+/// when the identifier `own-10` sorts before `own-9`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_stand_in_shows_the_side_channel_of_the_call_it_started_last_after_ten_calls() {
+    use kr_client::services::host_call::{HostCallControl as _, SidebandState};
+    let (provider, voice, mut call) = own_key_call().await;
+    for _ in 1..10 {
+        let _: kr_protocol::voice::VoiceStopResult = voice
+            .raw
+            .mutate(
+                Method::VoiceStop,
+                ActionId::new(kr_ipc::new_uuid()),
+                voice.target.clone(),
+                &kr_protocol::voice::VoiceStopParams {
+                    voice_session_id: call,
+                },
+            )
+            .await
+            .expect("the call is stopped")
+            .to_typed()
+            .expect("a stop result");
+        let started: kr_protocol::voice::VoiceStartResult = voice
+            .raw
+            .mutate(
+                Method::VoiceStart,
+                ActionId::new(kr_ipc::new_uuid()),
+                voice.target.clone(),
+                &voice.start,
+            )
+            .await
+            .expect("the next call is created")
+            .to_typed()
+            .expect("a start result");
+        let VoiceStartOutcome::Started { session } = started.outcome else {
+            panic!("the next call runs: {:?}", started.outcome);
+        };
+        call = session.voice_session_id;
+    }
+    assert_eq!(provider.closed().len(), 9, "nine calls were stopped");
+    assert_eq!(
+        provider.sideband().state(),
+        SidebandState::Ready,
+        "the tenth call's side channel is the one shown"
+    );
+}
+
+/// The host ends a call whose phone went silent, and the revocation of its grant fails: the
+/// session and the grant stay and the provider's call runs. The host holds the call as closing,
+/// tells it ended once the wait for the provider's report is over, and a later close of the call
+/// makes no second status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_revocation_keeps_the_call_closing_until_the_threshold_then_tells_it_ended() {
+    use kr_protocol::voice_host::{
+        VoiceControlAnswer, VoiceEndReason, VoiceHostCallState, VoiceNewsItem,
+    };
+    let (provider, voice, call) = own_key_call().await;
+    let module = Arc::clone(voice.host.controller().voice());
+    module.refuse_grant_revocations(true);
+    let now = kr_ipc::now_ms().get();
+
+    module.tick(now + 125_000).await;
+    assert!(
+        provider.closed().is_empty(),
+        "the revocation failed, so the provider's call runs"
+    );
+    let VoiceControlAnswer::Heartbeat { state, news, .. } = beat(&voice, call).await else {
+        panic!("a heartbeat answer");
+    };
+    assert_eq!(state, VoiceHostCallState::Closing);
+    assert!(
+        !news
+            .iter()
+            .any(|item| matches!(item.item, VoiceNewsItem::Ended { .. })),
+        "the end is not told while the close is open"
+    );
+
+    module.tick(now + 125_000 + 60_000).await;
+    let VoiceControlAnswer::Heartbeat {
+        state,
+        news,
+        provider_close,
+        ..
+    } = beat(&voice, call).await
+    else {
+        panic!("a heartbeat answer");
+    };
+    assert_eq!(
+        state,
+        VoiceHostCallState::Closed {
+            reason: VoiceEndReason::Silence
+        }
+    );
+    assert_eq!(
+        provider_close,
+        Nullable::some(kr_protocol::voice_host::VoiceProviderClose::Unconfirmed)
+    );
+    assert!(matches!(
+        news.last().map(|item| &item.item),
+        Some(VoiceNewsItem::Ended {
+            reason: VoiceEndReason::Silence
+        })
+    ));
+
+    // The refusal is lifted, and the sweep at the call's deadline closes the call: the host
+    // makes no second status.
+    module.refuse_grant_revocations(false);
+    module.tick(now + 24 * 3_600_000).await;
+    assert_eq!(provider.closed(), ["own-1"]);
+    assert_eq!(module.host_calls().kept_final_statuses(), 1);
+}
+
+/// A call whose end is recorded while the revocation failed takes nothing from the phone: the
+/// heartbeat is answered and writes nothing to the side channel, and a mute is refused as closing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heartbeat_after_a_silence_end_whose_revocation_failed_writes_nothing_more_to_the_channel()
+ {
+    use kr_protocol::voice_host::{
+        VoiceControlAnswer, VoiceControlArm, VoiceHostCallState, VoiceHostRefusal,
+    };
+    let (provider, voice, call) = own_key_call().await;
+    let module = Arc::clone(voice.host.controller().voice());
+    module.refuse_grant_revocations(true);
+    let now = kr_ipc::now_ms().get();
+    module.tick(now + 125_000).await;
+    // The model was told that the phone is silent.
+    let written = provider.sideband().written();
+    assert_eq!(written.len(), 1);
+
+    let VoiceControlAnswer::Heartbeat { state, .. } = beat(&voice, call).await else {
+        panic!("a heartbeat answer");
+    };
+    assert_eq!(state, VoiceHostCallState::Closing);
+    assert_eq!(
+        voice
+            .control(
+                ActionId::new(kr_ipc::new_uuid()),
+                call,
+                VoiceControlArm::Mute { muted: true },
+            )
+            .await
+            .expect("a refusal is an answer"),
+        VoiceControlAnswer::Refused {
+            reason: VoiceHostRefusal::Closing
+        }
+    );
+    assert_eq!(
+        provider.sideband().written(),
+        written,
+        "no back note and no mute reached the provider"
+    );
+}
+
+/// A delegation the side channel heard is refused once the call's end is recorded, while the
+/// revocation failed and the session stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heard_delegation_is_refused_after_the_end_while_the_revocation_failed() {
+    let (provider, voice, call) = own_key_call().await;
+    voice.reads_everything_as(voice.submitting_a_prompt());
+    let params = voice.prompt(call, "d-heard");
+    provider.sideband().hear(params.delegation_id.as_str(), 0);
+    let module = Arc::clone(voice.host.controller().voice());
+    module.refuse_grant_revocations(true);
+    let now = kr_ipc::now_ms().get();
+    module.tick(now + 125_000).await;
+
+    let refused = voice
+        .delegate(ActionId::new(kr_ipc::new_uuid()), &params)
+        .await
+        .expect_err("a delegation after the end is refused");
+    assert_eq!(
+        refused.code,
+        kr_protocol::error::ErrorCode::PermissionDenied
+    );
+    assert!(
+        refused.message.contains("never announced"),
+        "the refusal is the unannounced one: {}",
+        refused.message
     );
 }

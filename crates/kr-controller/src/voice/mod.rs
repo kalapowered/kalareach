@@ -113,6 +113,9 @@ pub struct VoiceModule {
     ticking: std::sync::atomic::AtomicBool,
     /// The time the voice service's own tasks decide on. The daemon sets its settled clock.
     clock: Clock,
+    /// The grant seam, kept for the testing fault on its revocations.
+    #[cfg(feature = "testing")]
+    authority: Arc<GrantAuthority>,
 }
 
 /// A source of the current time, in milliseconds since the epoch.
@@ -156,6 +159,8 @@ impl VoiceModule {
         broker_origin: String,
     ) -> Self {
         let host_calls = HostCalls::new();
+        #[cfg(feature = "testing")]
+        let held_authority = Arc::clone(&authority);
         let coordinator = Coordinator::new(
             Arc::new(FilteredContext::new(Arc::clone(&facts))),
             authority,
@@ -178,7 +183,16 @@ impl VoiceModule {
             host_calls,
             ticking: std::sync::atomic::AtomicBool::new(false),
             clock: Clock::new(|| kr_ipc::now_ms().get()),
+            #[cfg(feature = "testing")]
+            authority: held_authority,
         }
+    }
+
+    /// Makes every revocation of a grant fail, or lets them through again: a call whose end the
+    /// host cannot complete keeps running, as it does when the grant store fails.
+    #[cfg(feature = "testing")]
+    pub fn refuse_grant_revocations(&self, on: bool) {
+        self.authority.refuse_revocations(on);
     }
 
     /// Replaces the clock the voice service's own tasks decide on.
@@ -207,6 +221,13 @@ impl VoiceModule {
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Whether the voice tick has something to watch: a call this host controls itself, or a
+    /// session on the owner's own key whose provider may have closed the call under it.
+    #[must_use]
+    pub fn needs_tick(&self) -> bool {
+        !self.host_calls.is_empty() || !self.coordinator.own_key_session_ids().is_empty()
+    }
+
     /// The calls on the owner's own key that this host controls itself.
     #[must_use]
     pub const fn host_calls(&self) -> &HostCalls {
@@ -216,13 +237,11 @@ impl VoiceModule {
     /// One pass of the voice service's own tick, at `now_ms`.
     ///
     /// While the host holds a call on the owner's own key it ends the calls that are over at their
-    /// deadline, with or without an account, and begins the closure of each call whose phone has
-    /// not been heard from for [`kr_protocol::voice_host::HOST_CLIENT_ABSENT_SECONDS`], as a stop
-    /// would (the grant first, then the provider). A host with no such call does nothing.
+    /// deadline or that the provider closed, with or without an account or a host call, and
+    /// begins the closure of each call whose phone has not been heard from for
+    /// [`kr_protocol::voice_host::HOST_CLIENT_ABSENT_SECONDS`], as a stop would (the grant first,
+    /// then the provider).
     pub async fn tick(&self, now_ms: u64) {
-        if self.host_calls.is_empty() {
-            return;
-        }
         for voice_session_id in self.host_calls.tick(now_ms).await {
             self.coordinator
                 .end_call(
@@ -242,7 +261,9 @@ impl VoiceModule {
         reason: kr_protocol::voice_host::VoiceEndReason,
         now_ms: u64,
     ) {
-        for voice_session_id in self.host_calls.voice_session_ids() {
+        // The sessions the coordinator holds, not the host calls registered so far: a session
+        // whose host call is not registered yet is ended too.
+        for voice_session_id in self.coordinator.own_key_session_ids() {
             self.coordinator
                 .end_call(voice_session_id, reason, now_ms)
                 .await;
@@ -524,8 +545,8 @@ impl VoiceModule {
         action_id: ActionId,
         params: &kr_protocol::voice_host::VoiceControlParams,
         now_ms: u64,
-    ) -> kr_protocol::voice_host::VoiceControlResult {
-        use kr_protocol::voice_host::{VoiceControlArm, VoiceControlResult};
+    ) -> kr_protocol::voice_host::VoiceControlAnswer {
+        use kr_protocol::voice_host::{VoiceControlAnswer, VoiceControlArm};
         let call = match self
             .host_calls
             .of_device(params.voice_session_id, device_id)
@@ -541,7 +562,7 @@ impl VoiceModule {
                         after_seq.get(),
                         now_ms,
                     ),
-                    _ => VoiceControlResult::Refused { reason },
+                    _ => VoiceControlAnswer::Refused { reason },
                 };
             }
         };
@@ -565,7 +586,7 @@ impl VoiceModule {
                     facts: &*self.facts,
                     decided: self.facts.privacy(),
                     device_id,
-                    now_ms,
+                    clock: &self.clock,
                 };
                 call.note(
                     action_id,
@@ -684,11 +705,19 @@ impl VoiceModule {
                 let device_id = device_of(actor)?;
                 // A call the host controls itself is one whose side channel heard what the model
                 // said: an identifier it never heard is not a delegation of this call.
-                if let Ok(call) = self
+                // A session on the owner's key whose host call is gone has nothing the provider
+                // could have announced to: it is refused as an unannounced delegation is.
+                let heard = match self
                     .host_calls
                     .of_device(params.voice_session_id, device_id)
-                    && !call.announced(params.delegation_id.as_str()).await
                 {
+                    Ok(call) => call.announced(params.delegation_id.as_str()).await,
+                    Err(_) => !self
+                        .coordinator
+                        .own_key_session_ids()
+                        .contains(&params.voice_session_id),
+                };
+                if !heard {
                     return Err(voice_error(kr_voice::VoiceError::refused(
                         kr_protocol::voice::VoiceRefusal::UnannouncedDelegation,
                         "the provider never announced that delegation to this call",
@@ -750,7 +779,18 @@ struct ReadAgain<'a> {
     /// is not given.
     decided: crate::privacy::Published,
     device_id: DeviceId,
-    now_ms: u64,
+    /// Read when each check is made, so a wait before it does not leave it on the time the note
+    /// arrived at.
+    clock: &'a Clock,
+}
+
+/// Whether a receipt's action is a session read, the one kind that a repeat or a note reads
+/// again. Every other receipt goes back as it was kept, because an effect is never performed
+/// again and a closed or sent thing is not proposed again.
+pub(crate) fn rereads(kept: &kr_protocol::voice::VoiceDelegateResult) -> bool {
+    kept.action
+        .0
+        .is_some_and(|action| method_for(action) == Some(Method::SessionRead))
 }
 
 /// What the host tells a device when the read behind a note failed, by what failed: a grant or the
@@ -765,6 +805,10 @@ fn refusal_of_the_read(error: &kr_voice::VoiceError) -> kr_protocol::voice_host:
 }
 
 impl NoteSupport for ReadAgain<'_> {
+    fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
     fn fresh_summary<'a>(
         &'a self,
         record: &'a DelegationRecord,
@@ -774,6 +818,20 @@ impl NoteSupport for ReadAgain<'_> {
     > {
         use kr_protocol::voice_host::VoiceHostRefusal;
         Box::pin(async move {
+            // A completed write is told in the receipt's own words: it is not proposed again, and
+            // a confirmed close is not asked to be confirmed a second time.
+            if record.kept.action.0.is_some() && !rereads(&record.kept) {
+                if !self.facts.unmoved(self.decided) {
+                    return Err(VoiceHostRefusal::Privacy);
+                }
+                return match &record.kept.outcome {
+                    kr_protocol::voice::VoiceDelegationOutcome::Performed { summary, .. } => {
+                        Ok(summary.clone())
+                    }
+                    // A write that was not performed has no words of its own to be told again.
+                    _ => Err(VoiceHostRefusal::NotSupportedByRecord),
+                };
+            }
             let again = self
                 .coordinator
                 .restate(
@@ -781,7 +839,7 @@ impl NoteSupport for ReadAgain<'_> {
                     record.delegate_action_id,
                     &record.params,
                     &record.kept,
-                    self.now_ms,
+                    self.clock.now_ms(),
                 )
                 .await
                 .map_err(|error| refusal_of_the_read(&error))?;
@@ -808,16 +866,18 @@ impl NoteSupport for ReadAgain<'_> {
     > {
         use kr_protocol::voice_host::VoiceHostRefusal;
         Box::pin(async move {
-            self.coordinator
-                .allows_restate(
-                    self.device_id,
-                    record.delegate_action_id,
-                    &record.params,
-                    &record.kept,
-                    self.now_ms,
-                )
-                .await
-                .map_err(|error| refusal_of_the_read(&error))?;
+            if record.kept.action.0.is_none() || rereads(&record.kept) {
+                self.coordinator
+                    .allows_restate(
+                        self.device_id,
+                        record.delegate_action_id,
+                        &record.params,
+                        &record.kept,
+                        self.clock.now_ms(),
+                    )
+                    .await
+                    .map_err(|error| refusal_of_the_read(&error))?;
+            }
             if self.facts.unmoved(self.decided) {
                 Ok(())
             } else {
@@ -1095,6 +1155,300 @@ mod tests {
         assert_eq!(
             accepted, 5,
             "the first five origins are the ones the schema accepts"
+        );
+    }
+
+    /// What the stand-ins below were asked, which the cases below read.
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn asked_so_far() -> usize {
+        ASKED.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn asked() -> kr_voice::VoiceError {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        kr_voice::VoiceError::NotConfigured("the case's stand-in answers nothing".to_owned())
+    }
+
+    /// An authority that answers no question and counts each one asked.
+    #[derive(Debug)]
+    struct AuthorityAskedNothing;
+
+    impl kr_voice::seams::VoiceAuthority for AuthorityAskedNothing {
+        fn device_grant(
+            &self,
+            _device_id: DeviceId,
+            _session_id: Option<kr_protocol::ids::SessionId>,
+        ) -> kr_voice::Result<Option<kr_protocol::grant::Grant>> {
+            Err(asked())
+        }
+
+        fn holds_host_management(&self, _device_id: DeviceId) -> kr_voice::Result<bool> {
+            Err(asked())
+        }
+
+        fn grant(
+            &self,
+            _grant_id: kr_protocol::ids::GrantId,
+        ) -> kr_voice::Result<Option<kr_protocol::grant::Grant>> {
+            Err(asked())
+        }
+
+        fn standing_voice_grant(
+            &self,
+            _device_id: DeviceId,
+        ) -> kr_voice::Result<Option<kr_protocol::grant::Grant>> {
+            Err(asked())
+        }
+
+        fn issue(
+            &self,
+            _plan: &kr_voice::grant::VoiceGrantPlan,
+            _admission: &dyn kr_voice::Admission,
+        ) -> kr_voice::Result<kr_protocol::grant::Grant> {
+            Err(asked())
+        }
+
+        fn replace(
+            &self,
+            _replaced: kr_protocol::ids::GrantId,
+            _plan: &kr_voice::grant::VoiceGrantPlan,
+            _now_ms: u64,
+            _admission: &dyn kr_voice::Admission,
+        ) -> kr_voice::Result<kr_voice::seams::Replaced> {
+            Err(asked())
+        }
+
+        fn revoke(
+            &self,
+            _grant_id: kr_protocol::ids::GrantId,
+            _now_ms: u64,
+            _admission: &dyn kr_voice::Admission,
+        ) -> kr_voice::Result<kr_voice::seams::Revoked> {
+            Err(asked())
+        }
+
+        fn device_identity_key(
+            &self,
+            _device_id: DeviceId,
+        ) -> kr_voice::Result<Option<kr_protocol::scalars::AuthorisationKey>> {
+            Err(asked())
+        }
+
+        fn spend_delegation(
+            &self,
+            _device_id: DeviceId,
+            _delegation_id: &kr_protocol::voice::VoiceDelegationId,
+            _action_id: ActionId,
+            _now_ms: u64,
+        ) -> kr_voice::Result<bool> {
+            Err(asked())
+        }
+
+        fn release_delegation(
+            &self,
+            _device_id: DeviceId,
+            _delegation_id: &kr_protocol::voice::VoiceDelegationId,
+            _action_id: ActionId,
+        ) -> kr_voice::Result<()> {
+            Err(asked())
+        }
+    }
+
+    /// Session facts that answer no question but one: whether privacy mode moved.
+    #[derive(Debug)]
+    struct FactsAskedNothing {
+        unmoved: bool,
+    }
+
+    impl crate::voice::SessionFacts for FactsAskedNothing {
+        fn snapshot<'a>(
+            &'a self,
+            _session_id: kr_protocol::ids::SessionId,
+        ) -> kr_voice::seams::VoiceFuture<'a, crate::voice::SessionSnapshot> {
+            Box::pin(async { Err(asked()) })
+        }
+
+        fn approval_digest<'a>(
+            &'a self,
+            _session_id: kr_protocol::ids::SessionId,
+            _approval_request_id: &'a kr_protocol::ids::ApprovalRequestId,
+        ) -> kr_voice::seams::VoiceFuture<'a, Option<kr_protocol::scalars::Digest256>> {
+            Box::pin(async { Err(asked()) })
+        }
+
+        fn display_number<'a>(
+            &'a self,
+            _session_id: kr_protocol::ids::SessionId,
+        ) -> kr_voice::seams::VoiceFuture<'a, Option<u64>> {
+            Box::pin(async { Err(asked()) })
+        }
+
+        fn privacy(&self) -> crate::privacy::Published {
+            crate::privacy::Published::default()
+        }
+
+        fn unmoved(&self, _decided: crate::privacy::Published) -> bool {
+            self.unmoved
+        }
+    }
+
+    /// A context source that answers no question and counts each one asked.
+    #[derive(Debug)]
+    struct ContextAskedNothing;
+
+    impl kr_voice::seams::ContextSource for ContextAskedNothing {
+        fn gather<'a>(
+            &'a self,
+            _request: &'a kr_voice::seams::ContextRequest,
+        ) -> kr_voice::seams::VoiceFuture<'a, kr_voice::seams::GatheredContext> {
+            Box::pin(async { Err(asked()) })
+        }
+
+        fn approval_details<'a>(
+            &'a self,
+            _session_id: kr_protocol::ids::SessionId,
+            _approval_request_id: &'a kr_protocol::ids::ApprovalRequestId,
+        ) -> kr_voice::seams::VoiceFuture<'a, Option<kr_protocol::scalars::Digest256>> {
+            Box::pin(async { Err(asked()) })
+        }
+
+        fn display_numbers<'a>(
+            &'a self,
+            _sessions: &'a [kr_protocol::ids::SessionId],
+        ) -> kr_voice::seams::VoiceFuture<'a, Vec<(kr_protocol::ids::SessionId, u64)>> {
+            Box::pin(async { Err(asked()) })
+        }
+    }
+
+    /// A submitter that performs nothing and counts each proposal.
+    #[derive(Debug)]
+    struct SubmitterAskedNothing;
+
+    impl kr_voice::seams::ActionSubmitter for SubmitterAskedNothing {
+        fn submit<'a>(
+            &'a self,
+            _proposal: &'a kr_voice::Proposal,
+            _admission: &'a Arc<dyn kr_voice::Admission>,
+        ) -> kr_voice::seams::VoiceFuture<'a, kr_voice::seams::HostReceipt> {
+            Box::pin(async { Err(asked()) })
+        }
+    }
+
+    fn a_kept_delegation(
+        action: kr_protocol::voice::VoiceAction,
+        outcome: kr_protocol::voice::VoiceDelegationOutcome,
+    ) -> DelegationRecord {
+        let delegation_id =
+            kr_protocol::voice::VoiceDelegationId::new("item_kept").expect("an identifier");
+        DelegationRecord {
+            delegate_action_id: ActionId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16])),
+            params: kr_protocol::voice::VoiceDelegateParams {
+                voice_session_id: kr_protocol::ids::VoiceSessionId::new(
+                    kr_protocol::scalars::Uuid::from_bytes([8; 16]),
+                ),
+                delegation_id: delegation_id.clone(),
+                offset_ms: kr_protocol::scalars::U64::new(0),
+                fragments: Vec::new(),
+                confirmation: Nullable::null(),
+            },
+            kept: kr_protocol::voice::VoiceDelegateResult {
+                delegation_id,
+                action: Nullable::some(action),
+                session_id: Nullable::null(),
+                outcome,
+            },
+        }
+    }
+
+    /// The real note path over a real coordinator that answers nothing: a write that was performed
+    /// and confirmed is told in the receipt's words, a read is read again under the grants, and a
+    /// write that was only admitted is not told as done.
+    #[tokio::test]
+    async fn a_note_about_a_confirmed_close_is_told_in_the_receipts_words_and_a_read_is_read_again()
+    {
+        use kr_protocol::voice::{VoiceAction, VoiceDelegationOutcome};
+        use kr_protocol::voice_host::VoiceHostRefusal;
+        let coordinator = Coordinator::new(
+            Arc::new(ContextAskedNothing),
+            Arc::new(AuthorityAskedNothing),
+            Arc::new(SubmitterAskedNothing),
+            None,
+            DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([1; 16])),
+            kr_protocol::ids::EnvironmentId::new(kr_protocol::scalars::Uuid::from_bytes([2; 16])),
+            String::new(),
+        );
+        let clock = Clock::new(|| 1_700_000_000_000);
+        let device_id = DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([3; 16]));
+        let performed = |action| {
+            a_kept_delegation(
+                action,
+                VoiceDelegationOutcome::Performed {
+                    action_id: ActionId::new(kr_protocol::scalars::Uuid::from_bytes([9; 16])),
+                    summary: "Closed session 3.".to_owned(),
+                },
+            )
+        };
+
+        let facts = FactsAskedNothing { unmoved: true };
+        let again = ReadAgain {
+            coordinator: &coordinator,
+            facts: &facts,
+            decided: crate::privacy::Published::default(),
+            device_id,
+            clock: &clock,
+        };
+        let before = asked_so_far();
+        assert_eq!(
+            again
+                .fresh_summary(&performed(VoiceAction::CloseSession))
+                .await,
+            Ok("Closed session 3.".to_owned()),
+            "a confirmed close is told in the receipt's words"
+        );
+        assert_eq!(
+            asked_so_far(),
+            before,
+            "the close is not proposed or confirmed a second time: nothing was asked"
+        );
+
+        assert_eq!(
+            again
+                .fresh_summary(&a_kept_delegation(
+                    VoiceAction::CloseSession,
+                    VoiceDelegationOutcome::Admitted {
+                        action_id: ActionId::new(kr_protocol::scalars::Uuid::from_bytes([9; 16])),
+                        note: "admitted".to_owned(),
+                    },
+                ))
+                .await,
+            Err(VoiceHostRefusal::NotSupportedByRecord),
+            "an admitted write is never told as done"
+        );
+        assert_eq!(asked_so_far(), before);
+
+        let read = again.fresh_summary(&performed(VoiceAction::Status)).await;
+        assert_ne!(
+            read,
+            Ok("Closed session 3.".to_owned()),
+            "a read is read again by the coordinator and is not told from the receipt"
+        );
+        assert!(
+            read.is_err(),
+            "the coordinator that could not say gives no words: {read:?}"
+        );
+
+        let moved = FactsAskedNothing { unmoved: false };
+        let privacy = ReadAgain {
+            facts: &moved,
+            ..again
+        };
+        assert_eq!(
+            privacy
+                .fresh_summary(&performed(VoiceAction::CloseSession))
+                .await,
+            Err(VoiceHostRefusal::Privacy),
+            "privacy mode that moved under a performed note gives nothing"
         );
     }
 }
