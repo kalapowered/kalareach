@@ -98,6 +98,16 @@ pub enum CliError {
     /// An update of this host waits: something live holds it, or another update is running. What
     /// it stopped runs again, and the sentence says what holds it and what to do.
     UpdateDeferred(Shown),
+    /// The security library did not start, so the command did not run. `said` is what a person is
+    /// told, `detail` the library's own account of it, and `status` the exit status.
+    LibraryUnavailable {
+        /// What happened and what a person can do.
+        said: Shown,
+        /// The library's own account, which a log and the line under the sentence carry.
+        detail: Shown,
+        /// The exit status.
+        status: u8,
+    },
     /// Something else failed.
     Other(Shown),
 }
@@ -113,6 +123,7 @@ impl Said for CliError {
             | Self::TerminalProbeFailed(said)
             | Self::SessionClosed(said)
             | Self::UpdateDeferred(said)
+            | Self::LibraryUnavailable { said, .. }
             | Self::Other(said)
             | Self::Unfinished { message: said, .. }
             | Self::AnswerKept { message: said, .. } => said.clone(),
@@ -181,6 +192,26 @@ impl CliError {
         }
     }
 
+    /// Builds the failure of a command whose security library did not start.
+    #[must_use]
+    pub fn library_unavailable(failure: &kr_crypto::start::StartFailure) -> Self {
+        Self::LibraryUnavailable {
+            said: Shown::said(failure.sentence(kr_crypto::start::Ask::Command)),
+            detail: Shown::library_start(failure),
+            status: failure.status(),
+        }
+    }
+
+    /// Returns the line a failure adds under what it says, when it has one: the library's own
+    /// account of why it did not start.
+    #[must_use]
+    pub const fn detail(&self) -> Option<&Shown> {
+        match self {
+            Self::LibraryUnavailable { detail, .. } => Some(detail),
+            _ => None,
+        }
+    }
+
     /// Returns what a `--json` failure carries as its `message`.
     ///
     /// What a person is told of a refusal leaves its code out, and a script reads the code as a
@@ -211,6 +242,7 @@ impl CliError {
             Self::TerminalUnavailable(_) => 7,
             Self::Refused(_) | Self::ServiceRefused { .. } | Self::ReadRefused { .. } => 8,
             Self::UpdateDeferred(_) => 9,
+            Self::LibraryUnavailable { status, .. } => *status,
             Self::Ipc(_) | Self::AnswerKept { .. } => 3,
             Self::SessionClosed(_) | Self::Unfinished { .. } | Self::Other(_) => 1,
         }
@@ -239,6 +271,7 @@ impl CliError {
             | Self::ReadRefused { error, .. } => error.code,
             Self::SessionClosed(_) => kr_protocol::error::ErrorCode::SessionClosed,
             Self::Unfinished { code, .. } | Self::AnswerKept { code, .. } => *code,
+            Self::LibraryUnavailable { .. } => kr_protocol::error::ErrorCode::LibraryUnavailable,
             Self::UpdateDeferred(_) | Self::Other(_) => {
                 kr_protocol::error::ErrorCode::ResourceUnavailable
             }
@@ -271,6 +304,13 @@ mod tests {
             CliError::NotATerminal.exit_code(),
             CliError::TerminalUnavailable(Shown::said("")).exit_code(),
             CliError::UpdateDeferred(Shown::said("")).exit_code(),
+            CliError::library_unavailable(
+                &kr_crypto::start::decide(Err(kr_crypto::CryptoError::LibraryUnavailable {
+                    code: -1,
+                }))
+                .expect_err("a failed start stops the command"),
+            )
+            .exit_code(),
         ];
         let mut sorted = codes;
         sorted.sort_unstable();

@@ -460,6 +460,14 @@ impl Shown {
         }
     }
 
+    /// What a program that could not start its security library says under its sentence: the
+    /// library's own account of the failure, which names a function and a number and nothing a
+    /// caller gave.
+    #[must_use]
+    pub fn library_start(failure: &kr_crypto::start::StartFailure) -> Self {
+        Self::decided(failure.detail())
+    }
+
     /// What a cryptographic failure says.
     ///
     /// The names these failures carry are this program's own, and an authentication failure says

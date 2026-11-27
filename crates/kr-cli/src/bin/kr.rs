@@ -118,6 +118,11 @@ fn command() -> ExitCode {
             } else {
                 report::failed(&error);
             }
+            // What a failed start of the security library adds under its sentence, on standard
+            // error beside a document as well.
+            if let Some(detail) = error.detail() {
+                report::say(&shown!("kr: detail: {}", detail.clone()));
+            }
             if hold {
                 runtime.block_on(kr_cli::hold::for_a_key());
             }
@@ -163,23 +168,57 @@ fn say_restart(restart: Option<&Shown>) {
     }
 }
 
+/// Whether a package manager's `kr` runs `command` as the store's copy of the release that is
+/// current: the commands a person reaches for when the release in the prefix is the trouble.
+#[cfg(unix)]
+fn recovers_from_the_prefix(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Host(kr_cli::cli::HostArguments {
+            command: HostCommand::Rollback(_) | HostCommand::Versions,
+        }) | Command::Doctor(_)
+    )
+}
+
+/// Whether `command` installs the release this `kr` is part of by hand.
+#[cfg(unix)]
+fn installs_by_hand(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Host(kr_cli::cli::HostArguments {
+            command: HostCommand::Install(_),
+        })
+    )
+}
+
+/// Starts the security library, once, before any command runs: a copy that cannot start it does not
+/// run, and says so.
+fn start_library() -> Result<()> {
+    kr_crypto::start::start().map_err(|failure| CliError::library_unavailable(&failure))
+}
+
 async fn run(cli: Cli) -> Result<Completion> {
     // A kr a package manager put on the search path runs as the store's own copy of its release,
     // admitted there by its first command. Installing it by hand is a command of its own. The
     // commands that recover from a release the current one refuses admit nothing: they run as the
-    // store's copy of the release that is current.
+    // store's copy of the release that is current, which starts its own library, so they are handed
+    // over before this copy checks its own. When the store has no release to hand them to, they go
+    // on as this copy.
     #[cfg(unix)]
-    if let Some((tree, installer)) = kr_cli::update::admit::unadmitted() {
-        match &cli.command {
-            Command::Host(kr_cli::cli::HostArguments {
-                command: HostCommand::Install(_),
-            }) => {}
-            Command::Host(kr_cli::cli::HostArguments {
-                command: HostCommand::Rollback(_) | HostCommand::Versions,
-            })
-            | Command::Doctor(_) => kr_cli::update::admit::run_as_current()?,
-            _ => match kr_cli::update::admit::admit(&tree, installer).await? {},
-        }
+    let unadmitted = kr_cli::update::admit::unadmitted();
+    #[cfg(unix)]
+    if unadmitted.is_some() && recovers_from_the_prefix(&cli.command) {
+        kr_cli::update::admit::run_as_current()?;
+    }
+    // The security library starts here, before any other command of this copy and before the copy
+    // is admitted: a release that cannot start it must not become the one a host keeps.
+    start_library()?;
+    #[cfg(unix)]
+    if let Some((tree, installer)) = unadmitted
+        && !recovers_from_the_prefix(&cli.command)
+        && !installs_by_hand(&cli.command)
+    {
+        match kr_cli::update::admit::admit(&tree, installer).await? {}
     }
     // A system with no writer for the login item refuses before any path or variable is read.
     if matches!(

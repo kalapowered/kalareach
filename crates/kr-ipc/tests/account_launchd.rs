@@ -211,6 +211,45 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
         );
     }
     the_stand_in_seams_bytes_are_in_the_suites_programs_only(&held, &shipped);
+    the_start_seam_is_in_the_suites_kr_only(&held, &shipped);
+}
+
+/// The seam of the security library's start: the name of the variable that fails one program's start
+/// and the sentence of a program that called the library before its start check. The test build of
+/// `kr` holds both, so that a search which finds nothing is not one that cannot find; no shipped
+/// program holds either. The test build of the control daemon is not asked for them here, since the
+/// daemon does not start the library yet.
+fn the_start_seam_is_in_the_suites_kr_only(held: &[String], shipped: &[String]) {
+    const DOWN_VARIABLE: &str = "KR_TEST_CRYPTO_DOWN";
+    const ORDER_SENTENCE: &str = "kr-crypto: a library call came before the start check";
+    let needles = [
+        ("the variable that fails a start", DOWN_VARIABLE),
+        (
+            "the sentence of a call before the start check",
+            ORDER_SENTENCE,
+        ),
+    ];
+    for program in held {
+        if std::path::Path::new(program)
+            .file_stem()
+            .is_some_and(|name| name == "kr")
+        {
+            for (what, needle) in needles {
+                assert!(
+                    holds(program, needle),
+                    "{program} is built with the feature and does not hold {what}"
+                );
+            }
+        }
+    }
+    for program in shipped {
+        for (what, needle) in needles {
+            assert!(
+                !holds(program, needle),
+                "{program} is a shipped program and holds {what}"
+            );
+        }
+    }
 }
 
 /// The seam of a test run's stand-in service manager: the name of its variable, the sentence of its

@@ -195,6 +195,9 @@ fn the_bridge_writes_no_byte_on_standard_output_when_the_library_cannot_start() 
 #[test]
 fn a_failed_start_leaves_every_file_of_the_host_as_it_was() {
     in_each_layout(|layout, host, kr| {
+        // The harness makes the home and the working folder of its commands at the first command it
+        // runs, and the answer to `--version` writes nothing, so they exist before the listing.
+        host.run(kr, &["--version"]);
         let before = listing(host.tree.root());
         for arguments in COMMANDS {
             let output = run_down(host, kr, arguments);
