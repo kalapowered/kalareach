@@ -49,5 +49,11 @@ kr-ipc = { workspace = true, features = ["testing"] }
 kr-shell-integration = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# The release-tree cases end the process group that a step started, through the kernel's own calls
+# and by the identifier of the child they hold, and ask whether that child has ended without
+# collecting it.
+rustix = { workspace = true, features = ["process"] }
+
 [lints]
 workspace = true

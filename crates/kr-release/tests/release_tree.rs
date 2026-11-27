@@ -222,57 +222,179 @@ fn inputs(tree: &Path) -> Inputs {
 const SCRIPT_BOUND: Duration = Duration::from_secs(300);
 const TOOL_BOUND: Duration = Duration::from_secs(120);
 
+/// How long a step's output may stay open after the program that started it has ended, and how long
+/// the runner waits, once it has ended the step's group, for the program to be collected and for
+/// the output to close.
+const OUTPUT_GRACE: Duration = Duration::from_secs(10);
+const END_BOUND: Duration = Duration::from_secs(10);
+
+/// What a reader thread read of one of a child's output streams.
+type Read = mpsc::Receiver<std::io::Result<Vec<u8>>>;
+
 /// Reads a child's output to its end on a thread of its own, so that a full pipe never holds the
 /// child.
-fn drain(mut pipe: impl std::io::Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+fn drain(mut pipe: impl std::io::Read + Send + 'static) -> Read {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
-        let _ = sender.send(bytes);
+        let _ = sender.send(pipe.read_to_end(&mut bytes).map(|_| bytes));
     });
     receiver
 }
 
-/// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. A
-/// program still running at the bound is ended through the handle this call holds.
+/// Whether the program has ended, without collecting it. An ended program that nobody has
+/// collected still owns its identifier, and with it the identifier of the group it leads.
+fn has_ended(program: rustix::process::Pid, step: &str) -> bool {
+    use rustix::io::Errno;
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    loop {
+        match waitid(
+            WaitId::Pid(program),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(state) => return state.is_some(),
+            Err(Errno::INTR) => {}
+            Err(error) => panic!("{step}: the state of the program: {error}"),
+        }
+    }
+}
+
+/// Ends the group a step's program leads, collects the program and waits for the output that is
+/// still open to close, each within `END_BOUND`. It returns what could not be done, and nothing
+/// when the group is gone.
+///
+/// The signal goes to that group alone. Its number is the identifier of the child this call
+/// holds, which names the group for as long as the child is not collected, and nothing has
+/// collected it; no number is read from text.
+fn end_group(
+    child: &mut std::process::Child,
+    group: rustix::process::Pid,
+    streams: &mut [(Read, Option<Vec<u8>>)],
+) -> Vec<String> {
+    let mut left = Vec::new();
+    match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
+        // No process of the group is left to end.
+        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        Err(error) => {
+            left.push(format!("its group could not be ended: {error}"));
+            if let Err(error) = child.kill() {
+                left.push(format!("the program could not be ended: {error}"));
+            }
+        }
+    }
+    let by = Instant::now() + END_BOUND;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < by => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                left.push(format!(
+                    "the program was not collected within {END_BOUND:?}"
+                ));
+                break;
+            }
+            Err(error) => {
+                left.push(format!("the program could not be collected: {error}"));
+                break;
+            }
+        }
+    }
+    for (receiver, bytes) in streams {
+        if bytes.is_none()
+            && receiver
+                .recv_timeout(by.saturating_duration_since(Instant::now()))
+                .is_err()
+        {
+            left.push(format!("its output did not close within {END_BOUND:?}"));
+        }
+    }
+    left
+}
+
+/// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. The
+/// program leads a process group of its own, so that what the step starts goes with it: a program
+/// still running at the bound, or an output that a descendant still holds after the program has
+/// ended, ends the group, and only then the failure comes back, naming the step.
 fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
+    use std::os::unix::process::CommandExt as _;
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|error| panic!("{step}: the program does not start: {error}"));
+    let group = rustix::process::Pid::from_child(&child);
+    // The typed identifier is never zero. This also refuses one and a negative number, which a
+    // signal to a group would send to everyone or to a group that is not this step's.
+    assert!(
+        group.as_raw_pid() > 1,
+        "{step}: the program has the identifier of a process of its own"
+    );
+    let mut streams = [
+        (drain(child.stdout.take().expect("a piped output")), None),
+        (
+            drain(child.stderr.take().expect("a piped error stream")),
+            None,
+        ),
+    ];
     let deadline = Instant::now() + bound;
-    let stdout = drain(child.stdout.take().expect("a piped output"));
-    let stderr = drain(child.stderr.take().expect("a piped error stream"));
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the state of the program") {
-            break status;
+    let mut ended = None;
+    let failure = 'wait: loop {
+        if ended.is_none() && has_ended(group, step) {
+            ended = Some(Instant::now());
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "{step}: the program was still running after {bound:?}"
-            ));
+        for (receiver, bytes) in &mut streams {
+            if bytes.is_none()
+                && let Ok(read) = receiver.try_recv()
+            {
+                match read {
+                    Ok(read) => *bytes = Some(read),
+                    Err(error) => {
+                        break 'wait Some(format!("its output could not be read: {error}"));
+                    }
+                }
+            }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if ended.is_some() && streams.iter().all(|(_, bytes)| bytes.is_some()) {
+            break None;
+        }
+        match ended {
+            None if Instant::now() >= deadline => {
+                break Some(format!("the program was still running after {bound:?}"));
+            }
+            Some(at) if Instant::now() >= at + OUTPUT_GRACE => {
+                break Some(format!(
+                    "a program the step started still held its output {OUTPUT_GRACE:?} after \
+                     the step ended"
+                ));
+            }
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
     };
-    let collect = |receiver: &mpsc::Receiver<Vec<u8>>| {
-        receiver
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| format!("{step}: the program's output did not end"))
-    };
+    if let Some(failure) = failure {
+        let left = end_group(&mut child, group, &mut streams);
+        if left.is_empty() {
+            return Err(format!("{step}: {failure}; its group was ended"));
+        }
+        return Err(format!(
+            "{step}: {failure}; its group was not ended whole: {}",
+            left.join(", ")
+        ));
+    }
+    let status = child
+        .wait()
+        .unwrap_or_else(|error| panic!("{step}: the program could not be collected: {error}"));
+    let [(_, stdout), (_, stderr)] = streams;
     Ok(Output {
         status,
-        stdout: collect(&stdout)?,
-        stderr: collect(&stderr)?,
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
     })
 }
 
 /// [`bounded_result`] for a step that has nothing to do with its failure but to stop: the step
-/// fails, naming itself.
+/// fails, naming itself, once its group is ended.
 fn bounded(command: &mut Command, bound: Duration, step: &str) -> Output {
     bounded_result(command, bound, step).unwrap_or_else(|failure| panic!("{failure}"))
 }

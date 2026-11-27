@@ -5186,6 +5186,7 @@ dependencies = [
  "kr-protocol",
  "kr-shell-integration",
  "kr-term",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.0",
