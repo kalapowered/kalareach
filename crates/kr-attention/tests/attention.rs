@@ -6309,9 +6309,9 @@ fn a_bounded_device_that_names_a_number_ahead_of_what_it_was_shown_learns_and_ch
         hidden_revision + 1,
         u64::MAX >> 4,
     ];
-    let mut answers = Vec::new();
-    for key in [&shown_key, &hidden_key, &never_raised] {
-        for named in past_what_it_was_shown {
+    for named in past_what_it_was_shown {
+        let mut answers = Vec::new();
+        for key in [&shown_key, &hidden_key, &never_raised] {
             let request = [naming(key, named)];
             attention
                 .check_revisions(&device, &request)
@@ -6322,23 +6322,18 @@ fn a_bounded_device_that_names_a_number_ahead_of_what_it_was_shown_learns_and_ch
             assert!(answer.acknowledged.is_empty(), "{key:?} {named}");
             assert_eq!(answer.stale, vec![key.clone()], "{named}");
             assert_eq!(answer.revision, U64::new(0), "nothing was recorded");
-            answers.push((
-                key == &shown_key,
-                answer.acknowledged.len(),
-                answer.stale.len(),
-            ));
+            answers.push(answer);
         }
+        let [_, hidden, never] = <[_; 3]>::try_from(answers).expect("one answer for each key");
+        assert_eq!(
+            AttentionAcknowledgeResult {
+                stale: vec![never_raised.clone()],
+                ..hidden
+            },
+            never,
+            "an item outside the device's history is answered as a key the host never held: {named}"
+        );
     }
-    let outside: BTreeSet<_> = answers
-        .iter()
-        .filter(|(shown, ..)| !shown)
-        .map(|(_, taken, stale)| (*taken, *stale))
-        .collect();
-    assert_eq!(
-        outside.len(),
-        1,
-        "an item outside the device's history is answered as a key the host never held"
-    );
 
     assert_eq!(
         attention
@@ -6517,50 +6512,174 @@ fn a_token_shown_to_one_device_acknowledges_nothing_for_another_device_of_the_sa
 
 // ----- One place an item is dropped -------------------------------------------------------------
 
+/// The name of the function a line of source opens, when it opens one: the word after the first
+/// `fn` of the line, whatever stands before it (a visibility, `const`, `async`, `unsafe`).
+fn function_opened_by(trimmed: &str) -> Option<String> {
+    let at = trimmed.match_indices("fn ").map(|(at, _)| at).find(|at| {
+        trimmed[..*at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !(before.is_alphanumeric() || before == '_'))
+    })?;
+    let name: String = trimmed[at + 3..]
+        .chars()
+        .take_while(|character| character.is_alphanumeric() || *character == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Every line of `source` outside a `//` comment that holds the text `dropped`, each with the
+/// function it stands in (empty outside one), sorted. The text is the one thing every write of the
+/// engine's count has to spell, so no form of write, and no helper, alias or replacement, escapes
+/// the list.
+fn lines_naming_the_dropped_count(source: &str) -> Vec<(String, String)> {
+    let mut inside = String::new();
+    let mut found = Vec::new();
+    for line in source.lines() {
+        if line == "}" {
+            inside.clear();
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if let Some(name) = function_opened_by(trimmed) {
+            inside = name;
+        }
+        if trimmed.contains("dropped") {
+            found.push((inside.clone(), trimmed.to_owned()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The lines of the engine that name the dropped count: its field and its start, the reader, the
+/// restore of a stored count, the one write inside `drop_item`, and the field of what a store reads
+/// back.
+fn the_lines_that_name_the_dropped_count() -> Vec<(String, String)> {
+    let mut known: Vec<(String, String)> = [
+        ("", "dropped: u64,"),
+        ("new", "dropped: 0,"),
+        ("dropped", "pub const fn dropped(&self) -> u64 {"),
+        ("dropped", "self.dropped"),
+        ("install", "self.dropped = restored.dropped;"),
+        (
+            "drop_item",
+            "self.dropped = self.dropped.saturating_add(1);",
+        ),
+        ("", "pub(crate) dropped: u64,"),
+    ]
+    .into_iter()
+    .map(|(inside, line)| (inside.to_owned(), line.to_owned()))
+    .collect();
+    known.sort();
+    known
+}
+
 /// Letting go of an item for want of room is one function of the engine, and the count of what has
 /// been let go of rises there and nowhere else, so every drop the engine makes, and every later
 /// reason it has to make one, is counted once and is the one thing that writes a record of it. The
-/// scan reads the engine's own source: a write of the counter inside any other function, or the
-/// function missing, fails it.
+/// scan reads the whole of the engine's source and is closed: every line outside a comment that
+/// names the count is one of the known lines, each in the function it stands in today, so a write
+/// of any other form, in any other place, fails it, and so does a known line that is missing.
 #[test]
 fn the_dropped_count_rises_only_inside_drop_item() {
-    let source = include_str!("../src/engine.rs");
-    let code = source
-        .split("#[cfg(test)]")
-        .next()
-        .expect("the source has a part before its tests");
-    let mut inside = "";
-    let mut writers: BTreeSet<&str> = BTreeSet::new();
-    let mut defined: BTreeSet<&str> = BTreeSet::new();
-    for line in code.lines() {
-        let trimmed = line.trim();
-        for prefix in [
-            "fn ",
-            "pub fn ",
-            "pub(crate) fn ",
-            "pub const fn ",
-            "const fn ",
-            "pub(crate) const fn ",
-        ] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                inside = rest
-                    .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-                    .next()
-                    .expect("a function has a name");
-                defined.insert(inside);
-            }
-        }
-        let writes = trimmed.starts_with("self.dropped")
-            && (trimmed.contains(" = ") || trimmed.contains(" += "))
-            && !trimmed.contains("restored.dropped");
-        if writes {
-            writers.insert(inside);
-        }
-    }
-    assert!(defined.contains("drop_item"), "the engine has one");
     assert_eq!(
-        writers,
-        BTreeSet::from(["drop_item"]),
-        "the count rises in no other function"
+        lines_naming_the_dropped_count(include_str!("../src/engine.rs")),
+        the_lines_that_name_the_dropped_count(),
+        "the count is named in no other line, and written in no other function than drop_item"
     );
+}
+
+/// The scan of the dropped count refuses each other form of write: the engine with one added, or
+/// with its own write changed or moved, no longer reads as the known lines.
+#[test]
+fn the_scan_of_the_dropped_count_refuses_every_other_form_of_write() {
+    let source = include_str!("../src/engine.rs");
+    let known = the_lines_that_name_the_dropped_count();
+    assert_eq!(
+        lines_naming_the_dropped_count(source),
+        known,
+        "the scan accepts the engine as it stands"
+    );
+    let write = "self.dropped = self.dropped.saturating_add(1);";
+    let with = |base: &str, body: &str| format!("{base}\nimpl Engine {{\n{body}\n}}\n");
+    let variants = [
+        (
+            "a stored count raised by one",
+            source.replace(
+                "self.dropped = restored.dropped;",
+                "self.dropped = restored.dropped + 1;",
+            ),
+        ),
+        (
+            "a second write inside drop_item",
+            source.replace(write, &format!("{write}\n        self.dropped += 1;")),
+        ),
+        (
+            "a subtraction in a function of another visibility",
+            with(
+                source,
+                "    pub(super) fn bump(&mut self) {\n        self.dropped -= 1;\n    }",
+            ),
+        ),
+        (
+            "a product in an async function",
+            with(
+                source,
+                "    async fn bump(&mut self) {\n        self.dropped *= 2;\n    }",
+            ),
+        ),
+        (
+            "an assignment in an unsafe function",
+            with(
+                source,
+                "    unsafe fn bump(&mut self) {\n        self.dropped = 0;\n    }",
+            ),
+        ),
+        (
+            "an assignment broken after the sign",
+            with(
+                source,
+                "    fn bump(&mut self) {\n        self.dropped =\n            0;\n    }",
+            ),
+        ),
+        (
+            "an alias",
+            with(
+                source,
+                "    fn bump(&mut self) {\n        let count = &mut self.dropped;\n        *count = 0;\n    }",
+            ),
+        ),
+        (
+            "a replacement",
+            with(
+                source,
+                "    fn bump(&mut self) {\n        std::mem::replace(&mut self.dropped, 0);\n    }",
+            ),
+        ),
+        (
+            "a helper that names the count",
+            with(
+                source,
+                "    fn raise_dropped(&mut self) {\n        self.bump();\n    }",
+            ),
+        ),
+        (
+            "the write moved to another function",
+            with(
+                &source.replace(write, ""),
+                &format!("    fn elsewhere(&mut self) {{\n        {write}\n    }}"),
+            ),
+        ),
+    ];
+    for (form, changed) in variants {
+        assert_ne!(changed, source, "{form} changes the source");
+        assert_ne!(
+            lines_naming_the_dropped_count(&changed),
+            known,
+            "the scan refuses {form}"
+        );
+    }
 }
