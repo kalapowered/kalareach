@@ -1543,8 +1543,8 @@ enum FileAtRestart {
 
 /// The owner accepts `input_frame_bytes` 4096, then writes 100 by hand, which the host refuses; the
 /// daemon stops, the file is put in the state `file` names, and a daemon starts again. Returns the
-/// number the new daemon holds and the value its row prints.
-async fn restart_after_a_refused_number(file: FileAtRestart) -> (u64, String) {
+/// number the new daemon holds, the value its row prints and the row's words.
+async fn restart_after_a_refused_number(file: FileAtRestart) -> (u64, String, Option<String>) {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -1606,37 +1606,49 @@ async fn restart_after_a_refused_number(file: FileAtRestart) -> (u64, String) {
         .find(|ceiling| ceiling.key == "limits.input_frame_bytes")
         .expect("the limit's row");
     drop(controller);
-    (held, row.value.as_str().to_owned())
+    let printed = row.value.as_str().to_owned();
+    (
+        held,
+        printed,
+        row.narrowed_by.0.map(|said| said.as_str().to_owned()),
+    )
 }
 
 /// KR-REQ-09.22: a limit this host accepted stays in force across a restart after the owner wrote
 /// a number the host refused, while the file still holds that number. The copy this host keeps of
 /// what it accepted holds the number in force where the document held a refused one, so the next
-/// start never reads the refused number against the compiled maximum.
+/// start never reads the refused number against the compiled maximum. A daemon that starts below
+/// the maximum says what connections that are already open keep, from the start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_limit_accepted_before_a_refused_number_stands_across_a_restart() {
-    let (held, printed) =
+    let (held, printed, words) =
         restart_after_a_refused_number(FileAtRestart::StillHoldsTheRefusedNumber).await;
     assert_eq!(held, 4_096, "not the compiled maximum");
     assert_eq!(printed, "4096", "and the row prints it");
+    let words = words.expect("a daemon that starts below the maximum has words");
+    assert!(words.contains("connections already open keep"), "{words}");
 }
 
 /// KR-REQ-09.22: the same, when the file is gone at the restart: a document nobody can read decides
 /// nothing, so the number in the copy is the one in force.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_limit_accepted_before_a_refused_number_stands_when_the_file_is_gone_at_a_restart() {
-    let (held, printed) = restart_after_a_refused_number(FileAtRestart::Gone).await;
+    let (held, printed, words) = restart_after_a_refused_number(FileAtRestart::Gone).await;
     assert_eq!(held, 4_096, "not the compiled maximum");
     assert_eq!(printed, "4096", "and the row prints it");
+    let words = words.expect("a daemon that starts below the maximum has words");
+    assert!(words.contains("connections already open keep"), "{words}");
 }
 
 /// KR-REQ-09.22: the same, when the file cannot be read at the restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_limit_accepted_before_a_refused_number_stands_when_the_file_is_unreadable_at_a_restart()
 {
-    let (held, printed) = restart_after_a_refused_number(FileAtRestart::CannotBeRead).await;
+    let (held, printed, words) = restart_after_a_refused_number(FileAtRestart::CannotBeRead).await;
     assert_eq!(held, 4_096, "not the compiled maximum");
     assert_eq!(printed, "4096", "and the row prints it");
+    let words = words.expect("a daemon that starts below the maximum has words");
+    assert!(words.contains("connections already open keep"), "{words}");
 }
 
 /// The revision of the document this environment's registry records as accepted.
