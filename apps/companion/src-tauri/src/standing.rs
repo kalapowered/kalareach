@@ -71,6 +71,7 @@ const OPEN_WITHIN: Duration = Duration::from_secs(20);
 /// The longest wait after `failures` attempts in a row: the ceiling of the client library's
 /// reconnect ladder (section 23) before its jitter. The recheck of a view that lost its connection
 /// waits this long, because the views of one opening are counted by this code and not by a loop.
+/// The ladder is built plainly: it is read for its ceiling, which a spread first wait leaves as it is.
 fn pause(failures: u32) -> Duration {
     let mut ladder = kr_client::reconnect::ReconnectLoop::new();
     for _ in 0..failures.min(16) {
@@ -1375,7 +1376,7 @@ impl PairedLinks {
             Begin::Reaching => None,
         };
         let mut refused: Option<ErrorCode> = None;
-        let mut backoff = kr_client::reconnect::ReconnectLoop::new();
+        let mut backoff = kr_client::reconnect::ReconnectLoop::spreading_first_wait();
         loop {
             if let Some(held) = link.take() {
                 // A link that was made and has ended starts the asks over: a refusal from before
@@ -1398,7 +1399,9 @@ impl PairedLinks {
             loop {
                 // Jittered, growing while the host does not answer, and starting over only once a
                 // link has lasted: a link that opens and closes at once is not reached again at
-                // network speed, and a host's openings that lose one network do not all return together.
+                // network speed. The first wait is drawn between 250 ms and one second and each later
+                // one between 250 ms and a ceiling that doubles, so a host's openings that lose one
+                // network do not all return at one instant.
                 tokio::time::sleep(backoff.disconnected()).await;
                 if !self.is_current(session_id, &opening) {
                     return;

@@ -973,7 +973,9 @@ pub async fn keep<R, A, F>(
     A: FnMut() -> F + Send,
     F: std::future::Future<Output = Attempt> + Send,
 {
-    let mut backoff = kr_client::reconnect::ReconnectLoop::new();
+    // The first wait is spread, so that the devices of a host that lost its network do not all dial
+    // at one instant.
+    let mut backoff = kr_client::reconnect::ReconnectLoop::spreading_first_wait();
     // The connection supervised last, which the owner may still hold.
     let mut last: Option<Arc<Session>> = None;
     loop {
