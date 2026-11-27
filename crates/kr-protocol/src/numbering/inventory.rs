@@ -484,9 +484,6 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "ActionObservation.subject_revision",
     "AgentDraftAddAttachmentParams.expected_revision",
     "AnswerRecord.question_revision",
-    "AttentionItem.occurrences",
-    "AuthorityFeedStatus.unacknowledged_records",
-    "AuthorityRevisionNotice.evidence_from",
     "DescriptionFacts.revision",
     "DescriptionFactsRequest.after",
     "DescriptionProvenance.context_revision",
@@ -499,25 +496,17 @@ pub const PENDING_OPEN_ROWS: &[&str] = &[
     "HeldShare.display_number",
     "LocalAccess.sequence",
     "LocalAccessAck.sequence",
-    "MethodEntry.version",
-    "MutationRequest.method_version",
     "NamedQuestionPreview.revision",
     "Notification.sequence",
-    "PairOwnerView.remaining_confirmations",
-    "PairStatus.open.remaining_confirmations",
     "Question.revision",
     "QuestionAnswerParams.expected_revision",
     "QuestionCancelParams.expected_revision",
     "QuestionResolveResult.revision",
-    "Receipt.method_version",
     "Receipt.revision",
-    "RendezvousMessage.refused.remaining_confirmations",
-    "Request.method_version",
     "SessionSummary.display_number",
     "ShareOffer.display_number",
     "WorkerDescriptor.display_number",
     "WorkerLaunchSpec.display_number",
-    "WorkflowAlert.sequence",
 ];
 
 /// The rows whose class is not known and which the change-log work finds out.
@@ -525,7 +514,6 @@ pub const PENDING_CHANGE_LOG_ROWS: &[&str] = &[
     "ActionObservation.source_cursor",
     "AttentionGap.from_sequence",
     "AttentionGap.to_sequence",
-    "AttentionReadResult.dropped",
     "DescriptionEvent.cursor",
     "DescriptionProvenance.source_cursor_from",
     "DescriptionProvenance.source_cursor_to",
@@ -536,8 +524,13 @@ pub const PENDING_CHANGE_LOG_ROWS: &[&str] = &[
 /// The rows whose class is not known and which the omission work finds out.
 pub const PENDING_OMISSION_ROWS: &[&str] = &[
     "AgentSnapshotResult.withheld_entries",
+    "AttentionReadResult.dropped",
     "VoiceWithheld.count",
 ];
+
+/// The rows that are tokens in a domain that does not exist yet, which the numbering work that
+/// owns them adds.
+pub const PENDING_TOKEN_ROWS: &[&str] = &["WorkflowAlert.sequence"];
 
 /// The rows whose class is not known and which the worker numbering work finds out.
 pub const PENDING_WORKER_ROWS: &[&str] = &[
@@ -558,13 +551,9 @@ pub const PENDING_WORKER_ROWS: &[&str] = &[
     "InputAck.sequence",
     "InputAck.through",
     "InputFrame.sequence",
-    "InputLaneReady.frames",
     "InputLeaseState.next_sequence",
-    "InputWindow.frames",
     "InputWriteParams.sequence",
     "InputWriteResult.sequence",
-    "LaneCredit.frames",
-    "LaneWindow.frames",
     "LaunchEditor.buffer_revision",
     "LaunchEditor.cwd_revision",
     "LaunchEditor.prompt_generation",
@@ -983,18 +972,19 @@ pub const TABLE: &[Group] = &[
     // workflow-alert-sequence
     Group {
         class: Class::Pending(
-            "the journal position of an alert: the automation journal gives every event of every grant the next position, and a paired device reads the position that `workflow.read` returns after its history filter has dropped the alerts of other grants; it is not known whether the gaps between the positions a device is shown tell it how many journal events came outside its grants or before its history",
+            "the journal position of an alert, which is a token in a domain of its own and not yet built: the automation journal gives every event of every grant the next position, so the gaps between the positions a paired device is shown count the journal events that came outside its grants; the device only compares the number, and the work that adds the alert domain draws it",
         ),
-        owner: Some(Owner::Open),
+        owner: Some(Owner::ItemRevisions),
         fields: &["WorkflowAlert.sequence"],
         types: &["U64"],
     },
     // method-version
     Group {
-        class: Class::Pending(
-            "the version of a method's schema, which a request names, a receipt echoes and the method table lists: this build implements version 1 only, so it may be a fixed format version like the ones above, or a number a device keeps and a later version could move; which work finds out",
-        ),
-        owner: Some(Owner::Open),
+        class: Class::Kept {
+            reason: "the version of a method's schema, which a request names, a receipt echoes and the method table lists: it is fixed by the build that wrote the request and this build implements version 1 only, so it counts nothing the host recorded",
+            readers: "every caller of the methods, the owner and a paired device, and the method table",
+        },
+        owner: None,
         fields: &[
             "MethodEntry.version",
             "MutationRequest.method_version",
@@ -1612,26 +1602,29 @@ pub const TABLE: &[Group] = &[
     },
     // authority-counts
     Group {
-        class: Class::Pending(
-            "how many retained revocation records are still awaiting acknowledgement from every enrolled host, whatever their age: whether a device whose history has a bound can read it, and learn from it how many records came before that history, is not read",
-        ),
-        owner: Some(Owner::Open),
+        class: Class::Kept {
+            reason: "how many retained revocation records still await acknowledgement from every enrolled host, whatever their age: it has no date and no relation to any history, and no result type embeds the struct that holds it today",
+            readers: "the host's own checks of the authority feed; no method result carries it",
+        },
+        owner: None,
         fields: &["AuthorityFeedStatus.unacknowledged_records"],
         types: &["integer"],
     },
     Group {
-        class: Class::Pending(
-            "how many names of a revision's fence evidence the daemon already has, which the notice carries as the start of the next page: which domain it takes, or whether it is a position of the worker's list that no reader sees, is not read",
-        ),
-        owner: Some(Owner::Open),
+        class: Class::Kept {
+            reason: "how many names of one revision's fence evidence the daemon already has, which the notice carries as the start of the next page: a position in a list between the daemon and a worker, not an event of a history",
+            readers: "the daemon and the worker; no paired device reads it",
+        },
+        owner: None,
         fields: &["AuthorityRevisionNotice.evidence_from"],
         types: &["integer"],
     },
     Group {
-        class: Class::Pending(
-            "how many failed confirmations an invitation still allows: it falls with every failed confirmation by anyone, and whether the count tells a device how many were tried before it asked is not read",
-        ),
-        owner: Some(Owner::Open),
+        class: Class::Kept {
+            reason: "how many failed confirmations an invitation still allows: it counts attempts against one invitation before any pairing, not events of a history, and no history bound applies before enrolment",
+            readers: "the owner through the pairing views, and the candidate that was refused",
+        },
+        owner: None,
         fields: &[
             "PairOwnerView.remaining_confirmations",
             "PairStatus.open.remaining_confirmations",
@@ -1640,26 +1633,28 @@ pub const TABLE: &[Group] = &[
         types: &["integer"],
     },
     Group {
-        class: Class::Pending(
-            "how many times a condition occurred, counting the occurrences that de-duplication suppressed: whether the count of a reader whose history has a bound includes the occurrences before it, and so tells it how much happened, is not read",
-        ),
-        owner: Some(Owner::Open),
+        class: Class::Kept {
+            reason: "how many times one condition occurred since it was first seen, counting the occurrences that de-duplication suppressed: an item whose condition was first seen before a reader's bound is not shown to that reader, so the count of an item it is shown never includes an occurrence before its history",
+            readers: "local callers and paired devices through the attention reads",
+        },
+        owner: None,
         fields: &["AttentionItem.occurrences"],
         types: &["U64"],
     },
     Group {
         class: Class::Pending(
-            "how many items the host dropped to stay inside its own bound: whether a reader with a bound is shown the host's count, or the count of the items its own history reaches, is for the log views to decide",
+            "how many items the host dropped to stay inside its own bound: the read filters the items and the gaps a viewer sees but not this count, so a device with a history bound is shown the host's count, which includes items from before its history and items of sessions it does not see; the omission work narrows it to what the reader's history reaches",
         ),
-        owner: Some(Owner::ChangeLog),
+        owner: Some(Owner::OmissionCounts),
         fields: &["AttentionReadResult.dropped"],
         types: &["U64"],
     },
     Group {
-        class: Class::Pending(
-            "the frames of an input window: a device's own window counts client frames, at a fixed limit that the host states, while the window the worker gives a lane and the credit it gives back count queue entries, two for each frame; whether a device that reads them can tell how much typing came before its attach is not read",
-        ),
-        owner: Some(Owner::WorkerNumbering),
+        class: Class::Kept {
+            reason: "the frames of an input window: a device's own window counts client frames at a fixed limit that the host states, and the window the worker gives a lane and the credit it gives back count queue entries of one lease epoch, two for each frame, at most the lane's fixed window: none counts typing before a reader's attach",
+            readers: "the controller and the worker on the lane, and a paired device for its own fixed window",
+        },
+        owner: None,
         fields: &[
             "InputLaneReady.frames",
             "InputWindow.frames",
@@ -2027,6 +2022,7 @@ mod tests {
             (Owner::ChangeLog, PENDING_CHANGE_LOG_ROWS),
             (Owner::WorkerNumbering, PENDING_WORKER_ROWS),
             (Owner::OmissionCounts, PENDING_OMISSION_ROWS),
+            (Owner::ItemRevisions, PENDING_TOKEN_ROWS),
         ] {
             let in_table: BTreeSet<&str> = TABLE
                 .iter()
@@ -2049,6 +2045,7 @@ mod tests {
                                 | Owner::ChangeLog
                                 | Owner::WorkerNumbering
                                 | Owner::OmissionCounts
+                                | Owner::ItemRevisions
                         )
                     ),
                     "{:?}: a pending row has an owner that no list names",
