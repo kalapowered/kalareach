@@ -681,9 +681,11 @@ async fn outcome_of(client: &mut Client<impl Codec>) -> Outcome {
 
 /// The receipt an action has, read from the worker this client is connected to.
 ///
-/// The worker answers a receipt read within a bound of its own, and when it cannot take its session
-/// in that time it refuses the read as transient ([`until_not_refused_as_transient`]), so the read
-/// is asked again until the suite's hung-test bound.
+/// The worker refuses a receipt read with the code for an unavailable store (`STORAGE_UNAVAILABLE`)
+/// when it cannot take its session within the take's bound, when its store does not answer within
+/// the store's bound, and when the store faults; a store fault also marks the journal as faulted,
+/// and a later mutation of the case meets that fault. Every one of these refusals is asked again
+/// ([`until_not_refused_as_transient`]) until the suite's hung-test bound.
 async fn receipt(
     client: &mut Client<impl Codec>,
     action_id: ActionId,
@@ -696,8 +698,8 @@ async fn receipt(
     .await
 }
 
-/// As [`receipt`], for a caller that has a deadline of its own to keep: the read is asked again no
-/// later than `deadline`.
+/// As [`receipt`], for a caller that has a deadline of its own to keep: no ask starts after
+/// `deadline`, and a read that is not answered by it fails the wait.
 async fn receipt_by(
     client: &mut Client<impl Codec>,
     action_id: ActionId,
@@ -745,21 +747,26 @@ const TRANSIENT_PAUSE_FIRST: std::time::Duration = std::time::Duration::from_mil
 /// The longest pause between two asks.
 const TRANSIENT_PAUSE_CEILING: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// A span of refusals above this is written to the log even when the read was answered in the
-/// end, so a worker that holds its session for long shows there and the asking does not hide it.
+/// A span of refusals above this is offered to the log even when the read was answered in the end.
+/// The line is a record that can be lost, since the writer may drop it, and not evidence that no
+/// longer span came.
 const TRANSIENT_SPAN_SHOWN: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Asks `read` again while the worker's only answer is the transient refusal it gives when it
-/// cannot take its session within a read's bound, and returns the first other answer.
+/// Asks `read` again while the worker's only answer is `STORAGE_UNAVAILABLE`, and returns the first
+/// other answer.
 ///
-/// That answer is `STORAGE_UNAVAILABLE`, which the protocol puts under `Transient`: an idempotent
-/// read may be asked again for it, under a backoff with jitter (`RetryCategory::Transient`). The
-/// pause between two asks is drawn from the upper half of a ceiling that doubles from 20 ms to 250
-/// ms, so it is never under 10 ms or over 250 ms. Any other answer, an error that is not this one
-/// included, is returned at once and is the caller's to judge. The asking ends at `deadline`,
-/// which is the suite's hung-test bound or a bound the caller keeps, and the case then fails with
-/// the count of the refusals and the span they covered. A read that is answered after a span of
-/// refusals above [`TRANSIENT_SPAN_SHOWN`] writes one line with both to the log.
+/// The protocol puts that code under `Transient`: an idempotent read may be asked again for it,
+/// under a backoff with jitter (`RetryCategory::Transient`). Every refusal of the read with this
+/// code is asked again, whatever caused it: the take's bound, the store's bound or a store fault.
+/// The pause between two asks is drawn from the upper half of a ceiling that doubles from 20 ms to
+/// 250 ms, so it is never under 10 ms or over 250 ms. Any other answer, an error that is not this
+/// one included, is returned at once and is the caller's to judge.
+///
+/// `deadline` holds for each ask. It is the suite's hung-test bound or a bound the caller keeps.
+/// No ask starts once it has come, an ask not answered by it is given up there, and an answer that
+/// comes after it does not pass. The wait then fails, and its text gives the count of the refusals,
+/// the span they covered and what the last one said. A read that is answered after a span of
+/// refusals above [`TRANSIENT_SPAN_SHOWN`] offers one line with the same to the log.
 async fn until_not_refused_as_transient(
     what: &str,
     deadline: std::time::Instant,
@@ -815,11 +822,14 @@ async fn try_until_not_refused_as_transient(
             if let Some(first) = first_ask
                 && first.elapsed() > TRANSIENT_SPAN_SHOWN
             {
-                // Said to the process's own standard error, which a passing case's output capture
-                // does not hold back, so the line is in the log of a run that passed.
+                // Offered to the process's own standard error, which a passing case's output
+                // capture does not hold back. The writer may drop the line, so it is a record that
+                // can be lost. The test thread's name is the case's name.
+                let thread = std::thread::current();
                 kr_worker::diagnostics::tell(format_args!(
-                    "{what}: the worker refused {refusals} asks as transient over {:?} before it \
-                     answered",
+                    "{what} in {}: the worker refused {refusals} asks as transient over {:?} \
+                     before it answered; the last refusal said: {last_refusal}",
+                    thread.name().unwrap_or("a thread with no name"),
                     first.elapsed()
                 ));
             }
