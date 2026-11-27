@@ -936,6 +936,45 @@ test.describe('the words in the top bar', () => {
     })
   }
 
+  test('a name that grows while the words keep their box says that more follows, with no resize and no scroll', async ({
+    page
+  }) => {
+    await openWindow(page, 480, LARGEST, 480)
+    await page.evaluate((name) => {
+      window.krTestHost?.reachAsPairedDevice()
+      window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name })
+    }, LONG_HOST_NAME)
+    const words = wordsOf(page)
+    await expect(words, 'the words name the paired host').toContainText('Connected to The shared build machine')
+    await menuOf(page).focus()
+    await page.keyboard.press(tabKeys().forward)
+    await expect(words, 'the Tab after the control reaches the words').toBeFocused()
+    await expect
+      .poll(async () => {
+        await page.keyboard.press('End')
+        return (await shown(page)).more
+      }, 'at the end of the name nothing follows')
+      .toBe('false')
+    const box = (): Promise<{ height: number; scrolled: number }> =>
+      page.evaluate(() => {
+        const element = document.querySelector('.topbar .connection') as HTMLElement
+        return { height: element.clientHeight, scrolled: element.scrollTop }
+      })
+    const read = await box()
+    expect(read.scrolled, 'the words are scrolled down').toBeGreaterThan(0)
+
+    // The same host, named by a longer name: the capped box is the size it was and has not scrolled,
+    // so neither its size nor a scroll tells the page to read it again.
+    const longer = `${LONG_HOST_NAME}, and the spare machine that stands beside it: spare-machine-0413.lab.internal.example.test`
+    await page.evaluate((name) => {
+      window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name })
+    }, longer)
+    await expect(words, 'the words name the host by its longer name').toContainText('the spare machine that stands beside it')
+    expect(await box(), 'the box has the size it had and the words have not scrolled').toEqual(read)
+    await expect(words, 'more of the longer name lies below what is shown').toHaveAttribute('data-more', 'true')
+    expect((await shown(page)).mask, 'the lower edge fades while more follows').not.toBe('none')
+  })
+
   test('a short reason at the largest size fits its window: no stop, no role and no fade', async ({ page }) => {
     await openWindow(page, 480, LARGEST)
     await page.evaluate((reason) => {

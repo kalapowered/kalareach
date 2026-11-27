@@ -63,9 +63,10 @@ function isNarrow(): boolean {
 /**
  * Whether the words in `ref` run past their box (one that bounds their height), and whether more of
  * them lie below what is shown. Both are read again when the box changes size, when the words
- * scroll and when `text` changes.
+ * scroll and when `text` changes: the words that show, since a change to them can leave the box its
+ * size and its scroll position as they were.
  */
-function useClipped(ref: RefObject<HTMLElement | null>, text: string | null): { clipped: boolean; more: boolean } {
+function useClipped(ref: RefObject<HTMLElement | null>, text: string): { clipped: boolean; more: boolean } {
   const [state, setState] = useState({ clipped: false, more: false })
   useLayoutEffect(() => {
     const element = ref.current
@@ -254,7 +255,16 @@ export function App(): ReactNode {
   // outside it, by its own control or by a choice. Where the focus goes then is decided by how it
   // closed: back to the control that opened it, or onto the page that was chosen.
   const words = useRef<HTMLSpanElement | null>(null)
-  const { clipped, more } = useClipped(words, connection === null ? null : connection.connected ? 'connected' : (connection.reason ?? ''))
+  // What the top bar says of the connection, worked out once: the line shows it, and the box that
+  // clips it is read again whenever it changes, since a host's name can make it longer while the box
+  // keeps its size and nothing scrolls.
+  const connectionWords =
+    connection === null
+      ? 'Checking the connection…'
+      : connection.connected
+        ? inContactWords(connection.paired, connection.host)
+        : lostLine(connection).words
+  const { clipped, more } = useClipped(words, connectionWords)
   const heldAtChange = useRef<HeldAtChange | null>(null)
   const narrow = useNarrow(heldAtChange)
   const [wasNarrow, setWasNarrow] = useState(narrow)
@@ -459,13 +469,9 @@ export function App(): ReactNode {
               {...(clipped ? { tabIndex: 0, role: 'group', 'aria-label': 'Connection status' } : {})}
             >
               {connection === null ? (
-                'Checking the connection…'
+                connectionWords
               ) : (
-                <StatusLine connected={connection.connected}>
-                  {connection.connected
-                    ? inContactWords(connection.paired, connection.host)
-                    : lostLine(connection).words}
-                </StatusLine>
+                <StatusLine connected={connection.connected}>{connectionWords}</StatusLine>
               )}
             </span>
           </span>
