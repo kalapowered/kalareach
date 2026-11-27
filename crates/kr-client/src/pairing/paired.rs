@@ -12,7 +12,7 @@
 //! either.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use kr_crypto::connect::PairedPeer;
 use kr_protocol::grant::OrganisationRequirement;
@@ -214,7 +214,33 @@ pub struct PendingAttempt {
     pub tries_left: Option<u32>,
 }
 
+/// Which attempt a stored attempt is: the host it is with and the invitation it answers.
+///
+/// A new invitation for the same host is another attempt, so a task of an earlier one never
+/// writes over, or removes, the later one's file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AttemptKey {
+    /// The host's device identity.
+    pub host_device_id: DeviceId,
+    /// The invitation the attempt answers.
+    pub invitation_id: InvitationId,
+}
+
+crate::debug_fields!(AttemptKey {
+    host_device_id,
+    invitation_id
+});
+
 impl PendingAttempt {
+    /// The key of this attempt.
+    #[must_use]
+    pub const fn key(&self) -> AttemptKey {
+        AttemptKey {
+            host_device_id: self.host_device_id,
+            invitation_id: self.invitation_id,
+        }
+    }
+
     /// What this device needs to reach the host as the device it will become, read from what the
     /// attempt already holds of the host.
     #[must_use]
@@ -277,11 +303,54 @@ enum AttemptStanding {
     Absent,
 }
 
+/// What the paired-host file holds, as one read finds it.
+pub enum Records {
+    /// There is no file: this device has recorded no host.
+    Absent,
+    /// The file reads, and these are its hosts, which may be none.
+    Present(Vec<PairedHost>),
+    /// The file is there and cannot be read: damaged, not a regular file, or of a later version.
+    Unreadable(PairingFailure),
+}
+
+crate::debug_as_name!(Records);
+
+/// How a forget of a paired host and of the attempt that waits for it ended.
+///
+/// An error is returned in place of this only when nothing changed. Once a file was removed, the
+/// answer says what stands, so the caller never reads a partial forget as an untouched one.
+pub enum ForgetOutcome {
+    /// The host's record is of another pairing than the one named: nothing changed.
+    Changed,
+    /// The host is no longer paired. `attempt_ended` is the attempt this call removed, and
+    /// `write_error` the failure of the write or of the flush that was to make the end durable: the
+    /// forget is finished, and what stands on disk is not yet proved.
+    Gone {
+        /// The attempt this call removed, if it removed one.
+        attempt_ended: Option<AttemptKey>,
+        /// What kept the end from being proved durable, if anything did.
+        write_error: Option<PairingFailure>,
+    },
+    /// The host is still paired, or its record could not be read again. `attempt_ended` says
+    /// whether the attempt went before the failure.
+    Kept {
+        /// The attempt this call removed, if it removed one.
+        attempt_ended: Option<AttemptKey>,
+        /// Why the host could not be removed.
+        error: PairingFailure,
+    },
+}
+
+crate::debug_as_name!(ForgetOutcome);
+
 /// The paired-host records and the waiting attempt, in one directory of the application's own.
 pub struct PairedHosts {
     directory: PathBuf,
     /// Serialises this process's read-modify-write of the records.
     writing: Mutex<()>,
+    /// What a case of this crate holds or fails.
+    #[cfg(any(test, feature = "testing"))]
+    seams: seams::Seams,
 }
 
 crate::debug_as_name!(PairedHosts);
@@ -305,6 +374,8 @@ impl PairedHosts {
         Ok(Self {
             directory,
             writing: Mutex::new(()),
+            #[cfg(any(test, feature = "testing"))]
+            seams: seams::Seams::default(),
         })
     }
 
@@ -589,7 +660,163 @@ impl PairedHosts {
         }
     }
 
+    /// What the paired-host file holds. It takes no lock: a reader that acts on what it reads asks
+    /// [`Self::act_if`] or [`Self::forget_if`] instead.
+    #[must_use]
+    pub fn records(&self) -> Records {
+        read_records(&self.directory)
+    }
+
+    /// Runs `act` only if `check` holds for the records, with the records' writer lock held across
+    /// the check and the act, so no record can be written between them in this process.
+    ///
+    /// The check sees all three states of the records. It answers `None` when the check fails, and
+    /// otherwise the result of `act`.
+    ///
+    /// `act` must not await, wait on the network or on a turn, take a lock that a holder of this
+    /// lock may be waiting for, or call a member of this type: the lock does not re-enter. A
+    /// closure's type cannot bar that, so every caller's case runs under a deadline.
+    pub fn act_if<T>(
+        &self,
+        check: impl FnOnce(&Records) -> bool,
+        act: impl FnOnce() -> std::io::Result<T>,
+    ) -> Option<std::io::Result<T>> {
+        let guard = self.lock();
+        if !check(&self.records_held(&guard)) {
+            return None;
+        }
+        #[cfg(any(test, feature = "testing"))]
+        seams::pass(&self.seams.act_held);
+        Some(act())
+    }
+
+    /// Forgets the host `host_device_id` of the pairing that gave this device `pairing`, and ends
+    /// the waiting attempt that names the host, in one hold of the writer lock.
+    ///
+    /// The attempt goes first, then the host's record. The answer is [`ForgetOutcome::Gone`] without
+    /// an error only after the folder that held the attempt was flushed: by the write of the hosts
+    /// file when the host was listed, and by a flush of its own when it was not, and also when the
+    /// attempt's name was already absent, so a retry after a failed flush proves it. A failure after
+    /// the attempt was removed is part of the answer, never an error that says nothing changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure when nothing changed: the records cannot be read, or a readable attempt
+    /// of the host could not be removed.
+    pub fn forget_if(
+        &self,
+        host_device_id: DeviceId,
+        pairing: DeviceId,
+    ) -> Result<ForgetOutcome, PairingFailure> {
+        let guard = self.lock();
+        let hosts = match self.records_held(&guard) {
+            Records::Unreadable(failure) => return Err(failure),
+            Records::Absent => Vec::new(),
+            Records::Present(hosts) => hosts,
+        };
+        if hosts
+            .iter()
+            .any(|held| held.host_device_id == host_device_id && held.device_id != pairing)
+        {
+            return Ok(ForgetOutcome::Changed);
+        }
+        let listed = hosts
+            .iter()
+            .any(|held| held.host_device_id == host_device_id);
+        let attempt_ended = self.end_attempt_naming(host_device_id)?;
+        if !listed {
+            let write_error = kr_flush::flush_directory(&self.directory, kr_flush::NameKind::File)
+                .err()
+                .map(|error| {
+                    store_failed(crate::shown!(
+                        "{}: {}",
+                        Shown::root(&self.directory),
+                        Shown::io(&error)
+                    ))
+                });
+            return Ok(ForgetOutcome::Gone {
+                attempt_ended,
+                write_error,
+            });
+        }
+        let rest = hosts
+            .into_iter()
+            .filter(|held| held.host_device_id != host_device_id)
+            .collect();
+        Ok(match self.write_hosts(rest) {
+            Ok(()) => ForgetOutcome::Gone {
+                attempt_ended,
+                write_error: None,
+            },
+            // A write that failed after the rename leaves the host unlisted, and a host that is no
+            // longer listed is forgotten whatever the write said.
+            Err(error) => match self.records_held(&guard) {
+                Records::Absent => ForgetOutcome::Gone {
+                    attempt_ended,
+                    write_error: Some(error),
+                },
+                Records::Present(left)
+                    if !left
+                        .iter()
+                        .any(|held| held.host_device_id == host_device_id) =>
+                {
+                    ForgetOutcome::Gone {
+                        attempt_ended,
+                        write_error: Some(error),
+                    }
+                }
+                Records::Present(_) | Records::Unreadable(_) => ForgetOutcome::Kept {
+                    attempt_ended,
+                    error,
+                },
+            },
+        })
+    }
+
+    /// Removes the stored attempt when it reads and names `host_device_id`, and says which one it
+    /// was. An attempt that names another host, or cannot be read, is left where it is.
+    fn end_attempt_naming(
+        &self,
+        host_device_id: DeviceId,
+    ) -> Result<Option<AttemptKey>, PairingFailure> {
+        let Ok(Some(stored)) = self.waiting_attempt() else {
+            return Ok(None);
+        };
+        if stored.host_device_id != host_device_id {
+            return Ok(None);
+        }
+        let failed = |detail: Shown| {
+            store_failed(crate::shown!(
+                "{}: {}",
+                Shown::within(&self.directory, ATTEMPT_FILE),
+                detail
+            ))
+        };
+        #[cfg(any(test, feature = "testing"))]
+        if seams::is_on(&self.seams.attempt_removal_fault) {
+            return Err(failed(Shown::said("a test made this removal fail")));
+        }
+        match std::fs::remove_file(self.directory.join(ATTEMPT_FILE)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(Shown::io(&error))),
+        }
+        Ok(Some(stored.key()))
+    }
+
+    /// What the paired-host file holds, read while the caller holds the writer lock.
+    fn records_held(&self, _writing: &MutexGuard<'_, ()>) -> Records {
+        read_records(&self.directory)
+    }
+
     fn write_hosts(&self, hosts: Vec<PairedHost>) -> Result<(), PairingFailure> {
+        #[cfg(any(test, feature = "testing"))]
+        if seams::is_on(&self.seams.hosts_write_fault) {
+            return Err(store_failed(crate::shown!(
+                "{}: a test made this write fail",
+                Shown::within(&self.directory, HOSTS_FILE)
+            )));
+        }
         let bytes = serde_json::to_vec(&HostsFile {
             version: FORMAT_VERSION,
             hosts,
@@ -634,8 +861,25 @@ impl PairedHosts {
 ///
 /// As [`PairedHosts::list`].
 pub(super) fn read_hosts(directory: &Path) -> Result<Vec<PairedHost>, PairingFailure> {
+    match read_records(directory) {
+        Records::Absent => Ok(Vec::new()),
+        Records::Present(hosts) => Ok(hosts),
+        Records::Unreadable(failure) => Err(failure),
+    }
+}
+
+/// What the paired-host file in `directory` holds.
+fn read_records(directory: &Path) -> Records {
+    match read_hosts_file(directory) {
+        Ok(None) => Records::Absent,
+        Ok(Some(hosts)) => Records::Present(hosts),
+        Err(failure) => Records::Unreadable(failure),
+    }
+}
+
+fn read_hosts_file(directory: &Path) -> Result<Option<Vec<PairedHost>>, PairingFailure> {
     let Some(bytes) = read_in(directory, HOSTS_FILE)? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let file: HostsFile = serde_json::from_slice(&bytes).map_err(|error| {
         store_failed(unreadable_host(&bytes).map_or_else(
@@ -656,7 +900,7 @@ pub(super) fn read_hosts(directory: &Path) -> Result<Vec<PairedHost>, PairingFai
             FORMAT_VERSION
         )));
     }
-    Ok(file.hosts)
+    Ok(Some(file.hosts))
 }
 
 fn read_in(directory: &Path, name: &'static str) -> Result<Option<Vec<u8>>, PairingFailure> {
@@ -709,6 +953,122 @@ fn unreadable_attempt(bytes: &[u8]) -> Option<Shown> {
     serde_json::from_value::<InvitationId>(invitation.clone())
         .ok()
         .map(|invitation| crate::shown!("{}", invitation.get()))
+}
+
+/// The holds and faults a case of this crate puts in the way of the records' writes, compiled in
+/// for the cases and in no shipped build.
+#[cfg(any(test, feature = "testing"))]
+mod seams {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, PoisonError, mpsc};
+    use std::time::Duration;
+
+    /// The longest the code waits at a hold that nothing lets go: a case that failed does not leave
+    /// a thread waiting for good.
+    const HOLD_LIMIT: Duration = Duration::from_secs(60);
+
+    /// The code's side of a hold: it says it arrived, and waits to be let go.
+    pub(super) struct Gate {
+        reached: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    /// A case's side of a hold.
+    pub struct Held {
+        reached: mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+    }
+
+    impl Held {
+        /// Whether the code reached the hold within `limit`.
+        #[must_use]
+        pub fn wait_reached(&self, limit: Duration) -> bool {
+            self.reached.recv_timeout(limit).is_ok()
+        }
+
+        /// Lets the code go on. Dropping the hold does the same.
+        pub fn release(self) {
+            let _ = self.release.send(());
+        }
+    }
+
+    /// A failure a case switched on, which stays on until this is dropped.
+    pub struct Fault<'a>(&'a AtomicBool);
+
+    impl Drop for Fault<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct Seams {
+        /// In `act_if`, after the check held and before the act, with the writer lock held.
+        pub(super) act_held: Mutex<Option<Gate>>,
+        /// In `forget_if`, where it removes a readable attempt.
+        pub(super) attempt_removal_fault: AtomicBool,
+        /// In `write_hosts`, before the file is written.
+        pub(super) hosts_write_fault: AtomicBool,
+    }
+
+    pub(super) fn arm(slot: &Mutex<Option<Gate>>) -> Held {
+        let (reached, arrived) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Gate {
+            reached,
+            release: released,
+        });
+        Held {
+            reached: arrived,
+            release,
+        }
+    }
+
+    /// Stops at the hold armed in `slot`, if one is, until the case lets it go. A hold is used once.
+    pub(super) fn pass(slot: &Mutex<Option<Gate>>) {
+        let gate = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(gate) = gate {
+            let _ = gate.reached.send(());
+            let _ = gate.release.recv_timeout(HOLD_LIMIT);
+        }
+    }
+
+    pub(super) fn fault(flag: &AtomicBool) -> Fault<'_> {
+        flag.store(true, Ordering::SeqCst);
+        Fault(flag)
+    }
+
+    pub(super) fn is_on(flag: &AtomicBool) -> bool {
+        flag.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub use seams::{Fault, Held};
+
+/// What a case puts in the way of the records' writes.
+#[cfg(any(test, feature = "testing"))]
+impl PairedHosts {
+    /// Holds the next [`Self::act_if`] whose check held, with the writer lock taken, until the
+    /// hold is released.
+    #[must_use]
+    pub fn hold_act_if(&self) -> Held {
+        seams::arm(&self.seams.act_held)
+    }
+
+    /// Makes the removal of a readable attempt by [`Self::forget_if`] fail until the fault is
+    /// dropped.
+    #[must_use]
+    pub fn fail_attempt_removal(&self) -> Fault<'_> {
+        seams::fault(&self.seams.attempt_removal_fault)
+    }
+
+    /// Makes a write of the paired-host file fail before it writes anything, until the fault is
+    /// dropped.
+    #[must_use]
+    pub fn fail_hosts_write(&self) -> Fault<'_> {
+        seams::fault(&self.seams.hosts_write_fault)
+    }
 }
 
 #[cfg(test)]

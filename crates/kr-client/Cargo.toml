@@ -82,6 +82,9 @@ kr-transport = { workspace = true, features = ["testing"] }
 # A disposable owner-only host tree, so a local endpoint in a test lives on the internal disk and
 # disappears with the test.
 kr-ipc = { workspace = true, features = ["testing"] }
+# A flush of a directory that a case makes fail, so a store's write that renames a file and then
+# flushes fails after the name was given.
+kr-flush = { workspace = true, features = ["testing"] }
 # The transport's contract is checked against a TLS server the test starts on loopback, so the
 # test issues that server's certificates and answers the handshake itself.
 rcgen.workspace = true
