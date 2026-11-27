@@ -355,6 +355,10 @@ const PAIR_COUNT_SQL: &str = "SELECT COUNT(*) FROM versions WHERE change_set_id 
 /// Built from the rows in one snapshot, outside any authority hold, and kept in step with them by
 /// every version this store stores and deletes. The two numbers it was built at tell a later call
 /// whether a writer this store does not know of has stored or deleted a version since.
+///
+/// The two numbers stand for the rows only while every writer moves the counter on when it stores
+/// a version, and no writer changes the date a stored version has: a writer that does either
+/// leaves a list that the numbers cannot tell is out of date.
 #[derive(Debug)]
 struct Dates {
     /// The counter the list was built at, moved on by every version stored since.
@@ -1137,18 +1141,18 @@ impl Store {
         };
         let mut floor = None;
         for &(version, date) in &dates.list {
+            #[cfg(feature = "fault-injection")]
+            if let Some(probe) = &self.seams.probe {
+                probe
+                    .floor_steps
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             if date < bound.get() {
                 // Everything below this version is out of reach as well.
                 floor = None;
             } else if floor.is_none() {
                 floor = Some(version);
             }
-        }
-        #[cfg(feature = "fault-injection")]
-        if let Some(probe) = &self.seams.probe {
-            probe
-                .floor_steps
-                .fetch_add(dates.list.len() as u64, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(floor.map(ChangeSetVersion::new))
     }
@@ -4135,6 +4139,52 @@ mod tests {
             floor_of(&mut store, change_set_id, 175),
             floor_by_query(&store, change_set_id, 175),
             "the next call answers what the rows answer"
+        );
+    }
+
+    /// A version is dated by the clock or by the latest date a retained version has, whichever is
+    /// later, and a version that was deleted is no longer retained: the date it had does not hold
+    /// the next version's date up.
+    #[test]
+    fn a_version_is_dated_by_the_latest_date_that_is_retained_after_a_delete() {
+        let mut store = store();
+        let reading = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        store.set_clock(Some(std::sync::Arc::new({
+            let reading = std::sync::Arc::clone(&reading);
+            move || TimestampMs::new(reading.load(std::sync::atomic::Ordering::SeqCst))
+        })));
+        let change_set_id = change_set(&mut store);
+        let retained = |store: &Store| -> Vec<(u64, u64)> {
+            store
+                .versions(change_set_id)
+                .expect("the versions read")
+                .iter()
+                .map(|row| (row.version.get(), row.captured_at_ms.get()))
+                .collect()
+        };
+        for clock in [100, 300] {
+            reading.store(clock, std::sync::atomic::Ordering::SeqCst);
+            insert(&mut store, change_set_id, &[], None).expect("a version");
+        }
+        assert_eq!(retained(&store), [(1, 100), (2, 300)]);
+
+        store
+            .delete_version_if_unheld(change_set_id, ChangeSetVersion::new(2), None)
+            .expect("the version with the latest date is deleted");
+        reading.store(150, std::sync::atomic::Ordering::SeqCst);
+        insert(&mut store, change_set_id, &[], None).expect("a version");
+        assert_eq!(
+            retained(&store),
+            [(1, 100), (3, 150)],
+            "the clock is later than the latest date that is retained, so the clock dates it"
+        );
+
+        reading.store(120, std::sync::atomic::Ordering::SeqCst);
+        insert(&mut store, change_set_id, &[], None).expect("a version");
+        assert_eq!(
+            retained(&store),
+            [(1, 100), (3, 150), (4, 150)],
+            "the clock is earlier than the latest date that is retained, so that date dates it"
         );
     }
 
