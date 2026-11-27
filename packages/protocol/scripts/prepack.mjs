@@ -7,9 +7,9 @@
  *
  * - `types/`, the declarations, so a consumer reads this package's types rather than compiling its
  *   source under its own compiler settings;
- * - `fixtures/`, the cross-language vectors for the types and the codec this package publishes, so
- *   a consumer can hold the release to the same bytes the Rust implementation is held to without a
- *   checkout of this repository;
+ * - `fixtures/`, the cross-language vectors of the protocol this package publishes, so a consumer
+ *   can hold the release to the same bytes the Rust implementation is held to without a checkout of
+ *   this repository;
  * - `provenance.json`, which names the revision the release was packed from, so a consumer that
  *   pins a revision can check that the archive it holds is that revision rather than trusting a
  *   file name.
@@ -28,8 +28,13 @@ import { fileURLToPath } from 'node:url'
 const packageDirectory = dirname(dirname(fileURLToPath(import.meta.url)))
 const repositoryRoot = join(packageDirectory, '..', '..')
 
-/** The vector directories for the types and the codec this package publishes. */
-const FIXTURES = ['accounts', 'cbor', 'crypto', 'metrics', 'pairing', 'protocol', 'push', 'service']
+/**
+ * The vector directories this package publishes. `fixture-areas.json` also names, with a reason,
+ * each directory under `fixtures/` that stays out, and a test fails for a directory on neither list.
+ */
+const FIXTURES = JSON.parse(
+  readFileSync(join(packageDirectory, 'scripts', 'fixture-areas.json'), 'utf8')
+).released
 
 function git (...args) {
   return execFileSync('git', ['-C', repositoryRoot, ...args], { encoding: 'utf8' }).trim()

@@ -18,17 +18,18 @@ The Windows half of that path, and the identity behind every signature on it, is
 
 | Asset | What it is |
 | --- | --- |
-| `kalareach-protocol-<version>+<commit>.tgz` | The protocol package: the generated types, the type declarations, the JSON Schema, the KR-CBOR-1 codec, the conformance vectors under `fixtures/` for the `accounts`, `cbor`, `crypto`, `metrics`, `pairing`, `protocol`, `push` and `service` areas, and a `provenance.json` naming the commit it was packed from |
+| `kalareach-protocol-<version>+<commit>.tgz` | The protocol package: the generated types, the type declarations, the JSON Schema, the KR-CBOR-1 codec, the conformance vectors under `fixtures/` for the `accounts`, `cbor`, `crypto`, `metrics`, `pairing`, `protocol`, `push`, `relay` and `service` areas, and a `provenance.json` naming the commit it was packed from |
 | `kalareach-plugin-sdk-<version>+<commit>.tgz` | The plugin SDK package: the manifest types, the package contract as data, the JSON Schema and the published WIT file |
 | `SHA512SUMS` | The sha512 of each archive, in the format `sha512sum -c` reads, and above it the same digest in the `sha512-<base64>` form a lockfile records as an integrity |
 
 `<commit>` is the first twelve characters of the commit the archives were packed from. Both packages
 carry the same version, because one release publishes one version of both.
 
-The vector areas the protocol package carries are the ones for the types and the codec it publishes.
-`fixtures/relay` is not among them: the relay lease and receipt types are checked in this repository
-and in the relay implementation, and a consumer that needs those vectors reads them from a checkout
-rather than from this package.
+The protocol package carries every vector area of the protocol, so a consumer's tests read the
+vectors from the release and not from a copy. The other folders under `fixtures/` hold local
+formats that no wire type carries. `packages/protocol/scripts/fixture-areas.json` lists the areas
+the package carries and, for each folder it leaves out, the reason, and a test of the package fails
+for a folder under `fixtures/` that is on neither list.
 
 ## How a release is cut
 

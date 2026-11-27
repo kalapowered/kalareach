@@ -1,0 +1,19 @@
+{
+  "released": ["accounts", "cbor", "crypto", "metrics", "pairing", "protocol", "push", "relay", "service"],
+  "not_released": {
+    "bridges": "The hook, tool-server and plugin settings files that the product writes into each coding agent's own configuration; a local format that no wire type carries.",
+    "configuration": "Cases for the configuration reader; a stored file's format, not a message between services.",
+    "contact": "The contact skill's package, embedded in the controller; a local format that no wire type carries.",
+    "faults": "Damaged journals, receipts and traces that the fault tests replay; a local format that no wire type carries.",
+    "npm-registry": "A recorded registry answer that the release check for the plugin SDK package reads; it is the registry's format, not the protocol's.",
+    "plugins": "Plugin manifests, catalogues and components for the plugin host; a local format that no wire type carries.",
+    "project": "Project profile and marker files read by the project crate; a local format that no wire type carries.",
+    "shell-bridge": "Cases for the shell integration's bridge between a shell and the worker; a local exchange that no wire type carries.",
+    "shell-launch": "Recorded launch answers read by the worker's tests and the companion's launch stand-in; a local format that no wire type carries.",
+    "shells": "Shell package locks, recorded security-advisory feeds and launch lines for the shell integration; a local format that no wire type carries.",
+    "terminal": "Terminal profiles, input encodings and policies for the terminal engine; a local format that no wire type carries.",
+    "time": "Recorded clock readings per platform that the worker's receipt tests classify; a local format that no wire type carries.",
+    "transfer": "The no-escape policy for names under an authorised directory, read by the transfer crate; a local policy that no wire type carries.",
+    "voice": "A voice provider's recorded answer and events, read by the companion application; the provider's format, not the protocol's."
+  }
+}
