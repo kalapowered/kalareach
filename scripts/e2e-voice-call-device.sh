@@ -79,6 +79,19 @@
 # notification settings stay as they are. Its lock credential is set for the run and cleared, and its
 # lock setting put back, whatever the run finds (`scripts/lib/voice-call-lock-screen.sh`).
 #
+# The fifth mode, `capture-silenced` (Android only), runs a call against the peer and, while it is up,
+# reads the call's own screen (it says the microphone is on), makes the system silence the call's
+# recording (the application operation of the recording permission set to `ignore`, which the
+# application reads as a silenced recording), reads the screen again (it says the system paused the
+# microphone and that nothing spoken can authorise an action), gives the recording back by putting the
+# operation back, reads the screen a third time, and ends the call from its notification. The
+# application's probe reads what native code holds of capture at every look, and the script judges that
+# record against the times of its own action (`scripts/lib/voice-call-capture-silenced.sh`).
+# `KR_SILENCE_ACTION=none` leaves the action out: the control, in which the checks for the changed state
+# fail by their own names. What this shows is what a recording the system silenced does to the
+# application and to its screen; another application's capture, Siri, a call, a headset or a phone's
+# privacy switch need a phone.
+#
 # `delegating` with no leg runs them all, one after another, with one build and one device. The
 # simulator has no recorder, so a run with the peer's file naming a synthetic recorder gives the call
 # a recording device of its own that makes a tone, opens no microphone of this machine and is the
@@ -108,7 +121,7 @@
 #
 # Usage:
 #   scripts/e2e-voice-call-device.sh ios [native-failure|outage]
-#   scripts/e2e-voice-call-device.sh android [native-failure|outage|lock-screen]
+#   scripts/e2e-voice-call-device.sh android [native-failure|outage|lock-screen|capture-silenced]
 #   scripts/e2e-voice-call-device.sh ios|android delegating [<leg>]
 #
 # Exit codes: 0 every check passed, 2 bad usage or a failed check, 3 the device is not available,
@@ -123,7 +136,7 @@ companion="$here/apps/companion"
 platform="${1:-}"
 mode="${2:-native-failure}"
 usage() {
-    printf 'usage: %s ios|android [native-failure|outage]\n       %s android lock-screen\n       %s ios|android delegating [production|positive|first_utterance|mute|gap|dtx|malformed|late_fragment|broker_disagrees]\n' "$0" "$0" "$0" >&2
+    printf 'usage: %s ios|android [native-failure|outage]\n       %s android lock-screen|capture-silenced\n       %s ios|android delegating [production|positive|first_utterance|mute|gap|dtx|malformed|late_fragment|broker_disagrees]\n' "$0" "$0" "$0" >&2
     exit 2
 }
 case "$platform" in
@@ -132,7 +145,7 @@ case "$platform" in
 esac
 case "$mode" in
     native-failure | outage | delegating) ;;
-    lock-screen) [ "$platform" = android ] || usage ;;
+    lock-screen | capture-silenced) [ "$platform" = android ] || usage ;;
     *) usage ;;
 esac
 all_legs=(production positive first_utterance mute gap dtx malformed late_fragment broker_disagrees)
@@ -196,10 +209,12 @@ say() { printf '== [voice-call-device] %s\n' "$*" | tee -a "${log:-/dev/null}"; 
 . "$here/scripts/lib/voice-call-judge.sh"
 # shellcheck source=scripts/lib/voice-call-lock-screen.sh
 . "$here/scripts/lib/voice-call-lock-screen.sh"
+# shellcheck source=scripts/lib/voice-call-capture-silenced.sh
+. "$here/scripts/lib/voice-call-capture-silenced.sh"
 
 # Whether the run's call is answered by the application's own peer, so that it connects and carries
 # audio and stays up until something ends it.
-with_peer() { [ "$mode" = outage ] || [ "$mode" = delegating ] || [ "$mode" = lock-screen ]; }
+with_peer() { [ "$mode" = outage ] || [ "$mode" = delegating ] || [ "$mode" = lock-screen ] || [ "$mode" = capture-silenced ]; }
 
 # Starts one run: a name, a directory for its evidence, a directory on the internal disk for the
 # harness's files (they hold an invitation's secret), and a loopback port and a token for the
@@ -231,6 +246,8 @@ end_run() {
     touch "$harness/finish" 2>/dev/null
     # A leg that stopped between its steps leaves the virtual device's lock as the leg made it.
     [ "$emulator_checked" != 1 ] || lock_screen_restore
+    # A leg that stopped between its steps leaves the application's recording operation as it set it.
+    [ "$emulator_checked" != 1 ] || silence_restore
     # A later launch of the installed application must not find this run's request or start its peer.
     [ -z "$app_data_directory" ] || rm -f "${app_data_directory:?}/request.json" "${app_data_directory:?}/peer.json"
     if [ -n "$harness_pid" ]; then
@@ -426,6 +443,34 @@ set_required_checks() {
                 "nothing held after the end"
             )
             ;;
+        capture-silenced)
+            required_checks=(
+                "paired"
+                "connected to the host"
+                "voice is allowed"
+                "a call is prepared"
+                "the host started the call"
+                "the call runs with its control attached"
+                "native code holds the call"
+                "the call waits for the capture change"
+                "the call's own screen says the microphone is on before the system acts"
+                "the system reports the call's recording carried before the action"
+                "the system action is applied"
+                "the call's own screen says the system paused the microphone and that nothing spoken can authorise an action"
+                "the system reports the call's recording silenced after the action"
+                "the application operation is put back as the leg found it"
+                "the call's own screen says the microphone is on again once the system gives the recording back"
+                "the system reports the call's recording carried again after the action is undone"
+                "Stop in the shade ends the call after the capture change"
+                "the call ends from its notification after the capture change"
+                "native code held the capture the system silenced"
+                "native code's record of capture changed only after the system's action and came back after it was undone"
+                "the media stopped on this device"
+                "the host revoked the grant"
+                "the voice service was told the call is over"
+                "nothing held after the end"
+            )
+            ;;
         delegating)
             required_checks=(
                 "the host named a session to read"
@@ -554,6 +599,19 @@ lock_the_screen_when_cued() { # <the result text so far>
             touch "$harness/lock-screen-run"
             say "the call is up: the leg locks the screen"
             lock_screen_leg
+            ;;
+    esac
+}
+
+# Runs the capture-silenced leg once the application says its call is up and waits for it.
+silence_the_recording_when_cued() { # <the result text so far>
+    [ "$mode" = capture-silenced ] || return 0
+    [ ! -e "$harness/capture-silenced-run" ] || return 0
+    case "$1" in
+        *"check=the call waits for the capture change ok=1"*)
+            touch "$harness/capture-silenced-run"
+            say "the call is up: the leg reads the screen and makes the system silence the recording"
+            capture_silenced_leg
             ;;
     esac
 }
@@ -768,6 +826,7 @@ android_end_record() {
 android_cues() { # <the result text so far>
     take_the_service_away_when_cued "$1"
     lock_the_screen_when_cued "$1"
+    silence_the_recording_when_cued "$1"
 }
 
 # One call on the emulator: a fresh install, the host and the stand-in, the request, the
@@ -829,6 +888,11 @@ android_run() { # <adb> <serial> <package>
     # What the lock-screen leg found, in the lines the application's own checks have.
     if [ "$mode" = lock-screen ] && [ -s "$harness/script-checks.txt" ]; then
         lock_judge_trail "$artefacts/$result_name"
+        cat "$harness/script-checks.txt" >>"$artefacts/$result_name"
+    fi
+    # What the capture-silenced leg found, in the lines the application's own checks have.
+    if [ "$mode" = capture-silenced ] && [ -s "$harness/script-checks.txt" ]; then
+        silence_judge_trail "$artefacts/$result_name"
         cat "$harness/script-checks.txt" >>"$artefacts/$result_name"
     fi
     # What the application said while it ran, kept for a run that wrote no result.

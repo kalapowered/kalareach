@@ -8,7 +8,7 @@
 //! makes the offer, the daemon creates the call at the stand-in, native code applies the answer
 //! and is permitted, and the control attaches.
 //!
-//! A run is in one of three modes. By default the answer leads nowhere, so the connection fails,
+//! A run is in one of several modes. By default the answer leads nowhere, so the connection fails,
 //! native code ends the call, and the checks read the end: the device stopped the media, the
 //! daemon revoked the grant and the stand-in was told the call was over. In the outage mode the
 //! answer is a peer's in this same application, so the call connects and carries audio: the checks
@@ -20,6 +20,10 @@
 //!
 //! In the delegating mode the call hands spoken requests to a real host, and the probe plays the
 //! person and the provider through the peer and the stand-in ([`delegating`]): one call is one leg.
+//!
+//! In the capture-silenced mode the call stays up while the script that drives the device makes the
+//! system silence the call's recording and gives it back. The probe only reads what native code
+//! holds of capture, at each look; it sets nothing.
 //!
 //! The request holds an invitation's secret and an account token for a stand-in, both thrown away
 //! with the run, and is read once and removed.
@@ -71,7 +75,7 @@ const FINALISED_WITHIN: Duration = Duration::from_secs(30);
 /// The look between two reads of the call's state.
 const LOOK: Duration = Duration::from_millis(250);
 
-/// How often a lock-screen run looks at the microphone.
+/// How often a lock-screen or a capture-silenced run looks at the microphone.
 const MUTE_LOOK: Duration = Duration::from_millis(40);
 
 /// How long a call that is connected is given, by default, to show the audio it carried in each
@@ -110,6 +114,10 @@ pub enum Mode {
     /// The answer is a peer's and the call stays up until the person ends it from its
     /// notification on the phone's lock screen, which the script that runs the device drives.
     LockScreen,
+    /// The answer is a peer's and the call stays up while the script that drives the device makes
+    /// the system silence the call's recording and gives it back; the probe reads what native code
+    /// holds of capture, and the script reads the call's own screen.
+    CaptureSilenced,
     /// The answer is a peer's, the call hands spoken requests to the host, and the probe plays one
     /// leg of what the gate does with them.
     Delegating,
@@ -580,6 +588,9 @@ enum HowItEnds {
     ConnectionFails,
     /// The person ends it from its notification on the phone's lock screen.
     LockScreen,
+    /// The person ends it from its notification, after the system silenced the call's recording and
+    /// gave it back.
+    CaptureSilenced,
 }
 
 /// Whether the microphone was muted, at each change: the order in which the person's taps on the
@@ -640,6 +651,69 @@ impl MuteTrail {
     }
 }
 
+/// What native code held of capture, at each change: the order in which the system's silence of the
+/// call's recording and its return reached the call. A change is placed as the mute trail places one:
+/// `<state>@<first look at the new state>/<last look at the earlier one>`, in milliseconds since the
+/// Unix epoch, with the widest gap between two looks beside them.
+#[derive(Default)]
+struct CaptureTrail(std::sync::Mutex<CaptureLooks>);
+
+#[derive(Default)]
+struct CaptureLooks {
+    changes: Vec<(CaptureState, u128, u128)>,
+    last_look: Option<u128>,
+    widest_gap_ms: u128,
+}
+
+impl CaptureTrail {
+    fn see(&self, state: CaptureState) {
+        let now = now_ms();
+        let mut seen = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(last) = seen.last_look {
+            seen.widest_gap_ms = seen.widest_gap_ms.max(now.saturating_sub(last));
+        }
+        if seen.changes.last().map(|(was, _, _)| *was) != Some(state) {
+            let before = seen.last_look.unwrap_or(now);
+            seen.changes.push((state, now, before));
+        }
+        seen.last_look = Some(now);
+    }
+
+    fn text(&self) -> String {
+        let seen = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changes = seen
+            .changes
+            .iter()
+            .map(|(state, at, before)| format!("{}@{at}/{before}", capture_word(*state)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("{changes}; widest gap {} ms", seen.widest_gap_ms)
+    }
+
+    fn saw(&self, state: CaptureState) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .changes
+            .iter()
+            .any(|(seen, _, _)| *seen == state)
+    }
+}
+
+/// The state's word as native code and the page write it (`suspended_by_system`).
+fn capture_word(state: CaptureState) -> String {
+    serde_json::to_value(state)
+        .ok()
+        .and_then(|word| word.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{state:?}"))
+}
+
 /// Reads a started call to its end and checks what the end did.
 async fn end<R: Runtime>(
     app: &AppHandle<R>,
@@ -652,6 +726,8 @@ async fn end<R: Runtime>(
     let looked = &trace;
     let mutes = MuteTrail::default();
     let muted = &mutes;
+    let captures = CaptureTrail::default();
+    let captured = &captures;
     let running = until(RUN_WITHIN, || async move {
         let state = call_state(app).await;
         looked.see(&state);
@@ -690,21 +766,35 @@ async fn end<R: Runtime>(
             "the call is up and waits for the person's taps on its notification",
         ));
     }
-    // The microphone is looked at often in a lock-screen run: how closely a change is placed
-    // against the person's unlock depends on it.
-    let pace = if ending == HowItEnds::LockScreen {
-        MUTE_LOOK
-    } else {
+    if ending == HowItEnds::CaptureSilenced {
+        // The script that runs the device reads this line as its cue: the call is up, so the
+        // script can read the call's screen and make the system silence its recording.
+        checks.push(Check::found(
+            "the call waits for the capture change",
+            running.is_some(),
+            "the call is up and waits for the system's silence of its recording",
+        ));
+    }
+    // The microphone is looked at often in a lock-screen run, and in a capture-silenced run: how
+    // closely a change is placed against the person's unlock, or against the system's action,
+    // depends on it.
+    let pace = if ending == HowItEnds::ConnectionFails {
         LOOK
+    } else {
+        MUTE_LOOK
     };
     let ended = until_every(END_WITHIN, pace, || async move {
         let state = call_state(app).await;
         looked.see(&state);
-        if ending == HowItEnds::LockScreen
+        if ending != HowItEnds::ConnectionFails
             && let Ok(held) = platform.held().await
             && held.call.is_some()
         {
-            muted.see(held.microphone_muted);
+            if ending == HowItEnds::LockScreen {
+                muted.see(held.microphone_muted);
+            } else {
+                captured.see(held.capture);
+            }
         }
         (state["running"] == false && state["ended"].is_object()).then_some(state)
     })
@@ -729,6 +819,18 @@ async fn end<R: Runtime>(
                 "the microphone followed the taps on the lock screen",
                 mutes.muted_once(),
                 mutes.text(),
+            ));
+        }
+        HowItEnds::CaptureSilenced => {
+            checks.push(Check::found(
+                "the call ends from its notification after the capture change",
+                cause == "native_ended",
+                format!("cause {cause}; {}", trace.text()),
+            ));
+            checks.push(Check::found(
+                "native code held the capture the system silenced",
+                captures.saw(CaptureState::SuspendedBySystem),
+                captures.text(),
             ));
         }
     }
@@ -1089,7 +1191,7 @@ pub async fn call_check<R: Runtime>(
             .app_data_dir()
             .map_err(|error| error.to_string())
             .and_then(|data| PeerDriver::from_files(&data, harness)),
-        Mode::NativeFailure | Mode::Outage | Mode::LockScreen => {
+        Mode::NativeFailure | Mode::Outage | Mode::LockScreen | Mode::CaptureSilenced => {
             Err("this mode plays no leg".to_owned())
         }
     };
@@ -1157,6 +1259,16 @@ pub async fn call_check_with<R: Runtime>(
                     platform,
                     &voice_session_id,
                     HowItEnds::LockScreen,
+                    &mut checks,
+                )
+                .await;
+            }
+            Mode::CaptureSilenced => {
+                end(
+                    app,
+                    platform,
+                    &voice_session_id,
+                    HowItEnds::CaptureSilenced,
                     &mut checks,
                 )
                 .await;

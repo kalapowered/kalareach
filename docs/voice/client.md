@@ -135,6 +135,13 @@ Android's microphone foreground service:
   presses Mute microphone and Unmute microphone on the call's own screen, swipes the notification
   away in the shade, locks the emulator with a lock credential of its own for the run, and presses
   Mute, Unmute and Stop on the lock screen. It does not cover Android 10 and 11.
+  `scripts/e2e-voice-call-device.sh android capture-silenced` runs a call on the same emulator and
+  sets the application's recording operation to `ignore`, which makes the system silence the call's
+  recording. It reads that the audio service lists the recording as silenced, that native code held
+  the capture as paused by the system, and that the call's own screen says so and says that nothing
+  spoken can authorise an action. It then puts the operation back and reads all three again. Another
+  application's capture, Siri, a phone call, a headset and a phone's privacy switch are not made
+  there; they need a phone.
 - **Unattended activation forbidden**: building a call makes its offer with the recorder and the
   microphone track off, and opens no audio session and no foreground service. Nothing records until
   the host's answer to a start permits the call. That answer names the voice session and the moment
