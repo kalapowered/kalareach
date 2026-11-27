@@ -1035,6 +1035,10 @@ async fn a_read_that_is_not_answered_by_its_deadline_is_given_up_there() {
         "{failure}"
     );
     assert!(
+        !failure.contains("times over 0ns"),
+        "the span the refusals covered is counted: {failure}"
+    );
+    assert!(
         failure.contains("the probe's session did not answer"),
         "{failure}"
     );
