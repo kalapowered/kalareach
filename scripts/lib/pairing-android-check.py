@@ -327,7 +327,8 @@ class ReconnectFakePhone(pairing.Phone):
         self.how = {
             "enable_code": 0,
             "disable_code": 0,
-            "networks_follow": True,
+            "stays_in_airplane": False,
+            "radios_work": True,
             "bound_in_place_after": 6,
             "reopen_bind_after": None,
             "list_row_after": 5,
@@ -339,7 +340,9 @@ class ReconnectFakePhone(pairing.Phone):
             **how,
         }
         self.airplane = False
-        self.present = True
+        self.wifi_on = True
+        self.data_on = True
+        self.commands: list[str] = []
         self.number = 102
         self.returned_at = None
         self.screen_name = "session"
@@ -349,8 +352,13 @@ class ReconnectFakePhone(pairing.Phone):
         self.released = False
         self.enabled_at = 0.0
 
+    def present(self) -> bool:
+        """Whether the phone holds its network: its Wi-Fi radio is on, and airplane mode is off, or the image keeps its
+        Wi-Fi network up in airplane mode (`stays_in_airplane`)."""
+        return self.wifi_on and (not self.airplane or self.how["stays_in_airplane"])
+
     def bound(self) -> bool:
-        if self.airplane or self.returned_at is None and not self.present:
+        if self.airplane or not self.wifi_on:
             return False
         if self.returned_at is None:
             return True
@@ -363,7 +371,7 @@ class ReconnectFakePhone(pairing.Phone):
 
     def connectivity(self) -> bytes:
         flapped = self.how["flap_back_after"] is not None and self.clock.now - self.enabled_at >= self.how["flap_back_after"]
-        if not self.present and not flapped:
+        if not self.present() and not flapped:
             return b"Active default network: none\nairplane_mode_on=1\n"
         return (
             f"Active default network: {self.number}\n"
@@ -373,18 +381,25 @@ class ReconnectFakePhone(pairing.Phone):
     def run(self, *arguments, timeout=60):
         done = lambda out=b"", code=0: subprocess.CompletedProcess(arguments, code, out, b"")
         command = " ".join(arguments)
+        self.commands.append(command)
         if command == "shell cmd connectivity airplane-mode enable":
             self.airplane = True
             self.enabled_at = self.clock.now
-            self.present = self.present and not self.how["networks_follow"]
             return done(code=self.how["enable_code"])
         if command == "shell cmd connectivity airplane-mode disable":
             self.airplane = False
             # A network the system gave back is a new one; so is the one a network that never went was replaced by.
-            self.present = True
             self.number += 2
             self.returned_at = self.clock.now
             return done(code=self.how["disable_code"])
+        if command in ("shell svc wifi disable", "shell svc wifi enable", "shell svc data disable", "shell svc data enable"):
+            if self.how["radios_work"]:
+                on = command.endswith("enable")
+                if " wifi " in command:
+                    self.wifi_on = on
+                else:
+                    self.data_on = on
+            return done()
         if command == "shell dumpsys connectivity":
             return done(self.connectivity())
         if command == "shell dumpsys input_method":
@@ -456,7 +471,7 @@ class LossAndReturn(unittest.TestCase):
             directory, shots = Path(folder) / "harness", Path(folder) / "shots"
             directory.mkdir()
             shots.mkdir()
-            phone = ReconnectFakePhone(clock, shots, **how)
+            phone = self.last_phone = ReconnectFakePhone(clock, shots, **how)
             clock.on_sleep = FakeHost(directory, phone).step
             printed = io.StringIO()
             with contextlib.ExitStack() as stack:
@@ -467,6 +482,13 @@ class LossAndReturn(unittest.TestCase):
                 stack.enter_context(contextlib.redirect_stdout(printed))
                 pairing.reconnect_network(phone, directory, "h1s1=0 h1s2=2 h2s1=0 target=h1s2 text=x")
             return printed.getvalue()
+
+    def completes(self, fault: str = "", **how) -> str:
+        """Runs the loss and the return and returns what the leg printed; a stop is a failed assertion."""
+        try:
+            return self.leg(fault, **how)
+        except SystemExit as stopped:
+            self.fail(f"the leg stopped: {stopped}")
 
     def stops(self, fault: str = "", **how) -> str:
         with self.assertRaises(SystemExit) as stopped:
@@ -507,14 +529,48 @@ class LossAndReturn(unittest.TestCase):
         said = self.stops(enable_code=1)
         self.assertIn("airplane mode was not switched on: the command ended with 1", said)
 
-    def test_words_on_the_screen_and_a_new_network_number_are_not_a_loss_while_the_phone_holds_its_networks(self):
-        said = self.stops(networks_follow=False)
+    def test_a_network_that_airplane_mode_leaves_up_is_taken_away_by_the_radios_own_commands(self):
+        # The image keeps its Wi-Fi network up in airplane mode: the leg switches the Wi-Fi radio and the mobile data off,
+        # sees no network and no default network, and switches both on again after airplane mode is off.
+        said = self.completes(stays_in_airplane=True)
+        self.assertIn("after airplane mode and the Wi-Fi and mobile data radios were switched off", said)
+        commands = self.last_phone.commands
+        for each in ("shell svc wifi disable", "shell svc data disable", "shell svc wifi enable", "shell svc data enable"):
+            self.assertIn(each, commands)
+        off, on = commands.index("shell svc wifi disable"), commands.index("shell svc wifi enable")
+        airplane_off = commands.index("shell cmd connectivity airplane-mode disable")
+        self.assertLess(off, airplane_off)
+        self.assertLess(airplane_off, on)
+        self.assertLess(airplane_off, commands.index("shell svc data enable"))
+
+    def test_a_network_that_stays_after_airplane_mode_and_the_radios_switched_off_is_not_a_loss(self):
+        said = self.stops(stays_in_airplane=True, radios_work=False)
+        self.assertIn("the phone still holds networks ['WIFI'] (default 102) 30 s after airplane mode was switched on and the radios were switched off", said)
+
+    def test_the_hook_that_keeps_the_networks_up_switches_no_radio_either(self):
+        said = self.stops("networks-stay-up", stays_in_airplane=True)
         self.assertIn("the phone still holds networks ['WIFI'] (default 102) 30 s after airplane mode was switched on", said)
+        self.assertNotIn("radios were switched off", said)
+        self.assertNotIn("shell svc wifi disable", self.last_phone.commands)
 
     def test_networks_that_are_back_when_the_words_show_are_not_a_loss(self):
         # They were gone when the command ended and came back before the words were read.
         said = self.stops(flap_back_after=0.2)
         self.assertIn("the phone holds a network again while it says it lost its host", said)
+
+    def test_the_radios_are_put_back_with_airplane_mode_off_first(self):
+        # Wi-Fi switched on while airplane mode is on is a setting the image keeps: it then keeps its Wi-Fi network up in a later
+        # run's airplane mode.
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder:
+            phone = ReconnectFakePhone(clock, Path(folder))
+            phone.airplane, phone.wifi_on = True, False
+            with mock.patch.object(pairing.time, "monotonic", clock.monotonic), mock.patch.object(pairing.time, "sleep", clock.sleep):
+                pairing.restore_network(phone)
+        self.assertEqual(
+            phone.commands,
+            ["shell cmd connectivity airplane-mode disable", "shell svc wifi enable", "shell svc data enable"],
+        )
 
     def test_airplane_mode_that_cannot_be_switched_off_ends_the_leg(self):
         said = self.stops(disable_code=1)

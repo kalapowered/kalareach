@@ -194,6 +194,10 @@ emulator_adb=""
 emulator_checked=0
 # Set before the reconnection leg switches the emulator's radios, so that the exit trap switches them on again.
 radios_touched=0
+# What the emulator's radio settings read when the reconnection leg began, which the exit trap puts back.
+found_airplane=""
+found_wifi=""
+found_data=""
 # Whether the phone's logs were searched for an invitation's text and secret, whether any held one, and
 # the copies of those that did, kept in the output folder for the person to read.
 logs_searched=0
@@ -246,9 +250,14 @@ finish() {
             # The Wi-Fi radio and the airplane mode the reconnection leg switched, put back whatever the result: the
             # emulator's settings outlive the run.
             if [ "$radios_touched" = 1 ]; then
-                "$emulator_adb" -s "$emulator_serial" shell svc wifi enable >/dev/null 2>&1
-                "$emulator_adb" -s "$emulator_serial" shell svc data enable >/dev/null 2>&1
+                # Back to what the run found at its start, airplane mode off first: a radio switched on while airplane mode is on
+                # is a setting that the image keeps, and it then keeps its Wi-Fi network up in a later run's airplane mode.
                 "$emulator_adb" -s "$emulator_serial" shell cmd connectivity airplane-mode disable >/dev/null 2>&1
+                if [ "$found_wifi" = 0 ]; then radio_state=disable; else radio_state=enable; fi
+                "$emulator_adb" -s "$emulator_serial" shell svc wifi "$radio_state" >/dev/null 2>&1
+                if [ "$found_data" = 0 ]; then radio_state=disable; else radio_state=enable; fi
+                "$emulator_adb" -s "$emulator_serial" shell svc data "$radio_state" >/dev/null 2>&1
+                [ "$found_airplane" = 1 ] && "$emulator_adb" -s "$emulator_serial" shell cmd connectivity airplane-mode enable >/dev/null 2>&1
                 # What the settings read after the restore, so that the log shows whether it took.
                 say "radios after the restore: airplane mode $(radio_setting airplane_mode_on), Wi-Fi $(radio_setting wifi_on), mobile data $(radio_setting mobile_data)"
             fi
@@ -949,7 +958,13 @@ run_android() {
     # this script says it started read-only: the serial, in a file of the run's own.
     [ "${#read_only[@]}" -eq 0 ] || printf '%s\n' "$serial" >"$harness/read-only-emulator"
     # The reconnection leg switches the phone's radios; the exit trap switches them on again, even if the driver never runs.
-    [ "$leg" = reconnect ] && radios_touched=1
+    if [ "$leg" = reconnect ]; then
+        found_airplane="$(radio_setting airplane_mode_on)"
+        found_wifi="$(radio_setting wifi_on)"
+        found_data="$(radio_setting mobile_data)"
+        say "radios found at the start: airplane mode $found_airplane, Wi-Fi $found_wifi, mobile data $found_data"
+        radios_touched=1
+    fi
 
     # The camera starts at its first view of the wall's picture. The emulator's camera is a frame of
     # 1280 by 960 pixels and a host's direct invitation is a dense code, so the driver moves the

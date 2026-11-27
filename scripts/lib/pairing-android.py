@@ -2010,8 +2010,11 @@ KILL_WAIT = 30
 RECOVERY_LIMIT = 180
 IN_PLACE_WAIT = 60
 NETWORK_WAIT = 90
-# The phone's networks are gone within this many seconds of the command for airplane mode.
+# The phone's networks are gone within this many seconds of the command for airplane mode; when airplane mode alone has not
+# taken them in AIRPLANE_ALONE_WAIT seconds (an image can keep its Wi-Fi network up in airplane mode), the leg switches the
+# Wi-Fi radio and the mobile data off by their own commands.
 NETWORKS_GONE_WAIT = 30
+AIRPLANE_ALONE_WAIT = 10
 # How long the host's answer to the send is held, and the screen is read for "Applied" in that time.
 HELD_WATCH = 8
 
@@ -2235,28 +2238,41 @@ def command_failed(answer: subprocess.CompletedProcess) -> str:
     return f"ended with {answer.returncode}{': ' + said[:200] if said else ''}"
 
 
-def lose_networks(phone: Phone) -> str:
-    """Takes the phone's networks away through airplane mode and sees that they are gone: the command ended with 0,
-    and within NETWORKS_GONE_WAIT seconds the phone holds no connected network and no default network. Returns what was
-    seen, for the check's line."""
-    if os.environ.get("KR_PAIRING_FAULT") == "networks-stay-up":
-        print("PAIRING-NOTE KR_PAIRING_FAULT=networks-stay-up: airplane mode is not switched on, to show how the leg stops", flush=True)
+def lose_networks(phone: Phone) -> tuple[str, bool]:
+    """Takes the phone's networks away and sees that they are gone: no connected network and no default network. The
+    leg makes the loss itself and does not rest on what an earlier run left in the image: airplane mode first (the
+    command must end with 0), and when a network is still there after AIRPLANE_ALONE_WAIT seconds, the Wi-Fi radio and
+    the mobile data are switched off by their own commands (each ends with 0); whatever is still there after
+    NETWORKS_GONE_WAIT seconds ends the run. Returns what was seen, for the check's line, and whether the radios were
+    switched off by their own commands (the return then switches them on)."""
+    stays_up = os.environ.get("KR_PAIRING_FAULT") == "networks-stay-up"
+    if stays_up:
+        print("PAIRING-NOTE KR_PAIRING_FAULT=networks-stay-up: neither airplane mode nor the radios are switched, to show how the leg stops", flush=True)
     else:
         failed = command_failed(set_network(phone, lost=True))
         if failed:
             phone.give_up(f"airplane mode was not switched on: the command {failed}")
     asked = time.monotonic()
+    radios_off = False
     while time.monotonic() - asked < NETWORKS_GONE_WAIT:
         if not connected_kinds(phone) and default_network(phone)[0] == "none":
-            seen = f"no connected network and no default network {time.monotonic() - asked:.0f} s after airplane mode was switched on"
+            how = "after airplane mode and the Wi-Fi and mobile data radios were switched off" if radios_off else "after airplane mode was switched on"
+            seen = f"no connected network and no default network {time.monotonic() - asked:.0f} s {how}"
             print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} {seen}", flush=True)
-            return seen
+            return seen, radios_off
+        if not stays_up and not radios_off and time.monotonic() - asked >= AIRPLANE_ALONE_WAIT:
+            print(f"PAIRING-NOTE airplane mode left the networks {sorted(connected_kinds(phone))} up for {AIRPLANE_ALONE_WAIT} s; the Wi-Fi radio and the mobile data are switched off by their own commands", flush=True)
+            for command in (("svc", "wifi", "disable"), ("svc", "data", "disable")):
+                failed = command_failed(phone.run("shell", *command))
+                if failed:
+                    phone.give_up(f"{' '.join(command)} was not accepted: the command {failed}")
+            radios_off = True
         time.sleep(1)
     phone.give_up(
         f"the phone still holds networks {sorted(connected_kinds(phone))} (default {default_network(phone)[0]}) "
-        f"{NETWORKS_GONE_WAIT} s after airplane mode was switched on"
+        f"{NETWORKS_GONE_WAIT} s after airplane mode was switched on{' and the radios were switched off' if radios_off else ''}"
     )
-    return ""
+    return "", radios_off
 
 
 def default_network(phone: Phone) -> tuple[str, str]:
@@ -2309,8 +2325,11 @@ def restore_network(phone: Phone) -> None:
     networks back when the run ends)."""
     if os.environ.get("KR_PAIRING_FAULT") == "path-stays-down":
         return
-    phone.run("shell", "svc", "wifi", "enable")
+    # Airplane mode is switched off first: Wi-Fi switched on while it is on is a setting that the image keeps, and it then
+    # keeps its Wi-Fi network up in a later run's airplane mode.
     set_network(phone, lost=False)
+    phone.run("shell", "svc", "wifi", "enable")
+    phone.run("shell", "svc", "data", "enable")
 
 
 HEADER_IN_CONTACT = "In contact with this host"
@@ -2377,7 +2396,7 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     again = wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network again", NETWORK_WAIT)
     limit = Limit(RECOVERY_LIMIT)
     print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} the phone's default network changed from {mobile} (MOBILE) to {again} (WIFI) when its Wi-Fi radio was switched on", flush=True)
-    back = bind_again(phone, limit, stays_in_contact, "after the change back to Wi-Fi", "reconnect-back-on-wifi-not-bound")
+    back = bind_again(phone, limit, stays_in_contact, "the change back to Wi-Fi", "reconnect-back-on-wifi-not-bound")
     phone.shot("reconnect-back-on-wifi")
     say(f"the phone changed back to its Wi-Fi network, kept the draft and Send was still enabled detail={back}")
     return after
@@ -2434,7 +2453,7 @@ def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
     # (c) The phone's networks go: the phone says it is out of contact, keeps the draft, cannot send it and
     # says nothing was applied.
     before_number, before_kind = default_network(phone)
-    gone = lose_networks(phone)
+    gone, radios_off = lose_networks(phone)
     phone.wait(lambda each: each == LOST_CONTACT, "the words for a draft that lost its host", 90)
     if connected_kinds(phone) or default_network(phone)[0] != "none":
         phone.give_up("the phone holds a network again while it says it lost its host")
@@ -2456,6 +2475,12 @@ def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
         failed = command_failed(set_network(phone, lost=False))
         if failed:
             phone.give_up(f"airplane mode was not switched off: the command {failed}")
+        if radios_off:
+            # Airplane mode is off first: a radio switched on while it is on is a setting the image keeps.
+            for command in (("svc", "wifi", "enable"), ("svc", "data", "enable")):
+                failed = command_failed(phone.run("shell", *command))
+                if failed:
+                    phone.give_up(f"{' '.join(command)} was not accepted: the command {failed}")
     bound = lambda nodes: not shows(nodes, LOST_CONTACT) and send_is_enabled(nodes)
     returned = bind_again(phone, limit, bound, "the networks' return", "reconnect-networks-back-not-bound")
     after_number, after_kind = default_network(phone)
