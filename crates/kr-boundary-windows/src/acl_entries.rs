@@ -139,7 +139,7 @@ fn entry(bytes: &[u8]) -> Result<Entry, Malformed> {
 /// An identifier at the start of `bytes`, as text, in the platform's own form: `S-1-`, the
 /// authority (a number, or twelve hexadecimal digits after `0x` when it has more than 32 bits),
 /// and each subordinate authority.
-fn sid_text(bytes: &[u8]) -> Result<String, Malformed> {
+pub(crate) fn sid_text(bytes: &[u8]) -> Result<String, Malformed> {
     if bytes.len() < SID_HEADER_BYTES || bytes[0] != 1 {
         return Err(Malformed);
     }
