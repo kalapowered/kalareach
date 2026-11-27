@@ -2323,9 +2323,12 @@ async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
         }
     }
     let (version, current) = latest.expect("some later version is shown a number below the first");
-    acknowledge(first)
-        .await
-        .expect("the number the device acknowledged takes again, whatever its size");
+    let again = acknowledge(first).await;
+    assert!(
+        again.is_ok(),
+        "the number the device acknowledged takes again, whatever its size: {:?}",
+        again.as_ref().err()
+    );
     let state = shown().await;
     assert_eq!(state.acknowledged_version, Nullable::some(U64::new(first)));
     assert!(state.outstanding, "the later version is not read yet");

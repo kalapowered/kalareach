@@ -1797,6 +1797,60 @@ fn a_review_subject_below_the_first_version_a_device_reaches_is_answered_as_one_
     assert_eq!(log.result.changes[0].at_ms.get(), NOON + 200);
 }
 
+/// KR-REQ-10.49: a device whose history has a bound reaches no version of a change set whose first
+/// reached version the host did not read, and a subject of that change set is answered to it as one
+/// the host never held: an acknowledgement is refused as of a subject never held, and not as of a
+/// number never shown, which would tell the device that the subject exists, and a page cannot
+/// continue after the subject. The owner and a device whose history reaches every moment reach
+/// every version of it.
+#[test]
+fn a_change_set_whose_floor_the_host_did_not_read_is_answered_as_a_subject_never_held() {
+    let mut attention = engine();
+    let change_set_id = ChangeSetId::new(Uuid::from_bytes([7; 16]));
+    change_set_captured(&mut attention, 1, 200, 1, change_set_id, 4);
+    let subject = ReviewSubject::ChangeSet {
+        session_id: session(1),
+        change_set_id,
+    };
+    let phone = actor("device:phone");
+    let admits = |_: SessionId| true;
+    let none = |_: ChangeSetId| None;
+    let bounded = a_device(&admits, NOON + 150, &none);
+
+    assert!(!bounded.reaches_version(change_set_id, 4));
+    assert!(!bounded.reaches_version(change_set_id, u64::MAX));
+    assert!(Viewer::Owner.reaches_version(change_set_id, 4));
+    assert!(a_device(&admits, 0, &none).reaches_version(change_set_id, 4));
+
+    let refused = attention
+        .acknowledge_review(&phone, &bounded, &subject, 4, reading(1_000))
+        .expect_err("a subject whose floor was not read is not one the device may acknowledge");
+    assert!(
+        matches!(refused, kr_attention::Error::UnknownReviewSubject { .. }),
+        "{refused:?}"
+    );
+    let continued = attention
+        .review_states(&phone, &bounded, None, Some(&subject), MAX_REVIEW_SUBJECTS)
+        .expect_err("a page cannot continue after a subject the device cannot be shown");
+    assert!(
+        matches!(continued, kr_attention::Error::UnknownContinuation { .. }),
+        "{continued:?}"
+    );
+    assert_eq!(
+        attention
+            .review_state(&phone, &bounded, &subject)
+            .expect("read"),
+        None
+    );
+    assert!(
+        attention
+            .review_state(&phone, &Viewer::Owner, &subject)
+            .expect("read")
+            .is_some(),
+        "the owner is shown the subject"
+    );
+}
+
 /// KR-REQ-10.49: the host's own words for a captured version of a change set name the version's
 /// number and its change set, so a reader whose history does not reach every moment is told a
 /// sentence that names neither, while the owner and a device whose history reaches every moment

@@ -7207,17 +7207,22 @@ async fn a_device_whose_history_starts_at_a_moment_is_shown_a_version_as_the_hos
     one.close();
     let two = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
     two.claim();
-    let repeated: ChangesetMaterializeResult = typed(
-        &two.mutate_in(
+    let repeat = two
+        .mutate_in(
             window,
             Method::ChangesetMaterialize,
             action,
             target,
             &params,
         )
-        .await
-        .expect("the repeat finds the first attempt's record through the host's number"),
+        .await;
+    assert!(
+        repeat.is_ok(),
+        "the repeat finds the first attempt's record through the host's number: {:?}",
+        repeat.as_ref().err()
     );
+    let repeated: ChangesetMaterializeResult =
+        typed(&repeat.expect("the repeat was answered, as asserted"));
     assert_eq!(repeated, made, "the materialisation was not made twice");
     two.close();
 
