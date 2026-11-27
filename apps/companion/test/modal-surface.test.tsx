@@ -11,22 +11,34 @@ import { act, cleanup, render } from '@testing-library/react'
 import { useRef, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.hoisted(() => {
+/**
+ * What the stand-in has been asked to write. It sets the attribute as the engines do: setting
+ * `inert` to true writes the attribute again when it is already there, and that tells every
+ * observer of the part, as it does in the real engines. A writer that never stops is cut off at
+ * `limit`, so that a hold that writes without end fails its case and does not stop the run.
+ */
+const inertWrites = vi.hoisted(() => {
+  const state = { count: 0, limit: 200 }
   Object.defineProperty(HTMLElement.prototype, 'inert', {
     configurable: true,
     get(this: HTMLElement) {
       return this.hasAttribute('inert')
     },
     set(this: HTMLElement, value: boolean) {
-      this.toggleAttribute('inert', value)
+      state.count += 1
+      if (state.count > state.limit) return
+      if (value) this.setAttribute('inert', '')
+      else this.removeAttribute('inert')
     }
   })
+  return state
 })
 
 import { useModalSurface, type ModalSurfaceOptions } from '../src/components/ui'
 
 afterEach(() => {
   cleanup()
+  inertWrites.count = 0
 })
 
 /** Gives an element the sizes a layout would, since there is none. */
@@ -72,6 +84,29 @@ function Surface({
       {children}
     </div>
   ) : null
+}
+
+/** A sidebar that the page makes inert by its own rule (`narrow`), and one surface that holds it while `open`. */
+function sidebarPage(): {
+  Page: (props: { readonly narrow: boolean; readonly open: boolean }) => ReactNode
+  held: () => boolean | undefined
+  sidebar: () => HTMLElement | null
+} {
+  const sidebar = { current: null as HTMLElement | null }
+  function Page({ narrow, open }: { readonly narrow: boolean; readonly open: boolean }): ReactNode {
+    return (
+      <>
+        <aside
+          ref={(element) => {
+            sidebar.current = element
+          }}
+          inert={narrow}
+        />
+        <Surface id="sheet" open={open} options={{ inactive: [sidebar] }} />
+      </>
+    )
+  }
+  return { Page, held: () => sidebar.current?.hasAttribute('inert'), sidebar: () => sidebar.current }
 }
 
 describe('the parts of the page a surface holds', () => {
@@ -148,6 +183,57 @@ describe('the parts of the page a surface holds', () => {
     expect(held(), 'it is as the page made it').toBe(true)
   })
 
+  it('gives a part back as the page made it when the page changes it in the same render that closes the surface', () => {
+    const { Page, held } = sidebarPage()
+    const { rerender } = render(<Page narrow open={false} />)
+    rerender(<Page narrow open />)
+    expect(held()).toBe(true)
+    // One render makes the sidebar reachable and ends the hold, so the hold has not been told of the
+    // page's change when it ends: it reads that change as it lets go.
+    rerender(<Page narrow={false} open={false} />)
+    expect(held(), 'it is as the page made it').toBe(false)
+  })
+
+  it('writes a part only when its value changes', async () => {
+    // A closed sidebar is inert already: the hold does not write it, nor does the page's own write of
+    // the value it has (which tells the hold again) bring a write, nor does the release.
+    const closed = sidebarPage()
+    const { rerender, unmount } = render(<closed.Page narrow open={false} />)
+    inertWrites.count = 0
+    rerender(<closed.Page narrow open />)
+    expect(inertWrites.count, 'a part that is inert is not written as the hold begins').toBe(0)
+    await act(async () => {
+      closed.sidebar()?.setAttribute('inert', '')
+    })
+    expect(inertWrites.count, 'a write of the value the part has is not answered by a write').toBe(0)
+    rerender(<closed.Page narrow open={false} />)
+    expect(inertWrites.count, 'a part that is inert as the page made it is not written as the hold ends').toBe(0)
+    expect(closed.held()).toBe(true)
+    unmount()
+
+    // A reachable part is written twice: inert as the hold begins, and as it was as the hold ends.
+    const reachable = sidebarPage()
+    const second = render(<reachable.Page narrow={false} open={false} />)
+    inertWrites.count = 0
+    second.rerender(<reachable.Page narrow={false} open />)
+    expect(inertWrites.count, 'a reachable part is written once as the hold begins').toBe(1)
+    second.rerender(<reachable.Page narrow={false} open={false} />)
+    expect(inertWrites.count, 'and once as the hold ends').toBe(2)
+    expect(reachable.held()).toBe(false)
+  })
+
+  it('leaves a part to the page once the surface has gone', async () => {
+    const { Page, held } = sidebarPage()
+    const { rerender } = render(<Page narrow open={false} />)
+    rerender(<Page narrow open />)
+    rerender(<Page narrow open={false} />)
+    expect(held(), 'the closed sidebar is inert as it was found').toBe(true)
+    await act(async () => {
+      rerender(<Page narrow={false} open={false} />)
+    })
+    expect(held(), 'the page made it reachable after the surface had gone').toBe(false)
+  })
+
   it('is all of the page outside the surface’s branch, but the surface’s own layer and the page’s announcements', () => {
     function Page({ open }: { readonly open: boolean }): ReactNode {
       return (
@@ -177,6 +263,109 @@ describe('the parts of the page a surface holds', () => {
 
     rerender(<Page open={false} />)
     for (const id of ['bar', 'foot', 'elsewhere', 'region']) expect(inert(id)).toBe(false)
+  })
+})
+
+describe('a part that two surfaces hold at once', () => {
+  /** A sidebar that the page makes inert by its own rule (`narrow`), and two surfaces that can hold it. */
+  function twoSurfaces(): {
+    Page: (props: { readonly narrow: boolean; readonly first: boolean; readonly second: boolean }) => ReactNode
+    held: () => boolean | undefined
+  } {
+    const sidebar = { current: null as HTMLElement | null }
+    function Page({
+      narrow,
+      first,
+      second
+    }: {
+      readonly narrow: boolean
+      readonly first: boolean
+      readonly second: boolean
+    }): ReactNode {
+      return (
+        <>
+          <aside
+            ref={(element) => {
+              sidebar.current = element
+            }}
+            inert={narrow}
+          />
+          <Surface id="first" open={first} options={{ inactive: [sidebar] }} />
+          <Surface id="second" open={second} options={{ inactive: [sidebar] }} />
+        </>
+      )
+    }
+    return { Page, held: () => sidebar.current?.hasAttribute('inert') }
+  }
+
+  /** Which of the two closes first; each case runs both. */
+  const ORDERS = ['first', 'second'] as const
+
+  it('holds it until the last of the two lets go, and then gives it back as the page made it, whichever closes first', async () => {
+    for (const closesFirst of ORDERS) {
+      const { Page, held } = twoSurfaces()
+      const { rerender, unmount } = render(<Page narrow={false} first={false} second={false} />)
+      inertWrites.count = 0
+      const state = { narrow: false, first: false, second: false }
+      const change = async (next: Partial<typeof state>): Promise<void> => {
+        Object.assign(state, next)
+        await act(async () => {
+          rerender(<Page {...state} />)
+        })
+      }
+      const then = (what: string): string => `${what}, when the one that opened ${closesFirst} closes first`
+
+      await change({ first: true })
+      await change({ second: true })
+      expect(inertWrites.count, then('the two holds do not write the part again and again')).toBeLessThan(10)
+      expect(held(), then('both hold it')).toBe(true)
+
+      await change({ narrow: true })
+      expect(held(), then('the page made it inert, and it stays so')).toBe(true)
+      await change({ narrow: false })
+      expect(held(), then('the page made it reachable, and both still hold it')).toBe(true)
+
+      await change({ [closesFirst]: false })
+      expect(held(), then('the other surface still holds it')).toBe(true)
+      await change({ narrow: true })
+      expect(held(), then('the page made it inert while the other surface holds it')).toBe(true)
+      await change({ narrow: false })
+      expect(held(), then('the page made it reachable while the other surface holds it')).toBe(true)
+      await change({ first: false, second: false })
+      expect(held(), then('it is as the page last made it')).toBe(false)
+
+      // The page's last value is the one it goes back to: made inert while held, it stays inert.
+      await change({ first: true, second: true })
+      await change({ narrow: true })
+      await change({ [closesFirst]: false })
+      expect(held(), then('the other surface still holds it')).toBe(true)
+      await change({ first: false, second: false })
+      expect(held(), then('it is as the page last made it')).toBe(true)
+      expect(inertWrites.count, then('the holds wrote the part a few times, not without end')).toBeLessThan(30)
+      unmount()
+    }
+  })
+
+  it('goes back to the closed sidebar it found, whichever of the two closes first', async () => {
+    for (const closesFirst of ORDERS) {
+      const { Page, held } = twoSurfaces()
+      const { rerender, unmount } = render(<Page narrow first={false} second={false} />)
+      inertWrites.count = 0
+      await act(async () => {
+        rerender(<Page narrow first second />)
+      })
+      expect(held(), `both hold it, when the one that opened ${closesFirst} closes first`).toBe(true)
+      await act(async () => {
+        rerender(<Page narrow first={closesFirst !== 'first'} second={closesFirst !== 'second'} />)
+      })
+      expect(held(), `the other surface still holds it, when the one that opened ${closesFirst} closes first`).toBe(true)
+      await act(async () => {
+        rerender(<Page narrow first={false} second={false} />)
+      })
+      expect(held(), `it is as it was found, when the one that opened ${closesFirst} closes first`).toBe(true)
+      expect(inertWrites.count, 'the holds do not write the part again and again').toBeLessThan(10)
+      unmount()
+    }
   })
 })
 

@@ -886,6 +886,74 @@ export interface ModalSurfaceOptions {
 const stillSurfaces: HTMLElement[] = []
 
 /**
+ * A part of the page that surfaces hold inert, with what the page itself made it. Each held part
+ * has one of these however many surfaces hold it: what the page made the part is kept apart from
+ * what the surfaces do to it, so that a surface that comes while another holds the part does not
+ * take the other's hold for the page's own value, and the part goes back to the page's value as the
+ * last surface lets go, whichever of them that is.
+ */
+interface HeldPart {
+  /** What the page itself last made the part: the value it goes back to as the last hold ends. */
+  page: boolean
+  /** How many surfaces hold the part now. */
+  holds: number
+  /** Tells of a change to the part's `inert` that the page made while it is held. */
+  readonly watch: MutationObserver
+}
+
+const heldParts = new Map<HTMLElement, HeldPart>()
+
+/**
+ * Reads what the page made the part, when the records say that it wrote the part since the last
+ * look, and keeps the part inert when `again` says so. The only writes to the part that the records
+ * can hold are the page's: the surface's own are taken from the observer as they are made.
+ */
+function followPage(part: HTMLElement, held: HeldPart, records: readonly MutationRecord[], again: boolean): void {
+  if (records.length === 0) return
+  held.page = part.inert
+  if (again && !part.inert) {
+    part.inert = true
+    // That write is the surface's own.
+    held.watch.takeRecords()
+  }
+}
+
+/** Holds a part inert for one more surface. The part is written only when it is not already inert. */
+function holdPart(part: HTMLElement): void {
+  const held = heldParts.get(part)
+  if (held !== undefined) {
+    held.holds += 1
+    return
+  }
+  const fresh: HeldPart = {
+    page: part.inert,
+    holds: 1,
+    watch: new MutationObserver((records) => {
+      followPage(part, fresh, records, true)
+    })
+  }
+  if (!part.inert) part.inert = true
+  fresh.watch.observe(part, { attributes: true, attributeFilter: ['inert'] })
+  heldParts.set(part, fresh)
+}
+
+/**
+ * Lets one surface's hold on a part go. The part stays inert while another surface holds it, and
+ * goes back to what the page last made it as the last one lets go, written only when that differs.
+ */
+function releasePart(part: HTMLElement): void {
+  const held = heldParts.get(part)
+  if (held === undefined) return
+  held.holds -= 1
+  if (held.holds > 0) return
+  // A change that the page made in the same render that ends the hold has not been told yet.
+  followPage(part, held, held.watch.takeRecords(), false)
+  held.watch.disconnect()
+  heldParts.delete(part)
+  if (part.inert !== held.page) part.inert = held.page
+}
+
+/**
  * Every part of the page outside the branch `surface` is in: each other child of each of the
  * surface's ancestors, below the document's body. The surface's own parent is the branch's
  * first part, so what it holds besides the surface stays as it is. The page's announcement region
@@ -1010,31 +1078,18 @@ export function useModalSurface(
     const element = surface.current
     if (!element) return
     const asked = latest.current
-    const found: { readonly part: HTMLElement; was: boolean }[] = []
     // A part that the page makes inert or reachable by its own rule while it is held (the sidebar, as
-    // the window changes form) stays inert for as long as it is held, and goes back to what the page
-    // last made it, not to what it was as the surface came.
-    const settle = (records: readonly MutationRecord[]): void => {
-      for (const held of found) {
-        if (!records.some((record) => record.target === held.part)) continue
-        held.was = held.part.inert
-        held.part.inert = true
-      }
-      // The writes above are the surface's own.
-      watch.takeRecords()
-    }
-    const watch: MutationObserver = new MutationObserver((records) => {
-      settle(records)
-    })
+    // the window changes form) stays inert for as long as any surface holds it, and goes back to what
+    // the page last made it, not to what it was as a surface came.
+    const found: HTMLElement[] = []
     if (INERT_SUPPORTED) {
       const behind =
         asked.inactive === 'page'
           ? pageBehind(element)
           : (asked.inactive ?? []).flatMap((part) => (part.current === null ? [] : [part.current]))
       for (const part of behind) {
-        found.push({ part, was: part.inert })
-        part.inert = true
-        watch.observe(part, { attributes: true, attributeFilter: ['inert'] })
+        holdPart(part)
+        found.push(part)
       }
     }
 
@@ -1077,11 +1132,9 @@ export function useModalSurface(
       document.removeEventListener('keydown', keep, { capture: true })
       const at = stillSurfaces.lastIndexOf(element)
       if (at >= 0) stillSurfaces.splice(at, 1)
-      // Each part goes back to how it was found, or to what the page made it since, last first: a
-      // part that was inert for its own reason, as a drawer that is closed, stays inert.
-      settle(watch.takeRecords())
-      watch.disconnect()
-      for (const held of found.reverse()) held.part.inert = held.was
+      // Each part is let go, last first. One that no other surface holds goes back to what the page
+      // last made it: a part that was inert for its own reason, as a drawer that is closed, stays inert.
+      for (const part of found.reverse()) releasePart(part)
     }
   }, [holding, surface])
 
