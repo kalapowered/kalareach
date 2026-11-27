@@ -939,8 +939,8 @@ fn a_signed_tree_verifies_and_a_changed_or_short_signed_one_does_not() {
 ///
 /// KR-REQ-08.11, the part about the capability manifest: the tree carries the manifest this
 /// checkout commits, and a tree without it, or with a copy that differs, is refused by name. Not
-/// shown here: a tree for any target but Windows. The manifest's signature is shown by
-/// `the_signature_of_a_windows_tree_covers_the_capability_manifest`.
+/// shown here: a tree for any target but Windows. That the signature of the release manifest covers
+/// it is shown by `the_signature_of_a_windows_tree_covers_the_capability_manifest`.
 #[test]
 fn a_windows_tree_carries_the_powershell_package_as_files() {
     let (_directory, tree) = windows_tree();
@@ -1279,14 +1279,18 @@ fn a_signed_windows_tree_refuses_a_changed_missing_or_added_file() {
 /// KR-REQ-08.11, the part about the signed capability manifest, as a fixture: a tree for Windows is
 /// signed under a root and two keys that the case makes in its own temporary folder, and the release
 /// manifest lists `share/terminal-capabilities.json` with the length and the SHA-256 digest of the
-/// manifest this checkout commits. As many keys as the root's targets threshold signed it, and the
-/// host's own check, `kr-release verify`, passes: the control. A byte added to the capability
-/// manifest after signing is refused as a tree that is not what its manifest says, and with the byte
-/// out again the tree passes. The same file changed again, with its length and digest edited into
-/// `release.json` to match and no new signature, is refused for want of a signature, though the
-/// check of the files alone accepts that tree. Not shown here: that a published release, signed under
-/// an update channel's own root and not one made for the run, carries a signed capability manifest,
-/// who holds the keys of such a root, or a tree for any target but Windows.
+/// manifest this checkout commits. As many keys as the root's targets threshold signed it, and
+/// `kr-release verify` passes: the control. That tool checks the signatures with `verify_manifest`,
+/// the function the host's update check calls, and then checks the files against the manifest. A
+/// byte added to the capability manifest after signing, or one changed so that its length stays, is
+/// refused as a tree that is not what its manifest says, and with the original bytes the tree
+/// passes. The same file changed again, with its entry in `release.json` edited to match (the
+/// digest, and the length where it changed) and no new signature, is refused for want of a
+/// signature, though the check of the files alone accepts that tree; the document written again
+/// with the entry as signed passes. Not shown here: that a published release, signed under an
+/// update channel's own root and not one made for the run, carries a signed capability manifest,
+/// who holds the keys of such a root, that the host's update flow refuses the same trees (it checks
+/// the files with its own function), or a tree for any target but Windows.
 #[test]
 fn the_signature_of_a_windows_tree_covers_the_capability_manifest() {
     const CAPABILITIES: &str = "share/terminal-capabilities.json";
@@ -1333,7 +1337,8 @@ fn the_signature_of_a_windows_tree_covers_the_capability_manifest() {
         "step a: its digest is the committed file's"
     );
 
-    // (b) Both keys sign, as many as the root's targets threshold, and the host's check passes.
+    // (b) Both keys sign, as many as the root's targets threshold, and the tool's `verify` passes:
+    // it checks the signatures with `verify_manifest`, the function the host's update check calls.
     let mut arguments = vec![
         "sign".to_owned(),
         "--tree".to_owned(),
@@ -1371,67 +1376,93 @@ fn the_signature_of_a_windows_tree_covers_the_capability_manifest() {
         why(&control)
     );
 
-    // (c) One byte added to the capability manifest after signing: the tree is not what its manifest
-    // says, and the one file that differs is that one.
-    let mut changed = committed.clone();
-    changed.push(b'\n');
-    std::fs::write(&file, &changed).expect("the manifest changed");
-    let refused = verify("step c: verify");
-    assert!(
-        !refused.status.success(),
-        "step c: a tree whose capability manifest changed after signing verified"
-    );
-    assert!(
-        why(&refused).contains(
-            "not what its manifest says: 1 of its files differ, 0 listed are missing and 0 are not listed"
-        ),
-        "step c: {}",
-        why(&refused)
-    );
+    // The two edits that steps (c) and (d) plant: one byte added, and one byte changed so that the
+    // length stays, which a check of lengths alone could not tell from the committed file.
+    let mut longer = committed.clone();
+    longer.push(b' ');
+    let mut same_length = committed.clone();
+    let last = same_length
+        .last_mut()
+        .expect("the committed manifest has bytes");
+    *last = if *last == b' ' { b'\t' } else { b' ' };
+    let edits = [
+        ("one byte added", &longer),
+        ("one byte changed", &same_length),
+    ];
 
-    // (d) The byte out again, and the tree passes. Then the file is changed again, and the release
-    // manifest's length and digest for it are edited to match, with no new signature.
-    std::fs::write(&file, &committed).expect("the byte out");
-    let restored = verify("step d: verify with the byte out");
+    // (c) The capability manifest changed after signing: the tree is not what its manifest says,
+    // and the one file that differs is that one.
+    for (what, edited) in edits {
+        std::fs::write(&file, edited).expect("the manifest changed");
+        let refused = verify(&format!("step c: verify ({what})"));
+        assert!(
+            !refused.status.success(),
+            "step c: {what}: a tree whose capability manifest changed after signing verified"
+        );
+        assert!(
+            why(&refused).contains(
+                "not what its manifest says: 1 of its files differ, 0 listed are missing and 0 are not listed"
+            ),
+            "step c: {what}: {}",
+            why(&refused)
+        );
+    }
+
+    // (d) The original bytes again, and the tree passes. Then, for each edit: the release
+    // manifest's entry for the file is written again as it was signed, through the path that edits
+    // it below, and the tree passes; the file is changed and the entry is edited to match, with no
+    // new signature.
+    std::fs::write(&file, &committed).expect("the original bytes");
+    let restored = verify("step d: verify with the original bytes");
     assert!(
         restored.status.success(),
         "step d: the original bytes are refused: {}",
         why(&restored)
     );
-    let mut edited = committed.clone();
-    edited.push(b' ');
-    std::fs::write(&file, &edited).expect("the manifest edited");
-    let mut document = read(&tree.join(MANIFEST_FILE));
-    let entry = document["signed"]["files"]
-        .as_array_mut()
-        .expect("step d: the files")
-        .iter_mut()
-        .find(|entry| entry["path"] == CAPABILITIES)
-        .expect("step d: the entry");
-    *entry = serde_json::to_value(ReleaseFile {
-        path: listed.path.clone(),
-        length: length_of(&edited),
-        sha256: digest_of(&edited),
-        mode: listed.mode,
-    })
-    .expect("an entry");
-    std::fs::write(
-        tree.join(MANIFEST_FILE),
-        serde_json::to_string_pretty(&document).expect("a document"),
-    )
-    .expect("the document edited");
-    check_files(&tree, &manifest_of(&tree))
-        .expect("step d: the edited document says what the tree now is");
-    let unsigned = verify("step d: verify the edited document");
-    assert!(
-        !unsigned.status.success(),
-        "step d: a document edited with no new signature verified"
-    );
-    assert!(
-        why(&unsigned).contains("not signed by the number of keys the root names for the role"),
-        "step d: {}",
-        why(&unsigned)
-    );
+    let rewrite = |entry: ReleaseFile| {
+        let mut document = read(&tree.join(MANIFEST_FILE));
+        let slot = document["signed"]["files"]
+            .as_array_mut()
+            .expect("step d: the files")
+            .iter_mut()
+            .find(|slot| slot["path"] == CAPABILITIES)
+            .expect("step d: the entry");
+        *slot = serde_json::to_value(entry).expect("an entry");
+        std::fs::write(
+            tree.join(MANIFEST_FILE),
+            serde_json::to_string_pretty(&document).expect("a document"),
+        )
+        .expect("the document written again");
+    };
+    for (what, edited) in edits {
+        std::fs::write(&file, &committed).expect("the original bytes");
+        rewrite(listed.clone());
+        let again = verify(&format!("step d: verify the document as signed ({what})"));
+        assert!(
+            again.status.success(),
+            "step d: {what}: the document written again as signed is refused: {}",
+            why(&again)
+        );
+        std::fs::write(&file, edited).expect("the manifest edited");
+        rewrite(ReleaseFile {
+            path: listed.path.clone(),
+            length: length_of(edited),
+            sha256: digest_of(edited),
+            mode: listed.mode,
+        });
+        check_files(&tree, &manifest_of(&tree))
+            .expect("step d: the edited document says what the tree now is");
+        let unsigned = verify(&format!("step d: verify the edited document ({what})"));
+        assert!(
+            !unsigned.status.success(),
+            "step d: {what}: a document edited with no new signature verified"
+        );
+        assert!(
+            why(&unsigned).contains("not signed by the number of keys the root names for the role"),
+            "step d: {what}: {}",
+            why(&unsigned)
+        );
+    }
 }
 
 /// How long a case waits for the thread that runs a step to answer. It matters only when the
