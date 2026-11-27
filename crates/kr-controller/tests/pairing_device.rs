@@ -26,7 +26,7 @@
 //! | `seed` | `go-seed` | the host's attention store given an approval, a failed command and a completed turn, and a question asked by a program whose label imitates its verified identity; `seed-result.txt` says which session they are in |
 //! | `down` | `go-down` | the host ends, and says so with `done-down`; the phone reaches nothing until `up`. It can be asked again: the suite takes `go-down` away when it is done, and the script takes `done-down` away before it asks |
 //! | `up` | `go-up` | the host starts again on the same address, with every record it kept, and says so with `done-up`; asked again as `down` is |
-//! | `sent` | `go-sent`, then `go-counted` | `sent-first.txt` once the agent in the session was sent the draft the phone wrote (`DRAFT`); `sent-result.txt`, how many times it was, once the script has seen the phone itself say the send is applied and asks for the count |
+//! | `sent` | `go-sent`, then `go-counted` (and `go-release` between them in the reconnection leg) | `sent-first.txt` once the agent in the session was sent the draft the phone wrote (`DRAFT`); `released.txt` in the reconnection leg once the script asked for the agent's answer to be released; `sent-result.txt`, how many times it was, once the script has seen the phone itself say the send is applied and asks for the count |
 //! | `handover` | `go-handover` | a session shared with a second device is to be handed to a third: `handover-asked.txt` once the host asks, `handover-result.txt` with the record of the phone's answer and who holds the session after the transfer |
 //! | `second` | `go-second`, then `second-approve` | the second host, a daemon of its own that the phone reaches at its own address, issues a guest invitation: `second-environment.txt`, its environment; `second.png`, the invitation's QR; `second-value.txt`, the value that host shows once a candidate redeemed; `second-paired.txt` once approved |
 //! | `bound` | `go-bound` | once the second host is serving a connection of the phone, its owner bounds how long personal remote access stands without its authority feed, which no feed has been reached for, so the bound has lapsed as it is chosen: `bound-result.txt` holds how many connections of the phone the host was serving at the choice (all the host keeps of the phone), and, as a control beside the phone's own screen, what that host answers another guest of its, paired as the phone is: the inbox read before the choice (served, empty), and after it what it answers the host's identity, the opening of the connection and the inbox read, in the order a phone's connection makes them (each is refused alike, with the lapsed words) |
@@ -38,6 +38,9 @@
 //! same hosts for the leg in which the phone picks a picture and a file in a session of the first host. Four more
 //! phases answer those legs' steps, each asked for by `want-<phase>.txt` and then `go-<phase>`, and each can be
 //! asked again. No other leg runs them.
+//! With `KR_PAIRING_LEG=reconnect` the host is the sessions leg's, and the agent in the first host's first session
+//! holds its answer to the draft until the script asks for it to be released (`go-release`), so that the script can
+//! see the phone say nothing was applied while the host has not answered.
 //!
 //! | Phase | What the script asks | The suite writes |
 //! | --- | --- | --- |
@@ -92,7 +95,7 @@ use kr_protocol::sharing::{
     SessionScreenPreviewParams, SessionScreenPreviewResult,
 };
 use net_support::pairing::{self as calls, Signer};
-use net_support::worker::{Adopted, Upstream, Worker};
+use net_support::worker::{Adopted, HeldUpstream, Upstream, Worker};
 use net_support::{
     Device, Host, Stopped, connect, holds, on_the_session, pair_with, recipient, shared_as,
 };
@@ -353,7 +356,9 @@ struct Run {
     /// The sessions' workers, which outlive a daemon that ends.
     workers: Vec<Worker>,
     /// What the agent in the first session was sent.
-    upstream: Arc<Upstream>,
+    upstream: Arc<dyn Prompted>,
+    /// That agent's answers, in the reconnection leg, where it holds them until the script asks.
+    held: Option<Arc<HeldUpstream>>,
     /// The device the second host made of the phone, once it approved it.
     phone_of_second: std::sync::Mutex<Option<DeviceId>>,
     // Declared last: the directory is removed after every field above has let go of its files.
@@ -366,6 +371,23 @@ struct Run {
     second_host: Box<Adopted>,
     /// What the sessions leg adds; none in any other leg.
     sessions: Option<SessionsLeg>,
+}
+
+/// An agent's record of the prompts it was sent, whether it answers each at once or holds its answer.
+trait Prompted: Send + Sync {
+    fn prompts(&self) -> Vec<String>;
+}
+
+impl Prompted for Upstream {
+    fn prompts(&self) -> Vec<String> {
+        Upstream::prompts(self)
+    }
+}
+
+impl Prompted for HeldUpstream {
+    fn prompts(&self) -> Vec<String> {
+        HeldUpstream::prompts(self)
+    }
 }
 
 /// What the sessions leg adds to a run: the first host holds two sessions (numbered 1 and 2) and the
@@ -920,10 +942,10 @@ impl Run {
             parts.next().unwrap_or_default(),
             parts.next() == Some("line"),
         );
-        let agents = [
-            ("h1s1", &self.upstream),
-            ("h1s2", &leg.first_second),
-            ("h2s1", &leg.second_first),
+        let agents: [(&str, &dyn Prompted); 3] = [
+            ("h1s1", &*self.upstream),
+            ("h1s2", &*leg.first_second),
+            ("h2s1", &*leg.second_first),
         ];
         let target = match (host, session) {
             ("1", "1") => "h1s1",
@@ -1299,6 +1321,20 @@ impl Run {
         while self.waiting(end) {
             if self.upstream.prompts().iter().any(|prompt| prompt == DRAFT) {
                 self.say("sent-first.txt", "sent\n");
+                // In the reconnection leg the agent holds its answer: the phone must not say the send
+                // is applied until the script, having looked at the phone, asks for it to be released.
+                if let Some(held) = &self.held {
+                    let release = self.directory.join("go-release");
+                    while !release.exists() {
+                        assert!(
+                            self.waiting(end),
+                            "the script never asked for the agent's answer to be released"
+                        );
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    held.release();
+                    self.say("released.txt", "released\n");
+                }
                 // The phone says the send is applied when the host has answered it, and sends
                 // nothing more for it. The script asks for the count once it has seen the phone say
                 // so, and not after a time chosen here.
@@ -1461,9 +1497,11 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
     // The host holds one session, so a phone paired with it has a conversation to open: the
     // attachment picker is on that screen. The worker is kept until the run ends.
     // In the sessions leg the host holds two, so that a phone has a list to choose from.
-    let sessions_leg = match std::env::var("KR_PAIRING_LEG").as_deref() {
-        Ok("sessions" | "files") => true,
-        Ok("") | Err(_) => false,
+    // The reconnection leg runs against the sessions leg's host, and its first agent holds its answer.
+    let (sessions_leg, reconnect_leg) = match std::env::var("KR_PAIRING_LEG").as_deref() {
+        Ok("sessions" | "files") => (true, false),
+        Ok("reconnect") => (true, true),
+        Ok("") | Err(_) => (false, false),
         Ok(other) => panic!("KR_PAIRING_LEG names no leg: {other}"),
     };
     let Adopted {
@@ -1479,8 +1517,15 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
     let second = Box::new(Adopted::start(u64::from(sessions_leg)).await);
     // An agent is in the first session, so that a prompt written on the phone has a conversation to
     // be written for and to be sent to.
-    let upstream = Arc::new(Upstream::default());
-    workers[0].register_agent(Arc::clone(&upstream));
+    let (upstream, held): (Arc<dyn Prompted>, Option<Arc<HeldUpstream>>) = if reconnect_leg {
+        let held = Arc::new(HeldUpstream::default());
+        workers[0].register_agent_on(Arc::clone(&held) as _);
+        (Arc::clone(&held) as _, Some(held))
+    } else {
+        let upstream = Arc::new(Upstream::default());
+        workers[0].register_agent(Arc::clone(&upstream));
+        (upstream, None)
+    };
     let sessions = sessions_leg.then(|| {
         // The phone offers a prompt only to an agent that a package recognised. The agents of the
         // other sessions of one host are numbered apart from its first's, so that no two instances of a
@@ -1520,6 +1565,7 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
         environment,
         workers,
         upstream,
+        held,
         second_host: second,
         phone_of_second: std::sync::Mutex::new(None),
         sessions,

@@ -129,10 +129,19 @@ case "$leg" in
     "" | sessions | files | reconnect) ;;
     *) printf 'KR_PAIRING_LEG names no leg (it is empty, sessions, files or reconnect): %s\n' "$leg" >&2; exit 2 ;;
 esac
-# The host the reconnection leg runs against is the sessions leg's: two sessions for the first host, whose agents' record
-# says what each was sent.
-host_leg="$leg"
-[ "$leg" = reconnect ] && host_leg=sessions
+# What KR_PAIRING_FAULT may name: a hook of the reconnection leg, for the platform it names.
+fault="${KR_PAIRING_FAULT:-}"
+case "$fault" in
+    "") ;;
+    path-stays-down | networks-stay-up) fault_platform=android ;;
+    host-stays-down) fault_platform=ios ;;
+    answer-stays-held) fault_platform="$platform" ;;
+    *) printf 'KR_PAIRING_FAULT names no hook (path-stays-down, networks-stay-up, answer-stays-held for the emulator; host-stays-down, answer-stays-held for the simulator): %s\n' "$fault" >&2; exit 2 ;;
+esac
+if [ -n "$fault" ] && { [ "$leg" != reconnect ] || [ "$fault_platform" != "$platform" ]; }; then
+    printf 'KR_PAIRING_FAULT=%s is a hook of the %s reconnection leg and this is %s, leg "%s"\n' "$fault" "$fault_platform" "$platform" "$leg" >&2
+    exit 2
+fi
 
 # shellcheck source=scripts/lib/android-avd.sh
 . "$here/scripts/lib/android-avd.sh"
@@ -214,6 +223,11 @@ say() { printf '== [pairing-device] %s\n' "$*" | tee -a "$log"; }
 # be is ended by its pid alone); the simulator this script made is shut down and deleted, which takes
 # its photo library with it; the two files of the iOS build are put back as they were and their copies
 # removed; and the output folders are left for this account alone.
+# One of the emulator's radio settings, as it reads now.
+radio_setting() { # <setting>
+    "$emulator_adb" -s "$emulator_serial" shell settings get global "$1" 2>/dev/null | tr -d '\r' | head -n 1
+}
+
 finish() {
     touch "$harness/finish" 2>/dev/null
     for pid in "$feeder_pid" "$presence_pid" "$placer_pid" "$harness_pid"; do
@@ -235,6 +249,8 @@ finish() {
                 "$emulator_adb" -s "$emulator_serial" shell svc wifi enable >/dev/null 2>&1
                 "$emulator_adb" -s "$emulator_serial" shell svc data enable >/dev/null 2>&1
                 "$emulator_adb" -s "$emulator_serial" shell cmd connectivity airplane-mode disable >/dev/null 2>&1
+                # What the settings read after the restore, so that the log shows whether it took.
+                say "radios after the restore: airplane mode $(radio_setting airplane_mode_on), Wi-Fi $(radio_setting wifi_on), mobile data $(radio_setting mobile_data)"
             fi
             "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
             "$emulator_adb" -s "$emulator_serial" uninstall "$app_id" >/dev/null 2>&1
@@ -303,7 +319,7 @@ start_harness() { # <peer> [<peer of the other service>]
     # of its own, the test thread and the runtime's workers, is given a larger stack.
     RUST_MIN_STACK=67108864 \
         KR_HARNESS_DIR="$harness" KR_HARNESS_PEER="$1" KR_HARNESS_SERVICE_PEER="${2:-$1}" KR_HARNESS_SECONDS=2400 \
-        KR_PAIRING_LEG="$host_leg" \
+        KR_PAIRING_LEG="$leg" \
         host_start "$harness_exe" --ignored --exact a_phone_scans_pairs_and_confirms_against_a_real_host --nocapture \
         >"$artefacts/harness.log" 2>&1 &
     harness_pid=$!
@@ -574,7 +590,7 @@ judge_sessions() { # <driver output>
 # first, so each answer of the host names the first session's agent (h1s1) and shows what it was sent.
 reconnect_checks=(
     "a draft was kept when the application went to the background and came back, Send was enabled and the host's agent was sent nothing"
-    "a draft was kept when the system ended the backgrounded process and the application started afresh, and the host's agent was sent nothing"
+    "a draft was kept when the backgrounded process was ended and the application started afresh, and the host's agent was sent nothing"
 )
 if [ "$platform" = android ]; then
     reconnect_checks+=(
@@ -597,8 +613,11 @@ judge_reconnect() { # <driver output>
     local priming="List the files changed since yesterday"
     local primed="h1s1=0 h1s2=1 h2s1=0 target=h1s2 text=$priming"
     for check in "${reconnect_checks[@]}"; do
-        if grep -q -F "PAIRING $check" "$1"; then
-            say "check=$check ok=1"
+        if line="$(grep -F -m 1 "PAIRING $check" "$1")"; then
+            # What the driver added after the check's words: how the draft was bound, or what showed the networks gone.
+            detail="${line#*"PAIRING $check"}"
+            case "$detail" in " detail="*) ;; *) detail="" ;; esac
+            say "check=$check ok=1$detail"
         else
             say "check=$check ok=0 detail=the driver did not report it"
             bad=1
