@@ -35,9 +35,8 @@ use voice_provider::OfflineProvider;
 /// How long a case waits for the daemon or a worker to reach a state it reads.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// What the cap and the bound are stated against: the reasons the selection reports.
+/// What the cap is stated against: the reason the selection reports.
 const OVER_CAP: &str = "beyond the 8,000-token context cap";
-const OUTSIDE_BOUND: &str = "outside the grant's history lower bound";
 
 /// A daemon with one session, a paired device that may be told about it, and a call that device
 /// started over it.
@@ -473,15 +472,14 @@ async fn the_default_context_carries_both_halves_of_a_session_under_the_devices_
 
     // The six entries before the bound were kept out by the shared filter, which does not say how
     // many: that number would say how much history there is from before the bound. The selection's
-    // own second check had nothing left to drop.
+    // own second check had nothing left to drop, and it counts nothing either way.
     assert!(
         !result
             .withheld
             .iter()
-            .any(|run| run.reason.contains("bound") && run.reason != OUTSIDE_BOUND),
+            .any(|run| run.reason.contains("bound")),
         "the run the bound withheld is not told: {result:?}"
     );
-    assert_eq!(withheld(&result, OUTSIDE_BOUND), None, "{result:?}");
     assert!(result.provenance.from_ms.get() >= started, "{result:?}");
     world.stop().await;
 }

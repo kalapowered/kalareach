@@ -2026,10 +2026,15 @@ impl Coordinator {
     /// goes to the paired client. The host does not send it anywhere: section 15 ¶9 routes context
     /// from the paired client to the broker, and this host has no route to the broker for content.
     ///
+    /// The answer is made from a read under the scope that stands when the read ends. When the
+    /// grant changed during the read, the host is read again once under the new scope, so no
+    /// count the host made under an earlier scope leaves in the answer.
+    ///
     /// # Errors
     ///
     /// Returns an error when there is no such voice session, when the session is not one it may
-    /// reach, when the voice grant does not permit briefing, or when the host cannot read it.
+    /// reach, when the voice grant does not permit briefing, when the host cannot read it, or when
+    /// the grant changed again during the second read.
     ///
     /// # Panics
     ///
@@ -2039,53 +2044,73 @@ impl Coordinator {
         device_id: DeviceId,
         params: &kr_protocol::voice::VoiceContextParams,
     ) -> Result<kr_protocol::voice::VoiceContextResult> {
-        let (voice_grant_id, reaches, disclosure) = {
+        let (voice_grant_id, disclosure) = {
             let state = self.state.lock().expect("the coordinator's state");
             let record = state
                 .sessions
                 .of_device(params.voice_session_id, device_id)?;
-            (
-                record.grant_id,
-                record.reaches(params.session_id),
-                record.disclosure.clone(),
-            )
+            (record.grant_id, record.disclosure.clone())
         };
-        if !reaches {
-            return Err(VoiceError::refused(
-                VoiceRefusal::SessionOutsideVoiceSession,
-                "this voice session does not reach that session",
-            ));
-        }
-        let voice_grant = self.live_voice_grant(voice_grant_id)?;
-        let device_grant = self
-            .authority
-            .device_grant(device_id, Some(params.session_id))?
-            .ok_or_else(|| {
-                VoiceError::refused(
-                    VoiceRefusal::OutsideDeviceGrant,
-                    "this device's grant does not cover that session",
-                )
-            })?;
-        if !permits(&voice_grant, &device_grant, VoiceAction::Brief) {
-            return Err(VoiceError::refused(
-                VoiceRefusal::OutsideVoiceGrant,
-                "this voice grant does not permit a briefing",
-            ));
-        }
-
-        // The narrower of the two, which is what "intersected" means for history as well as for
-        // rights. A device grant that later gained older history must not widen a voice grant that
-        // was written against the narrower bound.
-        let request = ContextRequest {
+        let mut request = ContextRequest {
             session_id: params.session_id,
-            grant: narrower_history(&device_grant, &voice_grant),
+            grant: self.context_scope(device_id, voice_grant_id, params)?,
             selected: params.selected.clone(),
         };
-        let gathered = self.context.gather(&request).await?;
+        let mut gathered = self.context.gather(&request).await?;
         // Checked again, now the read has finished, and at the moment of the check rather than at
         // the moment the request arrived. A read waits for the host; a stop, a grant change or
         // the call's own deadline during that wait withdraws the authority it was admitted under,
         // and what must not happen is *serving* that content, not reading it.
+        let mut scope = self.context_scope(device_id, voice_grant_id, params)?;
+        // What the host counted, it counted under the scope it was asked under: a number made
+        // under a bound that has since moved says how much history lies on one side of a bound
+        // this answer does not use. So an answer is served only from a read made under the scope
+        // that stands when the read ends. When the scope moved, the host is asked once more under
+        // the new one; when it moves again during that read, nothing is served, because there is
+        // no scope left to say the answer was made under.
+        if scope != request.grant {
+            request.grant = scope;
+            gathered = self.context.gather(&request).await?;
+            scope = self.context_scope(device_id, voice_grant_id, params)?;
+            if scope != request.grant {
+                return Err(VoiceError::Host(kr_protocol::error::ProtocolError::new(
+                    kr_protocol::error::ErrorCode::ResourceUnavailable,
+                    "access to this history changed while it was read; ask again".to_owned(),
+                )));
+            }
+        }
+        let selection = select_context(&gathered, &scope, &params.selected, &self.patterns);
+
+        Ok(kr_protocol::voice::VoiceContextResult {
+            voice_session_id: params.voice_session_id,
+            session_id: params.session_id,
+            selection: selection.selection,
+            provenance: selection.provenance,
+            withheld: selection.withheld,
+            // What the service told this call about who can read it, so what is sent goes under
+            // the statement the person was given.
+            disclosure,
+        })
+    }
+
+    /// The scope a read of one session is made under, by the authority as it stands now: the
+    /// requesting device's own grant with the narrower of the two history scopes.
+    ///
+    /// The narrower of the two is what "intersected" means for history as well as for rights. A
+    /// device grant that later gained older history must not widen a voice grant that was written
+    /// against the narrower bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal when the voice session no longer reaches the session, when the voice
+    /// grant has ended or does not permit a briefing, or when the device's grant does not cover
+    /// the session.
+    fn context_scope(
+        &self,
+        device_id: DeviceId,
+        voice_grant_id: kr_protocol::ids::GrantId,
+        params: &kr_protocol::voice::VoiceContextParams,
+    ) -> Result<kr_protocol::grant::Grant> {
         {
             let state = self.state.lock().expect("the coordinator's state");
             let record = state
@@ -2114,21 +2139,7 @@ impl Coordinator {
                 "this voice grant does not permit a briefing",
             ));
         }
-        // And the selection is built under the narrower of the two as they stand now, so a scope
-        // that narrowed while the host was reading narrows what comes back.
-        let narrowed = narrower_history(&device_grant, &voice_grant);
-        let selection = select_context(&gathered, &narrowed, &params.selected, &self.patterns);
-
-        Ok(kr_protocol::voice::VoiceContextResult {
-            voice_session_id: params.voice_session_id,
-            session_id: params.session_id,
-            selection: selection.selection,
-            provenance: selection.provenance,
-            withheld: selection.withheld,
-            // What the service told this call about who can read it, so what is sent goes under
-            // the statement the person was given.
-            disclosure,
-        })
+        Ok(narrower_history(&device_grant, &voice_grant))
     }
 
     /* ---------------------------------------------------------------- */

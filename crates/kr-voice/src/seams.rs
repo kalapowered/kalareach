@@ -89,6 +89,11 @@ pub struct ContextRequest {
 /// viewer scope built from [`ContextRequest::grant`]. The coordinator applies the grant's lower
 /// bound again before it uses any of it, so this is a statement the host makes and the coordinator
 /// checks rather than one it takes on trust.
+///
+/// A count in [`Self::withheld`] is made under the scope of the request it answers, and the
+/// coordinator serves an answer only when that is the scope that stands when the read ends: when
+/// the grant changed during the read, it asks again under the new scope and uses nothing of the
+/// first answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GatheredContext {
     /// The session's description, when the host has one.
@@ -105,7 +110,9 @@ pub struct GatheredContext {
     pub selected: Vec<SelectedItem>,
     /// The resources the gathering read, as the host names them.
     pub resources: Vec<String>,
-    /// What the filter kept back, so a gap is visible rather than silent.
+    /// What the filter kept back inside the history the grant reaches, so a gap is visible rather
+    /// than silent. What lies before the grant's history lower bound is not in the list: a number
+    /// for it would say how much history there is before the bound.
     pub withheld: Vec<WithheldRun>,
 }
 

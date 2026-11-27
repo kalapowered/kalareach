@@ -13,7 +13,10 @@
 //! module does not filter a second time in that sense: it does not decide what the surface may
 //! see. What it does is refuse to carry an item whose timestamp is outside the very grant it was
 //! handed. A host that passed the wrong scope, or gathered before it filtered, does not get that
-//! mistake past this crate, and the refusal is counted as withheld rather than hidden.
+//! mistake past this crate. What it drops for that reason is dropped without a count, because a
+//! number would say how much history lies before the bound. The coordinator asks the host again
+//! when the grant changed during the read, so a count the host made is always made under the
+//! grant the answer is served under.
 //!
 //! # Stripping is secondary
 //!
@@ -65,9 +68,6 @@ pub const OPENING_FRAMING_BYTES: u32 = 128;
 /// The client's `call_start_appends` writes these, and each label has to stay within what is
 /// reserved here: a longer label needs this raised first.
 pub const ITEM_FRAMING_BYTES: u32 = 40;
-
-/// The reason an item outside the grant's history bound is reported under.
-const OUTSIDE_BOUND: &str = "outside the grant's history lower bound";
 
 /// The reason an item dropped by the token cap is reported under.
 const OVER_CAP: &str = "beyond the 8,000-token context cap";
@@ -320,8 +320,9 @@ fn is_name_character(character: char) -> bool {
 /// Selects the bounded context of section 15 ¶12 from what the host gathered.
 ///
 /// `grant` is the requesting device's, and is the only scope this selection uses. An item outside
-/// its history lower bound is dropped and counted; a class the person did not select is dropped
-/// and counted; and the cap is applied last, over the whole selection. The cap is on what the
+/// its history lower bound is dropped and not counted, because a number would say how much history
+/// lies before the bound; a class the person did not select is dropped and counted; and the cap
+/// is applied last, over the whole selection. The cap is on what the
 /// client sends, so each item is charged its text and [`ITEM_FRAMING_BYTES`], and the selection
 /// as a whole [`OPENING_FRAMING_BYTES`]; the count a selection reports is its text alone.
 #[must_use]
@@ -333,7 +334,6 @@ pub fn select_context(
 ) -> Selection {
     let lower_bound = grant.history.lower_bound_ms.0.map(TimestampMs::get);
     let mut budget = Budget::new(VOICE_CONTEXT_TOKEN_CAP, OPENING_FRAMING_BYTES);
-    let mut outside = 0u64;
     let mut over_cap = 0u64;
     let mut not_selected = 0u64;
     let mut stripped_total = 0u32;
@@ -341,22 +341,18 @@ pub fn select_context(
     let mut to_ms = 0u64;
 
     let admit = |item: &ContextItem,
-                 outside: &mut u64,
                  over_cap: &mut u64,
                  stripped_total: &mut u32,
                  budget: &mut Budget,
                  from_ms: &mut u64,
                  to_ms: &mut u64|
      -> Option<String> {
-        // The bound the host already applied, applied again to what it handed over. A grant with
-        // no lower bound sees no retained history at all, which is the strictest reading and the
-        // one section 10 states.
-        let Some(bound) = lower_bound else {
-            *outside += 1;
-            return None;
-        };
+        // The bound the host already applied, applied again to what it handed over. What lies
+        // before it is dropped and not counted: a number would say how much history there is
+        // before the bound. A grant with no lower bound sees no retained history at all, which is
+        // the strictest reading and the one section 10 states.
+        let bound = lower_bound?;
         if item.produced_at_ms < bound {
-            *outside += 1;
             return None;
         }
         let (text, replaced) = patterns.strip(&item.text);
@@ -371,30 +367,18 @@ pub fn select_context(
     };
 
     let single = |item: Option<&ContextItem>,
-                  outside: &mut u64,
                   over_cap: &mut u64,
                   stripped_total: &mut u32,
                   budget: &mut Budget,
                   from_ms: &mut u64,
                   to_ms: &mut u64|
      -> String {
-        item.and_then(|item| {
-            admit(
-                item,
-                outside,
-                over_cap,
-                stripped_total,
-                budget,
-                from_ms,
-                to_ms,
-            )
-        })
-        .unwrap_or_default()
+        item.and_then(|item| admit(item, over_cap, stripped_total, budget, from_ms, to_ms))
+            .unwrap_or_default()
     };
 
     let session_description = single(
         gathered.session_description.as_ref(),
-        &mut outside,
         &mut over_cap,
         &mut stripped_total,
         &mut budget,
@@ -403,7 +387,6 @@ pub fn select_context(
     );
     let working_directory = single(
         gathered.working_directory.as_ref(),
-        &mut outside,
         &mut over_cap,
         &mut stripped_total,
         &mut budget,
@@ -412,7 +395,6 @@ pub fn select_context(
     );
     let active_application = single(
         gathered.active_application.as_ref(),
-        &mut outside,
         &mut over_cap,
         &mut stripped_total,
         &mut budget,
@@ -424,7 +406,6 @@ pub fn select_context(
     for item in &gathered.pending_decisions {
         if let Some(text) = admit(
             item,
-            &mut outside,
             &mut over_cap,
             &mut stripped_total,
             &mut budget,
@@ -443,7 +424,6 @@ pub fn select_context(
     for item in &gathered.recent_messages[keep_from..] {
         if let Some(text) = admit(
             item,
-            &mut outside,
             &mut over_cap,
             &mut stripped_total,
             &mut budget,
@@ -464,7 +444,6 @@ pub fn select_context(
         }
         if let Some(text) = admit(
             item,
-            &mut outside,
             &mut over_cap,
             &mut stripped_total,
             &mut budget,
@@ -486,11 +465,7 @@ pub fn select_context(
             count: U64::new(run.count),
         })
         .collect();
-    for (reason, count) in [
-        (OUTSIDE_BOUND, outside),
-        (OVER_CAP, over_cap),
-        (NOT_SELECTED, not_selected),
-    ] {
+    for (reason, count) in [(OVER_CAP, over_cap), (NOT_SELECTED, not_selected)] {
         if count > 0 {
             withheld.push(VoiceWithheld {
                 reason: reason.to_owned(),
@@ -682,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn content_older_than_the_grants_bound_never_reaches_the_selection() {
+    fn content_older_than_the_grants_bound_is_dropped_without_a_count() {
         // Few enough that the tail-of-twenty keeps every one of them, so what drops the old
         // message is the bound rather than its position.
         let mut gathered = gathered();
@@ -703,11 +678,15 @@ mod tests {
                 .iter()
                 .any(|text| text == "from before the bound")
         );
+        // Only the class the person did not select is counted: a number for what the bound cut
+        // would say how much history lies before it.
         assert!(
             selection
                 .withheld
                 .iter()
-                .any(|run| run.reason == OUTSIDE_BOUND && run.count.get() > 0)
+                .all(|run| run.reason == NOT_SELECTED),
+            "{:?}",
+            selection.withheld
         );
     }
 
@@ -722,6 +701,14 @@ mod tests {
         assert!(selection.selection.session_description.is_empty());
         assert!(selection.selection.recent_messages.is_empty());
         assert_eq!(selection.selection.text_tokens, 0);
+        assert!(
+            selection
+                .withheld
+                .iter()
+                .all(|run| run.reason == NOT_SELECTED),
+            "a grant with no retained history is not told how much it is kept from: {:?}",
+            selection.withheld
+        );
     }
 
     #[test]

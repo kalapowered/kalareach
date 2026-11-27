@@ -305,6 +305,14 @@ impl Authority {
         }
     }
 
+    /// Moves where the device's ordinary grant says its history begins.
+    fn set_device_history_bound(&self, lower_bound_ms: u64) {
+        let mut held = self.device_grant.lock().expect("the device grant");
+        if let Some(grant) = held.as_mut() {
+            grant.history.lower_bound_ms = Nullable::some(TimestampMs::new(lower_bound_ms));
+        }
+    }
+
     /// Replaces the sessions the device's standing voice grant covers.
     fn set_standing_sessions(&self, device_id: DeviceId, selector: SessionSelector) {
         let mut store = self.store.lock().expect("the store");
@@ -625,6 +633,55 @@ struct Context {
     ///
     /// A read waits for the host, and what a test needs to put inside that wait is time passing.
     during: Mutex<Option<(Arc<Authority>, u64)>>,
+    /// A host that answers as the real one does: what it hands over depends on the history bound
+    /// of the grant it was asked under.
+    by_bound: Mutex<Option<HostByBound>>,
+    /// Where the device's history bound moves during each gathering, in the order of the
+    /// gatherings.
+    bound_moves: Mutex<std::collections::VecDeque<(Arc<Authority>, u64)>>,
+}
+
+/// What a host holds of one session, which it hands over by the bound it is asked under.
+#[derive(Clone, Debug)]
+struct HostByBound {
+    /// Messages, each with the moment it was produced.
+    messages: Vec<ContextItem>,
+    /// The moments of the entries that a privacy rule keeps out, which the host counts.
+    privacy_omitted_at_ms: Vec<u64>,
+}
+
+/// The reason the host gives for the entries a privacy rule kept out.
+const PRIVACY_REASON: &str = "source_interval_outside_scope";
+
+impl HostByBound {
+    /// What the host's filter hands over under `lower_bound_ms`: the messages from that moment on
+    /// and a count of the privacy omissions from that moment on. What lies before the bound is
+    /// dropped and not counted, as the host's filter does.
+    fn answer(&self, lower_bound_ms: Option<u64>) -> GatheredContext {
+        let reaches = |at_ms: u64| lower_bound_ms.is_some_and(|bound| at_ms >= bound);
+        let omitted = self
+            .privacy_omitted_at_ms
+            .iter()
+            .filter(|at_ms| reaches(**at_ms))
+            .count() as u64;
+        GatheredContext {
+            recent_messages: self
+                .messages
+                .iter()
+                .filter(|message| reaches(message.produced_at_ms))
+                .cloned()
+                .collect(),
+            withheld: if omitted > 0 {
+                vec![WithheldRun {
+                    reason: PRIVACY_REASON.to_owned(),
+                    count: omitted,
+                }]
+            } else {
+                Vec::new()
+            },
+            ..GatheredContext::default()
+        }
+    }
 }
 
 impl Context {
@@ -634,7 +691,40 @@ impl Context {
             seen: Mutex::new(Vec::new()),
             approval: Mutex::new(None),
             during: Mutex::new(None),
+            by_bound: Mutex::new(None),
+            bound_moves: Mutex::new(std::collections::VecDeque::new()),
         }
+    }
+
+    /// Makes this source answer by the bound it is asked under, from `messages` (text and moment)
+    /// and the moments of the entries a privacy rule keeps out.
+    fn answers_by_bound(&self, messages: &[(&str, u64)], privacy_omitted_at_ms: &[u64]) {
+        *self.by_bound.lock().expect("the host's content") = Some(HostByBound {
+            messages: messages
+                .iter()
+                .map(|(text, at_ms)| ContextItem::new(*text, *at_ms))
+                .collect(),
+            privacy_omitted_at_ms: privacy_omitted_at_ms.to_vec(),
+        });
+    }
+
+    /// Moves the device's history bound to `lower_bound_ms` while the next gathering that has no
+    /// move of its own yet runs: a call per gathering, in order.
+    fn bound_moves_during_the_read(&self, authority: &Arc<Authority>, lower_bound_ms: u64) {
+        self.bound_moves
+            .lock()
+            .expect("the bound moves")
+            .push_back((Arc::clone(authority), lower_bound_ms));
+    }
+
+    /// The history bound each gathering was asked under, in order.
+    fn bounds_asked(&self) -> Vec<Option<u64>> {
+        self.seen
+            .lock()
+            .expect("what was asked")
+            .iter()
+            .map(|request| request.grant.history.lower_bound_ms.0.map(TimestampMs::get))
+            .collect()
     }
 
     /// Moves `authority`'s clock to `now_ms` while the next gathering runs.
@@ -662,12 +752,24 @@ impl ContextSource for Context {
             .lock()
             .expect("what was asked")
             .push(request.clone());
-        let gathered = self.gathered.lock().expect("the content").clone();
+        let gathered = match self.by_bound.lock().expect("the host's content").as_ref() {
+            Some(host) => host.answer(request.grant.history.lower_bound_ms.0.map(TimestampMs::get)),
+            None => self.gathered.lock().expect("the content").clone(),
+        };
         let during = self.during.lock().expect("the clock move").take();
+        let moved = self
+            .bound_moves
+            .lock()
+            .expect("the bound moves")
+            .pop_front();
         Box::pin(async move {
             // Inside the read, which is where the time this coordinator has to notice passes.
             if let Some((authority, now_ms)) = during {
                 authority.clock_reaches(now_ms);
+            }
+            // And where a grant changes under a read that has already answered.
+            if let Some((authority, lower_bound_ms)) = moved {
+                authority.set_device_history_bound(lower_bound_ms);
             }
             Ok(gathered)
         })
@@ -2128,7 +2230,7 @@ fn gathered() -> GatheredContext {
         }],
         resources: vec!["session:a1".to_owned()],
         withheld: vec![WithheldRun {
-            reason: "before the grant's lower bound".to_owned(),
+            reason: PRIVACY_REASON.to_owned(),
             count: 3,
         }],
     }
@@ -5285,11 +5387,21 @@ async fn context_selection_uses_the_requesting_devices_scope_and_nothing_wider()
     assert!(result.selection.stripping_note.contains("does not prove"));
     assert!(result.provenance.from_ms.get() >= 1_000);
     assert!(!result.provenance.resources.is_empty());
+    // What the host counted reaches the person as the host said it. The message from before the
+    // bound is dropped, and no run counts it.
     assert!(
         result
             .withheld
             .iter()
-            .any(|run| run.reason.contains("lower bound"))
+            .any(|run| run.reason == PRIVACY_REASON && run.count.get() == 3)
+    );
+    assert!(
+        !result
+            .withheld
+            .iter()
+            .any(|run| run.reason.contains("bound")),
+        "nothing says how much the bound cut: {:?}",
+        result.withheld
     );
     assert_eq!(
         result.disclosure,
@@ -5320,6 +5432,190 @@ async fn context_selection_uses_the_requesting_devices_scope_and_nothing_wider()
         chosen.selection.selected[0].text
     );
     assert_eq!(chosen.selection.secrets_stripped, 1);
+}
+
+/// The context of the first session with nothing selected on top of the default.
+async fn default_context(
+    fixture: &Fixture,
+    voice_session_id: VoiceSessionId,
+) -> kr_voice::Result<kr_protocol::voice::VoiceContextResult> {
+    fixture
+        .coordinator
+        .context(
+            device(PHONE),
+            &VoiceContextParams {
+                voice_session_id,
+                session_id: session(SESSION_A),
+                selected: CanonicalSet::from_iter([]),
+                delegation_id: Nullable::null(),
+            },
+        )
+        .await
+}
+
+/// KR-REQ-15.20: a read that meets no change of the grant is made once, under the bound the grant
+/// states, and nothing counts what that bound left out.
+#[tokio::test]
+async fn a_read_that_meets_no_change_is_gathered_once() {
+    let fixture = fixture();
+    fixture.context.answers_by_bound(
+        &[("from before the bound", 500), ("after the bound", 2_500)],
+        &[1_200, 2_600],
+    );
+    let voice_session_id = started(&fixture, None).await;
+
+    let result = default_context(&fixture, voice_session_id)
+        .await
+        .expect("a selection");
+
+    assert_eq!(fixture.context.bounds_asked(), vec![Some(1_000)]);
+    assert_eq!(
+        result.selection.recent_messages,
+        vec!["after the bound".to_owned()]
+    );
+    assert_eq!(result.withheld.len(), 1, "{:?}", result.withheld);
+    assert_eq!(result.withheld[0].reason, PRIVACY_REASON);
+    assert_eq!(result.withheld[0].count.get(), 2);
+}
+
+/// KR-REQ-15.20: when the history bound rises during the read, the content that the bound now cuts
+/// is dropped and nothing says how much it was.
+#[tokio::test]
+async fn a_bound_that_rises_during_the_read_leaves_no_count_of_what_it_cut() {
+    let fixture = fixture();
+    fixture.context.answers_by_bound(
+        &[
+            ("from before both bounds", 500),
+            ("from between the bounds", 1_500),
+            ("after both bounds", 2_500),
+        ],
+        &[],
+    );
+    let voice_session_id = started(&fixture, None).await;
+    fixture
+        .context
+        .bound_moves_during_the_read(&fixture.authority, 2_000);
+
+    let result = default_context(&fixture, voice_session_id)
+        .await
+        .expect("a selection");
+
+    assert_eq!(
+        result.selection.recent_messages,
+        vec!["after both bounds".to_owned()]
+    );
+    assert!(
+        result.withheld.is_empty(),
+        "nothing says how much the bound cut: {:?}",
+        result.withheld
+    );
+    assert_eq!(
+        fixture.context.bounds_asked(),
+        vec![Some(1_000), Some(2_000)],
+        "asked again under the bound that stood when the read ended"
+    );
+}
+
+/// KR-REQ-15.20: a count of what a privacy rule kept out is made under the bound the answer is
+/// served under, so a bound that rises during the read does not leave the count of the first
+/// bound in the answer.
+#[tokio::test]
+async fn a_bound_that_rises_during_the_read_counts_privacy_omissions_under_the_final_bound() {
+    let fixture = fixture();
+    fixture
+        .context
+        .answers_by_bound(&[], &[1_200, 1_800, 2_600]);
+    let voice_session_id = started(&fixture, None).await;
+    fixture
+        .context
+        .bound_moves_during_the_read(&fixture.authority, 2_000);
+
+    let result = default_context(&fixture, voice_session_id)
+        .await
+        .expect("a selection");
+
+    assert_eq!(result.withheld.len(), 1, "{:?}", result.withheld);
+    assert_eq!(result.withheld[0].reason, PRIVACY_REASON);
+    assert_eq!(
+        result.withheld[0].count.get(),
+        1,
+        "only the entry at 2,600 lies inside the history the final bound reaches"
+    );
+}
+
+/// KR-REQ-15.20: when the bound falls during the read, the answer is made under the lower bound
+/// the grant now states, in content and in count, and not under the one the read began with.
+#[tokio::test]
+async fn a_bound_that_falls_during_the_read_is_answered_under_the_final_bound() {
+    let fixture = fixture();
+    fixture.context.answers_by_bound(
+        &[("between the bounds", 1_500), ("after both bounds", 2_500)],
+        &[1_200, 1_800, 2_600],
+    );
+    let voice_session_id = started(&fixture, None).await;
+    // The device's own bound is above the voice grant's when the read begins, so the bound the
+    // read is asked under is the device's, and it falls back to the voice grant's during the read.
+    fixture.authority.set_device_history_bound(2_000);
+    fixture
+        .context
+        .bound_moves_during_the_read(&fixture.authority, 1_000);
+
+    let result = default_context(&fixture, voice_session_id)
+        .await
+        .expect("a selection");
+
+    assert_eq!(
+        fixture.context.bounds_asked(),
+        vec![Some(2_000), Some(1_000)]
+    );
+    assert_eq!(
+        result.selection.recent_messages,
+        vec![
+            "between the bounds".to_owned(),
+            "after both bounds".to_owned()
+        ]
+    );
+    assert_eq!(result.withheld.len(), 1, "{:?}", result.withheld);
+    assert_eq!(
+        result.withheld[0].count.get(),
+        3,
+        "counted under the bound the answer is served under"
+    );
+}
+
+/// KR-REQ-15.20: a grant that changes again while the second read runs is not answered from either
+/// read: the answer is closed, and the host is asked no more than twice.
+#[tokio::test]
+async fn a_second_change_during_the_read_closes_the_answer() {
+    let fixture = fixture();
+    fixture
+        .context
+        .answers_by_bound(&[("after both bounds", 2_600)], &[2_700]);
+    let voice_session_id = started(&fixture, None).await;
+    fixture
+        .context
+        .bound_moves_during_the_read(&fixture.authority, 2_000);
+    fixture
+        .context
+        .bound_moves_during_the_read(&fixture.authority, 2_500);
+
+    let error = default_context(&fixture, voice_session_id)
+        .await
+        .expect_err("a grant that moves under both reads is not answered from either");
+
+    assert_eq!(
+        error.code(),
+        kr_protocol::error::ErrorCode::ResourceUnavailable
+    );
+    assert_eq!(
+        error.to_protocol_error().message,
+        "access to this history changed while it was read; ask again"
+    );
+    assert_eq!(
+        fixture.context.bounds_asked(),
+        vec![Some(1_000), Some(2_000)],
+        "one repeat and no more"
+    );
 }
 
 /// KR-REQ-15.20: a session this voice session does not reach is refused, whatever the device's own
