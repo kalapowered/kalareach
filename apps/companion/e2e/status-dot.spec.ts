@@ -145,7 +145,7 @@ async function measure(line: Locator): Promise<DotMeasure> {
 /** Where one line is, how to get its words into a state and how many lines they take there. */
 interface Scenario {
   readonly place: string
-  /** The box whose text must stay inside it and whole. */
+  /** The box of the line with the dot, whose text must stay inside it and whole; not the controls beside it. */
   readonly root: string
   readonly state: 'on one line' | 'wrapped'
   readonly url: string
@@ -239,7 +239,7 @@ const SCENARIOS: readonly Scenario[] = [
   },
   {
     place: "a paired host's row, in contact",
-    root: 'li.divided-row',
+    root: 'li.divided-row span.small.muted',
     state: 'on one line',
     url: '/harness.html?surface=ios&tab=hosts',
     width: 390,
@@ -253,7 +253,7 @@ const SCENARIOS: readonly Scenario[] = [
   },
   {
     place: "a paired host's row, not in contact",
-    root: 'li.divided-row',
+    root: 'li.divided-row span.small.muted',
     state: 'wrapped',
     url: '/harness.html?surface=ios&tab=hosts',
     // Narrower than a phone: at 320 points the two words still fit on one line at the largest size.
