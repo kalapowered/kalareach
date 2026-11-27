@@ -463,8 +463,8 @@ const TABLES_AS_THEY_WERE_WRITTEN: [(&str, &str); 15] = [
         "cde1cdc21e0c0df0355b66079f9961696a092abb114f063dc53feaccf12b2ce4",
     ),
     (
-        "bundled-plugins/targets/packages/kalareach/codex/0.2.1/connector.json",
-        "e02cacb3b49b148020dc102856208686d2e3cdb4f5b0176ab87467d45e8a8a23",
+        "bundled-plugins/targets/packages/kalareach/codex/0.4.0/connector.json",
+        "981d3aa37199ea3ec68642f2616db4a9074d41f439a9ef355f1ac55003ddec37",
     ),
     (
         "bundled-plugins/targets/packages/kalareach/gemini-cli/0.5.0/connector.json",

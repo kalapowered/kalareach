@@ -1035,7 +1035,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_plugin_catalogue",
                 name: "file:bundled-plugins/targets/packages/kalareach/codex/0.2.1/fixtures/conformance.json",
                 kinds: &[SightKind::Unread],
-                now: "4c7ed97c5201b381be0864e4a2113fd61cc7c6dafada121f07caedbce5c535c0",
+                now: "absent",
                 why: "A file of a bundled plugin that holds a wire name as data; it is no code and builds no request.",
             },
             Account {
@@ -1330,6 +1330,20 @@ pub const NARROWER: &[Narrower] = &[
                 name: "file:bundled-plugins/targets/packages/kalareach/claude-code/0.5.0/presentation.json",
                 kinds: &[SightKind::Unread],
                 now: "9a38ac71cc38b8554e3d8985cc71692d190fffc2383ed6854b82792b146f2848",
+                why: "A file of a bundled plugin that holds a wire name as data; it is no code and builds no request.",
+            },
+            Account {
+                krate: "kr_plugin_catalogue",
+                name: "file:bundled-plugins/targets/packages/kalareach/codex/0.4.0/fixtures/conformance.json",
+                kinds: &[SightKind::Unread],
+                now: "01d6678b423c7912f0b2a1c40e8885457d79d441625739b74e1adb47f2b1ed66",
+                why: "A file of a bundled plugin that holds a wire name as data; it is no code and builds no request.",
+            },
+            Account {
+                krate: "kr_plugin_catalogue",
+                name: "file:bundled-plugins/targets/packages/kalareach/codex/0.4.0/presentation.json",
+                kinds: &[SightKind::Unread],
+                now: "f8166738a4f35b61c9591e15ccdedc4025f8a8d39a6f673f6f662982243978e2",
                 why: "A file of a bundled plugin that holds a wire name as data; it is no code and builds no request.",
             },
             Account {

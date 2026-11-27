@@ -2,7 +2,7 @@
   "signatures": [
     {
       "keyid": "5547449f217effa345d4137e813ec466c94b64323476e0cab31e9f7598bb0361",
-      "sig": "17fbda1a7603998a0dfcfc4cfdca3e458951c213d70c4ecbe3bd0dcc08e6d07887146de7e5ed94ae7c1cde0b3a3a46cf9a8c0e0789b0f0bcf207d1936310df0a"
+      "sig": "6e91d75eccddb102eaf371ec6a2e144ce1d37e9c1111d3bd849cd187a775d9d03e90fdb3864421f5905f73b584739c5b06024e49462bfff3c6e0a924df016d04"
     }
   ],
   "signed": {
@@ -16,9 +16,9 @@
     "targets": {
       "index.json": {
         "hashes": {
-          "sha256": "b4e919b4bd34035c0413ae384cd53dfaeea82134929126ee0de0f945670a3e02"
+          "sha256": "1e27533c0e657536e2e0044a18978ba56d7d3c77694d25849695e76bcfd87c6e"
         },
-        "length": 23912
+        "length": 27026
       },
       "packages/kalareach/claude-code/0.5.0/README.md": {
         "hashes": {
@@ -74,41 +74,41 @@
         },
         "length": 7799
       },
-      "packages/kalareach/codex/0.2.1/README.md": {
+      "packages/kalareach/codex/0.4.0/README.md": {
         "hashes": {
-          "sha256": "e276b90ffb7c32c01b8c8bad288852435643ffd60dc57b3067e1d56322cce971"
+          "sha256": "a8bf8dec068699fbbe37b39f6937f9edd11caa9228a5ce896722d951518edbf0"
         },
-        "length": 6819
+        "length": 14217
       },
-      "packages/kalareach/codex/0.2.1/connector.json": {
+      "packages/kalareach/codex/0.4.0/connector.json": {
         "hashes": {
-          "sha256": "093e4a9fe70dee2801905a131500d53f750c3c89f730bbaf0f8f0146277e39d4"
+          "sha256": "8751825a55a76ec6a38a9325938e59904a5737d5996e865797a599ac95a9ec5d"
         },
-        "length": 16103
+        "length": 83698
       },
-      "packages/kalareach/codex/0.2.1/fixtures/conformance.json": {
+      "packages/kalareach/codex/0.4.0/fixtures/conformance.json": {
         "hashes": {
-          "sha256": "c3d63e248eb922313d6ea5366713ee95d095497122f59a0491d42b00c1ab4f3b"
+          "sha256": "5481eac3070126d1836501fa9c312b68fd83a064aa6f8a879e607b19fccea819"
         },
-        "length": 4961
+        "length": 9648
       },
-      "packages/kalareach/codex/0.2.1/fixtures/frames.json": {
+      "packages/kalareach/codex/0.4.0/fixtures/frames.json": {
         "hashes": {
-          "sha256": "122ca902b97f73a546ee1a424179c672756dc27eca9748af30d20f79daaf6f50"
+          "sha256": "e040f7ad560326287c6b4e0746c20a1dc4aafbc914a61cef67769692f6d6b614"
         },
-        "length": 10511
+        "length": 14039
       },
-      "packages/kalareach/codex/0.2.1/plugin.json": {
+      "packages/kalareach/codex/0.4.0/plugin.json": {
         "hashes": {
-          "sha256": "9278761702756adbe59bfa8b252fa1011e0c9914f9c3c5933fa3813883389576"
+          "sha256": "93bf159ccfc1cc8cd222db2225f4a7ac2b476e76e318b9362ff5d34fb374c716"
         },
-        "length": 3628
+        "length": 5987
       },
-      "packages/kalareach/codex/0.2.1/presentation.json": {
+      "packages/kalareach/codex/0.4.0/presentation.json": {
         "hashes": {
-          "sha256": "51c4a083904b315b7e3fd4839f3b7bde4d6e6f298f4fea0958e6fbf7e806ef12"
+          "sha256": "28e6313dcd84c47f691f84a96e810aa66a26de0d9c44aee63abeafd810471394"
         },
-        "length": 3390
+        "length": 11041
       },
       "packages/kalareach/example-declarative/0.1.0/README.md": {
         "hashes": {
@@ -369,6 +369,6 @@
         "length": 4058
       }
     },
-    "version": 3
+    "version": 7
   }
 }

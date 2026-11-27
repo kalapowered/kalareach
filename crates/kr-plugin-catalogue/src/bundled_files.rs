@@ -116,45 +116,45 @@ pub const FILES: &[(&str, &[u8])] = &[
         )),
     ),
     (
-        "targets/packages/kalareach/codex/0.2.1/README.md",
+        "targets/packages/kalareach/codex/0.4.0/README.md",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../bundled-plugins/targets/packages/kalareach/codex/0.2.1/README.md"
+            "/../../bundled-plugins/targets/packages/kalareach/codex/0.4.0/README.md"
         )),
     ),
     (
-        "targets/packages/kalareach/codex/0.2.1/connector.json",
+        "targets/packages/kalareach/codex/0.4.0/connector.json",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../bundled-plugins/targets/packages/kalareach/codex/0.2.1/connector.json"
+            "/../../bundled-plugins/targets/packages/kalareach/codex/0.4.0/connector.json"
         )),
     ),
     (
-        "targets/packages/kalareach/codex/0.2.1/fixtures/conformance.json",
+        "targets/packages/kalareach/codex/0.4.0/fixtures/conformance.json",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../bundled-plugins/targets/packages/kalareach/codex/0.2.1/fixtures/conformance.json"
+            "/../../bundled-plugins/targets/packages/kalareach/codex/0.4.0/fixtures/conformance.json"
         )),
     ),
     (
-        "targets/packages/kalareach/codex/0.2.1/fixtures/frames.json",
+        "targets/packages/kalareach/codex/0.4.0/fixtures/frames.json",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../bundled-plugins/targets/packages/kalareach/codex/0.2.1/fixtures/frames.json"
+            "/../../bundled-plugins/targets/packages/kalareach/codex/0.4.0/fixtures/frames.json"
         )),
     ),
     (
-        "targets/packages/kalareach/codex/0.2.1/plugin.json",
+        "targets/packages/kalareach/codex/0.4.0/plugin.json",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../bundled-plugins/targets/packages/kalareach/codex/0.2.1/plugin.json"
+            "/../../bundled-plugins/targets/packages/kalareach/codex/0.4.0/plugin.json"
         )),
     ),
     (
-        "targets/packages/kalareach/codex/0.2.1/presentation.json",
+        "targets/packages/kalareach/codex/0.4.0/presentation.json",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../bundled-plugins/targets/packages/kalareach/codex/0.2.1/presentation.json"
+            "/../../bundled-plugins/targets/packages/kalareach/codex/0.4.0/presentation.json"
         )),
     ),
     (

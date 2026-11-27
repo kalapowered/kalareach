@@ -12,24 +12,24 @@
       "size_bytes": "2145"
     },
     {
-      "digest": "a50d5849c57f908e1c558bb7a70d035954a5a1a83208279bcc8f4d2fa8ac6b95",
+      "digest": "872e0838591d5e06c0d9fbd0775170289c862709a43bc8ae66c98ecd1e4e608f",
       "path": "metadata/snapshot.json",
       "size_bytes": "611"
     },
     {
-      "digest": "cf1fc0c8c398edeebbaff75ccdc9230a18e3618b0267506007e53a012b0ceceb",
+      "digest": "0771812c07f6bf64c296c0267329e3ff61569dfacf866b48ca1cea2369919f17",
       "path": "metadata/targets.json",
-      "size_bytes": "13148"
+      "size_bytes": "13150"
     },
     {
-      "digest": "19dc5e6500e91926788e6ea229d67d6279df47470a007efd517ade3884732d86",
+      "digest": "f95738a60597534d6c139ad4ae3cdc9daca10109bbaa39982cb10bcf4244c18d",
       "path": "metadata/timestamp.json",
       "size_bytes": "611"
     },
     {
-      "digest": "b4e919b4bd34035c0413ae384cd53dfaeea82134929126ee0de0f945670a3e02",
+      "digest": "1e27533c0e657536e2e0044a18978ba56d7d3c77694d25849695e76bcfd87c6e",
       "path": "targets/index.json",
-      "size_bytes": "23912"
+      "size_bytes": "27026"
     }
   ],
   "packages": [
@@ -99,50 +99,50 @@
       "wit_range": ">=0.1.0, <0.2.0"
     },
     {
-      "directory": "targets/packages/kalareach/codex/0.2.1",
+      "directory": "targets/packages/kalareach/codex/0.4.0",
       "manifest": {
-        "digest": "9278761702756adbe59bfa8b252fa1011e0c9914f9c3c5933fa3813883389576",
+        "digest": "93bf159ccfc1cc8cd222db2225f4a7ac2b476e76e318b9362ff5d34fb374c716",
         "path": "plugin.json",
-        "size_bytes": "3628"
+        "size_bytes": "5987"
       },
       "payloads": [
         {
-          "digest": "e276b90ffb7c32c01b8c8bad288852435643ffd60dc57b3067e1d56322cce971",
+          "digest": "a8bf8dec068699fbbe37b39f6937f9edd11caa9228a5ce896722d951518edbf0",
           "path": "README.md",
           "role": "asset",
-          "size_bytes": "6819"
+          "size_bytes": "14217"
         },
         {
-          "digest": "093e4a9fe70dee2801905a131500d53f750c3c89f730bbaf0f8f0146277e39d4",
+          "digest": "8751825a55a76ec6a38a9325938e59904a5737d5996e865797a599ac95a9ec5d",
           "path": "connector.json",
           "role": "connector",
-          "size_bytes": "16103"
+          "size_bytes": "83698"
         },
         {
-          "digest": "c3d63e248eb922313d6ea5366713ee95d095497122f59a0491d42b00c1ab4f3b",
+          "digest": "5481eac3070126d1836501fa9c312b68fd83a064aa6f8a879e607b19fccea819",
           "path": "fixtures/conformance.json",
           "role": "fixture",
-          "size_bytes": "4961"
+          "size_bytes": "9648"
         },
         {
-          "digest": "122ca902b97f73a546ee1a424179c672756dc27eca9748af30d20f79daaf6f50",
+          "digest": "e040f7ad560326287c6b4e0746c20a1dc4aafbc914a61cef67769692f6d6b614",
           "path": "fixtures/frames.json",
           "role": "asset",
-          "size_bytes": "10511"
+          "size_bytes": "14039"
         },
         {
-          "digest": "51c4a083904b315b7e3fd4839f3b7bde4d6e6f298f4fea0958e6fbf7e806ef12",
+          "digest": "28e6313dcd84c47f691f84a96e810aa66a26de0d9c44aee63abeafd810471394",
           "path": "presentation.json",
           "role": "presentation",
-          "size_bytes": "3390"
+          "size_bytes": "11041"
         }
       ],
       "plugin_id": "kalareach/codex",
       "plugin_name": "codex",
       "publisher_id": "kalareach",
-      "sdk_range": ">=0.1.1, <0.2.0",
-      "total_size_bytes": "45412",
-      "version": "0.2.1",
+      "sdk_range": ">=0.1.7, <0.2.0",
+      "total_size_bytes": "138630",
+      "version": "0.4.0",
       "wit_range": ">=0.1.0, <0.2.0"
     },
     {
@@ -482,12 +482,12 @@
     }
   ],
   "source": {
-    "commit": "2a487935bae0f6381beb216b140ec580b85c5b02",
-    "generation": "3",
+    "commit": "b1d33785410b67dbe76c1d8575d91b0572109fa1",
+    "generation": "7",
     "generation_path": "snapshots/development",
     "produced_at": "1760000000000",
     "repository": "https://github.com/kalapowered/kalareach-plugins",
-    "tree_url": "https://github.com/kalapowered/kalareach-plugins/tree/2a487935bae0f6381beb216b140ec580b85c5b02/snapshots/development"
+    "tree_url": "https://github.com/kalapowered/kalareach-plugins/tree/b1d33785410b67dbe76c1d8575d91b0572109fa1/snapshots/development"
   },
   "trust_root": {
     "digest": "d008a8b2f121f112108632aa5e5a99af0bdc0a770431d84865ed34fa3dd9acb7",
