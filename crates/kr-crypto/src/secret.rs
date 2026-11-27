@@ -263,11 +263,12 @@ mod tests {
     /// libsodium to the value that owns it, and of the declaration of that value, is held instead:
     /// the allocation holds only zeros when it is made, libsodium writes the tag into the
     /// allocation's own array, the only thing that moves afterwards is the pointer, and the value
-    /// that owns the key derives nothing but `Debug`, so it cannot be cloned. A change of any of
-    /// them, to a local array that is filled and then copied, to a move of the key out of its
-    /// allocation, or to a derived `Clone`, fails here and stays failed until a reader has seen it.
-    /// It does not see what is below a call, in libsodium or in the compiler, or the write of the
-    /// tag in `sodium::hmac_sha256`.
+    /// that owns the key is declared with `#[derive(Debug)]` and no other attribute on the lines
+    /// directly above it. A change of any of them, to a local array that is filled and then copied,
+    /// to a move of the key out of its allocation, or to a derive of `Clone` on those lines, fails
+    /// here and stays failed until a reader has seen it. It does not see a hand-written
+    /// implementation of `Clone`, a derive above the declaration's doc comment, what is below a
+    /// call, in libsodium or in the compiler, or the write of the tag in `sodium::hmac_sha256`.
     #[test]
     fn a_derived_key_is_written_into_its_allocation_and_never_passed_by_value() {
         let secret = include_str!("secret.rs");

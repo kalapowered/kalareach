@@ -94,8 +94,11 @@ pub fn hmac_sha256(key: &SymmetricKey, message: &[u8]) -> Mac256 {
 /// the allocation's address stays the same until the secret is dropped, which wipes it. No other
 /// value of the computation outlives the call: see `hmac_sha256_with`.
 ///
-/// It is public because the attention crate keys a store fingerprint with it. A caller must keep the
-/// box: a move out of it, as `*` does, copies the key into a stack slot that nothing wipes.
+/// It is public because `KeySecret::fingerprint` in the attention crate calls it. A caller reads
+/// the key in place through `expose()`. A move of the `Secret` out of the box leaves the key in the
+/// freed allocation, and the moved value wipes only the place where it is dropped. A copy of the
+/// exposed array is a plain array that nothing wipes: `KeySecret::fingerprint` makes one for
+/// `Fingerprint::from_bytes`, and its doc names the copies that follow.
 #[must_use]
 pub fn hmac_sha256_secret(key: &[u8; 32], message: &[u8]) -> Box<SymmetricKey> {
     Secret::boxed_with(|tag| sodium::hmac_sha256(key, message, tag))

@@ -121,8 +121,10 @@ impl KeySecret {
     ///
     /// The digest is also used as a key: the controller hands it to a worker, which keys its own
     /// hash with it. It is computed in the wiped form, so its allocation is wiped where it stands;
-    /// the copies made after it are not (`Fingerprint::from_bytes`, and the controller's by-value
-    /// hand-over to the worker).
+    /// the copies made after it are not: `Fingerprint::from_bytes` and the controller's by-value
+    /// hand-over to the worker, the array that the controller's link task keeps for as long as the
+    /// link lasts, and the buffers that hold the encoded request frame on the controller's side
+    /// and on the worker's.
     #[must_use]
     pub fn fingerprint(&self, subject: &str) -> crate::event::Fingerprint {
         let digest = hmac_sha256_secret(self.0.expose(), subject.as_bytes());
