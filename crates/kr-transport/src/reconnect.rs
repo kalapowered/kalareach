@@ -33,10 +33,27 @@ pub const STABLE_CONNECTION: Duration = Duration::from_millis(INACTIVITY_THRESHO
 /// minimum. The draw is a 64-bit value reduced by remainder, so every delay in the range is equally
 /// likely up to a bias of the range over 2^64.
 ///
-/// The range of the first delay holds one value, so the first delay is exactly the minimum. The
-/// delays from the second on are spread, so a fleet of devices that lost the same relay does not
-/// return in step after its first retry, which is the failure mode backoff without jitter
-/// produces.
+/// With the default bounds the schedule is this, where a backoff that does not spread its first
+/// delay draws the first one from a range of one value:
+///
+/// | Delay | Ceiling | Drawn from the minimum to |
+/// | --- | --- | --- |
+/// | 1 | 250 ms | 250 ms, so exactly 250 ms |
+/// | 2 | 500 ms | 500 ms |
+/// | 3 | 1 s | 1 s |
+/// | 4 | 2 s | 2 s |
+/// | 5 | 4 s | 4 s |
+/// | 6 | 8 s | 8 s |
+/// | 7 | 16 s | 16 s |
+/// | 8 and later | 30 s | 30 s |
+///
+/// A backoff made without [`Backoff::spreading_first_wait`], as [`Backoff::default`] is, waits
+/// exactly the minimum first. Its delays from the second on are spread, so a fleet of devices that
+/// lost the same relay does not return in step after its first retry, which is the failure mode
+/// backoff without jitter produces. A backoff made with it draws its first delay, at its start and
+/// after each reset, from the minimum to a bound of the caller's choice, so that first retry is
+/// spread as well. The first delay can then be longer than the second, whose ceiling is
+/// unchanged.
 ///
 /// A draw fails only when the cryptography library is unusable. The schedule does not rely on its
 /// callers having stopped before that: a failed draw waits the longest delay of its step, the
@@ -46,6 +63,10 @@ pub struct Backoff {
     ceiling: Duration,
     minimum: Duration,
     maximum: Duration,
+    /// The longest the first delay of a run can be: the minimum unless the first delay is spread.
+    first_bound: Duration,
+    /// Whether no delay has been returned since the start or the last reset.
+    at_start: bool,
 }
 
 impl Default for Backoff {
@@ -62,7 +83,18 @@ impl Backoff {
             ceiling: minimum,
             minimum,
             maximum,
+            first_bound: minimum,
+            at_start: true,
         }
+    }
+
+    /// Makes the first delay of each run, at the start and after each reset, range from the minimum
+    /// up to `bound`, which is held between the minimum and the maximum of this backoff. The
+    /// ceilings, and so [`Backoff::ceiling`], do not change.
+    #[must_use]
+    pub fn spreading_first_wait(mut self, bound: Duration) -> Self {
+        self.first_bound = bound.min(self.maximum).max(self.minimum);
+        self
     }
 
     /// Returns the next delay and raises the ceiling.
@@ -83,8 +115,14 @@ impl Backoff {
 
     fn delay_with(&mut self, draw: impl FnOnce() -> Option<u64>) -> Duration {
         let ceiling = self.ceiling;
+        let upper = if self.at_start {
+            ceiling.max(self.first_bound)
+        } else {
+            ceiling
+        };
+        self.at_start = false;
         self.ceiling = (self.ceiling * 2).min(self.maximum);
-        let millis = u64::try_from(ceiling.as_millis()).unwrap_or(u64::MAX);
+        let millis = u64::try_from(upper.as_millis()).unwrap_or(u64::MAX);
         let floor = u64::try_from(self.minimum.as_millis()).unwrap_or(0);
         let span = millis.saturating_sub(floor).saturating_add(1);
         // Held at the minimum so a failing endpoint is never retried immediately. The draw comes
@@ -95,7 +133,8 @@ impl Backoff {
         Duration::from_millis(floor.saturating_add(offset))
     }
 
-    /// Returns the current ceiling, before any jitter.
+    /// Returns the current ceiling, before any jitter. The first delay of a run that spreads its
+    /// first delay can go above it, up to the bound it was given.
     #[must_use]
     pub const fn ceiling(&self) -> Duration {
         self.ceiling
@@ -104,6 +143,7 @@ impl Backoff {
     /// Resets the ceiling to the minimum.
     pub fn reset(&mut self) {
         self.ceiling = self.minimum;
+        self.at_start = true;
     }
 
     /// Resets the ceiling when a connection lasted long enough to count as stable.
@@ -264,6 +304,135 @@ mod tests {
         // The first wait has one value: a draw cannot move it.
         let mut first = Backoff::default();
         assert_eq!(millis(first.next_delay_with(|| Some(u64::MAX))), 250);
+    }
+
+    const FIRST_BOUND: Duration = Duration::from_secs(1);
+
+    fn spreading() -> Backoff {
+        Backoff::default().spreading_first_wait(FIRST_BOUND)
+    }
+
+    /// KR-REQ-23.22: a backoff that is not asked to spread its first delay waits exactly the minimum
+    /// first, whatever the draw, and again after a reset. This holds for every caller that does not
+    /// ask.
+    #[test]
+    fn a_default_backoff_still_waits_exactly_the_minimum_first() {
+        for draw in [Some(0), Some(1), Some(750), Some(u64::MAX), None] {
+            let mut backoff = Backoff::default();
+            assert_eq!(millis(backoff.next_delay_with(|| draw)), 250, "{draw:?}");
+            backoff.next_delay_with(|| draw);
+            backoff.observe_connection(STABLE_CONNECTION);
+            assert_eq!(millis(backoff.next_delay_with(|| draw)), 250, "{draw:?}");
+        }
+    }
+
+    /// KR-REQ-23.22: a backoff that spreads its first delay draws it from the minimum to its bound,
+    /// 751 values from 250 ms to 1 s, and takes the draw as the other delays do.
+    #[test]
+    fn a_backoff_with_a_spread_first_wait_draws_it_between_the_minimum_and_its_bound() {
+        for (draw, expected) in [
+            (0, 250),
+            (1, 251),
+            (750, 1_000),
+            (751, 250),
+            (u64::MAX, 250 + u64::MAX % 751),
+        ] {
+            assert_eq!(
+                millis(spreading().next_delay_with(|| Some(draw))),
+                expected,
+                "draw {draw}"
+            );
+        }
+        assert_eq!(250 + u64::MAX % 751, 499);
+    }
+
+    /// KR-REQ-23.22: a failed draw at a spread first delay waits the bound, the longest delay of
+    /// that step, and the delay after it is the ceiling of its own step: the first delay can be
+    /// longer than the second.
+    #[test]
+    fn a_failed_draw_at_a_spread_first_wait_waits_its_bound() {
+        let mut backoff = spreading();
+        assert_eq!(millis(backoff.next_delay_with(|| None)), 1_000);
+        assert_eq!(millis(backoff.next_delay_with(|| None)), 500);
+        assert_eq!(millis(backoff.next_delay_with(|| None)), 1_000);
+    }
+
+    /// KR-REQ-23.22: the spread comes back after a stable connection resets the ladder, which is
+    /// when a fleet's first retries gather, and it does not come back after a brief one.
+    #[test]
+    fn the_spread_applies_again_after_a_stable_connection_resets_the_ladder() {
+        let mut backoff = spreading();
+        backoff.next_delay_with(|| Some(0));
+        backoff.next_delay_with(|| Some(0));
+        backoff.next_delay_with(|| Some(0));
+
+        backoff.observe_connection(Duration::from_secs(1));
+        // After a brief connection the next delay is the fourth: up to the ceiling of 2 s.
+        assert_eq!(millis(backoff.clone().next_delay_with(|| None)), 2_000);
+
+        backoff.observe_connection(STABLE_CONNECTION);
+        assert_eq!(
+            millis(backoff.clone().next_delay_with(|| Some(u64::MAX))),
+            499
+        );
+        assert_eq!(millis(backoff.next_delay_with(|| None)), 1_000);
+    }
+
+    /// KR-REQ-23.22: the spread leaves the ceilings alone, so `ceiling()` is what it was for every
+    /// user of it, and the delays from the second on are drawn as they were.
+    #[test]
+    fn the_spread_does_not_change_the_ceilings() {
+        let mut plain = Backoff::default();
+        let mut spread = spreading();
+        assert_eq!(spread.ceiling(), plain.ceiling());
+        let mut ceilings = Vec::new();
+        for _ in 0..9 {
+            plain.next_delay_with(|| Some(u64::MAX));
+            spread.next_delay_with(|| Some(u64::MAX));
+            assert_eq!(spread.ceiling(), plain.ceiling());
+            ceilings.push(millis(spread.ceiling()));
+            assert_eq!(
+                millis(plain.clone().next_delay_with(|| Some(u64::MAX))),
+                millis(spread.clone().next_delay_with(|| Some(u64::MAX)))
+            );
+        }
+        assert_eq!(
+            ceilings,
+            [
+                500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000
+            ]
+        );
+    }
+
+    /// KR-REQ-23.22: the bound of a spread first delay is held between the minimum and the maximum
+    /// of the backoff, and a backoff whose bounds are equal waits that long every time.
+    #[test]
+    fn the_bound_of_a_spread_first_wait_is_held_between_the_minimum_and_the_maximum() {
+        let below = Backoff::default().spreading_first_wait(Duration::from_millis(100));
+        assert_eq!(millis(below.clone().next_delay_with(|| None)), 250);
+        assert_eq!(
+            millis(below.clone().next_delay_with(|| Some(u64::MAX))),
+            250
+        );
+        let above = Backoff::default().spreading_first_wait(Duration::from_secs(60));
+        assert_eq!(millis(above.clone().next_delay_with(|| None)), 30_000);
+
+        let mut fixed = Backoff::new(Duration::from_millis(250), Duration::from_millis(250))
+            .spreading_first_wait(FIRST_BOUND);
+        for _ in 0..3 {
+            assert_eq!(millis(fixed.next_delay_with(|| Some(u64::MAX))), 250);
+            assert_eq!(millis(fixed.next_delay_with(|| None)), 250);
+        }
+    }
+
+    /// KR-REQ-23.22: the first delay is the first of a run, not a delay at the minimum: a backoff
+    /// whose ceiling stays at a minimum of nothing spreads its first delay only.
+    #[test]
+    fn a_backoff_with_no_minimum_spreads_only_its_first_wait() {
+        let mut backoff =
+            Backoff::new(Duration::ZERO, BACKOFF_MAX).spreading_first_wait(FIRST_BOUND);
+        assert_eq!(millis(backoff.next_delay_with(|| Some(1_000))), 1_000);
+        assert_eq!(millis(backoff.next_delay_with(|| Some(u64::MAX))), 0);
     }
 
     /// KR-REQ-23.22: the backoff resets after a stable connection only.
