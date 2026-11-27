@@ -991,15 +991,25 @@ fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() 
         started
     });
     let outcome = wait.recv_timeout(STOP_WAIT);
-    if outcome.is_err() {
-        // Closing the holder's handle answers the break, so that the grant can end and this case
-        // can leave the guest as it found it.
-        drop(lock);
-        granting
-            .join()
-            .expect("the grant ends once the lock is gone");
-        panic!("the grant waited for the holder of a lock to answer the break");
-    }
+    let returned = outcome.is_ok();
+    let asked = returned
+        && (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(100));
+            lock.break_asked()
+        });
+    let status = lock.status();
+    // The holder is let go whatever happened: closing its handle answers the break, so that a grant
+    // that waited can go on, the thread ends, and nothing of the case is left on the guest.
+    drop(lock);
+    let (hold, _rows) = granting
+        .join()
+        .expect("the grant ends once the holder has let go of its lock")
+        .finish();
+    drop(hold);
+    assert!(
+        returned,
+        "the grant had not returned {STOP_WAIT:?} after it began, while the holder of the lock had not answered its break"
+    );
     let granted = outcome.unwrap();
     assert!(
         granted.is_ok(),
@@ -1007,23 +1017,13 @@ fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() 
     );
     let count = granted.unwrap();
     assert!(count > 1, "the grant covered the tree: {count}");
-    let asked = (0..50).any(|_| {
-        thread::sleep(Duration::from_millis(100));
-        lock.break_asked()
-    });
     if asked {
-        println!(
-            "the break was asked of the holder; the request's status is {:#x}",
-            lock.status()
-        );
+        println!("the break was asked of the holder; the request's status is {status:#x}");
     } else {
         println!(
             "NOT SHOWN: the guest did not ask the holder to break its lock for the grant's open"
         );
     }
-    let (hold, _rows) = granting.join().unwrap().finish();
-    drop(hold);
-    drop(lock);
 }
 
 #[test]
@@ -1049,8 +1049,6 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
     fs::write(decoy.join("inside.txt"), b"x").unwrap();
     let elsewhere = scratch.path("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
-    let decoy_before = scan(&decoy);
-    let elsewhere_before = scan(&elsewhere);
 
     for (number, (name, rule, words)) in (6_u8..).zip(table) {
         let project = make_tree(&scratch, &format!("refuse-{number}"), &person);
@@ -1088,6 +1086,7 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
             }
         }
         let before = scan(&project.root);
+        let outside = (scan(&decoy), scan(&elsewhere));
         let mut started = Started::new(&person, &scratch, &project, &group, number);
         let refusal = started
             .grant(&group, &mut nothing)
@@ -1134,13 +1133,11 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
             before["work.txt"], after["work.txt"],
             "{name}: the last object is as it was"
         );
+        assert!(
+            outside == (scan(&decoy), scan(&elsewhere)),
+            "{name}: an object outside the tree was changed, by a link or by another name"
+        );
     }
-    assert_eq!(scan(&decoy), decoy_before, "no link was followed");
-    assert_eq!(
-        scan(&elsewhere),
-        elsewhere_before,
-        "no other name was followed"
-    );
 }
 
 #[test]
