@@ -430,9 +430,42 @@ impl Setup {
         })
     }
 
-    fn spawn_in_a_group(&self, mut command: Command) -> Started {
+    /// Starts the stand-in as this process's own child in the process group `leader` leads.
+    fn start_beside(&self, leader: &Started) -> Started {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["--exact", "the_stand_in_program", "--test-threads", "1"])
+            .env(STAND_IN, "60")
+            .current_dir(self.host.root());
+        self.spawn_in_group(
+            command,
+            i32::try_from(leader.child.id()).expect("a process identifier"),
+        )
+    }
+
+    /// Starts a shell as this process's own child in a group of its own, and the shell starts the
+    /// placed program as its own child in that group, as a session's root shell starts a command
+    /// that a line of the person's names. The program says in [`Setup::running`] that it runs.
+    fn start_wrapper(&self) -> Started {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", WRAPPER])
+            .arg(&self.program)
+            .env(STAND_IN, "60")
+            .env(STAND_IN_RUNNING, self.running())
+            .current_dir(self.host.root());
+        self.spawn_in_a_group(command)
+    }
+
+    fn spawn_in_a_group(&self, command: Command) -> Started {
+        self.spawn_in_group(command, 0)
+    }
+
+    /// Starts `command` as this process's own child in the process group `group`, in a new group
+    /// of its own when that is 0.
+    fn spawn_in_group(&self, mut command: Command, group: i32) -> Started {
         let child = command
-            .process_group(0)
+            .process_group(group)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -481,7 +514,32 @@ impl Started {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    /// What a session whose root shell is `root_shell` reads when this program leads the
+    /// terminal's foreground group.
+    fn foreground_of(&self, root_shell: ProcessStartIdentity) -> Foreground {
+        Foreground {
+            group: i32::try_from(self.child.id()).expect("a process identifier"),
+            root_shell,
+            answered: Vec::new(),
+        }
+    }
+
+    /// Asks the shell [`WRAPPER`] runs to end, which ends the program it started, and waits for it.
+    fn end_the_wrapper(mut self) {
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_raw(i32::try_from(self.child.id()).expect("an identifier"))
+                .expect("a process"),
+            rustix::process::Signal::TERM,
+        );
+        let _ = self.child.wait();
+    }
 }
+
+/// The script of a shell that starts the program it is given as its own child and, asked to end,
+/// ends that child first: `$0` is the program, and `p` the child's number, held from `$!`.
+const WRAPPER: &str = "p=; trap '[ -z \"$p\" ] || kill \"$p\"; exit 0' TERM; \
+                       \"$0\" --exact the_stand_in_program --test-threads 1 & p=$!; wait";
 
 /// The two ends of one armed pause, as the adoptions hand them out.
 type Stop = (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>);
@@ -2218,6 +2276,34 @@ fn session_and_view(
 const VIEW: kr_protocol::ids::AttachmentId =
     kr_protocol::ids::AttachmentId::new(Uuid::from_bytes([5; 16]));
 
+/// The configuration of a session whose root shell runs `shell`, in the worker profile and bound to
+/// the desktop given.
+fn session_config(
+    host: &kr_ipc::testing::TempHost,
+    shell: kr_worker::pty::ShellCommand,
+    worker_profile: kr_protocol::identity::WorkerProfile,
+    desktop: kr_protocol::identity::DesktopBinding,
+) -> kr_worker::session::SessionConfig {
+    kr_worker::session::SessionConfig {
+        session_id: session(),
+        session_epoch: kr_protocol::ids::SessionEpoch::V1,
+        environment_id: host.environment_id(),
+        display_number: kr_protocol::session::DisplayNumber::new(1),
+        shell,
+        shell_mode: kr_protocol::session::ShellMode::NativeCompat,
+        worker_profile,
+        desktop,
+        dimensions: kr_protocol::session::Dimensions::new(80, 24),
+        journal_path: Some(host.environment().journal_database(session())),
+        spool_directory: Some(host.environment().session_spool(session())),
+        worker_endpoint: None,
+        send_queue_bytes: 8 * 1024 * 1024,
+        resident_bytes: 1024 * 1024,
+        time: kr_worker::action::time::TimeSources::system(),
+        launch_profile: kr_protocol::session::LaunchProfile::default(),
+    }
+}
+
 /// A session whose root shell runs `shell`, with one view attached with `capabilities`, and that
 /// view's own delivery stream.
 fn open_session(
@@ -2232,24 +2318,12 @@ fn open_session(
     for capability in capabilities {
         requested.insert(*capability);
     }
-    let config = kr_worker::session::SessionConfig {
-        session_id: session(),
-        session_epoch: kr_protocol::ids::SessionEpoch::V1,
-        environment_id: host.environment_id(),
-        display_number: kr_protocol::session::DisplayNumber::new(1),
+    let config = session_config(
+        host,
         shell,
-        shell_mode: kr_protocol::session::ShellMode::NativeCompat,
-        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
-        desktop: kr_protocol::identity::DesktopBinding::none(),
-        dimensions: kr_protocol::session::Dimensions::new(80, 24),
-        journal_path: Some(host.environment().journal_database(session())),
-        spool_directory: Some(host.environment().session_spool(session())),
-        worker_endpoint: None,
-        send_queue_bytes: 8 * 1024 * 1024,
-        resident_bytes: 1024 * 1024,
-        time: kr_worker::action::time::TimeSources::system(),
-        launch_profile: kr_protocol::session::LaunchProfile::default(),
-    };
+        kr_protocol::identity::WorkerProfile::HeadlessUser,
+        kr_protocol::identity::DesktopBinding::none(),
+    );
     let mut opened = kr_worker::session::Session::open(config).expect("opens");
     opened.launch().expect("launches");
     let params = kr_protocol::attachment::SessionAttachParams {
@@ -2270,6 +2344,280 @@ fn open_session(
         .expect("starts"),
     );
     (runtime, stream)
+}
+
+/// A capability record that says the instance takes a prompt, at `revision`.
+fn can_prompt(
+    instance: ApplicationInstanceId,
+    revision: u64,
+) -> kr_protocol::broker::InstanceCapabilityRecord {
+    use kr_protocol::broker::{
+        InstanceCapabilityIdentity, InstanceCapabilityState, InstanceEvidenceSource,
+        InstanceInvalidation,
+    };
+    kr_protocol::broker::InstanceCapabilityRecord {
+        capability_id: kr_protocol::ids::CapabilityId::new("agent.prompt").expect("a capability"),
+        capability_version: "1".to_owned(),
+        application_instance_id: instance,
+        identity: InstanceCapabilityIdentity::default(),
+        revision: kr_protocol::ids::CapabilityRevision::new(revision),
+        state: InstanceCapabilityState::QualifiedAvailable,
+        source: InstanceEvidenceSource::HostProbe,
+        invalidated_by: [InstanceInvalidation::BindingChanged].into_iter().collect(),
+        disabled_reason: Nullable::null(),
+        observed_at: TimestampMs::new(1),
+    }
+}
+
+/// What a login manager says when the login it is asked about is gone, as a logout leaves it: the
+/// words of `loginctl` on Linux and of `launchctl` on macOS, in one line.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const LOGGED_OUT: &str =
+    "#!/bin/sh\necho 'Failed to get session: No such session, could not find domain' >&2\nexit 1\n";
+
+/// A login manager that says there is no login, run in the place of the program every reading of
+/// the platform's login runs, until this goes. The reading is the process's, and no other case of
+/// this file opens a desktop-bound session, so none of them reads it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct LoggedOut;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl LoggedOut {
+    fn plant(host: &kr_ipc::testing::TempHost) -> Self {
+        let source = host.root().join("login-manager.source");
+        std::fs::write(&source, LOGGED_OUT).expect("the program's text");
+        let planted = host.root().join("login-manager");
+        kr_ipc::testing::place_program(&source, &planted);
+        kr_worker::desktop::platform::set_probe_program(Some(&planted));
+        Self
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for LoggedOut {
+    fn drop(&mut self) {
+        kr_worker::desktop::platform::set_probe_program(None);
+    }
+}
+
+/// KR-REQ-12.24: "no capability silently adopts a shared per-user backend with unrelated sessions
+/// or a different desktop context", at the level of an agent instance. Session A is bound to a
+/// desktop and its root shell is this process; session B is another session, whose root shell is a
+/// shell of its own. (1) A program of A's own terminal that A's root shell started is adopted as
+/// an instance of A's broker, and B's broker holds nothing of it. (2) A program that A's root
+/// shell did not start is not adopted, though A's package recognises it and it is in the group A
+/// reads: it is the child of B's root shell, and B adopts it, so each broker holds its own
+/// instance only. (3) A program that an instance of A already holds is not adopted as a second
+/// instance. (4) When the desktop A is bound to is lost, the session closes for it, A's instance
+/// ends, the capability record it held cannot be used and no new one is taken, nothing more is
+/// adopted, and B's instance and record are as they were.
+///
+/// The login is lost by a login manager the case plants, which says the login is gone, so the
+/// loss reads the same on a host with a login and on one without. The program is adopted before
+/// the session starts, because a desktop-bound session whose login is gone closes on its first
+/// look; the session's own supervision then finds the loss and closes it. Two sessions bound to
+/// two real desktops are not run: what is shown is that an adoption reaches only the tree of its
+/// own session's root shell, and that an instance ends with the session it belongs to.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_ends_when_that_sessions_desktop_is_lost()
+ {
+    let a = Setup::new();
+    let b = Setup::new();
+    let a_broker = Arc::clone(&a.broker);
+
+    // (1) A's own program, with a program of A's launch beside it in the same group.
+    let own = a.start();
+    let launched_program = a.start_beside(&own);
+    let launched = ApplicationInstanceId::new(Uuid::from_bytes([7; 16]));
+    a_broker
+        .register_instance(
+            launched,
+            IntegrationMode::NativeBridge,
+            None,
+            Some(ManagedProcess::new(
+                launched,
+                launched_program.process.clone(),
+                TransportHandle {
+                    transport: BrokerTransport::PrivateSocket,
+                    application_instance_id: launched,
+                    executable_digest: Digest256::from_bytes([3; 32]),
+                    process: launched_program.process.clone(),
+                },
+                Credential::from_bytes([9; 32]),
+                TimestampMs::new(1),
+            )),
+        )
+        .expect("the launch registered the process that presented itself");
+    let a_terminal = Setup::foreground(&own, Vec::new());
+    let told = a.adopt(&a_terminal);
+    assert_eq!(
+        told.len(),
+        1,
+        "session A adopts the program its root shell started, and only it: {told:?}"
+    );
+    let instance = told[0].application_instance_id;
+    assert_eq!(a.adoptions.adopted(&own.process), Some(instance));
+    // (3) Held by A's launch, so not adopted as a second instance, though it is the root shell's
+    // own child in the group read and its image is the program the package recognises.
+    assert_eq!(
+        a.adoptions.adopted(&launched_program.process),
+        None,
+        "a program an instance of the session already holds is not adopted as another"
+    );
+    assert!(a_broker.end(launched), "the launch's instance ends");
+    launched_program.end();
+    assert!(
+        a_broker.record_capability(can_prompt(instance, 1)).is_ok(),
+        "the adopted instance holds a capability record"
+    );
+    assert_eq!(a_broker.capabilities(instance).usable().count(), 1);
+
+    // (2) B's root shell is a shell of its own, and its program is that shell's child.
+    let wrapper = b.start_wrapper();
+    let b_terminal = wrapper.foreground_of(wrapper.process.clone());
+    let told_b = b.adopt(&b_terminal);
+    assert_eq!(
+        told_b.len(),
+        1,
+        "session B adopts the program its root shell started: {told_b:?}"
+    );
+    let b_instance = told_b[0].application_instance_id;
+    let mut said = None;
+    until("the program of B's root shell says it runs", || {
+        said = std::fs::read_to_string(b.running())
+            .ok()
+            .and_then(|text| text.trim().split_once(' ')?.0.parse::<u32>().ok());
+        said.is_some()
+    });
+    let b_program = kr_ipc::identity::process_start_identity(said.expect("its process"))
+        .expect("the program is identified");
+    assert_eq!(b.adoptions.adopted(&b_program), Some(b_instance));
+    assert!(
+        b.broker
+            .record_capability(can_prompt(b_instance, 1))
+            .is_ok()
+    );
+    assert!(
+        matches!(
+            a_broker.recognise(&b.program.display().to_string()),
+            Recognition::Package(_)
+        ),
+        "A's package recognises B's program, so what keeps it out is the root shell"
+    );
+    let a_reads_bs_terminal = Foreground {
+        root_shell: a_terminal.root_shell.clone(),
+        ..b_terminal.clone()
+    };
+    assert!(
+        a.adoptions.look(&a_reads_bs_terminal).is_empty(),
+        "session A adopts nothing in a group whose program its root shell did not start"
+    );
+    assert_eq!(a.adoptions.adopted(&b_program), None);
+    let b_reads_as_terminal = Foreground {
+        root_shell: wrapper.process.clone(),
+        ..a_terminal.clone()
+    };
+    assert!(
+        b.adoptions.look(&b_reads_as_terminal).is_empty(),
+        "session B adopts nothing in a group whose program its root shell did not start"
+    );
+    assert_eq!(b.adoptions.adopted(&own.process), None);
+    let held_by = |broker: &Broker| -> Vec<ApplicationInstanceId> {
+        broker
+            .live_bindings()
+            .into_iter()
+            .map(|live| live.application_instance_id)
+            .collect()
+    };
+    assert_eq!(held_by(&a_broker), [instance], "A's broker holds A's alone");
+    assert_eq!(
+        held_by(&b.broker),
+        [b_instance],
+        "B's broker holds B's alone"
+    );
+
+    // (4) A is bound to a desktop and its login is gone.
+    let _logged_out = LoggedOut::plant(&a.host);
+    let a_adoptions = Arc::new(a.adoptions);
+    let backends = Arc::new(
+        kr_worker::broker::commands::CommandBackends::new(
+            Arc::clone(&a_broker),
+            kr_worker::broker::commands::CommandBackendsConfig {
+                session_id: session(),
+                environment_id: a.host.environment_id(),
+                os_user: "someone".to_owned(),
+                runtime_dir: a.host.root().join("backends"),
+                sources: Arc::new(ConnectorSources::new()),
+                launcher: None,
+                registered_forwarder: None,
+            },
+            tokio::runtime::Handle::current(),
+        )
+        .with_adoptions(Arc::clone(&a_adoptions)),
+    );
+    let bound = kr_protocol::identity::DesktopBinding {
+        desktop_session_id: Nullable::some(
+            kr_protocol::ids::DesktopSessionId::new(
+                "macos_security_session:uid=0:session=0:generation=0:boot=00",
+            )
+            .expect("a name"),
+        ),
+        login_generation: Nullable::some(U64::new(0)),
+    };
+    let mut opened = kr_worker::session::Session::open(session_config(
+        &a.host,
+        kr_worker::testing::posix_script("exec cat"),
+        kr_protocol::identity::WorkerProfile::DesktopBound,
+        bound,
+    ))
+    .expect("opens");
+    opened.launch().expect("launches");
+    opened.set_command_backends(backends);
+    let runtime = kr_worker::runtime::SessionRuntime::start(
+        opened,
+        Arc::new(kr_ipc::clock::SystemSharedClock),
+    )
+    .expect("starts");
+    let closure = tokio::time::timeout(Duration::from_secs(30), runtime.wait_closed())
+        .await
+        .expect("the session closes when its desktop is lost");
+    assert_eq!(
+        closure.reason,
+        kr_protocol::session::ClosureReason::DesktopLost,
+        "the session closes for its desktop"
+    );
+    assert!(
+        a_broker.binding_state(instance).is_err(),
+        "A's instance ended with its session"
+    );
+    assert!(
+        held_by(&a_broker).is_empty(),
+        "and its binding went with it"
+    );
+    assert_eq!(a_adoptions.adopted(&own.process), None);
+    assert_eq!(
+        a_broker.capabilities(instance).usable().count(),
+        0,
+        "the capability record it held is gone"
+    );
+    assert!(
+        a_broker.record_capability(can_prompt(instance, 2)).is_err(),
+        "and no record is taken for an instance that has ended"
+    );
+    assert!(
+        a_adoptions.look(&a_terminal).is_empty(),
+        "a session that has closed adopts nothing, though the program still runs"
+    );
+    assert!(
+        b.broker.binding_state(b_instance).is_ok(),
+        "B's instance is as it was"
+    );
+    assert_eq!(b.broker.capabilities(b_instance).usable().count(), 1);
+    assert_eq!(held_by(&b.broker), [b_instance]);
+
+    own.end();
+    wrapper.end_the_wrapper();
 }
 
 /// One instance, as a launch or an adoption would announce it.
