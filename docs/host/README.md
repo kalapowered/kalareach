@@ -8974,9 +8974,10 @@ either: the backend reads the version once, when it starts, and a gateway launch
 channel launch pins none). The signed qualification a binding was made with is a snapshot: a later
 update changes what a new binding takes, and the live one stays as it was. No broker record depends
 on an operating-system permission. The loss of the login that a desktop-bound session is bound to
-closes that session, and the close ends each instance the session launched, and the broker forgets
-the evidence they held. The worker profile is the same: a running worker keeps the profile it was
-created in, one broker serves one session, and a change applies to sessions created afterwards.
+closes that session, and the close ends each instance the session launched or adopted, and the
+broker forgets the evidence they held. The worker profile is the same: a running worker keeps the
+profile it was created in, one broker serves one session, and a change applies to sessions created
+afterwards.
 
 ### Launch profiles
 
