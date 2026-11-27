@@ -531,12 +531,26 @@ pub const PENDING_OMISSION_ROWS: &[&str] = &[
 ];
 
 /// The rows whose class is not known and which the worker numbering work finds out: the numbers of a
-/// session's output and of the drafts, receipts, frames, notifications and alerts that count with it.
+/// session's output and of the drafts, receipts, frames, notifications, alerts and worker statements
+/// that count with it.
 pub const PENDING_WORKER_ROWS: &[&str] = &[
     "AgentDraftAddAttachmentParams.expected_revision",
     "AgentInstanceEvent.sequence",
     "AgentInstanceList.sequence",
     "AttachmentViewportResult.window_revision",
+    "AttentionApprovalRecord.sequence",
+    "AttentionApprovalSlice.head",
+    "AttentionBarrier.sequence",
+    "AttentionBarrierAcknowledged.sequence",
+    "AttentionHostRecord.sequence",
+    "AttentionHostSlice.head",
+    "AttentionQuestionRecord.sequence",
+    "AttentionQuestionSlice.head",
+    "AttentionRecordRef.sequence",
+    "AttentionRecordText.sequence",
+    "AttentionSourcesRequest.approvals_after",
+    "AttentionSourcesRequest.host_events_after",
+    "AttentionSourcesRequest.questions_after",
     "CommandBackend.prompt_generation",
     "DecoderLedgerEntry.source_generation",
     "DownstreamRequestId.connection",
@@ -1278,12 +1292,10 @@ pub const TABLE: &[Group] = &[
     },
     // worker-statements
     Group {
-        class: Class::Kept {
-            reason: "a position in the worker's own order of its statements about a session (the daemon applies a statement only when it comes after the last one it applied): the daemon answers a device from its own change log and never with this number",
-            readers: "the worker and the daemon",
-            unread_holders: &[],
-        },
-        owner: None,
+        class: Class::Pending(
+            "a position in the worker's own order of its statements about a session (the daemon applies a statement only when it comes after the last one it applied): a question record's sequence is copied into an event cursor and, when records are missing, into the end of an attention gap, which a caller whose history reaches every moment is shown; whether a caller with a history bound is shown a number copied from any of these rows by any path is not read, and the group is split into groups with complete reasons when it is",
+        ),
+        owner: Some(Owner::WorkerNumbering),
         fields: &[
             "AttentionApprovalRecord.sequence",
             "AttentionApprovalSlice.head",
