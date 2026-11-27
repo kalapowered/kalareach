@@ -384,6 +384,43 @@ test.describe('the status dot', () => {
     await expect(page.locator('.statusbar .status-dot')).toHaveCount(0)
   })
 
+  test('under forced colours each dot keeps its shape as a ring in the system text colour', async ({
+    page
+  }) => {
+    // The browser replaces a background in forced colours, so a dot that is only a background would
+    // vanish and leave its gap; the words say the state, so every dot may be the same ring.
+    await page.emulateMedia({ forcedColors: 'active' })
+    for (const scenario of SCENARIOS.filter((entry) => entry.state === 'on one line')) {
+      await open(page, scenario.url, scenario.width, scenario.height, 1)
+      await scenario.prepare(page)
+      expect(await page.evaluate(() => matchMedia('(forced-colors: active)').matches), `${scenario.place}: forced colours are on`).toBe(true)
+      const ring = await scenario.line(page).evaluate((element) => {
+        const dot = element.querySelector('.status-dot') as Element
+        const style = getComputedStyle(dot)
+        const box = dot.getBoundingClientRect()
+        // WebKit matches the media query but keeps the page's own colours, so the system's text
+        // colour is read from a probe that asks for it, not from the words.
+        const probe = document.createElement('span')
+        probe.style.color = 'CanvasText'
+        document.body.append(probe)
+        const system = getComputedStyle(probe).color
+        probe.remove()
+        return {
+          width: style.borderTopWidth,
+          kind: style.borderTopStyle,
+          colour: style.borderTopColor,
+          system,
+          size: box.width,
+          font: parseFloat(getComputedStyle(dot.parentElement as Element).fontSize)
+        }
+      })
+      expect(ring.width, `${scenario.place}: the dot has a border`).toBe('1px')
+      expect(ring.kind, `${scenario.place}: the border is drawn`).toBe('solid')
+      expect(ring.colour, `${scenario.place}: the border is in the system text colour`).toBe(ring.system)
+      expect(Math.abs(ring.size - Math.max(6, 0.46 * ring.font)), `${scenario.place}: the ring is the dot's size`).toBeLessThanOrEqual(0.5)
+    }
+  })
+
   test('each dot is hidden from assistive technology while its words say the state', async ({ page }) => {
     await open(page, '/harness.html', 900, 800, 1)
     await expect(topBar(page)).toContainText('Connected to this machine')

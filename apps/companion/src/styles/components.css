@@ -231,6 +231,17 @@ main {
 }
 
 /*
+ * In forced colours the browser replaces a background with the page's, which would leave the gap and
+ * no dot. A border in the text colour keeps the dot's shape; the words say the state, so every dot
+ * may be the same ring.
+ */
+@media (forced-colors: active) {
+  .status-dot {
+    border: 1px solid CanvasText;
+  }
+}
+
+/*
  * The dot hangs in front of a block of words: `.status-line` is a row of the dot and
  * `.status-words`, the words as a block of their own, so a second line of them starts under the
  * first line's words and not under the dot. The row aligns the two on their first baselines, which
