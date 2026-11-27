@@ -32,7 +32,7 @@ use container_facts_door::{ContainedId, Fact, Inputs, Met, Role, facts_of, meet_
 /// Checks the text of this program and of the files it includes.
 fn text_guard() {
     signal_text::text_guard(
-        "D",
+        "signal_door",
         &[
             ("tests/signal_door.rs", include_str!("signal_door.rs")),
             (
