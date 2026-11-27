@@ -1797,6 +1797,86 @@ fn a_review_subject_below_the_first_version_a_device_reaches_is_answered_as_one_
     assert_eq!(log.result.changes[0].at_ms.get(), NOON + 200);
 }
 
+/// KR-REQ-10.49: the host's own words for a captured version of a change set name the version's
+/// number and its change set, so a reader whose history does not reach every moment is told a
+/// sentence that names neither, while the owner and a device whose history reaches every moment
+/// read the words the host recorded. The words of any other change are told as recorded to all
+/// three.
+#[test]
+fn the_words_for_a_captured_version_name_no_number_to_a_device_whose_history_has_a_bound() {
+    let mut attention = engine();
+    let change_set_id = ChangeSetId::new(Uuid::from_bytes([7; 16]));
+    let host_words = format!("version 424242 of change set {change_set_id} was recorded");
+    // The host's own observation of a change set, not a record a session wrote, so the words
+    // are the host's.
+    let heard = |sequence: u64, at_ms: u64, kind: EventKind| {
+        SourceEvent::new(
+            EventCursor::new(AttentionSource::Semantic, sequence),
+            TimestampMs::new(NOON + at_ms),
+            kind,
+        )
+    };
+    for event in [
+        heard(
+            1,
+            200,
+            EventKind::ChangeSetCaptured {
+                session_id: session(1),
+                change_set_id,
+                version: 424_242,
+                summary: host_words.clone(),
+            },
+        ),
+        heard(
+            2,
+            210,
+            EventKind::CommandCompleted {
+                session_id: session(1),
+                command: "cargo test".to_owned(),
+                exit_code: 101,
+            },
+        ),
+    ] {
+        attention
+            .apply(&event, reading(0))
+            .expect("the store records the decision");
+    }
+    let phone = actor("device:phone");
+    let admits = |_: SessionId| true;
+    let none = |_: ChangeSetId| None;
+    let summaries = |viewer: &Viewer<'_>| -> Vec<Option<String>> {
+        attention
+            .changed(&phone, viewer, session(1), 100, 0, Content::Narrowed)
+            .expect("the change log is read")
+            .result
+            .changes
+            .into_iter()
+            .map(|change| change.summary.0)
+            .collect()
+    };
+    let command = Some("cargo test exited 101".to_owned());
+    let as_recorded = vec![Some(host_words.clone()), command.clone()];
+
+    assert_eq!(summaries(&Viewer::Owner), as_recorded, "the owner");
+    assert_eq!(
+        summaries(&a_device(&admits, 0, &none)),
+        as_recorded,
+        "a device whose history starts at the beginning of time"
+    );
+    let told = summaries(&a_device(&admits, NOON + 150, &none));
+    assert_eq!(
+        told,
+        vec![
+            Some("a version of a change set was recorded".to_owned()),
+            command
+        ],
+        "a device whose history starts at a moment"
+    );
+    let shown = format!("{told:?}");
+    assert!(!shown.contains("424242"), "{shown}");
+    assert!(!shown.contains(&change_set_id.to_string()), "{shown}");
+}
+
 /// KR-REQ-10.49: an acknowledgement of a version below the first one a device's history reaches is
 /// not shown to it, and the review work stays outstanding.
 #[test]

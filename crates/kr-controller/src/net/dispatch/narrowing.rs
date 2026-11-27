@@ -21,6 +21,20 @@ use crate::given::Recorded;
 /// place of the host's own, which name the version and its change set.
 const PINNED_FOR_A_BOUND: &str = "a version of a change set is pinned against this workspace";
 
+/// Tells the pinned versions among a workspace's retained items in words that name no version,
+/// unless the device's history reaches every moment. A retained item of any other kind keeps its
+/// words.
+fn told_pins(retained: &mut [kr_protocol::project::RetainedItem], reaches_every_moment: bool) {
+    if reaches_every_moment {
+        return;
+    }
+    for item in retained {
+        if item.kind == kr_protocol::project::RetainedKind::PinnedChangeSet {
+            item.detail = PINNED_FOR_A_BOUND.to_owned();
+        }
+    }
+}
+
 impl RemoteConnection {
     /// Narrows an answer to what this device's grant admits.
     ///
@@ -237,14 +251,7 @@ impl RemoteConnection {
             .lower_bound_ms
             .0
             .is_some_and(|bound| bound.get() == 0);
-        if reaches_every_moment {
-            return;
-        }
-        for item in &mut workspace.retained {
-            if item.kind == kr_protocol::project::RetainedKind::PinnedChangeSet {
-                item.detail = PINNED_FOR_A_BOUND.to_owned();
-            }
-        }
+        told_pins(&mut workspace.retained, reaches_every_moment);
     }
 
     /// Returns what a recorded version has to be inside for this device's grant to reach it, or
@@ -1143,5 +1150,48 @@ mod tests {
         let (code, message) = said(&passed);
         assert_eq!(code, ErrorCode::PermissionDenied);
         assert_eq!(message, "this device's grant does not reach it");
+    }
+
+    fn retained(
+        kind: kr_protocol::project::RetainedKind,
+        detail: &str,
+    ) -> kr_protocol::project::RetainedItem {
+        kr_protocol::project::RetainedItem {
+            kind,
+            detail: detail.to_owned(),
+            change_set_id: kr_protocol::scalars::Nullable::null(),
+        }
+    }
+
+    /// KR-REQ-10.49: a pinned version is told to a device whose history does not reach every moment
+    /// in words that name no version, the other retained items keep their words, and a device whose
+    /// history reaches every moment is told the host's own words.
+    #[test]
+    fn a_pinned_version_is_told_without_its_number_to_a_device_with_a_bound_only() {
+        use kr_protocol::project::RetainedKind::{DirtyContent, PinnedChangeSet, ReviewEvidence};
+
+        let host_words = "version 424242 of change set 7 is pinned against this workspace";
+        let items = || {
+            vec![
+                retained(PinnedChangeSet, host_words),
+                retained(DirtyContent, "3 files changed since the base"),
+                retained(ReviewEvidence, "a review was acknowledged"),
+            ]
+        };
+
+        let mut bounded = items();
+        told_pins(&mut bounded, false);
+        assert_eq!(bounded[0].detail, PINNED_FOR_A_BOUND);
+        assert!(
+            !bounded[0].detail.chars().any(|c| c.is_ascii_digit()),
+            "{}",
+            bounded[0].detail
+        );
+        assert_eq!(bounded[1].detail, "3 files changed since the base");
+        assert_eq!(bounded[2].detail, "a review was acknowledged");
+
+        let mut from_the_start = items();
+        told_pins(&mut from_the_start, true);
+        assert_eq!(from_the_start, items());
     }
 }

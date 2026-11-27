@@ -7919,3 +7919,427 @@ async fn a_review_acknowledgement_and_a_repeat_of_it_are_answered_in_the_numbers
     );
     recorded.stop().await;
 }
+
+/// Whether `text` holds `number` as a whole number: its digits, with no digit before or after.
+fn holds_number(text: &str, number: u64) -> bool {
+    let digits = number.to_string();
+    text.match_indices(&digits).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + digits.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_digit()) && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// An answer in full, or the words of the refusal, as text to search.
+fn told<T: std::fmt::Debug>(answer: std::result::Result<T, ClientError>) -> String {
+    match answer {
+        Ok(answer) => format!("answered {answer:?}"),
+        Err(error) => format!("refused {}", said(&error)),
+    }
+}
+
+/// What a device is told at each surface that can carry the number of a version, one text for
+/// each: the host's number of the version is `host_number` and the number this device was shown for
+/// it is `shown_number`. The acknowledgement comes last, since it changes the review.
+async fn told_at_each_surface(
+    recorded: &Recorded,
+    session: &Session,
+    change_set_id: kr_protocol::ids::ChangeSetId,
+    session_id: SessionId,
+    host_number: u64,
+    shown_number: u64,
+) -> Vec<(&'static str, String)> {
+    use kr_protocol::attention::{
+        ReviewAcknowledgeParams, ReviewReadParams, ReviewReadResult, ReviewSubject,
+        VisitChangedParams, VisitChangedResult,
+    };
+    use kr_protocol::changeset::{
+        ChangesetReadParams, ChangesetReadResult, DiffReadResult, VersionRef,
+    };
+    use kr_protocol::ids::{ChangeSetVersion, SessionEpoch};
+    use kr_protocol::scalars::U64;
+
+    let env = recorded.host.environment_id;
+    let named = |number: u64| ChangesetReadParams {
+        change_set_id,
+        version: Nullable::some(ChangeSetVersion::new(number)),
+    };
+    let reference = |number: u64| VersionRef {
+        change_set_id,
+        version: ChangeSetVersion::new(number),
+    };
+    let mut told_at = Vec::new();
+    told_at.push((
+        "changeset.read, newest",
+        told(
+            session
+                .read::<_, ChangesetReadResult>(
+                    Method::ChangesetRead,
+                    &ChangesetReadParams {
+                        change_set_id,
+                        version: Nullable::null(),
+                    },
+                )
+                .await,
+        ),
+    ));
+    told_at.push((
+        "changeset.read, the number shown",
+        told(
+            session
+                .read::<_, ChangesetReadResult>(Method::ChangesetRead, &named(shown_number))
+                .await,
+        ),
+    ));
+    told_at.push((
+        "diff.read, the number shown",
+        told(
+            session
+                .read::<_, DiffReadResult>(Method::DiffRead, &read_of(reference(shown_number)))
+                .await,
+        ),
+    ));
+    told_at.push((
+        "changeset.read, the host's number",
+        told(
+            session
+                .read::<_, ChangesetReadResult>(Method::ChangesetRead, &named(host_number))
+                .await,
+        ),
+    ));
+    told_at.push((
+        "review.read",
+        told(
+            session
+                .read::<_, ReviewReadResult>(
+                    Method::ReviewRead,
+                    &ReviewReadParams {
+                        session_id: Nullable::null(),
+                        subject: Nullable::null(),
+                        max_reviews: U64::new(50),
+                        after: Nullable::null(),
+                    },
+                )
+                .await,
+        ),
+    ));
+    told_at.push((
+        "visit.changed",
+        told(
+            session
+                .read::<_, VisitChangedResult>(
+                    Method::VisitChanged,
+                    &VisitChangedParams {
+                        session_id,
+                        max_changes: U64::new(100),
+                        summarise: false,
+                    },
+                )
+                .await,
+        ),
+    ));
+    let workspace = session
+        .read::<_, WorkspaceReadResult>(
+            Method::WorkspaceRead,
+            &WorkspaceReadParams {
+                workspace_id: recorded.workspace,
+            },
+        )
+        .await;
+    let project = workspace
+        .as_ref()
+        .expect("workspace.read is served to the device")
+        .workspace
+        .project_repository_id;
+    told_at.push(("workspace.read", told(workspace)));
+    told_at.push((
+        "workspace.list",
+        told(
+            session
+                .read::<_, WorkspaceListResult>(
+                    Method::WorkspaceList,
+                    &WorkspaceListParams {
+                        environment_id: env,
+                        project_repository_id: Nullable::some(project),
+                    },
+                )
+                .await,
+        ),
+    ));
+    told_at.push((
+        "project.read",
+        told(
+            session
+                .read::<_, ProjectReadResult>(
+                    Method::ProjectRead,
+                    &ProjectReadParams {
+                        project_repository_id: project,
+                    },
+                )
+                .await,
+        ),
+    ));
+    told_at.push((
+        "review.acknowledge, the host's number",
+        told(
+            session
+                .mutate(
+                    Method::ReviewAcknowledge,
+                    ActionTarget {
+                        session_id: Nullable::some(session_id),
+                        session_epoch: Nullable::some(SessionEpoch::new(1)),
+                        ..ActionTarget::environment(env)
+                    },
+                    None,
+                    &ParamsValue::empty(),
+                    &ReviewAcknowledgeParams {
+                        session_id,
+                        subject: ReviewSubject::ChangeSet {
+                            session_id,
+                            change_set_id,
+                        },
+                        version: U64::new(host_number),
+                    },
+                    LIFETIME,
+                )
+                .await
+                .map(|_| "accepted"),
+        )
+        // A refusal repeats the number the caller sent, which is the caller's own; what it adds
+        // is the number shown.
+        .replace(&format!("not {host_number}"), "not the number sent"),
+    ));
+    told_at
+}
+
+/// KR-REQ-10.49: the host numbered a change set's versions 424241 and 424242, pinned both, and
+/// heard of the second as a version a session captured. A device whose history starts at a moment
+/// after the first version before them is told neither number as a whole number, nor the host's
+/// words that hold one, at any surface that can carry it: the door that reads versions, the
+/// review and its refusal, the change feed, and the pinned item of the workspace and project
+/// reads. It is told its own numbers where it is shown one. A device whose history starts at the
+/// beginning of time is told the host's numbers and words, and one paired with no lower bound is
+/// told none of the host's numbers either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn a_device_whose_history_has_a_bound_is_told_no_host_number_of_a_version_at_any_surface() {
+    use kr_attention::event::{EventCursor, EventKind, SourceEvent};
+    use kr_protocol::attention::AttentionSource;
+    use kr_protocol::changeset::{ChangesetCaptureParams, ChangesetCaptureResult};
+    use kr_protocol::ids::ChangeSetVersion;
+    use kr_protocol::numbering::OFFSET_FLOOR;
+    use kr_protocol::scalars::TimestampMs;
+
+    const FIRST: u64 = 424_241;
+    const SECOND: u64 = 424_242;
+    const FEED_SENTENCE: &str = "a version of a change set was recorded";
+    const PIN_SENTENCE: &str = "a version of a change set is pinned against this workspace";
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let service = recorded.host.controller().changesets().service().clone();
+    let change_set_id = captured_into(&mut recorded, Nullable::null())
+        .await
+        .version
+        .change_set_id;
+    {
+        // The host's next version of this change set takes the number 424241, as a store that
+        // had recorded that many would number it.
+        let store = rusqlite::Connection::open(recorded.host.change_set_store())
+            .expect("the change-set store opens");
+        store
+            .busy_timeout(std::time::Duration::from_secs(10))
+            .expect("the store waits for the writer that holds it");
+        let rows = store
+            .execute(
+                "UPDATE change_sets SET next_version = ?2 WHERE change_set_id = ?1",
+                rusqlite::params![change_set_id.get().as_bytes().to_vec(), 424_241_i64],
+            )
+            .expect("the next number is set");
+        assert_eq!(rows, 1);
+    }
+    // Both devices below are paired before the two versions, so that their history reaches them.
+    let (_unbounded_device, unbounded) = recorded
+        .device(|grant| grant.history.lower_bound_ms = Nullable::null())
+        .await;
+    let (_wide_device, wide) = recorded.device(|_| {}).await;
+    for expected in [FIRST, SECOND] {
+        let captured: ChangesetCaptureResult = typed(
+            &local_mutation(
+                &mut recorded.control,
+                env,
+                Method::ChangesetCapture,
+                &ChangesetCaptureParams {
+                    change_set_id: Nullable::some(change_set_id),
+                    pin: true,
+                    ..a_capture_of(recorded.workspace)
+                },
+            )
+            .await
+            .expect("the owner captures and pins a version"),
+        );
+        assert_eq!(captured.version.version.get(), expected);
+    }
+    let date_of = |number: u64| {
+        service
+            .record(change_set_id, Some(ChangeSetVersion::new(number)))
+            .expect("the version is recorded")
+            .captured_at_ms
+            .get()
+    };
+    let dates = [date_of(1), date_of(FIRST), date_of(SECOND)];
+    assert!(dates[0] < dates[1] && dates[1] < dates[2], "{dates:?}");
+    let bound = TimestampMs::new(dates[1]);
+    let (_bounded_device, bounded) = recorded
+        .device(|grant| grant.history.lower_bound_ms = Nullable::some(bound))
+        .await;
+    let offset = recorded
+        .host
+        .controller()
+        .attention()
+        .change_set_offset(change_set_id, bound.get())
+        .expect("the host draws the offset of this change set and bound");
+
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let host_words = format!("version {SECOND} of change set {change_set_id} was recorded");
+    recorded
+        .host
+        .controller()
+        .attention()
+        .observe(&[SourceEvent::new(
+            EventCursor::new(AttentionSource::Semantic, 1_000),
+            TimestampMs::new(kr_ipc::now_ms().get()),
+            EventKind::ChangeSetCaptured {
+                session_id,
+                change_set_id,
+                version: SECOND,
+                summary: host_words.clone(),
+            },
+        )])
+        .expect("the host records the version it heard of");
+    let unbounded_review = listed_of_change_set(&unbounded, change_set_id).await;
+    assert_eq!(unbounded_review.len(), 1, "{unbounded_review:?}");
+    let unbounded_offset = unbounded_review[0].current_version.get() - SECOND;
+    assert!(unbounded_offset >= OFFSET_FLOOR, "{unbounded_offset}");
+
+    let bounded_told = told_at_each_surface(
+        &recorded,
+        &bounded,
+        change_set_id,
+        session_id,
+        SECOND,
+        SECOND + offset,
+    )
+    .await;
+    let unbounded_told = told_at_each_surface(
+        &recorded,
+        &unbounded,
+        change_set_id,
+        session_id,
+        SECOND,
+        SECOND + unbounded_offset,
+    )
+    .await;
+    let wide_told =
+        told_at_each_surface(&recorded, &wide, change_set_id, session_id, SECOND, SECOND).await;
+    for (kind, told) in [
+        ("a bound", &bounded_told),
+        ("no lower bound", &unbounded_told),
+    ] {
+        for (surface, answer) in told {
+            for number in [FIRST, SECOND] {
+                assert!(
+                    !holds_number(answer, number),
+                    "{kind}, {surface}: told the host's number {number}: {answer}"
+                );
+            }
+            assert!(
+                !answer.contains(&host_words),
+                "{kind}, {surface}: told the host's words: {answer}"
+            );
+        }
+    }
+    let at = |told: &[(&'static str, String)], surface: &str| -> String {
+        told.iter()
+            .find(|(name, _)| *name == surface)
+            .map(|(_, answer)| answer.clone())
+            .unwrap_or_else(|| panic!("no answer was kept for {surface}"))
+    };
+
+    // A device with a bound, and one paired with no lower bound, which the pairing numbers from its
+    // grant's start, are told their own numbers where they are shown one, and the sentences.
+    for (kind, told, offset) in [
+        ("a bound", &bounded_told, offset),
+        ("no lower bound", &unbounded_told, unbounded_offset),
+    ] {
+        for surface in [
+            "changeset.read, the number shown",
+            "diff.read, the number shown",
+        ] {
+            assert!(
+                at(told, surface).starts_with("answered"),
+                "{kind}, {surface}"
+            );
+        }
+        let newest = at(told, "changeset.read, newest");
+        assert!(holds_number(&newest, FIRST + offset), "{kind}: {newest}");
+        assert!(holds_number(&newest, SECOND + offset), "{kind}: {newest}");
+        assert!(
+            !holds_number(&newest, 1 + offset),
+            "{kind}, a version below the floor: {newest}"
+        );
+        assert!(
+            at(told, "changeset.read, the host's number").starts_with("refused"),
+            "{kind}: the host's number is not one the device was shown"
+        );
+        let review = at(told, "review.read");
+        assert!(holds_number(&review, SECOND + offset), "{kind}: {review}");
+        let refusal = at(told, "review.acknowledge, the host's number");
+        assert!(refusal.starts_with("refused"), "{kind}: {refusal}");
+        assert!(
+            holds_number(&refusal, SECOND + offset),
+            "{kind}: the refusal states the number shown: {refusal}"
+        );
+        let feed = at(told, "visit.changed");
+        assert!(feed.contains(FEED_SENTENCE), "{kind}: {feed}");
+        assert!(!feed.contains(&change_set_id.to_string()), "{kind}: {feed}");
+        for surface in ["workspace.list", "workspace.read", "project.read"] {
+            let pinned = at(told, surface);
+            assert!(
+                pinned.starts_with("answered"),
+                "{kind}, {surface}: {pinned}"
+            );
+            assert!(pinned.contains(PIN_SENTENCE), "{kind}, {surface}: {pinned}");
+        }
+    }
+
+    // The control: a device from the start of time is told the host's numbers and words.
+    let newest = at(&wide_told, "changeset.read, newest");
+    assert!(
+        holds_number(&newest, FIRST) && holds_number(&newest, SECOND),
+        "{newest}"
+    );
+    for surface in [
+        "changeset.read, the number shown",
+        "diff.read, the number shown",
+        "changeset.read, the host's number",
+        "review.acknowledge, the host's number",
+    ] {
+        assert!(at(&wide_told, surface).starts_with("answered"), "{surface}");
+    }
+    assert!(holds_number(&at(&wide_told, "review.read"), SECOND));
+    assert!(at(&wide_told, "visit.changed").contains(&host_words));
+    for surface in ["workspace.list", "workspace.read", "project.read"] {
+        let pinned = at(&wide_told, surface);
+        assert!(!pinned.contains(PIN_SENTENCE), "{surface}: {pinned}");
+        assert!(
+            holds_number(&pinned, FIRST) || holds_number(&pinned, SECOND),
+            "{surface}: {pinned}"
+        );
+    }
+    recorded.stop().await;
+}

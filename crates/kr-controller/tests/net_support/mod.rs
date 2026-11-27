@@ -1406,6 +1406,13 @@ impl Host {
             .join("attention.sqlite3")
     }
 
+    /// The daemon's change-set store, for a suite that sets the number the next version of a
+    /// change set takes.
+    pub fn change_set_store(&self) -> PathBuf {
+        kr_changeset::ChangeSetService::root_of(&self.temp.environment())
+            .join(kr_changeset::store::STORE_FILE_NAME)
+    }
+
     /// The daemon's privacy record, for a suite that reads what it stored or puts a record in it
     /// that an earlier release left.
     pub fn privacy_database(&self) -> PathBuf {

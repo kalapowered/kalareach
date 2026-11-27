@@ -319,7 +319,11 @@ impl VersionNumbers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_protocol::changeset::{EvidenceKind, EvidenceReference};
+    use kr_protocol::changeset::{
+        EvidenceKind, EvidenceReference, ExecutionReceipt, TestedSource, ToolIdentity,
+    };
+    use kr_protocol::ids::{ActorId, EnvironmentId, MaterialisationId};
+    use kr_protocol::scalars::U64;
 
     const OFFSET: u64 = OFFSET_FLOOR + 12_345;
 
@@ -435,6 +439,178 @@ mod tests {
             numbers.turned_back(cs, ChangeSetVersion::new(7)),
             Some(ChangeSetVersion::new(7))
         );
+    }
+
+    /// The words the host stores for the proposal that an apply made, as the apply writes them.
+    fn stored_proposal_words(source: VersionRef) -> String {
+        format!(
+            "an apply of change set {} version {} to a proposal, which wrote to no working tree",
+            source.change_set_id,
+            source.version.get()
+        )
+    }
+
+    fn provenance_of(
+        method: &str,
+        derived_from: Option<VersionRef>,
+        derivation: String,
+    ) -> Provenance {
+        Provenance {
+            actor_id: ActorId::new("local:test").expect("a principal"),
+            method: method.to_owned(),
+            session_id: Nullable::null(),
+            workflow_run_id: Nullable::null(),
+            derived_from: Nullable(derived_from),
+            derivation,
+            note: String::new(),
+        }
+    }
+
+    /// KR-REQ-10.49: the proposal that an apply or a revert made is told to a device whose history
+    /// has a bound in words that name no version; a device whose history reaches every moment, and
+    /// a version that no apply made, keep the host's own words; a source version that is not shown
+    /// leaves no sentence at all.
+    #[test]
+    fn the_proposal_an_apply_made_is_told_without_its_source_to_a_device_with_a_bound() {
+        let cs = change_set(1);
+        let bounded = numbers(cs);
+        let from_the_start = VersionNumbers::from_source(None);
+        let source = version(cs, 6);
+        let stored = stored_proposal_words(source);
+
+        for method in ["diff.apply", "diff.revert"] {
+            let told = bounded.provenance(provenance_of(method, Some(source), stored.clone()));
+            assert_eq!(told.derivation, APPLY_PROPOSAL, "{method}");
+            assert_eq!(told.derived_from, Nullable::some(version(cs, OFFSET + 6)));
+            assert!(
+                !told.derivation.contains(&cs.to_string()),
+                "the sentence names no change set"
+            );
+
+            let kept =
+                from_the_start.provenance(provenance_of(method, Some(source), stored.clone()));
+            assert_eq!(kept.derivation, stored, "{method} from the start of time");
+            assert_eq!(kept.derived_from, Nullable::some(source));
+        }
+
+        let captured = bounded.provenance(provenance_of(
+            "changeset.capture",
+            Some(source),
+            "taken from an earlier version".to_owned(),
+        ));
+        assert_eq!(captured.derivation, "taken from an earlier version");
+
+        let below = bounded.provenance(provenance_of(
+            "diff.apply",
+            Some(version(cs, 3)),
+            stored_proposal_words(version(cs, 3)),
+        ));
+        assert_eq!(below.derived_from, Nullable::null());
+        assert_eq!(
+            below.derivation, "",
+            "a source below the floor leaves no words"
+        );
+    }
+
+    /// The host's stored attestation of a result whose materialisation was changed, and the
+    /// sentence the host adds for output paths a command declared, as the materialiser writes them.
+    fn stored_attestation(read: u64, derived: u64, declared: Option<&str>) -> String {
+        let head = format!(
+            "this materialisation was changed while it was in use, so this result attests no \
+             version at all: it says nothing about version {read}, and it does not say that \
+             version {derived} is what the run read either. Version {derived} is what the \
+             directory held when the result was recorded, read and stored then, and which of them \
+             a command actually read is not something this host can show"
+        );
+        match declared {
+            Some(label) => format!(
+                "{head}{DECLARED_OUTPUTS_NOTE}{label} were left out of that comparison and are \
+                 recorded as references"
+            ),
+            None => head,
+        }
+    }
+
+    fn result_of(
+        derived: Option<VersionRef>,
+        input: VersionRef,
+        attestation: String,
+    ) -> MaterialisationResult {
+        MaterialisationResult {
+            materialisation_id: MaterialisationId::new(kr_ipc::new_uuid()),
+            input_version: input,
+            tested_source: TestedSource::Indeterminate,
+            tested_version: Nullable::null(),
+            derived_output_version: Nullable(derived),
+            command: "cargo test".to_owned(),
+            profile: "default".to_owned(),
+            environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+            tool: ToolIdentity {
+                name: "kr-test".to_owned(),
+                version: "1".to_owned(),
+            },
+            receipt: ExecutionReceipt {
+                started_at_ms: TimestampMs::new(1),
+                ended_at_ms: TimestampMs::new(2),
+                exit_status: Nullable::some(U64::new(0)),
+                stopped: false,
+                detail: String::new(),
+            },
+            outputs: Vec::new(),
+            attestation,
+            recorded_at_ms: TimestampMs::new(3),
+        }
+    }
+
+    /// KR-REQ-10.49: the attestation of a changed materialisation is told to a device whose history
+    /// has a bound in words that name no version, with the host's sentence about declared output
+    /// paths kept where it stands; an attestation that holds no version, and a device whose history
+    /// reaches every moment, keep the host's own words.
+    #[test]
+    fn the_attestation_of_a_changed_materialisation_is_told_without_its_versions_to_a_device_with_a_bound()
+     {
+        let cs = change_set(1);
+        let bounded = numbers(cs);
+        let from_the_start = VersionNumbers::from_source(None);
+        let (input, derived) = (version(cs, 5), version(cs, 6));
+
+        let with_tail = stored_attestation(5, 6, Some("build/out.bin"));
+        let told = bounded
+            .result(result_of(Some(derived), input, with_tail.clone()))
+            .expect("shown");
+        let tail = format!(
+            "{DECLARED_OUTPUTS_NOTE}build/out.bin were left out of that comparison and are \
+             recorded as references"
+        );
+        assert_eq!(told.attestation, format!("{CHANGED_MATERIALISATION}{tail}"));
+        assert!(
+            !told.attestation.chars().any(|c| c.is_ascii_digit()),
+            "{}",
+            told.attestation
+        );
+        assert_eq!(
+            told.derived_output_version,
+            Nullable::some(version(cs, OFFSET + 6))
+        );
+
+        let plain = stored_attestation(5, 6, None);
+        let told = bounded
+            .result(result_of(Some(derived), input, plain))
+            .expect("shown");
+        assert_eq!(told.attestation, CHANGED_MATERIALISATION);
+
+        let kept = from_the_start
+            .result(result_of(Some(derived), input, with_tail.clone()))
+            .expect("shown");
+        assert_eq!(kept.attestation, with_tail, "from the start of time");
+
+        let unestablished = "this host could not establish what was tested, so this result \
+                             attests no version: the directory could not be read"
+            .to_owned();
+        let kept = bounded
+            .result(result_of(None, input, unestablished.clone()))
+            .expect("shown");
+        assert_eq!(kept.attestation, unestablished, "no derived version");
     }
 
     /// KR-REQ-10.49: the floor of a change set is read before the version is, so that a version is
