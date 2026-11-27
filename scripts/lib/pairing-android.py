@@ -2016,8 +2016,11 @@ NETWORK_WAIT = 90
 # Wi-Fi radio and the mobile data off by their own commands.
 NETWORKS_GONE_WAIT = 30
 AIRPLANE_ALONE_WAIT = 10
-# How long the host's answer to the send is held, and the screen is read for "Applied" in that time.
-HELD_WATCH = 8
+# The longest the host's answer to the send is held, in seconds from the press of Send to the release, with every wait and the
+# picture inside it: the host's worker waits at most 10 s for an answer and then records the action as unknown, so the hold
+# is kept well inside that. The screen is read for "Applied" in that time. The picture is given HELD_PICTURE seconds of it.
+HELD_LIMIT = 5.0
+HELD_PICTURE = 2.0
 # The seconds after a network change at which the phone is sampled, and the address the host is reached at.
 SAMPLE_MARKS = (2, 10, 20, 35, 60)
 HOST_ADDRESS = "10.0.2.2"
@@ -2348,12 +2351,32 @@ def page_words(nodes: list[dict]) -> list[str]:
     return sorted({each["label"] for each in nodes if PAGE_WORDS.search(each["label"])})
 
 
-def watch_screen(phone: Phone, since: float, timeout: float, holds, what: str, samples: "PhoneSamples | None" = None) -> bool:
+# The words the session's card shows for the state of the last send (`describeState` in `receipts.ts`).
+CARD_STATES = (
+    "Queued on this device",
+    "Sent, waiting for the host",
+    "Applied",
+    "Refused by the host",
+    "Rejected",
+    "Not taken for now",
+    "Outcome unknown",
+)
+
+
+def card_words(nodes: list[dict]) -> list[str]:
+    """The words the session's card shows about the last send, each once: the badge's state word and the line that says
+    the send was made under an earlier opening of the session. The card shows no message of the host beside them
+    (`lastState` in `MobileSession.tsx` is the badge and that line), so the reason of a refusal or of an unknown outcome
+    is not on the screen."""
+    return sorted({each["label"] for each in nodes if each["label"] in CARD_STATES or each["label"].startswith("Sent under an earlier opening")})
+
+
+def watch_screen(phone: Phone, since: float, timeout: float, holds, what: str, samples: "PhoneSamples | CardSamples | None" = None) -> bool:
     """Polls the screen until `holds` is true of it or `timeout` seconds have passed, and prints each change of what
-    the line at the top of the session, the composer's line about the host, Send and the page's other words about the
-    host, the network and the kept draft show, with the time of day, the time in seconds since the epoch and the
-    seconds since `since` (the moment of `what`). Takes the phone's samples when they are due (`samples`). Returns
-    whether `holds` came true."""
+    the line at the top of the session, the composer's line about the host, Send, the page's other words about the
+    host, the network and the kept draft, and the card's state words show, with the time of day, the time in seconds
+    since the epoch and the seconds since `since` (the moment of `what`). Takes the samples when they are due
+    (`samples`). Returns whether `holds` came true."""
     end = time.monotonic() + timeout
     last = None
     while time.monotonic() < end:
@@ -2361,13 +2384,14 @@ def watch_screen(phone: Phone, since: float, timeout: float, holds, what: str, s
             samples.poll()
         nodes = phone.screen()
         words = page_words(nodes)
-        seen = (shows(nodes, HEADER_IN_CONTACT), shows(nodes, LOST_CONTACT), send_is_enabled(nodes), words)
+        card = card_words(nodes)
+        seen = (shows(nodes, HEADER_IN_CONTACT), shows(nodes, LOST_CONTACT), send_is_enabled(nodes), words, card)
         if seen != last:
             print(
                 f"PAIRING-NOTE {time.strftime('%H:%M:%S')} epoch {time.time():.3f} ({time.monotonic() - since:.0f} s after {what}): "
                 f"the top line '{HEADER_IN_CONTACT}' is {'shown' if seen[0] else 'not shown'}, "
                 f"the composer's line '{LOST_CONTACT}' is {'shown' if seen[1] else 'not shown'}, "
-                f"Send is {'enabled' if seen[2] else 'disabled'}; the page's words about the host: {words}",
+                f"Send is {'enabled' if seen[2] else 'disabled'}; the page's words about the host: {words}; the card's words: {card}",
                 flush=True,
             )
             last = seen
@@ -2390,6 +2414,29 @@ def socket_address(hexed: str) -> str:
         parsed = ipaddress.IPv6Address(raw)
         shown = f"[{parsed.ipv4_mapped or parsed.compressed}]"
     return f"{shown}:{int(port, 16)}"
+
+
+# The seconds after the release of the host's answer at which the session's card is read.
+CARD_MARKS = (0, 5, 15, 60)
+
+
+class CardSamples:
+    """Reads the session's screen at fixed seconds after `since` (CARD_MARKS) and prints the card's words and the page's
+    words about the host with the time of each reading, as `PhoneSamples` does for the phone."""
+
+    def __init__(self, phone: Phone, since: float, what: str):
+        self.phone, self.since, self.what, self.taken = phone, since, what, 0
+
+    def poll(self) -> None:
+        """Takes each sample whose time has come."""
+        while self.taken < len(CARD_MARKS) and time.monotonic() - self.since >= CARD_MARKS[self.taken]:
+            self.take(CARD_MARKS[self.taken])
+            self.taken += 1
+
+    def take(self, mark: int) -> None:
+        stamp = f"{time.strftime('%H:%M:%S')} epoch {time.time():.3f} ({time.monotonic() - self.since:.0f} s after {self.what}, card sample at {mark} s)"
+        nodes = self.phone.screen()
+        print(f"PAIRING-NOTE {stamp}: the card's words: {card_words(nodes)}; the page's words about the host: {page_words(nodes)}", flush=True)
 
 
 class PhoneSamples:
@@ -2523,30 +2570,54 @@ def bind_again(phone: Phone, limit: Limit, bound, what: str, shot: str, samples:
     return f"bound {how} {limit.elapsed():.0f} s {after} (limit {limit.seconds:.0f} s)"
 
 
-def send_with_the_answer_held(phone: Phone, directory: Path) -> None:
+def send_with_the_answer_held(phone: Phone, directory: Path) -> float:
     """Presses Send while the host's agent holds its answer: the host has the draft (`sent-first.txt`), the phone
-    must not say "Applied" while the answer is held, and must say it once the answer is released."""
-    phone.press("Send")
+    must not say "Applied" while the answer is held, and must say it once the answer is released. The hold is measured
+    from the press to the release, with the wait for the host, the readings of the screen and the picture inside it,
+    and the leg stops when it was longer than HELD_LIMIT. Returns the hold in seconds."""
+    send = phone.wait(lambda each: each.lower() == "send", "the Send button", 30)
+    pressed = time.monotonic()
+    watch_ends = pressed + HELD_LIMIT - HELD_PICTURE
+    phone.tap(send)
     touch(directory, "go-sent")
-    wait_for_file(directory, "sent-first.txt", 90)
-    end = time.monotonic() + HELD_WATCH
+    while not (directory / "sent-first.txt").exists():
+        if time.monotonic() > watch_ends:
+            phone.give_up(
+                f"the host had not taken the draft {time.monotonic() - pressed:.1f} s after the press of Send, "
+                f"which leaves no room for a hold of {HELD_LIMIT:.0f} s"
+            )
+        time.sleep(0.25)
     composers_read = 0
-    while time.monotonic() < end:
+    slowest = 0.0
+    # A reading of the screen is started only when the slowest one so far ends before the picture is due.
+    while time.monotonic() + slowest < watch_ends:
+        began = time.monotonic()
         nodes = phone.screen()
+        slowest = max(slowest, time.monotonic() - began)
         if shows(nodes, "Applied"):
             phone.give_up("the phone says an action was applied while the host's answer was held")
         # A screen that shows nothing of the session is no evidence that "Applied" is absent.
         if any(each["class"] == "android.widget.EditText" or each["label"] == "Send" for each in nodes):
             composers_read += 1
-        time.sleep(0.4)
-    if composers_read < 3:
+        time.sleep(0.2)
+    if composers_read < 1:
         phone.give_up("the session's screen could not be read while the host's answer was held")
     phone.shot("reconnect-answer-held")
     if os.environ.get("KR_PAIRING_FAULT") == "answer-stays-held":
         print("PAIRING-NOTE KR_PAIRING_FAULT=answer-stays-held: the host's answer is not released, to show how the leg stops", flush=True)
+        held = time.monotonic() - pressed
     else:
         touch(directory, "go-release")
-    phone.wait_screen(lambda nodes: shows(nodes, "Applied"), "the phone to say the send is applied once the host's answer was released", 60)
+        held = time.monotonic() - pressed
+        print(f"PAIRING-NOTE the host's answer was held {held:.1f} s from the press of Send to the release (limit {HELD_LIMIT:.0f} s)", flush=True)
+        if held > HELD_LIMIT:
+            phone.give_up(f"the host's answer was held {held:.1f} s from the press of Send to the release, longer than the {HELD_LIMIT:.0f} s limit of the hold")
+    # From the release on the card's words are printed with their time, so that a state other than "Applied" is on record.
+    released = time.monotonic()
+    after = "the release of the host's answer"
+    if not watch_screen(phone, released, 60, lambda nodes: shows(nodes, "Applied"), after, CardSamples(phone, released, after)):
+        phone.give_up("timed out waiting for the phone to say the send is applied once the host's answer was released")
+    return held
 
 
 def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
@@ -2592,14 +2663,14 @@ def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
         phone.give_up("the draft was changed while the phone had no network")
     phone.shot("reconnect-networks-back")
     # The host's agent holds its answer to the draft, so that "Applied" can only come once the answer is released.
-    send_with_the_answer_held(phone, directory)
+    held = send_with_the_answer_held(phone, directory)
     phone.shot("reconnect-draft-sent")
     touch(directory, "go-counted")
     wait_for_file(directory, "sent-result.txt", 90)
     if read(directory, "sent-result.txt") != f"prompts=1 text={DRAFT}":
         raise SystemExit(f"the agent was not sent the draft once: {read(directory, 'sent-result.txt')}")
     host_recorded(directory, "1:2", "received-1-2-final.txt", recorded.replace("h1s1=0", "h1s1=1"), "after the draft was sent")
-    say(f"the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered detail={returned}; the host's answer was held {HELD_WATCH} s with no Applied and then released")
+    say(f"the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered detail={returned}; the host's answer was held {held:.1f} s (limit {HELD_LIMIT:.0f} s) with no Applied and then released")
 
 
 # ---- The release build's verified TLS ----------------------------------------------------------

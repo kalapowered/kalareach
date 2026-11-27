@@ -316,7 +316,10 @@ class ReconnectFakePhone(pairing.Phone):
     the system's networks, the session's screen and the list the session is opened from. `how` says what it does:
     the airplane-mode commands' results, whether the networks follow them, when the page binds the draft where it
     stands (`bound_in_place_after`, seconds after the return) or in the session opened again (`reopen_bind_after`),
-    when the list shows its rows (`list_row_after`), how long a reopened composer takes, and what a screen read takes."""
+    when the list shows its rows (`list_row_after`), how long a reopened composer takes, and what a screen read takes.
+    After the send the card shows "Sent, waiting for the host" until the answer is released, and then the word that
+    `after_release` gives for the seconds since the release: a list of (seconds, word) pairs, the last one that is due.
+    The host's agent has the draft `host_takes` seconds after the press of Send, and a picture takes `shot_takes`."""
 
     SEND = [100, 1000, 300, 1100]
     ROW = [100, 300, 900, 500]
@@ -337,6 +340,10 @@ class ReconnectFakePhone(pairing.Phone):
             "applied_at_once": False,
             "flap_back_after": None,
             "blank_after_send": False,
+            "after_release": ((0, "Applied"),),
+            "tap_takes": 0,
+            "host_takes": 0,
+            "shot_takes": 0,
             **how,
         }
         self.airplane = False
@@ -349,7 +356,9 @@ class ReconnectFakePhone(pairing.Phone):
         self.opened_at = -1e9
         self.reopened = False
         self.send_pressed = False
+        self.pressed_at = 0.0
         self.released = False
+        self.released_at = 0.0
         self.enabled_at = 0.0
 
     def present(self) -> bool:
@@ -412,12 +421,26 @@ class ReconnectFakePhone(pairing.Phone):
             inside = lambda box: box[0] <= x <= box[2] and box[1] <= y <= box[3]
             if self.screen_name == "session" and inside(self.SEND) and self.bound():
                 self.send_pressed = True
+                self.pressed_at = self.clock.now
+                self.clock.now += self.how["tap_takes"]
             if self.screen_name == "list" and inside(self.ROW) and self.row_shown():
                 self.screen_name, self.opened_at, self.reopened = "session", self.clock.now, True
             return done()
         if arguments[:2] == ("exec-out", "screencap"):
+            self.clock.now += self.how["shot_takes"]
             return done(b"png")
         raise AssertionError(f"the fake phone was given {command}")
+
+    def card_word(self) -> str:
+        """The state word of the card after the send was pressed."""
+        if self.how["applied_at_once"]:
+            return "Applied"
+        word = "Sent, waiting for the host"
+        if self.released:
+            for after, shown in self.how["after_release"]:
+                if self.clock.now - self.released_at >= after:
+                    word = shown
+        return word
 
     def row_shown(self) -> bool:
         return self.returned_at is not None and self.clock.now - self.returned_at >= self.how["list_row_after"]
@@ -438,8 +461,8 @@ class ReconnectFakePhone(pairing.Phone):
             nodes.append(node("Send", self.SEND, "android.widget.Button", enabled=bound and not self.send_pressed))
             if not bound:
                 nodes.append(node(pairing.LOST_CONTACT, [0, 700, 900, 780]))
-            if self.send_pressed and (self.released or self.how["applied_at_once"]):
-                nodes.append(node("Applied", [0, 600, 900, 680]))
+            if self.send_pressed:
+                nodes.append(node(self.card_word(), [0, 600, 900, 680]))
         self.clock.now += self.how["read_takes"]
         return nodes
 
@@ -453,9 +476,10 @@ class FakeHost:
 
     def step(self) -> None:
         if (self.directory / "go-sent").exists() and self.phone.send_pressed:
-            (self.directory / "sent-first.txt").write_text("sent\n")
-        if (self.directory / "go-release").exists():
-            self.phone.released = True
+            if self.phone.clock.now - self.phone.pressed_at >= self.phone.how["host_takes"]:
+                (self.directory / "sent-first.txt").write_text("sent\n")
+        if (self.directory / "go-release").exists() and not self.phone.released:
+            self.phone.released, self.phone.released_at = True, self.phone.clock.now
         if (self.directory / "go-counted").exists():
             (self.directory / "sent-result.txt").write_text(f"prompts=1 text={pairing.DRAFT}\n")
 
@@ -465,7 +489,8 @@ class LossAndReturn(unittest.TestCase):
     the draft is sent with the host's answer held."""
 
     def leg(self, fault: str = "", **how) -> str:
-        """Runs the loss and the return and returns what the leg printed; a stop raises SystemExit."""
+        """Runs the loss and the return and returns what the leg printed; a stop raises SystemExit, and what was
+        printed until then stands in `self.printed`."""
         clock = Clock()
         with tempfile.TemporaryDirectory() as folder:
             directory, shots = Path(folder) / "harness", Path(folder) / "shots"
@@ -473,7 +498,7 @@ class LossAndReturn(unittest.TestCase):
             shots.mkdir()
             phone = self.last_phone = ReconnectFakePhone(clock, shots, **how)
             clock.on_sleep = FakeHost(directory, phone).step
-            printed = io.StringIO()
+            printed = self.printed = io.StringIO()
             with contextlib.ExitStack() as stack:
                 stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
                 stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
@@ -591,7 +616,79 @@ class LossAndReturn(unittest.TestCase):
     def test_applied_comes_once_the_answer_is_released_and_the_line_says_so(self):
         said = self.leg()
         self.assertIn("Applied came only after the host answered detail=bound in place", said)
-        self.assertIn("the host's answer was held 8 s with no Applied and then released", said)
+        self.assertRegex(said, r"the host's answer was held \d+\.\d s \(limit 5 s\) with no Applied and then released")
+
+    def test_the_hold_of_the_answer_is_printed_from_the_press_of_send_to_the_release(self):
+        # The host's agent has the draft 2.5 s after the press and the tap itself takes 1 s: both are inside the hold, which is
+        # measured from the press.
+        said = self.completes(host_takes=2.5, tap_takes=1)
+        held = re.search(r"the host's answer was held (\d+\.\d) s from the press of Send to the release \(limit 5 s\)", said)
+        self.assertIsNotNone(held, said)
+        self.assertGreaterEqual(float(held.group(1)), 3.0)
+        self.assertLessEqual(float(held.group(1)), pairing.HELD_LIMIT)
+        self.assertEqual(said.count("from the press of Send to the release"), 1)
+        self.assertIn(f"the host's answer was held {held.group(1)} s (limit 5 s) with no Applied and then released", said)
+
+    def test_a_hold_that_runs_past_its_limit_stops_the_leg_with_its_own_sentence(self):
+        # The picture of the held screen takes 2.5 s on this phone: the hold, with the picture inside it, is just past 5 s.
+        said = self.stops(shot_takes=2.5)
+        self.assertRegex(said, r"the host's answer was held 5\.\d s from the press of Send to the release, longer than the 5 s limit of the hold")
+
+    def test_a_hold_just_inside_its_limit_passes(self):
+        said = self.completes(shot_takes=1.5)
+        held = float(re.search(r"the host's answer was held (\d+\.\d) s from the press", said).group(1))
+        self.assertGreater(held, 4.0)
+        self.assertLessEqual(held, pairing.HELD_LIMIT)
+
+    def test_a_press_that_takes_the_whole_watch_stops_the_leg(self):
+        # The tap itself takes 3 s: the press is inside the hold, so no reading of the screen fits in it.
+        said = self.stops(tap_takes=3)
+        self.assertIn("the session's screen could not be read while the host's answer was held", said)
+
+    def test_a_host_that_is_slow_to_take_the_draft_leaves_no_room_for_the_hold(self):
+        said = self.stops(host_takes=10)
+        self.assertRegex(said, r"the host had not taken the draft \d+\.\d s after the press of Send, which leaves no room for a hold of 5 s")
+
+    def test_slow_reads_of_the_screen_still_keep_the_hold_inside_its_limit(self):
+        # Each read of the screen takes 2 s: one read fits before the picture, and the hold is kept inside its limit.
+        said = self.completes(read_takes=2, host_takes=0.5)
+        held = float(re.search(r"the host's answer was held (\d+\.\d) s", said).group(1))
+        self.assertLessEqual(held, pairing.HELD_LIMIT)
+
+    def test_no_hold_is_printed_when_the_answer_is_never_released(self):
+        self.stops("answer-stays-held")
+        self.assertNotIn("from the press of Send to the release", self.printed.getvalue())
+
+    def test_the_cards_words_are_printed_at_the_release_and_5_15_and_60_s_after_it(self):
+        # The host's answer is released and the card turns to "Outcome unknown" 12 s later, and stays so.
+        words = ((0, "Sent, waiting for the host"), (12, "Outcome unknown"))
+        self.stops(after_release=words)
+        said = self.printed.getvalue()
+        samples = [each for each in said.splitlines() if "card sample at" in each]
+        self.assertEqual([re.search(r"card sample at (\d+) s", each).group(1) for each in samples], ["0", "5", "15", "60"], said)
+        shown = [re.search(r"the card's words: (\[[^\]]*\])", each).group(1) for each in samples]
+        self.assertEqual(
+            shown,
+            ["['Sent, waiting for the host']", "['Sent, waiting for the host']", "['Outcome unknown']", "['Outcome unknown']"],
+        )
+        for each in samples:
+            self.assertRegex(each, r"PAIRING-NOTE \d\d:\d\d:\d\d epoch \d+\.\d{3} \(\d+ s after the release of the host's answer, card sample")
+
+    def test_the_wait_after_the_release_prints_each_change_of_the_cards_words_with_its_time(self):
+        words = ((0, "Sent, waiting for the host"), (12, "Outcome unknown"))
+        self.stops(after_release=words)
+        changes = [each for each in self.printed.getvalue().splitlines() if "the page's words about the host" in each and "s after the release of the host's answer):" in each]
+        self.assertGreaterEqual(len(changes), 2, self.printed.getvalue())
+        self.assertIn("the card's words: ['Sent, waiting for the host']", changes[0])
+        self.assertIn("the card's words: ['Outcome unknown']", changes[-1])
+
+    def test_a_card_that_turns_to_applied_ends_the_wait_with_that_word_printed(self):
+        said = self.completes(after_release=((0, "Sent, waiting for the host"), (3, "Applied")))
+        changes = [each for each in said.splitlines() if "the page's words about the host" in each and "s after the release of the host's answer):" in each]
+        self.assertTrue(changes, said)
+        self.assertIn("the card's words: ['Applied']", changes[-1])
+        # The wait ended at Applied: the samples of later marks were not due.
+        self.assertNotIn("card sample at 60 s", said)
 
 
 class SampledPhone(ReconnectFakePhone):
@@ -664,6 +761,20 @@ class PageAndPhoneEvidence(unittest.TestCase):
         self.assertNotIn("The network changed", lines[0])
         self.assertIn("The network changed", lines[-1])
         self.assertRegex(lines[0], r"PAIRING-NOTE \d\d:\d\d:\d\d epoch \d+\.\d{3} \(\d+ s after the change\)")
+
+    def test_a_change_of_the_cards_words_alone_is_a_line_of_its_own(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder:
+            phone = ReconnectFakePhone(clock, Path(folder))
+            phone.screen = lambda: [
+                {"label": label, "id": "", "class": "c", "box": [0, 0, 1, 1], "enabled": True, "focused": False}
+                for label in [pairing.HEADER_IN_CONTACT, "Sent, waiting for the host" if clock.now < 5003 else "Outcome unknown"]
+            ]
+            said = self.watch(phone, clock, 6)
+        lines = [each for each in said.splitlines() if "the card's words" in each]
+        self.assertEqual(len(lines), 2, said)
+        self.assertIn("the card's words: ['Sent, waiting for the host']", lines[0])
+        self.assertIn("the card's words: ['Outcome unknown']", lines[1])
 
     def test_the_samples_are_taken_once_each_at_their_seconds_and_name_the_applications_sockets(self):
         clock = Clock()
