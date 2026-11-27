@@ -15,7 +15,7 @@
 //! that left out a field would be a confirmation that could be carried to a different root, a
 //! different release or a wider capability set.
 
-use kr_pairing::confirm::{ConfirmationExpectation, ConfirmationLedger, HostEnrolment};
+use kr_pairing::confirm::{ConfirmationExpectation, ConfirmationLedger, HostEnrolment, Verifier};
 use kr_pairing::platform::{BootIdentity, PairingClock};
 use kr_protocol::ids::DeviceId;
 use kr_protocol::pairing::{
@@ -23,7 +23,7 @@ use kr_protocol::pairing::{
     SensitiveAction,
 };
 use kr_protocol::rights::ActionRight;
-use kr_protocol::scalars::{AuthorisationKey, CanonicalSet, Digest256};
+use kr_protocol::scalars::{CanonicalSet, Digest256};
 
 use crate::error::{ControllerError, Result};
 
@@ -67,7 +67,7 @@ impl ConfirmedAction {
         clock: &dyn PairingClock,
         request: &OwnerConfirmationRequest,
         proof: &OwnerConfirmationProof,
-        signer: &AuthorisationKey,
+        signer: &Verifier,
         enrolment: HostEnrolment,
     ) -> Result<Self> {
         // The deadline this host is enforcing for this challenge, read from the ledger before the

@@ -100,7 +100,7 @@ pub(super) fn confirmed(plan: &TransferControlPlan, host_device_id: DeviceId) ->
         &clock,
         &request,
         &proof,
-        owner.public(),
+        &kr_pairing::confirm::Verifier::Key(*owner.public()),
         kr_pairing::confirm::HostEnrolment::Enrolled,
     )
     .expect("the owner confirmed this transfer")

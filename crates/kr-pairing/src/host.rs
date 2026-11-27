@@ -44,13 +44,11 @@ use kr_protocol::pairing::{
     PairFinishRequest, PairStatus, PairingConsumedReason, PairingContext, ProposedGrant,
     RendezvousOrigin, SensitiveAction, SignedClientBundle, finish_mac_input, verification_value,
 };
-use kr_protocol::scalars::{
-    AuthorisationKey, Digest256, EndpointKey, Mac256, Nonce256, TimestampMs, Uuid,
-};
+use kr_protocol::scalars::{Digest256, EndpointKey, Mac256, Nonce256, TimestampMs, Uuid};
 
 use crate::bundles::{self, BundleFrame, ExchangeBudget};
 use crate::code::{CodeSecret, GeneratedCode, generate_code};
-use crate::confirm::{self, ConfirmationExpectation, ConfirmationLedger, HostEnrolment};
+use crate::confirm::{self, ConfirmationExpectation, ConfirmationLedger, HostEnrolment, Verifier};
 use crate::error::{PairingError, Result};
 use crate::grants::{self, GrantIdentities, GrantKind};
 use crate::identity::committed_device_id;
@@ -147,7 +145,7 @@ pub struct OwnerApproval<'a> {
     /// The owner acting.
     pub owner: &'a OwnerContext,
     /// The enrolled signer whose signature the proof must carry.
-    pub signer: &'a AuthorisationKey,
+    pub signer: &'a Verifier,
     /// Whether the host has an owner yet.
     pub enrolment: HostEnrolment,
     /// The challenge the host issued.

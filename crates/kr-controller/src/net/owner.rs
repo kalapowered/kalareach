@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use kr_pairing::confirm::{
-    ConfirmationExpectation, ConfirmationLedger, HostEnrolment, request_confirmation,
+    ConfirmationExpectation, ConfirmationLedger, HostEnrolment, Verifier, request_confirmation,
     verify_confirmation,
 };
 use kr_pairing::host::{OwnerApproval, OwnerContext};
@@ -322,7 +322,7 @@ struct Entry {
 #[derive(Clone, Debug)]
 struct Answer {
     proof: OwnerConfirmationProof,
-    signer: AuthorisationKey,
+    signer: Verifier,
     /// The owner device whose record answered: the standing the answer is spent under is that
     /// record's, not any record that holds the same key. A bootstrap answer has none.
     signer_device: Option<DeviceId>,
@@ -460,7 +460,7 @@ impl std::fmt::Debug for OwnerAuthority {
 pub struct Spendable {
     request: OwnerConfirmationRequest,
     proof: OwnerConfirmationProof,
-    signer: AuthorisationKey,
+    signer: Verifier,
     enrolment: HostEnrolment,
 }
 
@@ -973,7 +973,7 @@ impl OwnerAuthority {
             &self.clock,
             &proof.request,
             proof,
-            &signer,
+            &Verifier::Key(signer),
             HostEnrolment::Enrolled,
         )
         .map_err(refusal)
@@ -1017,7 +1017,7 @@ impl OwnerAuthority {
             &self.clock,
             &proof.request,
             proof,
-            &signer,
+            &Verifier::Key(signer),
             HostEnrolment::Enrolled,
         )
         .map_err(|error| confirmation_required(&error.to_string()))?;
@@ -1699,7 +1699,7 @@ impl OwnerAuthority {
         entry: &Entry,
         enrolment: HostEnrolment,
         params: &OwnerConfirmationCompleteParams,
-    ) -> Result<(AuthorisationKey, Option<DeviceId>)> {
+    ) -> Result<(Verifier, Option<DeviceId>)> {
         match proof.channel {
             ConfirmationChannel::LocalBootstrapTerminal => {
                 if !enrolment.terminal_confirms() {
@@ -1727,7 +1727,7 @@ impl OwnerAuthority {
                         "the bootstrap proof was signed with another key",
                     ));
                 }
-                Ok((signer, None))
+                Ok((Verifier::Key(signer), None))
             }
             ConfirmationChannel::OwnerDevicePresence | ConfirmationChannel::PairedOwnerDevice => {
                 if params.bootstrap_signer.is_present() {
@@ -1751,7 +1751,7 @@ impl OwnerAuthority {
                         "a device completes the confirmations it signed itself",
                     ));
                 }
-                Ok((owner.authorisation, Some(owner.device_id)))
+                Ok((Verifier::Key(owner.authorisation), Some(owner.device_id)))
             }
             ConfirmationChannel::EnrolledPresenceSigner => Err(confirmation_required(
                 "this host has no enrolled presence signer",

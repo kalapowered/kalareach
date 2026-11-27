@@ -182,7 +182,7 @@ fn accept_plan(
         clock,
         request,
         proof,
-        signer,
+        &kr_pairing::confirm::Verifier::Key(*signer),
         kr_pairing::confirm::HostEnrolment::Enrolled,
     )
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use kr_crypto::keys::DeviceKeys;
 use kr_pairing::PairingError;
 use kr_pairing::confirm::{
-    ConfirmationLedger, HostEnrolment, request_confirmation, sign_confirmation,
+    ConfirmationLedger, HostEnrolment, Verifier, request_confirmation, sign_confirmation,
 };
 use kr_pairing::direct::{
     ApprovedRedemption, DirectInvitation, DirectStatusViewer, client_keys_digest, redeem_proof,
@@ -30,8 +30,7 @@ use kr_protocol::pairing::{
 };
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{
-    AuthorisationKey, CanonicalSet, Digest256, EndpointKey, Nullable, Signature64, TimestampMs,
-    Uuid,
+    CanonicalSet, Digest256, EndpointKey, Nullable, Signature64, TimestampMs, Uuid,
 };
 
 type Invitation<'a> = DirectInvitation<&'a TestInvitationStore, &'a TestClock>;
@@ -69,11 +68,7 @@ struct Approval {
 }
 
 impl Approval {
-    fn by<'a>(
-        &'a self,
-        owner: &'a OwnerContext,
-        signer: &'a AuthorisationKey,
-    ) -> OwnerApproval<'a> {
+    fn by<'a>(&'a self, owner: &'a OwnerContext, signer: &'a Verifier) -> OwnerApproval<'a> {
         OwnerApproval {
             owner,
             signer,
@@ -91,24 +86,28 @@ struct Harness {
     host_keys: DeviceKeys,
     client_keys: DeviceKeys,
     owner_keys: DeviceKeys,
+    verifier: Verifier,
     issuing_owner: OwnerContext,
 }
 
 impl Harness {
     fn new() -> Self {
+        let owner_keys = DeviceKeys::generate().expect("keys");
+        let verifier = Verifier::Key(*owner_keys.authorisation.public());
         Self {
             store: TestInvitationStore::new(),
             clock: TestClock::new(),
             ledger: RefCell::new(ConfirmationLedger::new()),
             host_keys: DeviceKeys::generate().expect("keys"),
             client_keys: DeviceKeys::generate().expect("keys"),
-            owner_keys: DeviceKeys::generate().expect("keys"),
+            owner_keys,
+            verifier,
             issuing_owner: owner(1),
         }
     }
 
-    fn signer(&self) -> &AuthorisationKey {
-        self.owner_keys.authorisation.public()
+    fn signer(&self) -> &Verifier {
+        &self.verifier
     }
 
     fn identity(&self) -> HostIdentity {

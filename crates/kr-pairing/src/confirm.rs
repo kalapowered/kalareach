@@ -18,15 +18,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kr_crypto::keys::AuthorisationKeyPair;
+use kr_crypto::security_key;
 use kr_crypto::sign::{self, SigningTranscript};
 use kr_protocol::ids::{ConfirmationId, DeviceId};
 use kr_protocol::pairing::{
-    ConfirmationChannel, DevicePublicKeys, OWNER_CONFIRM_DOMAIN, OwnerConfirmationProof,
-    OwnerConfirmationRequest, SensitiveAction,
+    ConfirmationChannel, DevicePublicKeys, KeyPurpose, OWNER_CONFIRM_DOMAIN,
+    OwnerConfirmationProof, OwnerConfirmationRequest, PresenceApplication, SecurityKeyAlgorithm,
+    SensitiveAction, presence_signer_key_id,
 };
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{
-    AuthorisationKey, CanonicalSet, Digest256, EndpointKey, Nonce256, Nullable, TimestampMs, Uuid,
+    AuthorisationKey, CanonicalSet, Digest256, EndpointKey, KeyId, Nonce256, Nullable, TimestampMs,
+    Uuid,
 };
 
 use crate::error::{PairingError, Result};
@@ -62,6 +65,82 @@ impl HostEnrolment {
     #[must_use]
     pub const fn terminal_confirms(self) -> bool {
         matches!(self, Self::InitialBootstrap | Self::Recovery)
+    }
+}
+
+/// What a confirmation's signature is checked against: the enrolled signer it must come from.
+///
+/// The two kinds never serve each other's channels. An owner device, a paired owner device and the
+/// local terminal are checked against an authorisation key; the enrolled presence signer is a
+/// security key, checked against its key and the application it signs for. A proof is checked
+/// against one verifier, and there is no second attempt with the other kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verifier {
+    /// An authorisation key, which signs the confirmation's transcript.
+    Key(AuthorisationKey),
+    /// An enrolled security key, which signs it through the key tool's signature form and reports
+    /// the authenticator's flags and counter.
+    SecurityKey {
+        /// The key's algorithm, which its identifier is derived with.
+        algorithm: SecurityKeyAlgorithm,
+        /// The key's public half.
+        key: AuthorisationKey,
+        /// The application the key signs for.
+        application: PresenceApplication,
+    },
+}
+
+impl Verifier {
+    /// Whether this verifier is the one that serves `channel`: the security key serves the
+    /// enrolled presence signer's channel and no other, and the key serves every other.
+    #[must_use]
+    pub const fn serves(&self, channel: ConfirmationChannel) -> bool {
+        matches!(self, Self::SecurityKey { .. })
+            == matches!(channel, ConfirmationChannel::EnrolledPresenceSigner)
+    }
+
+    /// The identifier a proof names its signer by.
+    #[must_use]
+    pub fn key_id(&self) -> KeyId {
+        match self {
+            Self::Key(key) => kr_crypto::keys::key_id(KeyPurpose::Authorisation, key.as_bytes()),
+            Self::SecurityKey {
+                algorithm,
+                key,
+                application,
+            } => presence_signer_key_id(*algorithm, key.as_bytes(), application),
+        }
+    }
+
+    /// Checks the proof's signature over `transcript`.
+    ///
+    /// A security key's flags are held to presence alone or with verification here, inside the
+    /// signature's own verifier, and its counter is bound and never ordered.
+    fn verify_signature(
+        &self,
+        transcript: &SigningTranscript,
+        proof: &OwnerConfirmationProof,
+    ) -> Result<()> {
+        match self {
+            Self::Key(key) => sign::verify(key, transcript, &proof.signature),
+            Self::SecurityKey {
+                key, application, ..
+            } => {
+                let authenticator = proof
+                    .authenticator
+                    .as_ref()
+                    .ok_or(PairingError::OwnerConfirmationRequired)?;
+                security_key::verify(
+                    key,
+                    application.as_str(),
+                    transcript,
+                    authenticator.flags,
+                    authenticator.counter,
+                    &proof.signature,
+                )
+            }
+        }
+        .map_err(|_| PairingError::AuthenticationFailed)
     }
 }
 
@@ -136,7 +215,7 @@ pub fn obtain_confirmation(
     ceremony: &dyn OwnerConfirmation,
     clock: &dyn PairingClock,
     request: &OwnerConfirmationRequest,
-    signer: &AuthorisationKey,
+    signer: &Verifier,
     enrolment: HostEnrolment,
 ) -> Result<OwnerConfirmationProof> {
     let proof = ceremony.confirm(request)?;
@@ -147,19 +226,22 @@ pub fn obtain_confirmation(
 /// Checks a proof against the exact challenge it answers.
 ///
 /// The checks, in order: the proof answers *this* challenge, byte for byte; the channel can carry
-/// a confirmation at all; the challenge has not expired; the signer is the enrolled one; and the
-/// signature covers the request and the channel together.
+/// a confirmation at all and is the one the verifier serves; the authenticator member is present
+/// exactly on the enrolled presence signer's channel; the challenge has not expired; the signer is
+/// the enrolled one; and the signature covers the request and the channel together, with a security
+/// key's flags held to presence.
 ///
 /// # Errors
 ///
 /// Returns [`PairingError::OwnerConfirmationRequired`] when the proof answers another challenge,
-/// arrived through a channel that cannot carry one, or has expired, and
-/// [`PairingError::AuthenticationFailed`] when the signature fails.
+/// arrived through a channel that cannot carry one or that the verifier does not serve, carries
+/// the authenticator member where it does not belong or lacks it where it does, or has expired,
+/// and [`PairingError::AuthenticationFailed`] when the signature fails.
 pub fn verify_confirmation(
     clock: &dyn PairingClock,
     request: &OwnerConfirmationRequest,
     proof: &OwnerConfirmationProof,
-    signer: &AuthorisationKey,
+    signer: &Verifier,
     enrolment: HostEnrolment,
 ) -> Result<()> {
     if &proof.request != request {
@@ -167,29 +249,30 @@ pub fn verify_confirmation(
         // destination, another host or another nonce is not this one.
         return Err(PairingError::OwnerConfirmationRequired);
     }
-    if !proof.channel.is_acceptable(enrolment.terminal_confirms()) {
+    if !proof.channel.is_acceptable(enrolment.terminal_confirms()) || !signer.serves(proof.channel)
+    {
+        return Err(PairingError::OwnerConfirmationRequired);
+    }
+    // The member is refused before any signature is read: a signature does not cover where the
+    // member stands, so only this keeps a device proof from carrying one and a signer's proof
+    // from going without.
+    let on_signer_channel = matches!(proof.channel, ConfirmationChannel::EnrolledPresenceSigner);
+    if proof.authenticator.is_some() != on_signer_channel {
         return Err(PairingError::OwnerConfirmationRequired);
     }
     if clock.wall_clock_ms() >= request.expires_at_ms.get() {
         return Err(PairingError::OwnerConfirmationRequired);
     }
-    if proof.signer_key_id
-        != kr_crypto::keys::key_id(
-            kr_protocol::pairing::KeyPurpose::Authorisation,
-            signer.as_bytes(),
-        )
-    {
+    if proof.signer_key_id != signer.key_id() {
         return Err(PairingError::OwnerConfirmationRequired);
     }
-    sign::verify(
-        signer,
+    signer.verify_signature(
         &SigningTranscript::from_canonical_bytes(
             OWNER_CONFIRM_DOMAIN,
             request.signing_input(proof.channel)?,
         )?,
-        &proof.signature,
+        proof,
     )
-    .map_err(|_| PairingError::AuthenticationFailed)
 }
 
 /// The challenges a host has issued and not yet consumed.
@@ -343,7 +426,7 @@ pub fn accept_confirmation(
     clock: &dyn PairingClock,
     request: &OwnerConfirmationRequest,
     proof: &OwnerConfirmationProof,
-    signer: &AuthorisationKey,
+    signer: &Verifier,
     enrolment: HostEnrolment,
     expectation: &ConfirmationExpectation<'_>,
 ) -> Result<()> {
@@ -489,7 +572,7 @@ mod tests {
             &ceremony,
             &clock,
             &challenge,
-            owner.authorisation.public(),
+            &Verifier::Key(*owner.authorisation.public()),
             HostEnrolment::Enrolled,
         )
         .expect("a proof");
@@ -501,7 +584,7 @@ mod tests {
                 &clock,
                 &other,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
             ),
             Err(PairingError::OwnerConfirmationRequired)
@@ -515,7 +598,7 @@ mod tests {
                 &clock,
                 &tampered.request.clone(),
                 &tampered,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
             ),
             Err(PairingError::AuthenticationFailed)
@@ -540,7 +623,7 @@ mod tests {
                     &clock,
                     &challenge,
                     &proof,
-                    owner.authorisation.public(),
+                    &Verifier::Key(*owner.authorisation.public()),
                     HostEnrolment::Enrolled,
                 ),
                 Err(PairingError::OwnerConfirmationRequired)
@@ -565,7 +648,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::InitialBootstrap,
             )
             .is_ok()
@@ -575,7 +658,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
             ),
             Err(PairingError::OwnerConfirmationRequired)
@@ -601,7 +684,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
             ),
             Err(PairingError::AuthenticationFailed)
@@ -626,7 +709,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
             ),
             Err(PairingError::OwnerConfirmationRequired)
@@ -651,7 +734,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
             ),
             Err(PairingError::OwnerConfirmationRequired)
@@ -661,11 +744,22 @@ mod tests {
     /// KR-REQ-10.52: a headless host with an owner accepts a confirmation from an enrolled
     /// user-presence-capable signer or a separately paired owner device, and refuses the weaker
     /// channels rather than downgrading to them: the bootstrap terminal, a session, a plugin or a
-    /// contact tool.
+    /// contact tool. The enrolled signer is a security key and is checked as one.
     #[test]
     fn a_headless_host_takes_an_enrolled_signer_or_a_paired_owner_and_nothing_weaker() {
+        use kr_crypto::security_key::SoftwareSecurityKey;
+        use kr_protocol::pairing::{PRESENCE_APPLICATION, SecurityKeyAuthenticator};
+
         let clock = TestClock::new();
         let owner = DeviceKeys::generate().expect("keys");
+        let security_key =
+            SoftwareSecurityKey::generate(PRESENCE_APPLICATION, 0x01, 1).expect("a security key");
+        let signer = Verifier::SecurityKey {
+            algorithm: SecurityKeyAlgorithm::SkSshEd25519,
+            key: *security_key.key().public(),
+            application: PresenceApplication::new(PRESENCE_APPLICATION).expect("the application"),
+        };
+        let device = Verifier::Key(*owner.authorisation.public());
         let challenge = request(&clock);
         for (channel, accepted) in [
             (ConfirmationChannel::EnrolledPresenceSigner, true),
@@ -675,13 +769,38 @@ mod tests {
             (ConfirmationChannel::Plugin, false),
             (ConfirmationChannel::ContactTool, false),
         ] {
-            let proof =
-                sign_confirmation(&owner.authorisation, &challenge, channel).expect("a proof");
+            let (proof, verifier) = if channel == ConfirmationChannel::EnrolledPresenceSigner {
+                let signed = security_key
+                    .sign(
+                        &SigningTranscript::from_canonical_bytes(
+                            OWNER_CONFIRM_DOMAIN,
+                            challenge.signing_input(channel).expect("a message"),
+                        )
+                        .expect("a transcript"),
+                    )
+                    .expect("a signature");
+                let proof = OwnerConfirmationProof {
+                    request: challenge.clone(),
+                    channel,
+                    signer_key_id: signer.key_id(),
+                    signature: signed.signature,
+                    authenticator: Some(SecurityKeyAuthenticator {
+                        flags: signed.flags,
+                        counter: signed.counter,
+                    }),
+                };
+                (proof, &signer)
+            } else {
+                (
+                    sign_confirmation(&owner.authorisation, &challenge, channel).expect("a proof"),
+                    &device,
+                )
+            };
             let outcome = verify_confirmation(
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                verifier,
                 HostEnrolment::Enrolled,
             );
             if accepted {
@@ -706,7 +825,7 @@ mod tests {
                 &DecliningCeremony,
                 &clock,
                 &challenge,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
             ),
             Err(PairingError::OwnerConfirmationRequired)
@@ -838,7 +957,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
                 &good,
             )
@@ -851,7 +970,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
                 &good,
             ),
@@ -890,7 +1009,7 @@ mod tests {
                 &clock,
                 &substituted,
                 &proof,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
                 &expectation,
             ),
@@ -919,7 +1038,7 @@ mod tests {
                 &clock,
                 &challenge,
                 &forged,
-                owner.authorisation.public(),
+                &Verifier::Key(*owner.authorisation.public()),
                 HostEnrolment::Enrolled,
                 &expectation(
                     SensitiveAction::ConfirmDevice,

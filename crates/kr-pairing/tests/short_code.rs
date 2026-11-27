@@ -11,7 +11,7 @@ use kr_pairing::PairingError;
 use kr_pairing::client::ClientAttempt;
 use kr_pairing::code::EnteredCode;
 use kr_pairing::confirm::{
-    ConfirmationLedger, HostEnrolment, request_confirmation, sign_confirmation,
+    ConfirmationLedger, HostEnrolment, Verifier, request_confirmation, sign_confirmation,
 };
 use kr_pairing::grants::{GrantIdentities, GrantKind};
 use kr_pairing::host::{
@@ -37,9 +37,7 @@ use kr_protocol::pairing::{
     SensitiveAction,
 };
 use kr_protocol::rights::ActionRight;
-use kr_protocol::scalars::{
-    AuthorisationKey, CanonicalSet, Digest256, EndpointKey, Nullable, TimestampMs, Uuid,
-};
+use kr_protocol::scalars::{CanonicalSet, Digest256, EndpointKey, Nullable, TimestampMs, Uuid};
 
 fn origin() -> RendezvousOrigin {
     RendezvousOrigin::new("https://reach.kala.to").expect("an origin")
@@ -99,11 +97,7 @@ struct Approval {
 }
 
 impl Approval {
-    fn by<'a>(
-        &'a self,
-        owner: &'a OwnerContext,
-        signer: &'a AuthorisationKey,
-    ) -> OwnerApproval<'a> {
+    fn by<'a>(&'a self, owner: &'a OwnerContext, signer: &'a Verifier) -> OwnerApproval<'a> {
         OwnerApproval {
             owner,
             signer,
@@ -126,6 +120,7 @@ struct Harness {
     host_keys: DeviceKeys,
     client_keys: DeviceKeys,
     owner_keys: DeviceKeys,
+    verifier: Verifier,
     host_device_id: DeviceId,
     issuing_owner: OwnerContext,
 }
@@ -134,6 +129,8 @@ type Host<'a> = HostInvitation<&'a TestInvitationStore, &'a TestClock>;
 
 impl Harness {
     fn new() -> Self {
+        let owner_keys = DeviceKeys::generate().expect("keys");
+        let verifier = Verifier::Key(*owner_keys.authorisation.public());
         Self {
             store: TestInvitationStore::new(),
             clock: TestClock::new(),
@@ -141,14 +138,15 @@ impl Harness {
             ledger: RefCell::new(ConfirmationLedger::new()),
             host_keys: DeviceKeys::generate().expect("keys"),
             client_keys: DeviceKeys::generate().expect("keys"),
-            owner_keys: DeviceKeys::generate().expect("keys"),
+            owner_keys,
+            verifier,
             host_device_id: DeviceId::new(Uuid::from_bytes([1; 16])),
             issuing_owner: owner(1),
         }
     }
 
-    fn signer(&self) -> &AuthorisationKey {
-        self.owner_keys.authorisation.public()
+    fn signer(&self) -> &Verifier {
+        &self.verifier
     }
 
     fn identity(&self) -> HostIdentity {
@@ -1671,7 +1669,10 @@ fn issuing_and_confirming_both_need_a_fresh_single_use_confirmation() {
             &harness.clock,
             &harness.service,
             harness.proposal_for(),
-            &good.by(&harness.issuing_owner, impostor.authorisation.public()),
+            &good.by(
+                &harness.issuing_owner,
+                &Verifier::Key(*impostor.authorisation.public())
+            ),
             &mut harness.ledger.borrow_mut(),
         ),
         Err(PairingError::OwnerConfirmationRequired)

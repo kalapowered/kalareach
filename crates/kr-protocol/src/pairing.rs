@@ -2106,6 +2106,30 @@ impl PresenceSignerDeclaration {
             &self.application,
         )
     }
+
+    /// Builds the enrolment message: the bytes the key being enrolled signs to show that it was
+    /// present, for the host's own `request` and this declaration.
+    ///
+    /// It is `CBOR(["kr-signer-enrol/1", request, declaration])`. Its domain is not the owner
+    /// confirmation's, so a signature over this message is never one over a confirmation of the
+    /// same request, and the reverse. The host and the owner's computer build it here and nowhere
+    /// else.
+    ///
+    /// # Errors
+    ///
+    /// Returns a CBOR error when the request or the declaration cannot be represented in KR-CBOR-1.
+    pub fn enrol_signing_input(
+        &self,
+        request: &OwnerConfirmationRequest,
+    ) -> Result<Vec<u8>, CborError> {
+        Ok(kr_cbor::encode(&signing_value(
+            PRESENCE_ENROL_DOMAIN,
+            vec![
+                kr_cbor::to_canonical_value(request)?,
+                kr_cbor::to_canonical_value(self)?,
+            ],
+        )))
+    }
 }
 
 /// The proof that the key being enrolled was present at its enrolment: its authenticator data and

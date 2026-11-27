@@ -182,7 +182,7 @@ impl OwnerConfirmations for Ceremony {
             &self.clock,
             &proof.request,
             proof,
-            self.owner.public(),
+            &kr_pairing::confirm::Verifier::Key(*self.owner.public()),
             kr_pairing::confirm::HostEnrolment::Enrolled,
         );
         let then = self.after_accept.lock().expect("the step").take();

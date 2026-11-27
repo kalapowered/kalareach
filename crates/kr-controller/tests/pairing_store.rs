@@ -20,7 +20,7 @@ use kr_pairing::PairingError;
 use kr_pairing::client::ClientAttempt;
 use kr_pairing::code::EnteredCode;
 use kr_pairing::confirm::{
-    ConfirmationLedger, HostEnrolment, request_confirmation, sign_confirmation,
+    ConfirmationLedger, HostEnrolment, Verifier, request_confirmation, sign_confirmation,
 };
 use kr_pairing::grants::{GrantIdentities, GrantKind};
 use kr_pairing::host::{
@@ -45,9 +45,7 @@ use kr_protocol::pairing::{
     PairingConsumedReason, ProposedGrant, RendezvousOrigin, SensitiveAction,
 };
 use kr_protocol::rights::ActionRight;
-use kr_protocol::scalars::{
-    AuthorisationKey, CanonicalSet, Digest256, Nullable, TimestampMs, Uuid,
-};
+use kr_protocol::scalars::{CanonicalSet, Digest256, Nullable, TimestampMs, Uuid};
 use kr_transport::clock::ManualClock;
 
 fn origin() -> RendezvousOrigin {
@@ -342,7 +340,7 @@ impl Harness {
         Approval { request, proof }
     }
 
-    fn by<'a>(&'a self, approval: &'a Approval, signer: &'a AuthorisationKey) -> OwnerApproval<'a> {
+    fn by<'a>(&'a self, approval: &'a Approval, signer: &'a Verifier) -> OwnerApproval<'a> {
         OwnerApproval {
             owner: &self.owner,
             signer,
@@ -398,7 +396,10 @@ impl Harness {
                 proposed_grant: self.grant.clone(),
                 grant_kind: self.grant_kind,
             },
-            &self.by(&approval, self.owner_keys.authorisation.public()),
+            &self.by(
+                &approval,
+                &Verifier::Key(*self.owner_keys.authorisation.public()),
+            ),
             &mut self.ledger.lock().expect("the ledger"),
         )
     }
@@ -583,7 +584,10 @@ fn approve_as(
             .expect("the answer is recorded");
     }
     host.confirm(
-        &harness.by(&approval, harness.owner_keys.authorisation.public()),
+        &harness.by(
+            &approval,
+            &Verifier::Key(*harness.owner_keys.authorisation.public()),
+        ),
         &mut harness.ledger.lock().expect("the ledger"),
         &approved,
         identities,
@@ -1962,7 +1966,10 @@ fn a_confirmation_is_spent_only_while_the_record_that_answered_it_stands() {
         .expect("a new owner record of the same key");
     let spent_before = spent_confirmations(&path);
     let refused = host.confirm(
-        &harness.by(&approval, harness.owner_keys.authorisation.public()),
+        &harness.by(
+            &approval,
+            &Verifier::Key(*harness.owner_keys.authorisation.public()),
+        ),
         &mut harness.ledger.lock().expect("the ledger"),
         &approved,
         &harness.identities(),

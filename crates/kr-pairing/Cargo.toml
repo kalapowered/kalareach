@@ -28,5 +28,10 @@ spake2.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
+[dev-dependencies]
+# The security-key stand-in that the confirmation suites sign with. It is built only into test
+# programs, so no shipped program carries it.
+kr-crypto = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

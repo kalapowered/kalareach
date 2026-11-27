@@ -8,12 +8,14 @@ use kr_protocol::ids::{ConfirmationId, DeviceId};
 use kr_protocol::method::{Method, MethodGroup};
 use kr_protocol::pairing::{
     ConfirmationChannel, KeyPurpose, OwnerConfirmationProof, OwnerConfirmationRequest,
-    PRESENCE_APPLICATION, PresenceApplication, SecurityKeyAlgorithm, SecurityKeyAuthenticator,
-    SensitiveAction, key_id, presence_signer_key_id,
+    PRESENCE_APPLICATION, PRESENCE_ENROL_DOMAIN, PresenceApplication, PresenceSignerDeclaration,
+    PresenceSignerLabel, SecurityKeyAlgorithm, SecurityKeyAuthenticator, SensitiveAction, key_id,
+    presence_signer_key_id,
 };
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{
-    CanonicalSet, Digest256, EndpointKey, KeyId, Nonce256, Nullable, Signature64, TimestampMs, Uuid,
+    AuthorisationKey, CanonicalSet, Digest256, EndpointKey, KeyId, Nonce256, Nullable, Signature64,
+    TimestampMs, Uuid,
 };
 use kr_protocol::wire;
 
@@ -294,4 +296,61 @@ fn every_new_method_has_its_row() {
         );
     }
     assert_eq!(Method::ALL.len(), kr_protocol::method::REGISTRY.len());
+}
+
+/// The enrolment message is `CBOR(["kr-signer-enrol/1", request, declaration])`, one definition for
+/// the host and the owner's computer, and it is not the confirmation message for the same request:
+/// the domain is the first element of each, so a signature over the one is never one over the other.
+#[test]
+fn the_enrolment_message_is_one_definition_and_differs_from_the_confirmation_message() {
+    let request = proof(None).request;
+    let declaration = PresenceSignerDeclaration {
+        algorithm: SecurityKeyAlgorithm::SkSshEd25519,
+        public_key: AuthorisationKey::from_bytes(SIGNER_KEY),
+        application: PresenceApplication::new(PRESENCE_APPLICATION).expect("the application"),
+        label: PresenceSignerLabel::new("Desk key").expect("a label"),
+    };
+    let enrolment = declaration
+        .enrol_signing_input(&request)
+        .expect("a message");
+    let confirmation = request
+        .signing_input(ConfirmationChannel::EnrolledPresenceSigner)
+        .expect("a message");
+
+    // Built here from the parts: an array of three, the domain first.
+    let expected = kr_cbor::encode(&CanonicalValue::Array(vec![
+        CanonicalValue::text(PRESENCE_ENROL_DOMAIN),
+        kr_cbor::to_canonical_value(&request).expect("the request"),
+        kr_cbor::to_canonical_value(&declaration).expect("the declaration"),
+    ]));
+    assert_eq!(enrolment, expected);
+    assert_eq!(enrolment[..2], [0x83, 0x71]);
+    assert_eq!(&enrolment[2..19], b"kr-signer-enrol/1");
+    assert_eq!(PRESENCE_ENROL_DOMAIN, "kr-signer-enrol/1");
+
+    // Not the confirmation's message: another domain first, and another length.
+    assert_ne!(enrolment, confirmation);
+    assert_ne!(enrolment[..19], confirmation[..19]);
+
+    // The declaration is inside it: another key, application text or label is another message.
+    let mut other = declaration.clone();
+    other.public_key = AuthorisationKey::from_bytes([0x5b; 32]);
+    assert_ne!(
+        enrolment,
+        other.enrol_signing_input(&request).expect("a message")
+    );
+    let mut other = declaration.clone();
+    other.label = PresenceSignerLabel::new("Another key").expect("a label");
+    assert_ne!(
+        enrolment,
+        other.enrol_signing_input(&request).expect("a message")
+    );
+
+    // So is the request: one bit of its nonce.
+    let mut other = request.clone();
+    other.nonce = Nonce256::from_bytes([6; 32]);
+    assert_ne!(
+        enrolment,
+        declaration.enrol_signing_input(&other).expect("a message")
+    );
 }
