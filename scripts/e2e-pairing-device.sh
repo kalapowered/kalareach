@@ -71,6 +71,14 @@
 # host is serving. The phone keeps a connection to each host it is paired with, so that count shows contact
 # with a host, not the choice of it: a message sent in a host's session shows that. No case of the default leg
 # runs in it.
+# KR_PAIRING_LEG=files runs the files leg: the phone is paired with the first of the same two hosts, opens its second
+# session, and picks one picture from the system's photo picker and one file from the system's file picker. The leg
+# makes both (scripts/lib/pairing-files.py: fixed bytes, so that the size and the SHA-256 are known), puts them on
+# the device (the emulator's library and documents folder; the simulator's photo library and the Files app's local
+# storage), and reads each against the first host's own transfer journal: that the host verified the bytes, that the
+# upload and the draft that holds it are in the session the phone was in, and that the page shows it as added to the
+# draft. The Android emulator is started read-only for this leg, so that the media rows the leg clears and the
+# files it puts on do not outlive the run. No case of the default leg runs in it.
 # KR_PAIRING_SHOTS is where the screenshots go (default /tmp/kr-pair-phone); KR_PAIRING_GRPC_PORT is the
 # port of the Android emulator's controller (default 8754), which must be free: the camera is moved
 # through it, so a port that already answers would move another emulator's.
@@ -97,11 +105,11 @@ case "$platform" in
     ios | android) ;;
     *) printf 'usage: %s ios|android\n' "$0" >&2; exit 2 ;;
 esac
-# The leg: the default one, or the sessions leg.
+# The leg: the default one, the sessions leg or the files leg.
 leg="${KR_PAIRING_LEG:-}"
 case "$leg" in
-    "" | sessions) ;;
-    *) printf 'KR_PAIRING_LEG names no leg (it is empty or sessions): %s\n' "$leg" >&2; exit 2 ;;
+    "" | sessions | files) ;;
+    *) printf 'KR_PAIRING_LEG names no leg (it is empty, sessions or files): %s\n' "$leg" >&2; exit 2 ;;
 esac
 
 # shellcheck source=scripts/lib/android-avd.sh
@@ -141,6 +149,7 @@ harness="$(mktemp -d "${TMPDIR:-/tmp}/kr-pairing-device.XXXXXX")"
 harness_pid=""
 feeder_pid=""
 presence_pid=""
+placer_pid=""
 # The PIN the emulator's screen lock is given for the confirmations case, and taken off at the end.
 screen_lock_pin=1234
 emulator_pid=""
@@ -181,7 +190,7 @@ say() { printf '== [pairing-device] %s\n' "$*" | tee -a "$log"; }
 # removed; and the output folders are left for this account alone.
 finish() {
     touch "$harness/finish" 2>/dev/null
-    for pid in "$feeder_pid" "$presence_pid" "$harness_pid"; do
+    for pid in "$feeder_pid" "$presence_pid" "$placer_pid" "$harness_pid"; do
         [ -n "$pid" ] || continue
         local waited=0
         while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 20 ]; do
@@ -532,9 +541,137 @@ judge_sessions() { # <driver output>
     return "$bad"
 }
 
+# The checks of the files leg. The record of what the leg made (`pairing-files.py`) says, for each file, its
+# name, size and SHA-256; the host's own record (`uploaded-1.txt`, read from its transfer journal) says what the
+# host verified and which session each upload and draft are for. A check holds only when the host's record
+# shows it: what the phone's screen shows is read beside it.
+pick_field() { # <kind: picture|file> <column: 2 name, 3 size, 4 SHA-256>
+    /usr/bin/awk -v kind="$1" -v column="$2" '$1 == kind { print $column }' "$harness/pick/test-files.txt"
+}
+
+judge_picked() { # <kind: picture|file> <what to call it> <1 when the host keeps the name the leg gave the file> <session number>
+    local kind="$1" what="$2" named="$3" session="$4" name size digest lines recorded uploaded draft
+    name="$(pick_field "$kind" 2)"
+    size="$(pick_field "$kind" 3)"
+    digest="$(pick_field "$kind" 4)"
+    lines="$(/usr/bin/awk -v digest="$digest" '$1 == "upload" && index($0, " verified=" digest " ") { print }' "$harness/uploaded-1.txt" 2>/dev/null)"
+    recorded="$(/usr/bin/awk '$1 == "upload" { printf "%s; ", $0 }' "$harness/uploaded-1.txt" 2>/dev/null)"
+    if [ "$(printf '%s' "$lines" | /usr/bin/grep -c .)" = 1 ] \
+        && printf '%s\n' "$lines" | /usr/bin/grep -q -F " bytes=$size verified=$digest declared=$digest "; then
+        say "check=the host verified $what whole: $size bytes and the SHA-256 of the one the leg made, as the phone declared it ok=1 detail=$lines"
+    else
+        say "check=the host verified $what whole: $size bytes and the SHA-256 of the one the leg made, as the phone declared it ok=0 detail=the host's uploads: ${recorded:-none}; expected $size bytes and $digest"
+        bad=1
+    fi
+    if [ "$named" = 1 ]; then
+        if printf '%s\n' "$lines" | /usr/bin/grep -q -F "upload name=$name "; then
+            say "check=the host holds $what under the name the leg gave it ok=1 detail=$name"
+        else
+            say "check=the host holds $what under the name the leg gave it ok=0 detail=the host's uploads: ${recorded:-none}; expected $name"
+            bad=1
+        fi
+    fi
+    if printf '%s\n' "$lines" | /usr/bin/grep -q -E " state=published session=$session\$"; then
+        say "check=the upload of $what is published and was begun for the first host's session $session ok=1"
+    else
+        say "check=the upload of $what is published and was begun for the first host's session $session ok=0 detail=${lines:-no upload of it}"
+        bad=1
+    fi
+    uploaded="$(printf '%s\n' "$lines" | /usr/bin/awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^name=/) { print substr($i, 6); exit } }')"
+    draft=""
+    [ -z "$uploaded" ] || draft="$(/usr/bin/awk -v name="$uploaded" '$1 == "draft" && index($0, " name=" name " ") { print }' "$harness/uploaded-1.txt" 2>/dev/null)"
+    if [ -n "$draft" ] && [ "$(printf '%s\n' "$draft" | /usr/bin/grep -c .)" = 1 ] \
+        && printf '%s\n' "$draft" | /usr/bin/grep -q -F "draft session=$session "; then
+        say "check=the draft of the first host's session $session holds $what ok=1 detail=$draft"
+    else
+        say "check=the draft of the first host's session $session holds $what ok=0 detail=${draft:-no draft holds it}"
+        bad=1
+    fi
+}
+
+judge_files() { # <driver output>
+    local bad=0 check not_run="" uploads expected_uploads
+    local checks=(
+        "the phone is paired with the first host as an owner device"
+        "the phone opened the first host's second session"
+        "the page shows the picture as added to this draft"
+    )
+    if [ "$platform" = android ]; then
+        checks=(
+            "the library holds the leg's own picture and file and no other row that a picker lists"
+            "${checks[@]}"
+            "the system's photo picker listed one picture, the leg's own"
+            "the system's file picker listed the leg's own picture and file and no other"
+            "the page shows the file as added to this draft"
+            "the host wrote what its transfer journal holds of the phone's two files"
+        )
+    else
+        checks+=("the system's photo picker showed the leg's own picture first")
+    fi
+    # A pick that could not be driven is said so by the driver, with its reason, and is not a pass.
+    not_run="$(grep -F 'PAIRING-NOT-RUN' "$1" | head -n 1)"
+    for check in "${checks[@]}"; do
+        if grep -q -F "PAIRING $check" "$1"; then
+            say "check=$check ok=1"
+        else
+            say "check=$check ok=0 detail=the driver did not report it"
+            bad=1
+        fi
+    done
+    if [ -s "$harness/host-value.txt" ] && [ -s "$harness/paired.txt" ]; then
+        say "check=the host showed its value and approved the phone as an owner device ok=1 detail=value $(host_file host-value.txt)"
+    else
+        say "check=the host showed its value and approved the phone as an owner device ok=0 detail=no record"
+        bad=1
+    fi
+    if [ ! -s "$harness/uploaded-1.txt" ]; then
+        say "check=the host's transfer journal holds the phone's uploads ok=0 detail=the host wrote no record of them"
+        bad=1
+    else
+        judge_picked picture "the picture" "$([ "$platform" = android ] && echo 1 || echo 0)" 2
+        if [ -n "$not_run" ]; then
+            say "check=the file chosen in Files arrived whole in the first host's second session ok=not-run detail=$not_run"
+        else
+            judge_picked file "the file" 1 2
+        fi
+        uploads="$(/usr/bin/awk '$1 == "upload"' "$harness/uploaded-1.txt" | /usr/bin/grep -c .)"
+        if [ -n "$not_run" ]; then expected_uploads=1; else expected_uploads=2; fi
+        if [ "$uploads" = "$expected_uploads" ]; then
+            say "check=the host holds no upload of the phone but the leg's own ok=1 detail=$uploads uploads"
+        else
+            say "check=the host holds no upload of the phone but the leg's own ok=0 detail=$uploads uploads, expected $expected_uploads: $(/usr/bin/awk '$1 == "upload" { printf "%s; ", $0 }' "$harness/uploaded-1.txt")"
+            bad=1
+        fi
+        if /usr/bin/awk '$1 == "draft" && $2 != "session=2" { found = 1 } END { exit found }' "$harness/uploaded-1.txt"; then
+            say "check=the host holds no draft of the phone in another session ok=1"
+        else
+            say "check=the host holds no draft of the phone in another session ok=0 detail=$(/usr/bin/awk '$1 == "draft" && $2 != "session=2" { printf "%s; ", $0 }' "$harness/uploaded-1.txt")"
+            bad=1
+        fi
+    fi
+    if [ "$logs_searched" -ge 1 ] && [ "$logs_found" = 0 ] && [ -z "$log_problem" ]; then
+        say "check=no log holds an invitation's text or secret ok=1 detail=$logs_searched log read whole"
+    else
+        say "check=no log holds an invitation's text or secret ok=0 detail=searched $logs_searched, found $logs_found${log_problem:+, $log_problem}${logs_kept:+; the log that held one is kept whole, for the person to read, at${logs_kept} (the folder and its files are for the account that ran this alone): remove it when read}"
+        bad=1
+    fi
+    return "$bad"
+}
+
 # Judges the run by its leg.
 judge_run() { # <driver output>
-    if [ "$leg" = sessions ]; then judge_sessions "$1"; else judge "$1"; fi
+    case "$leg" in
+        sessions) judge_sessions "$1" ;;
+        files) judge_files "$1" ;;
+        *) judge "$1" ;;
+    esac
+}
+
+# The files leg's own picture and file, with the record the judge reads them against. They are kept in a folder
+# of the harness's own (`pick`), out of reach of the feeders, which read the pictures beside it only.
+make_pick_files() {
+    python3 -I "$here/scripts/lib/pairing-files.py" "$harness/pick" >>"$log" \
+        || { say "the leg's own picture and file could not be made"; return 2; }
 }
 
 # ---- The iOS Simulator -----------------------------------------------------------------------
@@ -572,6 +709,49 @@ match_face_id() { # <udid>
         # Each prompt is its own: the test asks again by removing both files.
         sleep 1
     done
+}
+
+# The files leg's own picture and file onto the simulator, once the test says (`go-place`) that the phone is in the
+# session: the picture goes into the photo library after the invitation's pictures, so that it is the newest, and
+# the file into the Files app's local storage (its group container), where the Files picker lists it under Browse.
+# The Files app makes that storage the first time it runs, so it is started first and ended once the file is in.
+# `placed` says it was done; `place-failed` says why it could not be.
+place_ios() { # <udid>
+    local udid="$1" data group="" storage waited=0 each picture file
+    picture="$(pick_field picture 2)"
+    file="$(pick_field file 2)"
+    while [ ! -e "$harness/go-place" ]; do
+        [ -e "$harness/finish" ] && return 0
+        sleep 1
+    done
+    if ! xcrun simctl addmedia "$udid" "$harness/pick/$picture" >"$artefacts/place.log" 2>&1; then
+        printf 'the picture could not be added to the photo library\n' >"$harness/place-failed"
+        return 0
+    fi
+    xcrun simctl launch "$udid" com.apple.DocumentsApp >>"$artefacts/place.log" 2>&1
+    data="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data"
+    while [ -z "$group" ] && [ "$waited" -lt 90 ]; do
+        for each in "$data"/Containers/Shared/AppGroup/*/; do
+            if [ "$(plutil -extract MCMMetadataIdentifier raw -o - "${each}.com.apple.mobile_container_manager.metadata.plist" 2>/dev/null)" = group.com.apple.FileProvider.LocalStorage ]; then
+                group="${each%/}"
+            fi
+        done
+        [ -n "$group" ] || { sleep 1; waited=$((waited + 1)); }
+    done
+    if [ -z "$group" ]; then
+        printf 'the Files app made no local storage in 90 seconds\n' >"$harness/place-failed"
+        return 0
+    fi
+    storage="$group/File Provider Storage"
+    mkdir -p "$storage"
+    if ! cp "$harness/pick/$file" "$storage/$file" >>"$artefacts/place.log" 2>&1; then
+        printf 'the file could not be copied into the Files app'"'"'s local storage\n' >"$harness/place-failed"
+        return 0
+    fi
+    ls -la "$storage" >>"$artefacts/place.log" 2>&1
+    # The next start of the Files app reads its storage afresh.
+    xcrun simctl terminate "$udid" com.apple.DocumentsApp >>"$artefacts/place.log" 2>&1
+    : >"$harness/placed"
 }
 
 run_ios() {
@@ -636,8 +816,13 @@ run_ios() {
     enrol_face_id "$udid"
     # A simulator shares this machine's network: the host is where the invitation says.
     start_harness 127.0.0.1 || return 2
+    [ "$leg" != files ] || make_pick_files || return 2
     feed_ios "$udid" &
     feeder_pid=$!
+    if [ "$leg" = files ]; then
+        place_ios "$udid" &
+        placer_pid=$!
+    fi
     match_face_id "$udid" &
     presence_pid=$!
 
@@ -645,10 +830,14 @@ run_ios() {
     local out="$artefacts/xcodebuild.log" status=0 result_bundle="$artefacts/driving-test.xcresult"
     # xcodebuild refuses a result bundle that is already there.
     /bin/rm -rf "${result_bundle:?}"
-    # The sessions leg is one case of the class, and the default leg does not run it.
-    local selection=(-only-testing:KalaReachUITests/PairingTests -skip-testing:KalaReachUITests/PairingTests/testZSessionsHostChoiceAndCommands)
+    # The sessions leg and the files leg are one case of the class each, and the default leg does not run them.
+    local selection=(-only-testing:KalaReachUITests/PairingTests
+        -skip-testing:KalaReachUITests/PairingTests/testZSessionsHostChoiceAndCommands
+        -skip-testing:KalaReachUITests/PairingTests/testZZFilesAPictureAndAFileFromTheSystemsPickers)
     if [ "$leg" = sessions ]; then
         selection=(-only-testing:KalaReachUITests/PairingTests/testZSessionsHostChoiceAndCommands)
+    elif [ "$leg" = files ]; then
+        selection=(-only-testing:KalaReachUITests/PairingTests/testZZFilesAPictureAndAFileFromTheSystemsPickers)
     fi
     TEST_RUNNER_KR_PAIRING_DIR="$harness" TEST_RUNNER_KR_PAIRING_SHOTS="$shots" TEST_RUNNER_KR_PAIRING_MARKER="$run_marker" \
         TEST_RUNNER_KR_PAIRING_LEG="$leg" TEST_RUNNER_KR_PAIRING_PHONE_NAME="$phone_name" \
@@ -726,9 +915,13 @@ run_android() {
         return 3
     fi
     say "starting the emulator $avd"
+    # The files leg clears the media rows of earlier legs and puts its own picture and file on the device: the
+    # emulator runs read-only for it, so that none of that outlives the run.
+    local read_only=()
+    [ "$leg" != files ] || read_only=(-read-only)
     # The camera is the virtual scene, whose wall shows the host's picture; its pose is moved over the
     # emulator's controller, which listens on the loopback interface only.
-    "$sdk/emulator/emulator" -avd "$avd" -port "$serial_port" -grpc "$grpc_port" -no-snapshot-save \
+    "$sdk/emulator/emulator" -avd "$avd" -port "$serial_port" ${read_only[@]+"${read_only[@]}"} -grpc "$grpc_port" -no-snapshot-save \
         -no-boot-anim -no-window -no-audio -no-metrics -gpu swiftshader_indirect -netdelay none \
         -netspeed full -camera-back virtualscene \
         -virtualscene-poster "wall=$here/fixtures/pairing/qr-direct.png" >"$artefacts/emulator.log" 2>&1 &
@@ -774,6 +967,7 @@ run_android() {
     # service is reached on the emulator's own loopback interface, which `adb reverse` ties to the
     # host's listener.
     start_harness 10.0.2.2 127.0.0.1 || return 2
+    [ "$leg" != files ] || make_pick_files || return 2
     local service_port
     service_port="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["service_port"])' "$harness/ready.json")"
     "$adb" -s "$serial" reverse "tcp:$service_port" "tcp:$service_port" >/dev/null \
@@ -785,6 +979,7 @@ run_android() {
     local out="$artefacts/driver.log" status=0
     local driver_command=drive
     [ "$leg" = sessions ] && driver_command=sessions
+    [ "$leg" = files ] && driver_command=files
     python3 "$here/scripts/lib/pairing-android.py" "$driver_command" "$adb" "$serial" "$harness" "$shots" "$grpc_port" >"$out" 2>&1 || status=$?
     sed 's/^/    /' "$out" | tee -a "$log"
     # The crash buffer, and the main buffer without the compositor's and the screen reader's polling.
