@@ -7231,8 +7231,9 @@ numbered as it leaves, for the caller that receives it, so a repeat of the actio
 bound is answered in that bound's numbers. The owner and a device whose grant starts at the
 beginning of time are shown the log's own cursors and are not numbered: a number past the end of the
 log that one of them sends is taken as the end, unless it is above 9223372036854775807, which is
-refused as an invalid argument. A number kept from a bounded grant is within that range, so sent
-under a grant that reaches every moment it marks the log read to its end.
+refused as an invalid argument. A number kept from a bounded grant is, when sent under a grant that
+reaches every moment, a number like any other: refused above that figure, and taken as the end only
+when it is past the end.
 
 The numbering has two limits. The first is the step between two cursors a device is shown. A change
 recorded after the bound but dated before it takes a place in the log that the device cannot read,
