@@ -1,0 +1,1201 @@
+//! `broker_grant`: the grant of a held tree to one invocation's group, shown on a Windows guest.
+//!
+//! These cases run only in a disposable guest, as SYSTEM, under a Hyper-V checkpoint that is
+//! restored afterwards, on NTFS. Each case makes its own tree in a folder of its own on the guest's
+//! disk and grants that tree and no other: what the group gets on each object, what the journal says
+//! before each change, what the grant leaves as it was, and what it refuses. A half that the guest
+//! cannot show prints `NOT SHOWN` with its cause and does not pass for a pass.
+
+#![cfg(all(windows, feature = "testing"))]
+#![allow(unsafe_code)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    OPEN_EXISTING,
+};
+use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+
+use kr_boundary_windows::acl_entries::entries;
+use kr_boundary_windows::filekey::FileKey;
+use kr_boundary_windows::journal::rows::{ObjectKind, Row};
+use kr_boundary_windows::refusal::Refusal;
+use kr_boundary_windows::slot::{SlotGuard, SlotTable};
+use kr_boundary_windows::win::admission::{HARD_LINK_WORDS, LINK_WORDS, RULE_HARD_LINK, RULE_LINK};
+use kr_boundary_windows::win::ffi::{Handle, Sid, wide_path};
+use kr_boundary_windows::win::grant::{
+    GrantRecord, NAMED_ALREADY_WORDS, NO_LIST_WORDS, RULE_GRANT_LIST, grant,
+};
+use kr_boundary_windows::win::hold::{TreeHold, hold_tree};
+use kr_boundary_windows::win::journal::Journal;
+use kr_boundary_windows::win::launch::InvocationId;
+use kr_boundary_windows::win::sd::stored_of_handle;
+
+use common::entries::grant_write_to_identifier;
+use common::people::{Boundary, Person, acting_as, prepare, runs_as_the_system};
+use common::project::Project;
+use common::{Scratch, group, privileged, run};
+
+/// The mask of an entry that gives the group what it reads and runs and nothing that writes: read,
+/// execute, the read of the descriptor and synchronise.
+const READ: u32 = 0x0012_00A9;
+/// The mask of an entry that gives the group what an ordinary working tree needs: every right but
+/// the three that change who may use the object (delete what a folder holds, change the list, change
+/// the owner).
+const MODIFY: u32 = 0x0013_01BF;
+/// The flags of an entry that a folder's new files and folders take at their creation.
+const INHERITED_BY_NEW: u8 = 0x03;
+/// The control flag of a list that takes nothing from the parent.
+const PROTECTED: u16 = 0x1000;
+/// The control flag of a list that the system marked as maintained by inheritance.
+const AUTO_INHERITED: u16 = 0x0400;
+/// The access errors that a refusal of the access check gives, and a sharing violation gives.
+const ACCESS_DENIED: i32 = 5;
+const SHARING_VIOLATION: i32 = 32;
+/// The platform's names for the rights to write data, to append, to write extended attributes, to
+/// write attributes, to delete, to change the list and to change the owner, and the right to delete
+/// what a folder holds.
+const WRITE_RIGHTS: [u32; 7] = [
+    0x0002,
+    0x0004,
+    0x0010,
+    0x0100,
+    0x0001_0000,
+    0x0004_0000,
+    0x0008_0000,
+];
+const DELETE_CHILD: u32 = 0x0040;
+/// The control code that asks for a level 1 opportunistic lock on a file, for the lock the case
+/// holds on one of the tree's files.
+const FSCTL_REQUEST_OPLOCK_LEVEL_1: u32 = 0x0009_0000;
+/// The status of an overlapped request that has not completed.
+const STATUS_PENDING: usize = 0x103;
+const ERROR_IO_PENDING: u32 = 997;
+/// How long a case waits for the grant before it stops waiting. It is the stop of the wait and never
+/// the measure of anything.
+const STOP_WAIT: Duration = Duration::from_secs(25);
+
+// ---------------------------------------------------------------------------------------------
+// The tree, what the platform stores for each object of it, and the journal
+// ---------------------------------------------------------------------------------------------
+
+/// A project for a person alone with the objects a grant meets: working files in two folders below
+/// the root, a hook, the information folder's two files, the configuration, and three states of an
+/// operation in progress.
+fn make_tree(scratch: &Scratch, label: &str, person: &Person) -> Project {
+    let project = Project::make_private(scratch, label, &person.sid);
+    let (root, git) = (&project.root, &project.git);
+    fs::write(root.join("work.txt"), b"work\n").unwrap();
+    fs::create_dir_all(root.join("src").join("deep")).unwrap();
+    fs::write(root.join("src").join("main.rs"), b"fn main() {}\n").unwrap();
+    fs::write(root.join("src").join("deep").join("leaf.txt"), b"leaf\n").unwrap();
+    fs::create_dir_all(git.join("hooks")).unwrap();
+    fs::write(git.join("hooks").join("pre-commit"), b"#!/bin/sh\n").unwrap();
+    fs::create_dir_all(git.join("info")).unwrap();
+    fs::write(git.join("info").join("attributes"), b"*.txt text\n").unwrap();
+    fs::write(git.join("info").join("exclude"), b"*.tmp\n").unwrap();
+    fs::create_dir_all(git.join("rebase-merge")).unwrap();
+    fs::write(
+        git.join("rebase-merge").join("git-rebase-todo"),
+        b"pick 1\n",
+    )
+    .unwrap();
+    fs::create_dir_all(git.join("sequencer")).unwrap();
+    fs::write(git.join("sequencer").join("todo"), b"pick 2\n").unwrap();
+    fs::write(git.join("MERGE_HEAD"), b"0000\n").unwrap();
+    project
+}
+
+fn display(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+/// One object of a tree as the platform stores it: its identity, its owner, its control flags and
+/// its permission list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    key: FileKey,
+    directory: bool,
+    owner: String,
+    control: u16,
+    list: Option<Vec<u8>>,
+}
+
+fn open_for_descriptor(path: &Path) -> Handle {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::IntoRawHandle as _;
+    // The right to read the descriptor and the attributes and no right to the data, so that the open
+    // breaks no lock and takes no part in any sharing check; backup semantics for a folder, and the
+    // object itself when it is a link.
+    let file = fs::OpenOptions::new()
+        .access_mode(0x0002_0000 | 0x0080)
+        .share_mode(7)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(path)
+        .expect("the object opens for its descriptor");
+    Handle::new(file.into_raw_handle(), "an object").unwrap()
+}
+
+fn key_of(handle: &Handle) -> FileKey {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the handle is open and the buffer is the structure the class fills.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            handle.raw(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    assert_ne!(read, 0, "the identity reads");
+    FileKey {
+        volume_serial: info.VolumeSerialNumber,
+        file_id: info.FileId.Identifier,
+    }
+}
+
+fn see(path: &Path, below: &str, found: &mut BTreeMap<String, Seen>) {
+    use std::os::windows::fs::MetadataExt as _;
+    let attributes = fs::symlink_metadata(path)
+        .expect("the object is there")
+        .file_attributes();
+    let directory = attributes & 0x10 != 0;
+    let handle = open_for_descriptor(path);
+    let stored = stored_of_handle(&handle).expect("the descriptor reads");
+    found.insert(
+        below.to_owned(),
+        Seen {
+            key: key_of(&handle),
+            directory,
+            owner: stored.owner,
+            control: stored.control,
+            list: stored.list,
+        },
+    );
+    // A link is read as itself and never entered.
+    if directory && attributes & 0x400 == 0 {
+        for entry in fs::read_dir(path).expect("the folder lists") {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let child = if below.is_empty() {
+                name
+            } else {
+                format!(r"{below}\{name}")
+            };
+            see(&entry.path(), &child, found);
+        }
+    }
+}
+
+/// Every object of the tree at `root`, the root included under the empty name, by its path below
+/// the root.
+fn scan(root: &Path) -> BTreeMap<String, Seen> {
+    privileged(|| {
+        let mut found = BTreeMap::new();
+        see(root, "", &mut found);
+        found
+    })
+}
+
+/// The objects of `now` whose owner, control flags or list are not what `before` says, and any that
+/// `before` does not have.
+fn changed(before: &BTreeMap<String, Seen>, now: &BTreeMap<String, Seen>) -> BTreeSet<String> {
+    now.iter()
+        .filter(|(below, seen)| before.get(*below) != Some(*seen))
+        .map(|(below, _)| below.clone())
+        .collect()
+}
+
+/// An object of the grant as its `Grant` row says it was.
+struct Given {
+    key: FileKey,
+    path: String,
+    directory: bool,
+    owner: String,
+    list: Vec<u8>,
+    control: u16,
+    protected: bool,
+    links: u32,
+    ace: String,
+}
+
+fn given_by(rows: &[Row]) -> Vec<Given> {
+    rows.iter()
+        .filter_map(|row| match row {
+            Row::Grant {
+                key,
+                path,
+                kind,
+                owner,
+                dacl_bytes,
+                control_flags,
+                protected,
+                link_count,
+                added_ace,
+            } => Some(Given {
+                key: *key,
+                path: path.clone(),
+                directory: *kind == ObjectKind::Directory,
+                owner: owner.clone(),
+                list: dacl_bytes.clone(),
+                control: *control_flags,
+                protected: *protected,
+                links: *link_count,
+                ace: added_ace.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The offset and size of each entry of a list, read from the list's own sizes.
+fn spots(list: &[u8]) -> Vec<(usize, usize)> {
+    let count = usize::from(u16::from_le_bytes([list[4], list[5]]));
+    let mut at = 8;
+    let mut found = Vec::new();
+    for _ in 0..count {
+        let size = usize::from(u16::from_le_bytes([list[at + 2], list[at + 3]]));
+        found.push((at, size));
+        at += size;
+    }
+    found
+}
+
+/// Whether `after` is `before` with one allow entry for `group` added, in front of the first entry
+/// that the object took from its parent (last when it took none), and with no other byte changed but
+/// the list's size and its count of entries. Says what differs when it is not.
+fn one_entry_added(
+    before: &[u8],
+    after: &[u8],
+    group: &[u8],
+    mask: u32,
+    flags: u8,
+) -> Result<(), String> {
+    let entries = spots(before);
+    let at = entries
+        .iter()
+        .find(|(offset, _)| before[offset + 1] & 0x10 != 0)
+        .map_or_else(
+            || entries.last().map_or(8, |(offset, size)| offset + size),
+            |(offset, _)| *offset,
+        );
+    let size = 8 + group.len();
+    let mut wanted = before[..at].to_vec();
+    wanted.extend([0, flags]);
+    wanted.extend(u16::try_from(size).unwrap().to_le_bytes());
+    wanted.extend(mask.to_le_bytes());
+    wanted.extend(group);
+    wanted.extend(&before[at..]);
+    wanted[2..4].copy_from_slice(&u16::try_from(before.len() + size).unwrap().to_le_bytes());
+    wanted[4..6].copy_from_slice(&u16::try_from(entries.len() + 1).unwrap().to_le_bytes());
+    if wanted == after {
+        Ok(())
+    } else {
+        Err(format!(
+            "the list is not the old list with one entry added at byte {at}: old {}, new {}, wanted {}",
+            hex::encode(before),
+            hex::encode(after),
+            hex::encode(&wanted)
+        ))
+    }
+}
+
+/// The entry of a list that names `group`, as its mask and its flags, when there is one.
+fn group_entry(list: &[u8], group: &Sid) -> Option<(u32, u8)> {
+    let text = group.to_text().unwrap();
+    entries(list)
+        .expect("the list fits its own sizes")
+        .into_iter()
+        .find(|entry| entry.sid == text)
+        .map(|entry| (entry.mask, entry.flags))
+}
+
+/// What the group gets on the object at `below`, by the rule that this file states and the product
+/// does not: the repository's `config`, the hooks folder, the information folder and the states that
+/// the tree had when it was held, each with what lies below it, get what the group reads; every
+/// other object gets what a working tree needs.
+fn expected_mask(below: &str) -> u32 {
+    let first = below.split('\\').collect::<Vec<_>>();
+    let in_git = first.first() == Some(&".git");
+    let name = first.get(1).copied().unwrap_or("");
+    let read_only = in_git
+        && (name == "config"
+            || ["hooks", "info", "rebase-merge", "sequencer", "MERGE_HEAD"]
+                .iter()
+                .any(|state| name.eq_ignore_ascii_case(state)));
+    if read_only { READ } else { MODIFY }
+}
+
+const BOOT: &str = "grant-boot-marker";
+
+/// The row that begins an invocation, which the journal takes first.
+fn begin_row(id: InvocationId, person: &Person, group: &Sid, hold: &TreeHold) -> Row {
+    Row::Begin {
+        invocation: hex::encode(id.0),
+        boot_marker: BOOT.to_owned(),
+        session_luid: 0x7fff_0001,
+        group_sid: group.to_text().unwrap(),
+        client_sid: person.sid.to_text().unwrap(),
+        client_pid: std::process::id(),
+        client_creation_time: 1,
+        chain: hold.identity.chain.clone(),
+        tree_path: hold.path.clone(),
+    }
+}
+
+/// A tree that is held, its slot, and the journal of the invocation that will grant it.
+struct Started {
+    hold: TreeHold,
+    slot: SlotGuard,
+    journal: Journal,
+    directory: PathBuf,
+    id: InvocationId,
+}
+
+impl Started {
+    /// Holds the project's tree as the person, takes its slot, and writes the row that begins the
+    /// invocation into a journal in a folder of its own beside the project.
+    fn new(
+        person: &Person,
+        scratch: &Scratch,
+        project: &Project,
+        group: &Sid,
+        number: u8,
+    ) -> Started {
+        let hold = hold_tree(project.root.to_str().unwrap(), &person.as_client())
+            .expect("the tree is held");
+        let slot = SlotTable::new()
+            .try_acquire(&hold.identity)
+            .expect("the tree's slot");
+        let id = InvocationId([number; 16]);
+        let directory = scratch.path(&format!("journal-{number}"));
+        fs::create_dir_all(&directory).unwrap();
+        let mut journal = Journal::create(&directory, id).expect("the journal is made");
+        journal
+            .append(&begin_row(id, person, group, &hold))
+            .expect("the journal takes its first row");
+        Started {
+            hold,
+            slot,
+            journal,
+            directory,
+            id,
+        }
+    }
+
+    /// Grants the held tree to `group`, writing each row through to the journal, and calls `each`
+    /// with the hold and the row after the row is durable and before the step it protects.
+    fn grant(
+        &mut self,
+        group: &Sid,
+        each: &mut dyn FnMut(&TreeHold, &Row),
+    ) -> Result<GrantRecord, Refusal> {
+        let Started {
+            hold,
+            slot,
+            journal,
+            ..
+        } = self;
+        grant(hold, slot, group, &mut |row| {
+            journal.append(&row).map_err(|why| why.to_string())?;
+            each(hold, &row);
+            Ok(())
+        })
+    }
+
+    /// Closes the journal and reads it back from the file, as a restart would, and frees the slot.
+    /// Gives the hold and every row.
+    fn finish(self) -> (TreeHold, Vec<Row>) {
+        let Started {
+            hold,
+            slot,
+            journal,
+            directory,
+            id,
+        } = self;
+        drop(journal);
+        let (reopened, read) =
+            Journal::resume(&directory, id, BOOT).expect("the journal reads back from its file");
+        assert_eq!(read.torn_bytes, 0, "no row of the journal is torn");
+        assert_eq!(read.damage, None, "the journal is not damaged");
+        drop(reopened);
+        slot.free_after_clean_release();
+        (hold, read.rows)
+    }
+}
+
+fn nothing(_: &TreeHold, _: &Row) {}
+
+fn skipped() -> bool {
+    if runs_as_the_system() {
+        return false;
+    }
+    eprintln!("skipped: the case needs the system's token");
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a token that holds only the group can do
+// ---------------------------------------------------------------------------------------------
+
+/// The platform's error when a thread that acts as the token opens the object with the access
+/// given, or none when the open succeeds.
+fn open_as(token: &Handle, path: &Path, access: u32) -> Option<i32> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    acting_as(Some(token), || {
+        fs::OpenOptions::new()
+            .access_mode(access)
+            .share_mode(7)
+            .custom_flags(0x0200_0000)
+            .open(path)
+            .err()
+            .map(|failure| failure.raw_os_error().unwrap_or(-1))
+    })
+}
+
+/// The platform's error when a thread that acts as the token makes a new file at `path`, or none.
+fn create_as(token: &Handle, path: &Path) -> Option<i32> {
+    acting_as(Some(token), || {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .err()
+            .map(|failure| failure.raw_os_error().unwrap_or(-1))
+    })
+}
+
+/// The platform's error when a thread that acts as the token deletes the file at `path`, or none.
+fn delete_as(token: &Handle, path: &Path) -> Option<i32> {
+    acting_as(Some(token), || {
+        fs::remove_file(path)
+            .err()
+            .map(|failure| failure.raw_os_error().unwrap_or(-1))
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The cases
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_writes_one_entry_on_every_object_and_the_changed_objects_are_the_rows() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "rows", &person);
+    let group = group();
+    let group_bytes = group.to_bytes();
+    let before = scan(&project.root);
+    let mut started = Started::new(&person, &scratch, &project, &group, 1);
+
+    // At each `Grant` row, before the object is written, the objects changed so far are the objects
+    // of the rows before this one: each step changes the one object it is for, and no object is
+    // changed through another.
+    let mut changed_at_each_row = Vec::new();
+    let outcome = started.grant(&group, &mut |_, row| {
+        if matches!(row, Row::Grant { .. }) {
+            changed_at_each_row.push(changed(&before, &scan(&project.root)).len());
+        }
+    });
+    assert!(
+        outcome.is_ok(),
+        "the tree is granted: {:?}",
+        outcome.as_ref().err()
+    );
+    let record = outcome.unwrap();
+    let (hold, rows) = started.finish();
+    drop(hold);
+    let after = scan(&project.root);
+    let given = given_by(&rows);
+    let mut problems: Vec<String> = Vec::new();
+
+    if !matches!(rows.first(), Some(Row::Begin { .. })) {
+        problems.push("the first row is not the one that begins the invocation".to_owned());
+    }
+    match rows.last() {
+        Some(Row::GrantComplete { count }) if *count == given.len() as u64 => {}
+        other => problems.push(format!(
+            "the last row is not GrantComplete with {} objects: {other:?}",
+            given.len()
+        )),
+    }
+    if rows.len() != given.len() + 2 {
+        problems.push(format!(
+            "the journal holds {} rows for {} objects: one to begin, one for each object, one to end",
+            rows.len(),
+            given.len()
+        ));
+    }
+    if record.count != given.len() as u64 || given.len() != before.len() {
+        problems.push(format!(
+            "the grant counts {} objects, the journal holds {} Grant rows, the tree has {} objects",
+            record.count,
+            given.len(),
+            before.len()
+        ));
+    }
+    let moved = changed(&before, &after);
+    let keys: BTreeSet<FileKey> = given.iter().map(|each| each.key).collect();
+    let changed_keys: BTreeSet<FileKey> = moved.iter().map(|below| after[below].key).collect();
+    if keys != changed_keys || keys.len() != given.len() {
+        problems.push(format!(
+            "the {} changed objects are not the {} objects of the rows, each once",
+            moved.len(),
+            given.len()
+        ));
+    }
+    let expected_counts: Vec<usize> = (0..given.len()).collect();
+    if changed_at_each_row != expected_counts {
+        problems.push(format!(
+            "objects changed when each row was written: {changed_at_each_row:?}, not {expected_counts:?}"
+        ));
+    }
+    for (below, was) in &before {
+        let now = &after[below];
+        let Some(row) = given.iter().find(|each| each.key == was.key) else {
+            problems.push(format!("{below:?}: no Grant row"));
+            continue;
+        };
+        let wrote = |what: &str| problems_for(below, what);
+        let mut object = Vec::new();
+        let named = display(&project.root.join(below));
+        if !row.path.eq_ignore_ascii_case(named.trim_end_matches('\\')) {
+            object.push(wrote(&format!("the row names {} as its path", row.path)));
+        }
+        if row.directory != was.directory
+            || Some(&row.list) != was.list.as_ref()
+            || row.control != was.control
+            || row.protected != (was.control & PROTECTED != 0)
+            || row.owner != was.owner
+            || row.links != 1
+        {
+            object.push(wrote("the row does not say what the object was"));
+        }
+        let mask = expected_mask(below);
+        let flags = if was.directory { INHERITED_BY_NEW } else { 0 };
+        if row.ace
+            != format!(
+                "allow {} {mask:#010x} {flags:#04x}",
+                group.to_text().unwrap()
+            )
+        {
+            object.push(wrote(&format!("the row's entry is {}", row.ace)));
+        }
+        if now.owner != was.owner || now.directory != was.directory {
+            object.push(wrote("the owner changed"));
+        }
+        match (&was.list, &now.list) {
+            (Some(old), Some(new)) => {
+                if let Err(why) = one_entry_added(old, new, &group_bytes, mask, flags) {
+                    object.push(wrote(&why));
+                }
+                if group_entry(new, &group) != Some((mask, flags)) {
+                    object.push(wrote("the group's entry is not the one for its role"));
+                }
+            }
+            _ => object.push(wrote("the object has no list before or after")),
+        }
+        problems.extend(object);
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A line of a case's report about the object at `below`.
+fn problems_for(below: &str, what: &str) -> String {
+    format!("{below:?}: {what}")
+}
+
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_gives_the_config_none_of_the_seven_write_rights() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let boundary = Boundary::new("krgb");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "config", &person);
+    let config = project.git.join("config");
+    let before = scan(&project.root);
+    let mut started = Started::new(&person, &scratch, &project, &boundary.group, 2);
+    let outcome = started.grant(&boundary.group, &mut nothing);
+    assert!(
+        outcome.is_ok(),
+        "the tree is granted: {:?}",
+        outcome.as_ref().err()
+    );
+    let (hold, _rows) = started.finish();
+    drop(hold);
+    let after = scan(&project.root);
+
+    let old = before[r".git\config"].list.as_ref().unwrap();
+    let new = after[r".git\config"].list.as_ref().unwrap();
+    let (mask, flags) = group_entry(new, &boundary.group).expect("the config has an entry");
+    assert_eq!(mask, READ, "the config's entry is the read entry");
+    assert_eq!(flags, 0, "the entry of a file is the file's own");
+    for right in WRITE_RIGHTS {
+        assert_eq!(
+            mask & right,
+            0,
+            "the mask {mask:#x} holds the right {right:#x}"
+        );
+    }
+    assert_eq!(mask & 0xF000_0000, 0, "no generic right stands in the mask");
+    one_entry_added(old, new, &boundary.group.to_bytes(), READ, 0).unwrap();
+
+    // The platform's own access check, as a token that holds the group and nothing else of the
+    // tree: each of the seven rights alone is refused (and by the access check, not by a sharing
+    // rule, which the end of the hold has lifted), and a read is not.
+    match open_as(&boundary.primary, &config, READ) {
+        None => {}
+        Some(code) => {
+            println!(
+                "NOT SHOWN: the token that holds the group cannot read the config, error {code}"
+            );
+            return;
+        }
+    }
+    for right in WRITE_RIGHTS {
+        assert_eq!(
+            open_as(&boundary.primary, &config, right),
+            Some(ACCESS_DENIED),
+            "the right {right:#x} on the config"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_leaves_the_hold_standing_and_writes_each_object_through_the_handle_it_checked() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "hold", &person);
+    let group = group();
+    let before = scan(&project.root);
+    let mut started = Started::new(&person, &scratch, &project, &group, 3);
+    started
+        .hold
+        .pre_resume_check()
+        .expect("the hold stands before the grant");
+    let mut checks = 0;
+    let outcome = started.grant(&group, &mut |hold, _| {
+        checks += 1;
+        hold.pre_resume_check()
+            .expect("the hold stands while the grant runs");
+    });
+    assert!(
+        outcome.is_ok(),
+        "the tree is granted beside the hold's own sharing: {:?}",
+        outcome.as_ref().err()
+    );
+    let (hold, rows) = started.finish();
+    hold.pre_resume_check()
+        .expect("the hold stands after the grant");
+    hold.end_check()
+        .expect("the end check finds nothing different after the grant");
+    let after = scan(&project.root);
+    assert_eq!(
+        checks,
+        given_by(&rows).len() + 1,
+        "a check at every row, the last included"
+    );
+
+    // The files that the hold keeps open for reading only carry the read entry, and the open that
+    // wrote their lists was allowed beside the hold's sharing.
+    for below in [
+        r".git\config",
+        r".git\hooks\pre-commit",
+        r".git\info\attributes",
+        r".git\info\exclude",
+    ] {
+        let list = after[below].list.as_ref().unwrap();
+        assert_eq!(group_entry(list, &group), Some((READ, 0)), "{below}");
+        one_entry_added(
+            before[below].list.as_ref().unwrap(),
+            list,
+            &group.to_bytes(),
+            READ,
+            0,
+        )
+        .expect(below);
+    }
+    // The hold still keeps them from every other writer.
+    for below in [
+        r".git\hooks\pre-commit",
+        r".git\info\attributes",
+        r".git\config",
+    ] {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let refused = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(7)
+            .open(project.root.join(below))
+            .err()
+            .and_then(|failure| failure.raw_os_error());
+        assert_eq!(
+            refused,
+            Some(SHARING_VIOLATION),
+            "{below} stays held for reading only"
+        );
+    }
+    // One handle for each object: what each row names is the object that the scan finds in that
+    // place, and the object is the one changed.
+    for (below, now) in &after {
+        let row = given_by(&rows)
+            .into_iter()
+            .find(|each| each.key == now.key)
+            .unwrap_or_else(|| panic!("{below:?}: no row names this object"));
+        assert!(
+            row.path
+                .eq_ignore_ascii_case(display(&project.root.join(below)).trim_end_matches('\\')),
+            "{below:?}: the row's path is {}",
+            row.path
+        );
+        assert_ne!(Some(now), before.get(below), "{below:?} is changed");
+    }
+    drop(hold);
+}
+
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_gives_no_right_to_write_add_or_delete_in_a_state_or_in_the_hooks_and_information_folders()
+ {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let boundary = Boundary::new("krgb");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "states", &person);
+    let git = &project.git;
+    let mut started = Started::new(&person, &scratch, &project, &boundary.group, 4);
+    for state in ["MERGE_HEAD", "rebase-merge", "sequencer"] {
+        assert!(
+            started.hold.states.iter().any(|held| held == state),
+            "the hold found the state {state}: {:?}",
+            started.hold.states
+        );
+    }
+    let outcome = started.grant(&boundary.group, &mut nothing);
+    assert!(
+        outcome.is_ok(),
+        "the tree is granted: {:?}",
+        outcome.as_ref().err()
+    );
+    let (hold, _rows) = started.finish();
+    drop(hold);
+    let after = scan(&project.root);
+
+    // What the lists say: a read entry on each of the repository's own files that Git runs or
+    // obeys and on each state, the folders that hold them included and each with what lies below it;
+    // a folder's entry reaches what is made in it later and a file's does not; and no object has an
+    // entry that holds a right to change a list or an owner.
+    let mut problems = Vec::new();
+    for (below, seen) in &after {
+        let (mask, flags) = group_entry(seen.list.as_ref().unwrap(), &boundary.group)
+            .unwrap_or_else(|| panic!("{below:?} has no entry for the group"));
+        let wanted_flags = if seen.directory { INHERITED_BY_NEW } else { 0 };
+        if mask != expected_mask(below) || flags != wanted_flags {
+            problems.push(format!(
+                "{below:?}: the group's entry is {mask:#x} with flags {flags:#x}"
+            ));
+        }
+        if mask & (DELETE_CHILD | 0x0004_0000 | 0x0008_0000) != 0 {
+            problems.push(format!(
+                "{below:?}: the entry holds a right to change who may use it"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    // The platform's access check for a token that holds the group and nothing else of the tree.
+    // First the control: the ordinary folder takes a new file from the group.
+    let control = project.root.join("src").join("by-the-group.txt");
+    if let Some(code) = create_as(&boundary.primary, &control) {
+        println!(
+            "NOT SHOWN: the token that holds the group cannot make a file in an ordinary folder, error {code}"
+        );
+        return;
+    }
+    assert!(
+        open_as(&boundary.primary, &project.root.join("work.txt"), 0x0002).is_none(),
+        "the group writes an ordinary file"
+    );
+    for right in [0x0004_0000, 0x0008_0000] {
+        assert_eq!(
+            open_as(&boundary.primary, &project.root.join("work.txt"), right),
+            Some(ACCESS_DENIED),
+            "the right {right:#x} on an ordinary file"
+        );
+    }
+    for right in [0x0004_0000, 0x0008_0000, DELETE_CHILD] {
+        assert_eq!(
+            open_as(&boundary.primary, &project.root.join("src"), right),
+            Some(ACCESS_DENIED),
+            "the right {right:#x} on an ordinary folder"
+        );
+    }
+    for folder in ["rebase-merge", "sequencer", "hooks", "info"] {
+        let made = git.join(folder).join("added-by-the-group");
+        assert_eq!(
+            create_as(&boundary.primary, &made),
+            Some(ACCESS_DENIED),
+            "a new file in {folder}"
+        );
+        assert!(!made.exists(), "no file was made in {folder}");
+    }
+    for below in [
+        r".git\MERGE_HEAD",
+        r".git\rebase-merge\git-rebase-todo",
+        r".git\sequencer\todo",
+        r".git\hooks\pre-commit",
+        r".git\info\attributes",
+        r".git\info\exclude",
+        r".git\config",
+    ] {
+        let path = project.root.join(below);
+        for right in WRITE_RIGHTS {
+            assert_eq!(
+                open_as(&boundary.primary, &path, right),
+                Some(ACCESS_DENIED),
+                "the right {right:#x} on {below}"
+            );
+        }
+        assert_eq!(
+            delete_as(&boundary.primary, &path),
+            Some(ACCESS_DENIED),
+            "deleting {below}"
+        );
+        assert!(path.exists(), "{below} is still there");
+    }
+}
+
+/// A level 1 lock on a file, asked for through a handle of its own and never answered.
+struct Lock {
+    // The handle goes first: closing it ends the request, which the request's memory outlives.
+    _file: Handle,
+    request: Box<OVERLAPPED>,
+}
+
+impl Lock {
+    /// Asks for the lock, or says why the platform did not give it.
+    fn on(path: &Path) -> Result<Lock, String> {
+        let name = wide_path(path);
+        // SAFETY: the name is NUL-terminated and outlives the call.
+        let raw = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                0x8000_0000,
+                7,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        let file = Handle::new(raw, "a file for a lock").map_err(|why| why.to_string())?;
+        let mut request = Box::new(OVERLAPPED::default());
+        let mut bytes = 0_u32;
+        // SAFETY: the handle is open for overlapped calls; the request lives as long as the handle
+        // does, and nothing is read from or written to a buffer.
+        let sent = unsafe {
+            DeviceIoControl(
+                file.raw(),
+                FSCTL_REQUEST_OPLOCK_LEVEL_1,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &raw mut bytes,
+                &raw mut *request,
+            )
+        };
+        // SAFETY: reads the calling thread's last error.
+        let code = unsafe { GetLastError() };
+        if sent == 0 && code == ERROR_IO_PENDING {
+            Ok(Lock {
+                _file: file,
+                request,
+            })
+        } else {
+            Err(format!("the platform did not grant the lock: error {code}"))
+        }
+    }
+
+    /// Whether the request has completed, which says that a break was asked of the holder.
+    fn break_asked(&self) -> bool {
+        // SAFETY: the status is written by the platform while the request is out; a volatile read
+        // of a field that is not otherwise touched sees it.
+        unsafe { std::ptr::read_volatile(&raw const self.request.Internal) != STATUS_PENDING }
+    }
+
+    fn status(&self) -> usize {
+        // SAFETY: as above.
+        unsafe { std::ptr::read_volatile(&raw const self.request.Internal) }
+    }
+}
+
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "lock", &person);
+    let group = group();
+    let held = project.root.join("src").join("main.rs");
+    let lock = match Lock::on(&held) {
+        Ok(lock) => lock,
+        Err(why) => {
+            println!("NOT SHOWN: {why}");
+            return;
+        }
+    };
+    let mut started = Started::new(&person, &scratch, &project, &group, 5);
+    let (done, wait) = mpsc::channel();
+    let granting = thread::spawn(move || {
+        let outcome = started.grant(&group, &mut nothing);
+        done.send(
+            outcome
+                .map(|record| record.count)
+                .map_err(|why| why.to_string()),
+        )
+        .unwrap();
+        started
+    });
+    let outcome = wait.recv_timeout(STOP_WAIT);
+    if outcome.is_err() {
+        // Closing the holder's handle answers the break, so that the grant can end and this case
+        // can leave the guest as it found it.
+        drop(lock);
+        granting
+            .join()
+            .expect("the grant ends once the lock is gone");
+        panic!("the grant waited for the holder of a lock to answer the break");
+    }
+    let granted = outcome.unwrap();
+    assert!(
+        granted.is_ok(),
+        "the grant returns while the lock is held: {granted:?}"
+    );
+    let count = granted.unwrap();
+    assert!(count > 1, "the grant covered the tree: {count}");
+    let asked = (0..50).any(|_| {
+        thread::sleep(Duration::from_millis(100));
+        lock.break_asked()
+    });
+    if asked {
+        println!(
+            "the break was asked of the holder; the request's status is {:#x}",
+            lock.status()
+        );
+    } else {
+        println!(
+            "NOT SHOWN: the guest did not ask the holder to break its lock for the grant's open"
+        );
+    }
+    let (hold, _rows) = granting.join().unwrap().finish();
+    drop(hold);
+    drop(lock);
+}
+
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_list_and_writes_nothing_after_it()
+ {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let group = group();
+    let table: [(&str, &str, &str); 4] = [
+        ("a-second-name.txt", RULE_HARD_LINK, HARD_LINK_WORDS),
+        ("a-junction", RULE_LINK, LINK_WORDS),
+        ("a-named-group.txt", RULE_GRANT_LIST, NAMED_ALREADY_WORDS),
+        ("a-missing-list.txt", RULE_GRANT_LIST, NO_LIST_WORDS),
+    ];
+    // The objects outside the tree that a grant that followed a link or another name would reach.
+    let decoy = scratch.path("decoy");
+    fs::create_dir_all(&decoy).unwrap();
+    fs::write(decoy.join("inside.txt"), b"x").unwrap();
+    let elsewhere = scratch.path("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let decoy_before = scan(&decoy);
+    let elsewhere_before = scan(&elsewhere);
+
+    for (number, (name, rule, words)) in (6_u8..).zip(table) {
+        let project = make_tree(&scratch, &format!("refuse-{number}"), &person);
+        let object = project.root.join(name);
+        match name {
+            "a-second-name.txt" => {
+                fs::write(&object, b"x").unwrap();
+                fs::hard_link(&object, elsewhere.join("the-other-name.txt")).unwrap();
+            }
+            "a-junction" => run(
+                "cmd",
+                &["/c", "mklink", "/J", &display(&object), &display(&decoy)],
+            ),
+            "a-named-group.txt" => {
+                fs::write(&object, b"x").unwrap();
+                grant_write_to_identifier(&object, &group.to_text().unwrap());
+            }
+            _ => {
+                fs::write(&object, b"x").unwrap();
+                let name = wide_path(&object);
+                // SAFETY: the name is NUL-terminated and outlives the call; no list is passed, which
+                // makes the object's list empty of entries and present.
+                let code = unsafe {
+                    SetNamedSecurityInfoW(
+                        name.as_ptr(),
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    )
+                };
+                assert_eq!(code, 0, "the object loses its list");
+            }
+        }
+        let before = scan(&project.root);
+        let mut started = Started::new(&person, &scratch, &project, &group, number);
+        let refusal = started
+            .grant(&group, &mut nothing)
+            .expect_err(&format!("{name}: the grant refuses"));
+        let (hold, rows) = started.finish();
+        drop(hold);
+        let after = scan(&project.root);
+        assert_eq!(refusal.rule, rule, "{name}");
+        assert_eq!(
+            refusal.detail(),
+            format!("{}: {words}", display(&object)),
+            "{name}"
+        );
+
+        // Nothing was written after the object: the rows are those of the objects before it, none
+        // says the grant is complete, every object that has a row was changed and every other was
+        // not, and the object itself and the last object of the walk are among those that were not.
+        let given = given_by(&rows);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row, Row::GrantComplete { .. })),
+            "{name}: complete"
+        );
+        assert!(
+            !given.is_empty() && given.len() < before.len(),
+            "{name}: {} rows",
+            given.len()
+        );
+        let keys: BTreeSet<FileKey> = given.iter().map(|each| each.key).collect();
+        for (below, was) in &before {
+            let now = &after[below];
+            assert_eq!(
+                keys.contains(&was.key),
+                was != now,
+                "{name}: {below:?} is changed exactly when it has a row"
+            );
+        }
+        assert_eq!(
+            before[name], after[name],
+            "{name}: the refused object is as it was"
+        );
+        assert_eq!(
+            before["work.txt"], after["work.txt"],
+            "{name}: the last object is as it was"
+        );
+    }
+    assert_eq!(scan(&decoy), decoy_before, "no link was followed");
+    assert_eq!(
+        scan(&elsewhere),
+        elsewhere_before,
+        "no other name was followed"
+    );
+}
+
+#[test]
+#[ignore = "needs an elevated SYSTEM session in a disposable Windows guest (see the file's header)"]
+fn broker_grant_keeps_each_list_as_inherited_or_protected_as_it_was() {
+    if skipped() {
+        return;
+    }
+    prepare();
+    let person = Person::new("krhap");
+    let scratch = Scratch::on_drive();
+    let project = make_tree(&scratch, "flags", &person);
+    // A file whose list takes nothing from the parent, next to the tree's own, which do.
+    let alone = project.root.join("own.txt");
+    fs::write(&alone, b"own\n").unwrap();
+    run("icacls", &[&display(&alone), "/inheritance:d"]);
+    let group = group();
+    let before = scan(&project.root);
+    let mut started = Started::new(&person, &scratch, &project, &group, 12);
+    let outcome = started.grant(&group, &mut nothing);
+    assert!(
+        outcome.is_ok(),
+        "the tree is granted: {:?}",
+        outcome.as_ref().err()
+    );
+    let (hold, _rows) = started.finish();
+    drop(hold);
+    let after = scan(&project.root);
+
+    let mut seen = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (below, was) in &before {
+        let now = &after[below];
+        seen.insert((was.control, now.control));
+        if was.control != now.control {
+            problems.push(format!(
+                "{below:?}: the control flags were {:#06x} and are {:#06x}",
+                was.control, now.control
+            ));
+        }
+    }
+    for (was, now) in &seen {
+        println!("control flags before and after: {was:#06x} {now:#06x}");
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(
+        before[&"own.txt".to_owned()].control & PROTECTED != 0,
+        "the file that takes nothing from the parent is protected"
+    );
+    if !before
+        .values()
+        .any(|seen| seen.control & AUTO_INHERITED != 0)
+    {
+        println!(
+            "NOT SHOWN: no object of the tree carried the flag of a list maintained by inheritance"
+        );
+    }
+}
