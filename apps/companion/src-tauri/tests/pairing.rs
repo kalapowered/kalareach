@@ -13,13 +13,13 @@ mod support;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use companion_platform::scan::Scan;
-use companion_tauri::device::Device;
+use companion_tauri::device::{Device, Parts};
 use companion_tauri::owner::Owner;
 use companion_tauri::pairing::Source;
 use kr_client::pairing::BoxFuture;
@@ -46,7 +46,9 @@ use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Nullable, to_base64url};
 use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
-use support::{Capture, Companion, StubIntake, WATCHDOG, device, on_relay, owner_device, reached};
+use support::{
+    Capture, Companion, StubIntake, WATCHDOG, device, loopback, on_relay, owner_device, reached,
+};
 
 fn awaiting(state: &AttemptState) -> bool {
     matches!(state, AttemptState::AwaitingApproval { .. })
@@ -1674,39 +1676,93 @@ async fn this_computer_counts_its_tries_in_its_own_budget() {
     assert_eq!(room.opened(), 8, "and no room was opened for either");
 }
 
-/// The longest a held room keeps a thread, so that a case which fails still ends.
+/// The longest a held change notice keeps a thread, so that a case which fails still ends.
 const HOLD_LIMIT: Duration = Duration::from_secs(30);
 
-/// The code the first attempt of a held room is started with. The room serves nothing for it.
+/// The code the first attempt of a held device is started with. Its room refuses it.
 const HELD_CODE: &str = "aB3x-Yz7-9Qw";
 
-/// A room whose first open keeps the thread that made it until the test lets it go, as a call into
-/// the platform that cannot be interrupted does, so a task that is aborted meanwhile has not ended.
-/// Every later open goes to `inner`. The keeping holds no lock: the thread waits on a condition.
-struct HeldRoom {
+/// A room that refuses every open until it is told to serve, as a service that cannot be reached
+/// does, and then hands every open to `inner`.
+struct RefusingRoom {
     inner: Arc<dyn CandidateRoom>,
-    hold: Mutex<Hold>,
-    released: Condvar,
+    refusing: AtomicBool,
+}
+
+impl RefusingRoom {
+    fn serve(&self) {
+        self.refusing.store(false, Ordering::SeqCst);
+    }
+}
+
+impl CandidateRoom for RefusingRoom {
+    fn open<'a>(
+        &'a self,
+        origin: &'a RendezvousOrigin,
+        locator: &'a Locator,
+    ) -> BoxFuture<'a, Result<RoomSocket, RoomError>> {
+        if !self.refusing.load(Ordering::SeqCst) {
+            return self.inner.open(origin, locator);
+        }
+        Box::pin(async move {
+            Err(RoomError::Unreachable {
+                origin: origin.as_str().to_owned(),
+                reason: "a test room that serves nothing".to_owned(),
+            })
+        })
+    }
 }
 
 #[derive(Default)]
 struct Hold {
-    opens: usize,
+    armed: bool,
+    waiting: usize,
     let_go: bool,
 }
 
-impl HeldRoom {
-    fn over(inner: Arc<dyn CandidateRoom>) -> Arc<Self> {
+/// The change notice of a device whose first attempt is held. While it is armed, a caller waits in
+/// it until the test lets it go. The task that runs an attempt makes the notice in its own poll
+/// once the attempt has ended, as a call into the platform that cannot be interrupted does, so an
+/// abort of that task meanwhile cannot end it: the task is still running. The waiting holds no
+/// lock: it is on a condition.
+struct HeldNotice {
+    hold: Mutex<Hold>,
+    released: Condvar,
+}
+
+impl HeldNotice {
+    fn armed() -> Arc<Self> {
         Arc::new(Self {
-            inner,
-            hold: Mutex::new(Hold::default()),
+            hold: Mutex::new(Hold {
+                armed: true,
+                ..Hold::default()
+            }),
             released: Condvar::new(),
         })
     }
 
-    /// Whether the first open has reached its hold.
-    fn holding(&self) -> bool {
-        self.hold.lock().expect("the hold").opens > 0
+    /// The device's change notice.
+    fn notice(&self) {
+        let mut hold = self.hold.lock().expect("the hold");
+        if !hold.armed {
+            return;
+        }
+        hold.waiting += 1;
+        let (hold, _) = self
+            .released
+            .wait_timeout_while(hold, HOLD_LIMIT, |hold| !hold.let_go)
+            .expect("the hold");
+        drop(hold);
+    }
+
+    /// How many callers wait in the notice.
+    fn waiting(&self) -> usize {
+        self.hold.lock().expect("the hold").waiting
+    }
+
+    /// From now on a notice returns at once; those that wait go on waiting.
+    fn disarm(&self) {
+        self.hold.lock().expect("the hold").armed = false;
     }
 
     fn let_go(&self) {
@@ -1715,30 +1771,8 @@ impl HeldRoom {
     }
 }
 
-impl CandidateRoom for HeldRoom {
-    fn open<'a>(
-        &'a self,
-        origin: &'a RendezvousOrigin,
-        locator: &'a Locator,
-    ) -> BoxFuture<'a, Result<RoomSocket, RoomError>> {
-        let mut hold = self.hold.lock().expect("the hold");
-        hold.opens += 1;
-        if hold.opens > 1 {
-            drop(hold);
-            return self.inner.open(origin, locator);
-        }
-        let (hold, _) = self
-            .released
-            .wait_timeout_while(hold, HOLD_LIMIT, |hold| !hold.let_go)
-            .expect("the hold");
-        drop(hold);
-        // The attempt that was held is aborted by now, and opens nothing.
-        Box::pin(std::future::pending())
-    }
-}
-
-/// Lets a held room go when it is dropped, so that a case which fails frees the thread it held.
-struct LetGo(Arc<HeldRoom>);
+/// Lets a held notice go when it is dropped, so that a case which fails frees the thread it held.
+struct LetGo(Arc<HeldNotice>);
 
 impl Drop for LetGo {
     fn drop(&mut self) {
@@ -1746,36 +1780,75 @@ impl Drop for LetGo {
     }
 }
 
-/// A device whose first attempt is held in its room, with that room and the guard that lets it go.
+/// A device whose first attempt has ended, and whose task is still running because it waits in
+/// the change notice that it makes last; with that notice and the guard that lets it go. Every
+/// room that the device opens later goes to `inner`. The device's page watcher is not started, so
+/// the task of the attempt is the only caller of the notice.
 async fn held_attempt(
     data: &std::path::Path,
     inner: Arc<dyn CandidateRoom>,
-) -> (Arc<Device>, Arc<HeldRoom>, LetGo) {
-    let room = HeldRoom::over(inner);
-    let device = device(
+) -> (Arc<Device>, Arc<HeldNotice>, LetGo) {
+    let notice = HeldNotice::armed();
+    let guard = LetGo(Arc::clone(&notice));
+    let room = Arc::new(RefusingRoom {
+        inner,
+        refusing: AtomicBool::new(true),
+    });
+    let device = Device::with(
         data,
-        Arc::new(MemoryStore::new()),
-        room.clone(),
-        &Arc::new(Capture::default()),
-    );
-    let guard = LetGo(Arc::clone(&room));
+        Parts {
+            secrets: Arc::new(MemoryStore::new()),
+            room: room.clone(),
+            bind: Some(loopback()),
+            clock: Arc::new(DeviceClock::current().expect("a clock")),
+            link: None,
+            managed: None,
+            leases: None,
+        },
+        {
+            let notice = Arc::clone(&notice);
+            move || notice.notice()
+        },
+    )
+    .expect("the device opens");
     device.start_code(HELD_CODE).expect("started");
     tokio::time::timeout(WATCHDOG, async {
-        while !room.holding() {
+        while notice.waiting() == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the attempt reaches its room");
-    (device, room, guard)
+    .expect("the attempt ends and its task reaches the change notice");
+    notice.disarm();
+    room.serve();
+    (device, notice, guard)
+}
+
+/// Waits until the device's attempt is waiting for its owner, within the watchdog. An attempt
+/// that ended is not taken for the answer: the first attempt of a held device has ended, and its
+/// state stands until the next attempt sets its own.
+async fn becomes_awaiting(device: &Device) -> AttemptState {
+    let mut last = None;
+    let waited = tokio::time::timeout(WATCHDOG, async {
+        loop {
+            let state = device.view().state;
+            if awaiting(&state) {
+                return state;
+            }
+            last = Some(state);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    waited.unwrap_or_else(|_| panic!("the attempt waits for its owner; it was left in {last:?}"))
 }
 
 /// A stop that a case drives by hand.
 type Stop<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
 /// A stop that has run up to its wait for the task it aborted: the first poll runs everything
-/// before the first wait, so no timing decides that the stop is in flight. The waker is the one
-/// that wakes nothing; the case drives the stop on to its end with a real one.
+/// before the first wait, and the task of a held device is still running, so the stop waits. The
+/// waker is the one that wakes nothing; the case drives the stop on to its end with a real one.
 fn stop_waiting(device: &Device) -> Stop<'_> {
     let mut stop: Stop<'_> = Box::pin(device.stop());
     assert!(
@@ -1811,23 +1884,23 @@ async fn an_attempt_started_while_a_stop_waits_keeps_its_file_and_state() {
     };
     let code = code.as_str().to_owned();
     let data = tempfile::tempdir().expect("a directory");
-    let (device, room, _let_go) = held_attempt(data.path(), Arc::new(host.room.clone())).await;
+    let (device, notice, _let_go) = held_attempt(data.path(), Arc::new(host.room.clone())).await;
 
     let mut stop = stop_waiting(&device);
     let in_the_window = device.start_code(&code);
     if in_the_window.is_ok() {
         // The new attempt stores its file while the stop still waits.
-        let state = reached(&device, awaiting).await;
+        let state = becomes_awaiting(&device).await;
         assert!(awaiting(&state), "{state:?}");
     }
-    room.let_go();
+    notice.let_go();
     ended(&mut stop).await;
     if in_the_window.is_err() {
         assert!(
             device.start_code(&code).is_ok(),
             "a start after the stop is admitted"
         );
-        let state = reached(&device, awaiting).await;
+        let state = becomes_awaiting(&device).await;
         assert!(awaiting(&state), "{state:?}");
     }
 
@@ -1848,7 +1921,7 @@ async fn an_attempt_started_while_a_stop_waits_keeps_its_file_and_state() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_start_pressed_while_a_stop_waits_is_refused_as_an_attempt_that_runs() {
     let data = tempfile::tempdir().expect("a directory");
-    let (device, room, _let_go) =
+    let (device, notice, _let_go) =
         held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
     let mut stop = stop_waiting(&device);
 
@@ -1884,7 +1957,7 @@ async fn a_start_pressed_while_a_stop_waits_is_refused_as_an_attempt_that_runs()
         refusal.message
     );
 
-    room.let_go();
+    notice.let_go();
     ended(&mut stop).await;
     assert!(
         device.set_origin("https://pair.example.org").is_ok(),
@@ -1902,7 +1975,7 @@ async fn a_start_pressed_while_a_stop_waits_is_refused_as_an_attempt_that_runs()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_start_stays_refused_until_every_stop_in_flight_has_ended() {
     let data = tempfile::tempdir().expect("a directory");
-    let (device, room, _let_go) =
+    let (device, notice, _let_go) =
         held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
     let mut first = stop_waiting(&device);
     let mut second: Stop<'_> = Box::pin(device.stop());
@@ -1912,7 +1985,7 @@ async fn a_start_stays_refused_until_every_stop_in_flight_has_ended() {
         device.start_code("Zx9k-Ab3-Cd4").is_err(),
         "the first stop still waits, so a start is refused"
     );
-    room.let_go();
+    notice.let_go();
     ended(&mut first).await;
     assert!(
         device.start_code("Zx9k-Ab3-Cd4").is_ok(),
@@ -1926,7 +1999,7 @@ async fn a_start_stays_refused_until_every_stop_in_flight_has_ended() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_dropped_while_it_waits_neither_frees_the_task_nor_keeps_a_start_refused() {
     let data = tempfile::tempdir().expect("a directory");
-    let (device, room, _let_go) =
+    let (device, notice, _let_go) =
         held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
     drop(stop_waiting(&device));
 
@@ -1934,7 +2007,7 @@ async fn a_stop_dropped_while_it_waits_neither_frees_the_task_nor_keeps_a_start_
         device.start_code("Zx9k-Ab3-Cd4").is_err(),
         "the aborted attempt has not ended, so a start is refused"
     );
-    room.let_go();
+    notice.let_go();
     // A stop that comes later finds the aborted task and waits for it, as the first one would.
     tokio::time::timeout(WATCHDOG, device.stop())
         .await
@@ -1951,7 +2024,7 @@ async fn a_stop_dropped_while_it_waits_neither_frees_the_task_nor_keeps_a_start_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_invitation_held_while_a_stop_waits_is_kept() {
     let data = tempfile::tempdir().expect("a directory");
-    let (device, room, _let_go) =
+    let (device, notice, _let_go) =
         held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
     let before = device
         .read(&another_services_code())
@@ -1970,7 +2043,7 @@ async fn an_invitation_held_while_a_stop_waits_is_kept() {
     device
         .hold_for(device.begin_intake(), during)
         .expect("the intake is the one under way");
-    room.let_go();
+    notice.let_go();
     ended(&mut stop).await;
     assert!(
         device.view().invitation.is_some(),
