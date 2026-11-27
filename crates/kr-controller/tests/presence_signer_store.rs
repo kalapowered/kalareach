@@ -26,9 +26,9 @@ use kr_protocol::ids::{
     PresenceSignerId,
 };
 use kr_protocol::pairing::{
-    ClientBundle, DevicePublicKeys, OwnerConfirmationProof, PRESENCE_APPLICATION,
-    PresenceApplication, PresenceAssertion, PresenceSignerDeclaration, PresenceSignerLabel,
-    ProposedGrant, SecurityKeyAlgorithm, SecurityKeyAuthenticator,
+    ClientBundle, ConfirmationChannel, DevicePublicKeys, OwnerConfirmationProof,
+    PRESENCE_APPLICATION, PresenceApplication, PresenceAssertion, PresenceSignerDeclaration,
+    PresenceSignerLabel, ProposedGrant, SecurityKeyAlgorithm, SecurityKeyAuthenticator,
 };
 use kr_protocol::scalars::{AuthorisationKey, Digest256, Nullable, Signature64, TimestampMs, Uuid};
 use kr_transport::clock::ManualClock;
@@ -55,6 +55,29 @@ const BASE_PROOF_HEX: &str = concat!(
     "6b65795f69645820060606060606060606060606060606060606060606060606",
     "0606060606060606",
 );
+
+/// The proof above as the build before this one stored the answer of a paired owner device, the
+/// one channel it accepted an answer through: the same bytes with the one text that names the
+/// channel exchanged, and every other byte as it was.
+fn base_device_proof() -> Vec<u8> {
+    let signer_channel = [&[0x78_u8, 0x18][..], b"enrolled_presence_signer"].concat();
+    let device_channel = [&[0x73_u8][..], b"paired_owner_device"].concat();
+    let bytes = from_hex(BASE_PROOF_HEX);
+    let mut at = bytes
+        .windows(signer_channel.len())
+        .enumerate()
+        .filter(|(_, window)| *window == signer_channel.as_slice())
+        .map(|(at, _)| at);
+    let (Some(found), None) = (at.next(), at.next()) else {
+        panic!("the frozen proof names its channel once");
+    };
+    [
+        &bytes[..found],
+        device_channel.as_slice(),
+        &bytes[found + signer_channel.len()..],
+    ]
+    .concat()
+}
 
 /// The invitation the earlier commitment row is.
 const INVITATION: [u8; 16] = [0x11; 16];
@@ -257,16 +280,19 @@ fn rows_held(path: &Path) -> i64 {
 }
 
 /// What a registry written by the build before this one holds, read back by this one: the stored
-/// proof, the commitment that embeds one and the answer kept for a request. The step that brings the
-/// file forward rewrites none of them, each reads as it was, and each encodes to the bytes it was
-/// read from.
+/// proof of a paired owner device's answer (the one channel that build accepted an answer through,
+/// with no signer row to name), the commitment that embeds one and the answer kept for a request.
+/// The file is this build's own with the signer table and the column dropped and the version put
+/// back, and the rows are planted in the shapes that build wrote. The step that brings the file
+/// forward rewrites none of them, each reads as it was, and each encodes to the bytes it was read
+/// from.
 #[test]
 fn a_registry_written_at_the_base_reads_back_unchanged() {
     let temp = tempfile::tempdir().expect("a directory on the internal disk");
     let path = temp.path().join("registry.db");
     drop(Registry::open(&path, environment()).expect("a registry"));
 
-    let base_proof = from_hex(BASE_PROOF_HEX);
+    let base_proof = base_device_proof();
     let proof: OwnerConfirmationProof =
         kr_cbor::from_canonical_slice(&base_proof, &kr_cbor::Limits::DEFAULT)
             .expect("this build reads a proof that holds no authenticator");
@@ -291,7 +317,7 @@ fn a_registry_written_at_the_base_reads_back_unchanged() {
             .execute(
                 "INSERT INTO owner_confirmations (confirmation_id, action, action_digest, request,
                      channel, signer_key_id, answered_at_ms, answered_by, proof)
-                 VALUES (?1, 'change_host_authority', ?2, ?3, 'enrolled_presence_signer', ?4, 10,
+                 VALUES (?1, 'change_host_authority', ?2, ?3, 'paired_owner_device', ?4, 10,
                      'owner-device', ?5)",
                 rusqlite::params![
                     proof.request.confirmation_id.get().as_bytes().as_slice(),
@@ -357,6 +383,11 @@ fn a_registry_written_at_the_base_reads_back_unchanged() {
         .expect("readable")
         .expect("the stored proof");
     assert_eq!(accepted.proof, proof);
+    assert_eq!(accepted.channel, "paired_owner_device");
+    assert_eq!(
+        accepted.proof.channel,
+        ConfirmationChannel::PairedOwnerDevice
+    );
     assert_eq!(accepted.proof.authenticator, None);
     assert_eq!(
         kr_cbor::to_canonical_vec(&accepted.proof).expect("encodes"),
