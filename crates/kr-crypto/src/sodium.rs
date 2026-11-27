@@ -1108,4 +1108,31 @@ mod tests {
             "every byte of the dropped state is zero"
         );
     }
+
+    /// A secret holds its bytes inline and nothing else, and dropping it wipes them: the secret is
+    /// built in storage that stays alive, dropped in place, and the storage's own bytes are read.
+    #[test]
+    fn a_secret_is_wiped_when_it_is_dropped() {
+        type Key = crate::secret::Secret<32>;
+        assert_eq!(
+            std::mem::size_of::<Key>(),
+            32,
+            "the secret's bytes are inside the value, so reading the value reads them"
+        );
+        let mut slot = std::mem::MaybeUninit::<Key>::uninit();
+        slot.write(Key::from_bytes([0xa5; 32]));
+        assert_eq!(
+            storage_bytes(&slot),
+            vec![0xa5; 32],
+            "the secret holds its bytes before it is dropped"
+        );
+        // SAFETY: the slot holds a live value that is dropped once and not used again; only its
+        // storage is read afterwards.
+        unsafe { std::ptr::drop_in_place(slot.as_mut_ptr()) };
+        assert_eq!(
+            storage_bytes(&slot),
+            vec![0; 32],
+            "every byte of the dropped secret is zero"
+        );
+    }
 }
