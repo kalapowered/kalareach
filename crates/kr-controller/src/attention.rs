@@ -2296,7 +2296,13 @@ impl AttentionModule {
                     .view(|viewer| store.review_state(actor, viewer, &params.subject))
                     .map_err(refusal)?
                     .ok_or_else(|| unknown_subject(&params.subject))?;
-                if params.version.get() > state.current_version.get() {
+                // The state is read as the caller reads it, so both numbers are the caller's. A
+                // device's numbers for a change set's versions are ordered, as the versions are. A
+                // completed turn's carry no order, and what one stands for is the store's to
+                // decide, which it does by equality.
+                let ordered = matches!(params.subject, ReviewSubject::ChangeSet { .. })
+                    || !caller.view(|viewer| viewer.numbering_bound().is_some());
+                if ordered && params.version.get() > state.current_version.get() {
                     return Err(ProtocolError::new(
                         ErrorCode::DraftConflict,
                         format!(

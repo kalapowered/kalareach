@@ -1779,8 +1779,13 @@ fn a_review_subject_below_the_first_version_a_device_reaches_is_answered_as_one_
         matches!(refused, kr_attention::Error::UnknownReviewSubject { .. }),
         "{refused:?}"
     );
+    let shown_four = 4 + attention
+        .engine()
+        .expect("the store is this owner's")
+        .key_secret()
+        .change_set_offset(change_set_id, NOON + 150);
     attention
-        .acknowledge_review(&phone, &device, &b, 4, reading(1_000))
+        .acknowledge_review(&phone, &device, &b, shown_four, reading(1_000))
         .expect("a subject at the floor is");
 
     // The session's change log is the log's and shows the capture at 200 to a device that reaches
@@ -1818,15 +1823,240 @@ fn an_acknowledgement_of_a_version_below_the_first_a_device_reaches_is_not_shown
             .expect("read")
             .expect("the subject is one the device reaches")
     };
+    let offset = attention
+        .engine()
+        .expect("the store is this owner's")
+        .key_secret()
+        .change_set_offset(change_set_id, NOON + 150);
     let shown = state_for(&reaches_from_four);
-    assert_eq!(shown.current_version, U64::new(4));
+    assert_eq!(shown.current_version, U64::new(4 + offset));
     assert_eq!(shown.acknowledged_version, Nullable::null());
     assert_eq!(shown.acknowledged_at_ms, Nullable::null());
     assert!(shown.outstanding, "the version it holds was never read");
 
     let reached = state_for(&reaches_from_three);
-    assert_eq!(reached.acknowledged_version, Nullable::some(U64::new(3)));
+    assert_eq!(
+        reached.acknowledged_version,
+        Nullable::some(U64::new(3 + offset))
+    );
     assert!(reached.outstanding);
+}
+
+/// What `review_as` refuses a number with: the number sent and the current one, as the caller is
+/// shown it.
+fn unknown_review_version(refused: kr_attention::Error) -> (u64, u64) {
+    match refused {
+        kr_attention::Error::UnknownReviewVersion {
+            version, current, ..
+        } => (version, current),
+        other => panic!("the number is one the host never showed, not: {other:?}"),
+    }
+}
+
+/// KR-REQ-10.49: a device whose history starts at a moment is shown the version a review subject
+/// of a change set is at as the host's number plus an offset that the change set, the moment and
+/// the host's secret fix, and it can send back only a number it was shown. The host's own number,
+/// the offset, every number below the first version the history reaches and every number past the
+/// current one are refused in the device's numbers, whatever they are, and store nothing. A number
+/// that was shown takes, and is shown again as it was.
+#[test]
+fn a_device_is_shown_a_review_version_of_a_change_set_as_the_hosts_number_plus_an_offset() {
+    let mut attention = engine();
+    let change_set_id = ChangeSetId::new(Uuid::from_bytes([7; 16]));
+    let subject = ReviewSubject::ChangeSet {
+        session_id: session(2),
+        change_set_id,
+    };
+    let phone = actor("device:phone");
+    change_set_captured(&mut attention, 1, 200, 2, change_set_id, 3);
+    change_set_captured(&mut attention, 2, 300, 2, change_set_id, 5);
+    let bound = NOON + 150;
+    let offset = attention
+        .engine()
+        .expect("the store is this owner's")
+        .key_secret()
+        .change_set_offset(change_set_id, bound);
+    let admits = |_: SessionId| true;
+    let reaches_from_three = |asked: ChangeSetId| (asked == change_set_id).then_some(3);
+    let device = a_device(&admits, bound, &reaches_from_three);
+
+    let shown = attention
+        .review_state(&phone, &device, &subject)
+        .expect("read")
+        .expect("the subject is one the device reaches");
+    assert_eq!(shown.current_version, U64::new(5 + offset));
+    assert!(shown.current_version.get() >= kr_protocol::numbering::OFFSET_FLOOR);
+
+    let held = |attention: &Attention| {
+        attention
+            .reviews()
+            .expect("the store is this owner's")
+            .all_acknowledgements()
+            .clone()
+    };
+    let before = held(&attention);
+    for sent in [5, 3, 0, offset, offset + 2, offset + 6, u64::MAX] {
+        let refused = attention
+            .acknowledge_review(&phone, &device, &subject, sent, reading(1_000))
+            .expect_err("a number the host did not show this device is refused");
+        assert_eq!(
+            unknown_review_version(refused),
+            (sent, 5 + offset),
+            "the refusal states the number sent and the one shown, and no number of the host's"
+        );
+    }
+    assert_eq!(held(&attention), before, "a refused number stores nothing");
+
+    attention
+        .acknowledge_review(&phone, &device, &subject, 3 + offset, reading(1_000))
+        .expect("the first version the device was shown");
+    let recorded = attention
+        .reviews()
+        .expect("the store is this owner's")
+        .state(&phone, &subject)
+        .expect("the subject is held");
+    assert_eq!(
+        recorded.acknowledged_version,
+        Nullable::some(U64::new(3)),
+        "the store keeps the host's own number"
+    );
+    let shown = attention
+        .review_state(&phone, &device, &subject)
+        .expect("read")
+        .expect("the subject is one the device reaches");
+    assert_eq!(
+        shown.acknowledged_version,
+        Nullable::some(U64::new(3 + offset)),
+        "and the device is shown the number it sent"
+    );
+    assert!(shown.outstanding, "the current version is not read yet");
+    attention
+        .acknowledge_review(&phone, &device, &subject, 5 + offset, reading(2_000))
+        .expect("the current version the device was shown");
+    let shown = attention
+        .review_state(&phone, &device, &subject)
+        .expect("read")
+        .expect("the subject is one the device reaches");
+    assert!(!shown.outstanding);
+}
+
+/// A turn that completes, with the version the record gives it.
+fn turn_ended(sequence: u64, at_ms: u64, version: u64) -> SourceEvent {
+    event(
+        AttentionSource::Semantic,
+        sequence,
+        at_ms,
+        EventKind::TurnCompleted {
+            session_id: session(1),
+            turn_id: AgentTurnId::new("turn-1").expect("an identifier"),
+            version,
+            change_set: None,
+            summary: "rewrote the parser".to_owned(),
+        },
+    )
+}
+
+/// KR-REQ-10.49: a completed turn's version is a record's sequence, which every other record
+/// shares, so a device whose history starts at a moment is shown a number for it that carries no
+/// distance and can be compared for equality and for nothing else. A turn that ends twice, with
+/// records between that the device is not shown, shows two such numbers; only the current one and
+/// the one the device last acknowledged take, and an older number is refused in the device's
+/// numbers whether it is lower than the current one or higher.
+#[test]
+fn a_turn_that_ends_twice_shows_two_numbers_that_carry_no_distance_and_only_two_take() {
+    let mut attention = engine();
+    let subject = turn_subject();
+    let key = kr_attention::review::subject_key(&subject);
+    let phone = actor("device:phone");
+    let bound = NOON + 150;
+    let admits = |_: SessionId| true;
+    let none = |_: ChangeSetId| None;
+    let device = a_device(&admits, bound, &none);
+    let token = |attention: &Attention, version: u64| {
+        attention
+            .engine()
+            .expect("the store is this owner's")
+            .key_secret()
+            .turn_token(&key, version, bound)
+    };
+    let shown_current = |attention: &Attention| {
+        attention
+            .review_state(&phone, &device, &subject)
+            .expect("read")
+            .expect("the subject is one the device reaches")
+            .current_version
+            .get()
+    };
+
+    attention
+        .apply(&turn_ended(1, 200, 12), reading(0))
+        .expect("the store records the decision");
+    assert_eq!(shown_current(&attention), token(&attention, 12));
+    assert_ne!(shown_current(&attention), 12);
+    attention
+        .apply(&turn_ended(2, 300, 31), reading(0))
+        .expect("the store records the decision");
+    let current = token(&attention, 31);
+    assert_eq!(shown_current(&attention), current);
+
+    let older: Vec<u64> = (1..31).map(|version| token(&attention, version)).collect();
+    assert!(
+        older.iter().any(|stale| *stale < current),
+        "the stale numbers include one that an ordered compare would take"
+    );
+    for stale in older.into_iter().chain([12, 31, current + 1]) {
+        let refused = attention
+            .acknowledge_review(&phone, &device, &subject, stale, reading(1_000))
+            .expect_err("a number that is not the current one is refused");
+        assert_eq!(unknown_review_version(refused), (stale, current));
+    }
+    assert!(
+        attention
+            .reviews()
+            .expect("the store is this owner's")
+            .state(&phone, &subject)
+            .expect("the subject is held")
+            .acknowledged_version
+            == Nullable::null(),
+        "a refused number stores nothing"
+    );
+
+    attention
+        .acknowledge_review(&phone, &device, &subject, current, reading(1_000))
+        .expect("the current number");
+    attention
+        .apply(&turn_ended(3, 400, 40), reading(0))
+        .expect("the store records the decision");
+    let acknowledged = token(&attention, 31);
+    let newest = token(&attention, 40);
+    assert_eq!(shown_current(&attention), newest);
+    attention
+        .acknowledge_review(&phone, &device, &subject, acknowledged, reading(2_000))
+        .expect("the number the device last acknowledged takes again");
+    let state = attention
+        .review_state(&phone, &device, &subject)
+        .expect("read")
+        .expect("the subject is one the device reaches");
+    assert_eq!(
+        state.acknowledged_version,
+        Nullable::some(U64::new(acknowledged))
+    );
+    assert!(state.outstanding, "the newest version is still unread");
+    let before_two_back = token(&attention, 12);
+    let refused = attention
+        .acknowledge_review(&phone, &device, &subject, before_two_back, reading(3_000))
+        .expect_err("the first number is neither the current one nor the acknowledged one");
+    assert_eq!(unknown_review_version(refused), (before_two_back, newest));
+    attention
+        .acknowledge_review(&phone, &device, &subject, newest, reading(3_000))
+        .expect("the newest number");
+    assert!(
+        !attention
+            .review_state(&phone, &device, &subject)
+            .expect("read")
+            .expect("the subject is one the device reaches")
+            .outstanding
+    );
 }
 
 // ----- Changed since the last visit --------------------------------------------------------
@@ -2660,9 +2890,20 @@ fn a_review_subject_recorded_before_the_viewers_history_is_answered_as_one_never
         .0;
     let names: Vec<_> = listed.iter().map(|state| state.subject.clone()).collect();
     assert_eq!(names, vec![subject("after"), subject("moved")]);
+    let token_of = |attention: &Attention, name: &str, version: u64| {
+        attention
+            .engine()
+            .expect("the store is this owner's")
+            .key_secret()
+            .turn_token(
+                &kr_attention::review::subject_key(&subject(name)),
+                version,
+                NOON + 2_000,
+            )
+    };
     assert_eq!(
         listed[1].current_version.get(),
-        2,
+        token_of(&attention, "moved", 2),
         "a subject with versions before and after the bound is at the version in reach"
     );
     assert!(
@@ -2675,8 +2916,9 @@ fn a_review_subject_recorded_before_the_viewers_history_is_answered_as_one_never
         attention.acknowledge_review(&phone, &viewer, &subject("before"), 99, reading(0)),
         Err(kr_attention::Error::UnknownReviewSubject { .. })
     ));
+    let shown_one = token_of(&attention, "after", 1);
     attention
-        .acknowledge_review(&phone, &viewer, &subject("after"), 1, reading(0))
+        .acknowledge_review(&phone, &viewer, &subject("after"), shown_one, reading(0))
         .expect("a subject in reach is acknowledged");
     assert!(matches!(
         attention.review_states(

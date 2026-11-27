@@ -747,11 +747,16 @@ impl Attention {
     /// reviewed is acknowledged for the same actor at the same time, so review state and the inbox
     /// say one thing rather than two.
     ///
+    /// `version` is the number the caller names the version by: the host's own, or for a caller
+    /// whose history does not reach every moment the number it was shown. The state the answer
+    /// holds is the host's own record, in the host's own numbers; [`crate::review::shown_review`]
+    /// gives the form a caller is shown.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::Error::UnknownReviewSubject`] or [`crate::Error::UnknownReviewVersion`]
     /// when the acknowledgement names something the host does not hold or this caller may not
-    /// see, and the store's errors as [`Attention::apply`].
+    /// see, or a number it was not shown, and the store's errors as [`Attention::apply`].
     pub fn acknowledge_review(
         &mut self,
         actor: &ActorId,
@@ -1059,7 +1064,10 @@ impl Attention {
         if !self.state.reviews.shows(viewer, subject) {
             return Ok(None);
         }
-        Ok(self.state.reviews.state_for(viewer, actor, subject))
+        Ok(self
+            .state
+            .reviews
+            .state_for(viewer, self.state.engine.key_secret(), actor, subject))
     }
 
     /// Returns one page of one actor's review state, oldest first, over what this caller may see.
@@ -1077,9 +1085,14 @@ impl Attention {
         max: u64,
     ) -> Result<(Vec<ReviewState>, bool)> {
         self.live()?;
-        self.state
-            .reviews
-            .states_page(actor, viewer, session, after, max)
+        self.state.reviews.states_page(
+            actor,
+            viewer,
+            self.state.engine.key_secret(),
+            session,
+            after,
+            max,
+        )
     }
 
     /// Returns the ranges of retained events the host can no longer read.
@@ -1237,9 +1250,14 @@ fn review_in(
             subject: crate::review::subject_key(subject),
         });
     }
-    let review = state
-        .reviews
-        .acknowledge(actor, subject, version, reading.wall_ms)?;
+    let review = state.reviews.acknowledge(
+        state.engine.key_secret(),
+        viewer,
+        actor,
+        subject,
+        version,
+        reading.wall_ms,
+    )?;
     if !review.outstanding
         && let ReviewSubject::CompletedTurn {
             session_id,

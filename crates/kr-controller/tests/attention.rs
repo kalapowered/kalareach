@@ -1616,7 +1616,14 @@ async fn a_paired_device_is_served_the_group_under_its_grant() {
         )
         .await
         .expect("a device's review read is served");
-    assert!(reviews.reviews.iter().any(|state| state.subject == subject));
+    // The grant has no lower bound, so the device is shown a number for the turn's version and
+    // sends that one back.
+    let shown_version = reviews
+        .reviews
+        .iter()
+        .find(|state| state.subject == subject)
+        .expect("the device is listed the turn")
+        .current_version;
     let seen: VisitChangedResult = viewing
         .read(
             Method::VisitChanged,
@@ -1651,7 +1658,7 @@ async fn a_paired_device_is_served_the_group_under_its_grant() {
         &ReviewAcknowledgeParams {
             session_id,
             subject: subject.clone(),
-            version: U64::new(1),
+            version: shown_version,
         },
     )
     .await
@@ -2240,6 +2247,100 @@ async fn a_review_subject_recorded_before_a_devices_pairing_is_answered_to_it_as
             .any(|state| state.subject == subject),
         "the owner is shown it"
     );
+    host.stop().await;
+}
+
+/// KR-REQ-10.49: a device whose history starts at a moment is shown a number for a completed turn's
+/// version that carries no order, and the host takes it back by equality. A turn that ends again
+/// shows a new number that may be lower than the one the device last acknowledged, and the number
+/// it acknowledged still takes, because the host does not compare the two by size; the host's own
+/// number for the version is refused in the device's numbers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_completed_turn_is_acknowledged_by_a_number_that_carries_no_order() {
+    let owner_keys = DeviceKeys::generate().expect("owner keys");
+    let host = net_support::Host::start(&owner_keys).await;
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let subject = turn_subject(session_id);
+    let (_phone, device) =
+        net_support::paired_device(&host, &owner_keys, &[ActionRight::SessionView]).await;
+    let shown = || async {
+        let reviews: ReviewReadResult = device
+            .read(
+                Method::ReviewRead,
+                &ReviewReadParams {
+                    session_id: Nullable::null(),
+                    subject: Nullable::null(),
+                    max_reviews: U64::new(50),
+                    after: Nullable::null(),
+                },
+            )
+            .await
+            .expect("a device's review read is served");
+        reviews
+            .reviews
+            .into_iter()
+            .find(|state| state.subject == subject)
+            .expect("the subject was recorded after the device's history began")
+    };
+    let (device_ref, host_ref) = (&device, &host);
+    let acknowledge = |version: u64| async move {
+        let params = ReviewAcknowledgeParams {
+            session_id,
+            subject: turn_subject(session_id),
+            version: U64::new(version),
+        };
+        device_mutation::<ReviewAcknowledgeResult>(
+            device_ref,
+            session_target(host_ref, session_id),
+            Method::ReviewAcknowledge,
+            &params,
+        )
+        .await
+    };
+
+    host.controller()
+        .attention()
+        .observe(&[turn(session_id, 1)])
+        .expect("the store records the turn");
+    let first = shown().await.current_version.get();
+    assert_ne!(first, 1, "the device is not shown the record's own number");
+    acknowledge(first)
+        .await
+        .expect("the number the device was shown");
+
+    // The turn ends again, until the number the device is shown for it is below the one it
+    // acknowledged: an ordered compare would refuse the acknowledged number then.
+    let mut latest = None;
+    for version in 2..=60 {
+        host.controller()
+            .attention()
+            .observe(&[turn(session_id, version)])
+            .expect("the store records the turn");
+        let current = shown().await.current_version.get();
+        if current < first {
+            latest = Some((version, current));
+            break;
+        }
+    }
+    let (version, current) = latest.expect("some later version is shown a number below the first");
+    acknowledge(first)
+        .await
+        .expect("the number the device acknowledged takes again, whatever its size");
+    let state = shown().await;
+    assert_eq!(state.acknowledged_version, Nullable::some(U64::new(first)));
+    assert!(state.outstanding, "the later version is not read yet");
+
+    let refused = acknowledge(version)
+        .await
+        .expect_err("the host's own number is not one the device was shown");
+    assert!(
+        refused.to_string().contains(&current.to_string()),
+        "the refusal states the number shown: {refused}"
+    );
+    acknowledge(current)
+        .await
+        .expect("the number shown for the current version");
+    assert!(!shown().await.outstanding);
     host.stop().await;
 }
 

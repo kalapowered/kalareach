@@ -30,9 +30,11 @@ use std::collections::BTreeMap;
 
 use kr_protocol::attention::{MAX_REVIEW_SUBJECTS, ReviewState, ReviewSubject};
 use kr_protocol::ids::{ActorId, SessionId};
+use kr_protocol::numbering::Offset;
 use kr_protocol::scalars::{Nullable, TimestampMs, U64};
 
 use crate::error::{Error, Result};
+use crate::key::KeySecret;
 
 /// Returns the canonical key one subject is stored under.
 ///
@@ -73,19 +75,102 @@ fn reaches_version_of(viewer: &crate::scope::Viewer<'_>, held: &Subject) -> bool
     }
 }
 
-/// What a caller is shown of one state: an acknowledgement of a version of a change set that lies
-/// below the first one the caller's history reaches is left out, and the work stays outstanding as
-/// the host records it, so that a caller learns of no version beyond its history from what it has
-/// read.
-fn shown_state(viewer: &crate::scope::Viewer<'_>, mut state: ReviewState) -> ReviewState {
-    if let ReviewSubject::ChangeSet { change_set_id, .. } = &state.subject
-        && let Some(read) = state.acknowledged_version.0
-        && !viewer.reaches_version(*change_set_id, read.get())
-    {
-        state.acknowledged_version = Nullable::null();
-        state.acknowledged_at_ms = Nullable::null();
+/// What a caller is shown of one state, or none when the caller's history does not reach the
+/// version the state is at.
+///
+/// A caller whose history reaches every moment is shown the host's own numbers. Any other is shown
+/// a version of a change set as the host's number plus an offset that the change set, the moment
+/// its history starts at and the host's secret fix, and a completed turn's version as a number
+/// that stands for it and says nothing of the turn's other versions. An acknowledgement of a
+/// version of a change set that lies below the first one the caller's history reaches is left out,
+/// and the work stays outstanding as the host records it, so that a caller learns of no version
+/// beyond its history from what it has read.
+#[must_use]
+pub fn shown_review(
+    viewer: &crate::scope::Viewer<'_>,
+    secret: &KeySecret,
+    mut state: ReviewState,
+) -> Option<ReviewState> {
+    let Some(bound) = viewer.numbering_bound() else {
+        return Some(state);
+    };
+    let current = state.current_version.get();
+    let read = state.acknowledged_version.0.map(U64::get);
+    match state.subject.clone() {
+        ReviewSubject::ChangeSet { change_set_id, .. } => {
+            let floor = viewer.change_set_floor(change_set_id)?;
+            if current < floor {
+                return None;
+            }
+            let numbers = Offset::new(
+                secret.change_set_offset(change_set_id, bound),
+                floor,
+                current,
+            );
+            state.current_version = U64::new(numbers.shown(current));
+            match read {
+                Some(read) if read >= floor => {
+                    state.acknowledged_version = Nullable::some(U64::new(numbers.shown(read)));
+                }
+                _ => {
+                    state.acknowledged_version = Nullable::null();
+                    state.acknowledged_at_ms = Nullable::null();
+                }
+            }
+        }
+        ReviewSubject::CompletedTurn { .. } => {
+            let key = subject_key(&state.subject);
+            state.current_version = U64::new(secret.turn_token(&key, current, bound));
+            state.acknowledged_version =
+                Nullable(read.map(|read| U64::new(secret.turn_token(&key, read, bound))));
+        }
     }
-    state
+    Some(state)
+}
+
+/// The version of the subject that `sent` stands for, when the caller was shown it, and the
+/// refusal that states the numbers `sent` and shown when it was not.
+///
+/// A caller whose history reaches every moment sends the host's own number, and any number up to
+/// the current one stands for itself. Any other sends what it was shown: for a change set, a
+/// number that gives back a version from the first one its history reaches to the current one, and
+/// for a completed turn, the number of the current version or of the version it last
+/// acknowledged. A turn's numbers carry no order, so they are compared for equality and never
+/// otherwise.
+fn version_sent(
+    viewer: &crate::scope::Viewer<'_>,
+    secret: &KeySecret,
+    held: &Subject,
+    key: &str,
+    acknowledged: Option<u64>,
+    sent: u64,
+) -> Result<u64> {
+    let refused = |current: u64| Error::UnknownReviewVersion {
+        subject: key.to_owned(),
+        version: sent,
+        current,
+    };
+    let Some(bound) = viewer.numbering_bound() else {
+        return if sent > held.version {
+            Err(refused(held.version))
+        } else {
+            Ok(sent)
+        };
+    };
+    match &held.subject {
+        ReviewSubject::ChangeSet { change_set_id, .. } => {
+            let offset = secret.change_set_offset(*change_set_id, bound);
+            viewer
+                .change_set_floor(*change_set_id)
+                .and_then(|floor| Offset::new(offset, floor, held.version).cursor(sent))
+                .ok_or_else(|| refused(held.version.saturating_add(offset)))
+        }
+        ReviewSubject::CompletedTurn { .. } => [Some(held.version), acknowledged]
+            .into_iter()
+            .flatten()
+            .find(|version| secret.turn_token(key, *version, bound) == sent)
+            .ok_or_else(|| refused(secret.turn_token(key, held.version, bound))),
+    }
 }
 
 /// One subject, at the version the host holds.
@@ -171,16 +256,25 @@ impl Reviews {
 
     /// Records that one actor read one subject at one version.
     ///
+    /// `sent` is the number the caller names the version by: the host's own for a caller whose
+    /// history reaches every moment, and for any other the number it was shown (see
+    /// [`shown_review`]). The version stored is the one that number stands for, so what is stored
+    /// is always a version the subject holds and the caller's history reaches.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::UnknownReviewSubject`] when the host holds no version of the subject, and
-    /// [`Error::UnknownReviewVersion`] when the version is beyond the one it holds. Acknowledging
-    /// a version nobody produced would close review work that was never presented.
+    /// [`Error::UnknownReviewVersion`] when `sent` is not a number the caller was shown, which
+    /// states the number sent and the one the caller is shown for the version the host holds, and
+    /// stores nothing. Acknowledging a version nobody presented would close review work that was
+    /// never presented.
     pub fn acknowledge(
         &mut self,
+        secret: &KeySecret,
+        viewer: &crate::scope::Viewer<'_>,
         actor: &ActorId,
         subject: &ReviewSubject,
-        version: u64,
+        sent: u64,
         at_ms: TimestampMs,
     ) -> Result<ReviewState> {
         let key = subject_key(subject);
@@ -190,13 +284,12 @@ impl Reviews {
             .ok_or_else(|| Error::UnknownReviewSubject {
                 subject: key.clone(),
             })?;
-        if version > held.version {
-            return Err(Error::UnknownReviewVersion {
-                subject: key,
-                version,
-                current: held.version,
-            });
-        }
+        let acknowledged = self
+            .acks
+            .get(actor)
+            .and_then(|acks| acks.get(&key))
+            .map(|ack| ack.version);
+        let version = version_sent(viewer, secret, held, &key, acknowledged, sent)?;
         let entry = self.acks.entry(actor.clone()).or_default();
         let record = entry
             .entry(key.clone())
@@ -228,16 +321,17 @@ impl Reviews {
 
     /// Returns one actor's state for one subject, as this caller is shown it.
     ///
-    /// See [`shown_state`] for what is left out of it.
+    /// See [`shown_review`] for what the caller is shown.
     #[must_use]
     pub fn state_for(
         &self,
         viewer: &crate::scope::Viewer<'_>,
+        secret: &KeySecret,
         actor: &ActorId,
         subject: &ReviewSubject,
     ) -> Option<ReviewState> {
         self.state_of(actor, &subject_key(subject))
-            .map(|state| shown_state(viewer, state))
+            .and_then(|state| shown_review(viewer, secret, state))
     }
 
     /// Returns one page of one actor's state, oldest first, over the subjects this caller may see.
@@ -257,6 +351,7 @@ impl Reviews {
         &self,
         actor: &ActorId,
         viewer: &crate::scope::Viewer<'_>,
+        secret: &KeySecret,
         session: Option<SessionId>,
         after: Option<&ReviewSubject>,
         max: u64,
@@ -279,7 +374,7 @@ impl Reviews {
             .skip(start)
             .take(bound)
             .filter_map(|key| self.state_of(actor, key))
-            .map(|state| shown_state(viewer, state))
+            .filter_map(|state| shown_review(viewer, secret, state))
             .collect();
         let more = ordered.len() > start.saturating_add(page.len());
         Ok((page, more))

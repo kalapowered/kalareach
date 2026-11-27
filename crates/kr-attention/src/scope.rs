@@ -138,6 +138,18 @@ impl Viewer<'_> {
         }
     }
 
+    /// The first version of a change set that this caller's history reaches, as the host read it
+    /// from the store of change sets, or none when the host read none: for the owner and for a
+    /// caller whose history reaches every moment that is no version in particular, and the host
+    /// shows such a caller its own numbers.
+    #[must_use]
+    pub fn change_set_floor(&self, change_set_id: ChangeSetId) -> Option<u64> {
+        match self {
+            Self::Owner => None,
+            Self::Device(scope) => (scope.change_set_floor)(change_set_id),
+        }
+    }
+
     /// The earliest moment, in UTC milliseconds, this caller's history reaches back to: none for the
     /// owner, whose reaches back to every moment, and the grant's own for a device.
     #[must_use]
