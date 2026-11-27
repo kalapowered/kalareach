@@ -126,6 +126,7 @@ impl AttentionModule {
         if self.change_sets_started.set(()).is_err() {
             return;
         }
+        let _ = self.change_set_service.set(Arc::downgrade(&service));
         // Set before the first pass reads the store, so a version recorded while it reads wakes the
         // pass after it.
         let wake = Arc::clone(&self.change_sets_wake);

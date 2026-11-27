@@ -61,6 +61,33 @@ pub const fn subject_session(subject: &ReviewSubject) -> SessionId {
     }
 }
 
+/// Whether a caller's history reaches the version a subject is at: every subject of a completed
+/// turn is, and a change set's is when the version is at or above the first one the history
+/// reaches.
+fn reaches_version_of(viewer: &crate::scope::Viewer<'_>, held: &Subject) -> bool {
+    match &held.subject {
+        ReviewSubject::ChangeSet { change_set_id, .. } => {
+            viewer.reaches_version(*change_set_id, held.version)
+        }
+        ReviewSubject::CompletedTurn { .. } => true,
+    }
+}
+
+/// What a caller is shown of one state: an acknowledgement of a version of a change set that lies
+/// below the first one the caller's history reaches is left out, and the work stays outstanding as
+/// the host records it, so that a caller learns of no version beyond its history from what it has
+/// read.
+fn shown_state(viewer: &crate::scope::Viewer<'_>, mut state: ReviewState) -> ReviewState {
+    if let ReviewSubject::ChangeSet { change_set_id, .. } = &state.subject
+        && let Some(read) = state.acknowledged_version.0
+        && !viewer.reaches_version(*change_set_id, read.get())
+    {
+        state.acknowledged_version = Nullable::null();
+        state.acknowledged_at_ms = Nullable::null();
+    }
+    state
+}
+
 /// One subject, at the version the host holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
@@ -193,10 +220,24 @@ impl Reviews {
             .map(|held| held.version)
     }
 
-    /// Returns one actor's state for one subject.
+    /// Returns one actor's state for one subject, as the host records it.
     #[must_use]
     pub fn state(&self, actor: &ActorId, subject: &ReviewSubject) -> Option<ReviewState> {
         self.state_of(actor, &subject_key(subject))
+    }
+
+    /// Returns one actor's state for one subject, as this caller is shown it.
+    ///
+    /// See [`shown_state`] for what is left out of it.
+    #[must_use]
+    pub fn state_for(
+        &self,
+        viewer: &crate::scope::Viewer<'_>,
+        actor: &ActorId,
+        subject: &ReviewSubject,
+    ) -> Option<ReviewState> {
+        self.state_of(actor, &subject_key(subject))
+            .map(|state| shown_state(viewer, state))
     }
 
     /// Returns one page of one actor's state, oldest first, over the subjects this caller may see.
@@ -238,6 +279,7 @@ impl Reviews {
             .skip(start)
             .take(bound)
             .filter_map(|key| self.state_of(actor, key))
+            .map(|state| shown_state(viewer, state))
             .collect();
         let more = ordered.len() > start.saturating_add(page.len());
         Ok((page, more))
@@ -258,6 +300,7 @@ impl Reviews {
                 session.is_none_or(|session_id| owner == session_id)
                     && viewer.sees_session(owner)
                     && viewer.reaches(Some(held.at_ms))
+                    && reaches_version_of(viewer, held)
             })
             .map(|(key, held)| (held.sequence, key.clone()))
             .collect();
@@ -266,8 +309,8 @@ impl Reviews {
     }
 
     /// Returns whether this caller may be shown a subject: it may see the session the subject
-    /// belongs to, and its history reaches back to the moment the subject's current version was
-    /// recorded.
+    /// belongs to, its history reaches back to the moment the subject's current version was
+    /// recorded, and for a change set it reaches that version.
     ///
     /// A subject the store does not hold is not one the caller may be shown, and is answered as
     /// such, so that a caller learns nothing of what exists beyond its reach.
@@ -277,7 +320,35 @@ impl Reviews {
             && self
                 .subjects
                 .get(&subject_key(subject))
-                .is_some_and(|held| viewer.reaches(Some(held.at_ms)))
+                .is_some_and(|held| {
+                    viewer.reaches(Some(held.at_ms)) && reaches_version_of(viewer, held)
+                })
+    }
+
+    /// Returns the change sets of the subjects this caller may see by the session and the date,
+    /// whatever version they hold: the ones whose first reached version has to be read before the
+    /// caller is shown any of them.
+    #[must_use]
+    pub fn candidate_change_sets(
+        &self,
+        viewer: &crate::scope::Viewer<'_>,
+        session: Option<SessionId>,
+    ) -> std::collections::BTreeSet<kr_protocol::ids::ChangeSetId> {
+        self.subjects
+            .values()
+            .filter_map(|held| match &held.subject {
+                ReviewSubject::ChangeSet {
+                    session_id,
+                    change_set_id,
+                } if session.is_none_or(|asked| asked == *session_id)
+                    && viewer.sees_session(*session_id)
+                    && viewer.reaches(Some(held.at_ms)) =>
+                {
+                    Some(*change_set_id)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Returns every subject the host holds a version of.

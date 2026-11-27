@@ -1059,7 +1059,7 @@ impl Attention {
         if !self.state.reviews.shows(viewer, subject) {
             return Ok(None);
         }
-        Ok(self.state.reviews.state(actor, subject))
+        Ok(self.state.reviews.state_for(viewer, actor, subject))
     }
 
     /// Returns one page of one actor's review state, oldest first, over what this caller may see.

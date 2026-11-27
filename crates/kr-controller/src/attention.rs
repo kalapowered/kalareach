@@ -199,6 +199,21 @@ const AUTOMATION_EVERY: Duration = Duration::from_secs(2);
 /// The workflow journal's attention records one read takes.
 const AUTOMATION_PAGE: usize = 256;
 
+/// The first version of each change set that a device's history reaches, as the host read it from
+/// the store of change sets before it took the attention store.
+///
+/// A change set that has no entry, or an entry with no version, shows no version of it to the
+/// device: the table is read for the change sets a request names, and a version recorded after it
+/// was read is shown from the next request.
+#[derive(Clone, Debug, Default)]
+pub struct Floors(Arc<BTreeMap<kr_protocol::ids::ChangeSetId, Option<u64>>>);
+
+impl Floors {
+    fn floor(&self, change_set_id: kr_protocol::ids::ChangeSetId) -> Option<u64> {
+        self.0.get(&change_set_id).copied().flatten()
+    }
+}
+
 /// Who is asking, in a form that can travel to a task of its own.
 #[derive(Clone, Debug)]
 pub enum Caller {
@@ -218,6 +233,9 @@ pub enum Caller {
         sessions: kr_protocol::grant::SessionSelector,
         /// What the grant's history reaches, decided by the one filter every delivery path asks.
         history: HistoryFilter,
+        /// The first version of each change set that the history reaches, for a request that is
+        /// shown review subjects of change sets: see [`AttentionModule::with_floors`].
+        floors: Floors,
     },
 }
 
@@ -241,7 +259,21 @@ impl Caller {
                 &grant.history.clone().from_start(started_at_ms),
                 true,
             )),
+            floors: Floors::default(),
         }
+    }
+
+    /// The same caller with the first versions of change sets that the host read for one request.
+    #[must_use]
+    fn with_floors_table(
+        &self,
+        table: BTreeMap<kr_protocol::ids::ChangeSetId, Option<u64>>,
+    ) -> Self {
+        let mut caller = self.clone();
+        if let Self::Device { floors, .. } = &mut caller {
+            *floors = Floors(Arc::new(table));
+        }
+        caller
     }
 
     /// Whether this caller's authority reaches back to every moment, so that nothing a record or a
@@ -289,14 +321,17 @@ impl Caller {
                 host_manage,
                 sessions,
                 history,
+                floors,
             } => {
                 let admits = |session_id: SessionId| sessions.admits(session_id);
+                let floor = |change_set_id| floors.floor(change_set_id);
                 with(&Viewer::Device(DeviceScope {
                     grant_id: *grant_id,
                     session_view: *session_view,
                     automation_manage: *automation_manage,
                     host_manage: *host_manage,
                     admits_session: &admits,
+                    change_set_floor: &floor,
                     // A grant whose history reaches back to no moment reaches no dated item.
                     history_from_ms: history
                         .first_moment(Surface::ChangedSinceLastVisit)
@@ -785,6 +820,10 @@ pub struct AttentionModule {
     change_sets: std::sync::Mutex<change_sets::ChangeSetPass>,
     /// Set once the change-set store is being read, so it is read by one loop.
     change_sets_started: std::sync::OnceLock<()>,
+    /// The change-set service, held weakly, which the first versions a device's history reaches
+    /// are read from. Unset until the store is being read, and then nothing of a change set's
+    /// versions is shown to a device whose history does not reach every moment.
+    change_set_service: std::sync::OnceLock<std::sync::Weak<kr_changeset::ChangeSetService>>,
     /// Held for the whole of one pass over the change-set store, so passes do not overlap.
     change_sets_pass: tokio::sync::Mutex<()>,
     /// Whether a version waits for a session this daemon does not hold yet.
@@ -937,6 +976,7 @@ impl AttentionModule {
             automation_task: std::sync::Mutex::new(None),
             change_sets: std::sync::Mutex::new(change_sets::ChangeSetPass::default()),
             change_sets_started: std::sync::OnceLock::new(),
+            change_set_service: std::sync::OnceLock::new(),
             change_sets_pass: tokio::sync::Mutex::new(()),
             change_sets_waiting: AtomicBool::new(false),
             change_sets_wake: Arc::new(tokio::sync::Notify::new()),
@@ -1491,6 +1531,9 @@ impl AttentionModule {
             }
             Method::ReviewRead => {
                 let params: ReviewReadParams = typed(&request.params)?;
+                let caller = &self
+                    .with_floors(caller, params.session_id.0, params.subject.as_ref())
+                    .await?;
                 let store = self.store()?;
                 let (reviews, more) = match params.subject.as_ref() {
                     Some(subject) => (
@@ -2363,6 +2406,16 @@ impl AttentionModule {
         carried: &crate::authority::AdmittedMutation,
         copied: &mut bool,
     ) -> Answer<ParamsValue> {
+        let floored;
+        let caller = if method == Method::ReviewAcknowledge {
+            let params: ReviewAcknowledgeParams = typed(&mutation.params)?;
+            floored = self
+                .with_floors(caller, None, Some(&params.subject))
+                .await?;
+            &floored
+        } else {
+            caller
+        };
         self.check_mutation(caller, actor, mutation, method)?;
         let key = action_key(actor, mutation, method)?;
         let reading = self.reading();
@@ -2827,6 +2880,70 @@ impl AttentionModule {
         let store = self.store()?;
         let engine = store.engine().map_err(refusal)?;
         Ok(engine.key_secret().change_set_offset(change_set_id, bound))
+    }
+
+    /// Returns the caller with the first version of each change set that its history reaches, for
+    /// a request that is shown review subjects: the one `subject` names, or, when none is named,
+    /// every change set of a subject the caller may see by the session and the date.
+    ///
+    /// The table is read before the attention store is held, from the change-set service, so that
+    /// nothing in the hold reads the change-set store and no lock is taken from the one to the
+    /// other. It holds one entry for each distinct change set that a request names, which is at
+    /// most the number of change sets with a review subject, and each entry is one read of that
+    /// change set's retained dates, which the service keeps and scans again only after another
+    /// writer changed them. A subject recorded after the table was read is shown from the next
+    /// request; a change set without an entry shows none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal for a store that cannot be asked or a read that did not finish.
+    pub(crate) async fn with_floors(
+        &self,
+        caller: &Caller,
+        session: Option<SessionId>,
+        subject: Option<&ReviewSubject>,
+    ) -> Answer<Caller> {
+        let Some(bound) = caller.view(|viewer| viewer.numbering_bound()) else {
+            return Ok(caller.clone());
+        };
+        let wanted: BTreeSet<kr_protocol::ids::ChangeSetId> = match subject {
+            Some(ReviewSubject::ChangeSet { change_set_id, .. }) => {
+                BTreeSet::from([*change_set_id])
+            }
+            Some(ReviewSubject::CompletedTurn { .. }) => BTreeSet::new(),
+            None => {
+                let store = self.store()?;
+                let reviews = store.reviews().map_err(refusal)?;
+                caller.view(|viewer| reviews.candidate_change_sets(viewer, session))
+            }
+        };
+        let service = self
+            .change_set_service
+            .get()
+            .and_then(std::sync::Weak::upgrade);
+        let table = tokio::task::spawn_blocking(move || {
+            wanted
+                .into_iter()
+                .map(|change_set_id| {
+                    let floor = service.as_ref().and_then(|service| {
+                        service
+                            .reach_floor(change_set_id, TimestampMs::new(bound))
+                            .ok()
+                            .flatten()
+                            .map(|version| version.get())
+                    });
+                    (change_set_id, floor)
+                })
+                .collect::<BTreeMap<_, _>>()
+        })
+        .await
+        .map_err(|_| {
+            ProtocolError::new(
+                ErrorCode::OutcomeUnknown,
+                "this host could not read the versions this caller's history reaches",
+            )
+        })?;
+        Ok(caller.with_floors_table(table))
     }
 
     /// Returns the key one session's fingerprints are made under, derived from the store's own
@@ -5770,6 +5887,7 @@ pub(crate) mod tests {
                 },
                 true,
             )),
+            floors: Floors::default(),
         }
     }
 

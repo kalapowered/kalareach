@@ -7362,3 +7362,165 @@ async fn a_version_dated_before_the_bound_is_refused_by_its_date_though_the_floo
     );
     recorded.stop().await;
 }
+
+/// KR-REQ-10.49: through the door, a review subject of a change set whose current version lies
+/// below the first version a device's history reaches is not listed to the device and is answered
+/// to an acknowledgement as one the host never held, though the moment the host recorded it lies
+/// inside the history. Two sessions each hold a subject of one change set, session A at version 2
+/// and session B at version 3, for a device whose history starts when version 3 was captured: B's
+/// subject is listed and A's is not, and a device whose history starts at the beginning of time is
+/// shown both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn a_review_subject_below_the_first_version_a_devices_history_reaches_is_not_listed_or_acknowledged()
+ {
+    use kr_attention::event::{EventCursor, EventKind, SourceEvent};
+    use kr_protocol::attention::{
+        AttentionSource, ReviewAcknowledgeParams, ReviewReadParams, ReviewReadResult, ReviewSubject,
+    };
+    use kr_protocol::ids::{ChangeSetVersion, SessionEpoch};
+    use kr_protocol::scalars::{TimestampMs, U64};
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let service = recorded.host.controller().changesets().service().clone();
+    let change_set_id = captured_into(&mut recorded, Nullable::null())
+        .await
+        .version
+        .change_set_id;
+    for _ in 0..2 {
+        captured_into(&mut recorded, Nullable::some(change_set_id)).await;
+    }
+    let dates: Vec<u64> = (1..=3)
+        .map(|number| {
+            service
+                .record(change_set_id, Some(ChangeSetVersion::new(number)))
+                .expect("the version is recorded")
+                .captured_at_ms
+                .get()
+        })
+        .collect();
+    assert!(dates[0] < dates[1] && dates[1] < dates[2], "{dates:?}");
+    let bound = TimestampMs::new(dates[2]);
+    assert_eq!(
+        service
+            .reach_floor(change_set_id, bound)
+            .expect("the floor is read")
+            .map(|floor| floor.get()),
+        Some(3),
+        "a history that starts when the third version was captured reaches that one alone"
+    );
+
+    // The host heard of each session's version after the history starts, so its date does not
+    // keep either subject from the device.
+    let (a, b) = (
+        SessionId::new(kr_ipc::new_uuid()),
+        SessionId::new(kr_ipc::new_uuid()),
+    );
+    let heard_at = TimestampMs::new(kr_ipc::now_ms().get());
+    let events: Vec<SourceEvent> = [(a, 2_u64, 1_u64), (b, 3, 2)]
+        .into_iter()
+        .map(|(session_id, version, sequence)| {
+            SourceEvent::new(
+                EventCursor::in_session(session_id, AttentionSource::Semantic, sequence),
+                heard_at,
+                EventKind::ChangeSetCaptured {
+                    session_id,
+                    change_set_id,
+                    version,
+                    summary: String::new(),
+                },
+            )
+        })
+        .collect();
+    recorded
+        .host
+        .controller()
+        .attention()
+        .observe(&events)
+        .expect("the store records both versions");
+    let subject_of = |session_id: SessionId| ReviewSubject::ChangeSet {
+        session_id,
+        change_set_id,
+    };
+    let listing = ReviewReadParams {
+        session_id: Nullable::null(),
+        subject: Nullable::null(),
+        max_reviews: U64::new(50),
+        after: Nullable::null(),
+    };
+    let of_this_change_set = |read: ReviewReadResult| -> Vec<ReviewSubject> {
+        read.reviews
+            .into_iter()
+            .map(|state| state.subject)
+            .filter(|subject| {
+                matches!(subject, ReviewSubject::ChangeSet { change_set_id: id, .. } if *id == change_set_id)
+            })
+            .collect()
+    };
+
+    let (_whole, whole_session) = recorded.device(|_| {}).await;
+    let from_the_start = of_this_change_set(
+        whole_session
+            .read(Method::ReviewRead, &listing)
+            .await
+            .expect("a device from the start of time reads the reviews"),
+    );
+    assert_eq!(from_the_start.len(), 2, "{from_the_start:?}");
+
+    let (_device, session) = recorded
+        .device(|grant| grant.history.lower_bound_ms = Nullable::some(bound))
+        .await;
+    let listed = of_this_change_set(
+        session
+            .read(Method::ReviewRead, &listing)
+            .await
+            .expect("a device reads the reviews"),
+    );
+    assert_eq!(listed, vec![subject_of(b)]);
+
+    let acknowledge = |session_id: SessionId, version: u64| {
+        let params = ReviewAcknowledgeParams {
+            session_id,
+            subject: subject_of(session_id),
+            version: U64::new(version),
+        };
+        let session = &session;
+        async move {
+            session
+                .mutate(
+                    Method::ReviewAcknowledge,
+                    ActionTarget {
+                        session_id: Nullable::some(session_id),
+                        session_epoch: Nullable::some(SessionEpoch::new(1)),
+                        ..ActionTarget::environment(env)
+                    },
+                    None,
+                    &ParamsValue::empty(),
+                    &params,
+                    LIFETIME,
+                )
+                .await
+        }
+    };
+    let refused = acknowledge(a, 2)
+        .await
+        .expect_err("a subject below the first version the device reaches is not one it may read");
+    let never_held = acknowledge(SessionId::new(kr_ipc::new_uuid()), 2)
+        .await
+        .expect_err("a subject the host never held");
+    assert_eq!(
+        refused.code(),
+        never_held.code(),
+        "{refused} / {never_held}"
+    );
+    assert!(
+        !said(&refused).contains("version"),
+        "the refusal says nothing of the version the host holds: {refused}"
+    );
+    recorded.stop().await;
+}

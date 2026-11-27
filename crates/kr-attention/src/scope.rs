@@ -23,7 +23,7 @@
 //! of none ([`Viewer::sees_gap`]).
 
 use kr_protocol::attention::{AttentionGap, AttentionSource};
-use kr_protocol::ids::{GrantId, SessionId};
+use kr_protocol::ids::{ChangeSetId, GrantId, SessionId};
 use kr_protocol::scalars::TimestampMs;
 
 use crate::engine::Item;
@@ -44,6 +44,11 @@ pub struct DeviceScope<'a> {
     /// first seen before it is not the device's to be told of. A grant whose history reaches back
     /// to no moment at all sets the latest one there is.
     pub history_from_ms: u64,
+    /// The first version of a change set that the grant's history reaches, as the host read it
+    /// before it took the store, or none for a change set it read no such version of or did not
+    /// read at all: nothing of a version of that change set is shown to the device then. It is not
+    /// asked for a grant whose history reaches back to every moment.
+    pub change_set_floor: &'a dyn Fn(ChangeSetId) -> Option<u64>,
 }
 
 impl core::fmt::Debug for DeviceScope<'_> {
@@ -114,6 +119,21 @@ impl Viewer<'_> {
             Self::Owner => true,
             Self::Device(scope) => {
                 first_seen.is_some_and(|first_seen| first_seen.get() >= scope.history_from_ms)
+            }
+        }
+    }
+
+    /// Whether this caller's history reaches one version of a change set: every version of it for
+    /// a caller whose history reaches every moment, and for any other the versions from the first
+    /// one its history reaches, which is read from the store of change sets and not from the date
+    /// the host recorded a version of a review subject.
+    #[must_use]
+    pub fn reaches_version(&self, change_set_id: ChangeSetId, version: u64) -> bool {
+        match self {
+            Self::Owner => true,
+            Self::Device(scope) => {
+                self.reaches_every_moment()
+                    || (scope.change_set_floor)(change_set_id).is_some_and(|floor| version >= floor)
             }
         }
     }

@@ -1675,6 +1675,160 @@ fn a_turn_s_change_set_carries_its_own_version() {
     assert_eq!(versions, vec![2, 9], "each subject is at its own version");
 }
 
+/// A device whose history reaches back to `history_from_ms`, over every session, whose grant
+/// reaches the versions of a change set from the number `floor` gives, when it gives one.
+fn a_device<'a>(
+    admits: &'a dyn Fn(SessionId) -> bool,
+    history_from_ms: u64,
+    floor: &'a dyn Fn(ChangeSetId) -> Option<u64>,
+) -> Viewer<'a> {
+    Viewer::Device(DeviceScope {
+        grant_id: GrantId::new(Uuid::from_bytes([1; 16])),
+        session_view: true,
+        automation_manage: false,
+        host_manage: false,
+        admits_session: admits,
+        history_from_ms,
+        change_set_floor: floor,
+    })
+}
+
+/// Records one version of a change set, captured for one session.
+fn change_set_captured(
+    attention: &mut Attention,
+    sequence: u64,
+    at_ms: u64,
+    session_byte: u8,
+    change_set_id: ChangeSetId,
+    version: u64,
+) {
+    attention
+        .apply(
+            &event(
+                AttentionSource::Semantic,
+                sequence,
+                at_ms,
+                EventKind::ChangeSetCaptured {
+                    session_id: session(session_byte),
+                    change_set_id,
+                    version,
+                    summary: "captured the workspace".to_owned(),
+                },
+            ),
+            reading(0),
+        )
+        .expect("the store records the decision");
+}
+
+/// KR-REQ-10.49: a review subject of a change set whose current version lies below the first
+/// version a device's history reaches is answered to that device as one the host never held, though
+/// the moment the host recorded it lies inside the history. Two sessions each hold one subject of
+/// one change set, session A at version 2 and session B at version 4, both recorded at 200 for a
+/// device whose history starts at 150 and reaches the change set from version 4: the list holds B's
+/// subject and not A's, an acknowledgement of A's is answered as of a subject never held, the
+/// session's change log still shows the capture, and the owner is shown both. A change set whose
+/// floor the host did not read is shown nothing of.
+#[test]
+fn a_review_subject_below_the_first_version_a_device_reaches_is_answered_as_one_never_held() {
+    let mut attention = engine();
+    let change_set_id = ChangeSetId::new(Uuid::from_bytes([7; 16]));
+    change_set_captured(&mut attention, 1, 200, 1, change_set_id, 2);
+    change_set_captured(&mut attention, 2, 200, 2, change_set_id, 4);
+    let subject_of = |owner: u8| ReviewSubject::ChangeSet {
+        session_id: session(owner),
+        change_set_id,
+    };
+    let (a, b) = (subject_of(1), subject_of(2));
+    let phone = actor("device:phone");
+    let admits = |_: SessionId| true;
+    let floor = |asked: ChangeSetId| (asked == change_set_id).then_some(4);
+    let none = |_: ChangeSetId| None;
+    let device = a_device(&admits, NOON + 150, &floor);
+
+    let listed = |viewer: &Viewer<'_>| -> Vec<ReviewSubject> {
+        attention
+            .review_states(&phone, viewer, None, None, MAX_REVIEW_SUBJECTS)
+            .expect("the page starts at the oldest")
+            .0
+            .into_iter()
+            .map(|state| state.subject)
+            .collect()
+    };
+    assert_eq!(listed(&device), vec![b.clone()]);
+    assert_eq!(listed(&Viewer::Owner), vec![a.clone(), b.clone()]);
+    assert_eq!(
+        attention.review_state(&phone, &device, &a).expect("read"),
+        None
+    );
+    assert!(
+        attention
+            .review_state(&phone, &device, &b)
+            .expect("read")
+            .is_some()
+    );
+    assert_eq!(
+        listed(&a_device(&admits, NOON + 150, &none)),
+        Vec::<ReviewSubject>::new(),
+        "a change set whose floor was not read is shown nothing of"
+    );
+
+    let refused = attention
+        .acknowledge_review(&phone, &device, &a, 2, reading(1_000))
+        .expect_err("a subject below the floor is not one the device may acknowledge");
+    assert!(
+        matches!(refused, kr_attention::Error::UnknownReviewSubject { .. }),
+        "{refused:?}"
+    );
+    attention
+        .acknowledge_review(&phone, &device, &b, 4, reading(1_000))
+        .expect("a subject at the floor is");
+
+    // The session's change log is the log's and shows the capture at 200 to a device that reaches
+    // it by the date.
+    let log = attention
+        .changed(&phone, &device, session(1), 100, 0, Content::Narrowed)
+        .expect("the change log is read");
+    assert_eq!(log.result.changes.len(), 1, "{:?}", log.result.changes);
+    assert_eq!(log.result.changes[0].at_ms.get(), NOON + 200);
+}
+
+/// KR-REQ-10.49: an acknowledgement of a version below the first one a device's history reaches is
+/// not shown to it, and the review work stays outstanding.
+#[test]
+fn an_acknowledgement_of_a_version_below_the_first_a_device_reaches_is_not_shown() {
+    let mut attention = engine();
+    let change_set_id = ChangeSetId::new(Uuid::from_bytes([7; 16]));
+    let subject = ReviewSubject::ChangeSet {
+        session_id: session(2),
+        change_set_id,
+    };
+    let phone = actor("device:phone");
+    change_set_captured(&mut attention, 1, 200, 2, change_set_id, 3);
+    attention
+        .review_as(&phone, &subject, 3, reading(1_000))
+        .expect("the owner's own reading of the version it holds");
+    change_set_captured(&mut attention, 2, 300, 2, change_set_id, 4);
+
+    let admits = |_: SessionId| true;
+    let reaches_from_four = |asked: ChangeSetId| (asked == change_set_id).then_some(4);
+    let reaches_from_three = |asked: ChangeSetId| (asked == change_set_id).then_some(3);
+    let state_for = |floor: &dyn Fn(ChangeSetId) -> Option<u64>| {
+        attention
+            .review_state(&phone, &a_device(&admits, NOON + 150, floor), &subject)
+            .expect("read")
+            .expect("the subject is one the device reaches")
+    };
+    let shown = state_for(&reaches_from_four);
+    assert_eq!(shown.current_version, U64::new(4));
+    assert_eq!(shown.acknowledged_version, Nullable::null());
+    assert_eq!(shown.acknowledged_at_ms, Nullable::null());
+    assert!(shown.outstanding, "the version it holds was never read");
+
+    let reached = state_for(&reaches_from_three);
+    assert_eq!(reached.acknowledged_version, Nullable::some(U64::new(3)));
+    assert!(reached.outstanding);
+}
+
 // ----- Changed since the last visit --------------------------------------------------------
 
 /// KR-REQ-10.49: the changed-since-last-visit view of a viewer whose history starts after some of
@@ -1701,6 +1855,7 @@ fn a_viewer_is_shown_the_changes_its_history_reaches_and_no_earlier_ones() {
             host_manage: false,
             admits_session: &admits_one,
             history_from_ms,
+            change_set_floor: &|_| None,
         })
     };
     let phone = actor("device:phone");
@@ -1798,6 +1953,7 @@ fn a_change_the_viewer_does_not_reach_at_the_end_of_the_log_leaves_nothing_more_
         host_manage: false,
         admits_session: &admits_one,
         history_from_ms: NOON + 2_000,
+        change_set_floor: &|_| None,
     });
     let page = attention
         .changed(
@@ -1839,6 +1995,7 @@ fn device_from(admits: &dyn Fn(SessionId) -> bool, history_from_ms: u64) -> View
         host_manage: false,
         admits_session: admits,
         history_from_ms,
+        change_set_floor: &|_| None,
     })
 }
 
@@ -2274,6 +2431,7 @@ fn automation_device_from(admits: &dyn Fn(SessionId) -> bool, history_from_ms: u
         host_manage: false,
         admits_session: admits,
         history_from_ms,
+        change_set_floor: &|_| None,
     })
 }
 
@@ -6446,6 +6604,7 @@ fn a_token_shown_to_one_device_acknowledges_nothing_for_another_device_of_the_sa
         host_manage: false,
         admits_session: &admits_two,
         history_from_ms: NOON + 90,
+        change_set_floor: &|_| None,
     });
     let (phone, tablet) = (actor("device:phone"), actor("device:tablet"));
     attention
