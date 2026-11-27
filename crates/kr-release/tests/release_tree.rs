@@ -9,11 +9,15 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use kr_protocol::update::{FileMode, ReleaseManifest};
-use kr_release::assemble::{Inputs, assemble};
+use kr_protocol::scalars::{Digest256, U64};
+use kr_protocol::update::{FileMode, MANIFEST_FILE, ReleaseFile, ReleaseManifest};
+use kr_release::assemble::{Inputs, assemble, check_files};
 use kr_release::notices::Product;
+use sha2::{Digest as _, Sha256};
 
 const COMMIT: &str = "4254aa6e62e585478ff8dcff5518f23c7263f4ce";
 
@@ -212,10 +216,71 @@ fn inputs(tree: &Path) -> Inputs {
     }
 }
 
+/// How long the tree's script may run, and how long one call of `kr-release` may, before the step
+/// that started it fails and names itself.
+const SCRIPT_BOUND: Duration = Duration::from_secs(300);
+const TOOL_BOUND: Duration = Duration::from_secs(120);
+
+/// Reads a child's output to its end on a thread of its own, so that a full pipe never holds the
+/// child.
+fn drain(mut pipe: impl std::io::Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = sender.send(bytes);
+    });
+    receiver
+}
+
+/// Runs `command` to its end within `bound` and returns what it wrote. A program still running at
+/// the bound is ended through the handle this call holds, and the step fails naming it.
+fn bounded(command: &mut Command, bound: Duration, step: &str) -> Output {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("{step}: the program does not start: {error}"));
+    let deadline = Instant::now() + bound;
+    let stdout = drain(child.stdout.take().expect("a piped output"));
+    let stderr = drain(child.stderr.take().expect("a piped error stream"));
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the state of the program") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{step}: the program was still running after {bound:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let collect = |receiver: &mpsc::Receiver<Vec<u8>>| {
+        receiver
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{step}: the program's output did not end"))
+    };
+    Output {
+        status,
+        stdout: collect(&stdout),
+        stderr: collect(&stderr),
+    }
+}
+
+/// One call of `kr-release` under the bound.
+fn tool(arguments: &[&str], step: &str) -> Output {
+    bounded(
+        Command::new(env!("CARGO_BIN_EXE_kr-release")).args(arguments),
+        TOOL_BOUND,
+        step,
+    )
+}
+
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 
 /// A tree for Windows, made by the script a release is built with from stand-in programs, with no
-/// shell package built, and the directory that holds it.
+/// shell package built, and the directory that holds it. Each program it starts runs under a bound.
 fn windows_tree() -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::Builder::new()
         .prefix("kr-release-windows-")
@@ -227,10 +292,14 @@ fn windows_tree() -> (tempfile::TempDir, PathBuf) {
         std::fs::write(programs.join(format!("{program}.exe")), "MZ").expect("a program");
     }
     let keys = directory.path().join("keys");
-    let made = kr_release_binary(&["dev-keys", "--out", keys.to_str().expect("utf-8")]);
+    let made = tool(
+        &["dev-keys", "--out", keys.to_str().expect("utf-8")],
+        "the keys of the run",
+    );
     assert!(made.status.success(), "{}", why(&made));
     let tree = directory.path().join("release");
-    let built = Command::new("bash")
+    let mut script = Command::new("bash");
+    script
         .arg(checkout().join("scripts/build-release.sh"))
         .args(["--target", WINDOWS, "--release", "0.1.0+4254aa6e62e5"])
         .args([
@@ -248,9 +317,8 @@ fn windows_tree() -> (tempfile::TempDir, PathBuf) {
         .arg("--out")
         .arg(&tree)
         .arg("--kr-release")
-        .arg(env!("CARGO_BIN_EXE_kr-release"))
-        .output()
-        .expect("the script runs");
+        .arg(env!("CARGO_BIN_EXE_kr-release"));
+    let built = bounded(&mut script, SCRIPT_BOUND, "the release script");
     assert!(built.status.success(), "{}", why(&built));
     (directory, tree)
 }
@@ -740,8 +808,8 @@ fn a_signed_tree_verifies_and_a_changed_or_short_signed_one_does_not() {
 ///
 /// KR-REQ-08.11, the part about the capability manifest: the tree carries the manifest this
 /// checkout commits, and a tree without it, or with a copy that differs, is refused by name. Not
-/// shown here: the manifest's signature, since the case signs nothing, or a tree for any target but
-/// Windows.
+/// shown here: a tree for any target but Windows. The manifest's signature is shown by
+/// `the_signature_of_a_windows_tree_covers_the_capability_manifest`.
 #[test]
 fn a_windows_tree_carries_the_powershell_package_as_files() {
     let (_directory, tree) = windows_tree();
@@ -1075,6 +1143,164 @@ fn a_signed_windows_tree_refuses_a_changed_missing_or_added_file() {
     std::fs::remove_file(&extra).expect("removed");
     let again = verify();
     assert!(again.status.success(), "{}", why(&again));
+}
+
+/// KR-REQ-08.11, the part about the signed capability manifest, as a fixture: a tree for Windows is
+/// signed under a root and two keys that the case makes in its own temporary folder, and the release
+/// manifest lists `share/terminal-capabilities.json` with the length and the SHA-256 digest of the
+/// manifest this checkout commits. As many keys as the root's targets threshold signed it, and the
+/// host's own check, `kr-release verify`, passes: the control. A byte added to the capability
+/// manifest after signing is refused as a tree that is not what its manifest says, and with the byte
+/// out again the tree passes. The same file changed again, with its length and digest edited into
+/// `release.json` to match and no new signature, is refused for want of a signature, though the
+/// check of the files alone accepts that tree. Not shown here: that a published release, signed under
+/// an update channel's own root and not one made for the run, carries a signed capability manifest,
+/// who holds the keys of such a root, or a tree for any target but Windows.
+#[test]
+fn the_signature_of_a_windows_tree_covers_the_capability_manifest() {
+    const CAPABILITIES: &str = "share/terminal-capabilities.json";
+    let (directory, tree) = windows_tree();
+    let keys = directory.path().join("keys");
+    let text = |path: &Path| path.to_str().expect("utf-8").to_owned();
+    let committed = std::fs::read(checkout().join("fixtures/terminal/capabilities.json"))
+        .expect("the committed manifest");
+    let file = tree.join(CAPABILITIES);
+    let digest_of = |bytes: &[u8]| Digest256::from_bytes(Sha256::digest(bytes).into());
+    let length_of = |bytes: &[u8]| U64::from(u64::try_from(bytes.len()).expect("a length"));
+    let verify = |step: &str| {
+        tool(
+            &[
+                "verify",
+                "--tree",
+                &text(&tree),
+                "--root",
+                &text(&keys.join("root.json")),
+            ],
+            step,
+        )
+    };
+
+    // (a) The release manifest lists the capability manifest, with the length and digest of the
+    // file this checkout commits.
+    let manifest = manifest_of(&tree);
+    let Some(listed) = manifest
+        .files
+        .iter()
+        .find(|file| file.path.as_str() == CAPABILITIES)
+    else {
+        panic!("step a: the release manifest lists the capability manifest");
+    };
+    assert_eq!(listed.mode, FileMode::Regular, "step a: a regular file");
+    assert_eq!(
+        listed.length,
+        length_of(&committed),
+        "step a: its length is the committed file's"
+    );
+    assert_eq!(
+        listed.sha256,
+        digest_of(&committed),
+        "step a: its digest is the committed file's"
+    );
+
+    // (b) Both keys sign, as many as the root's targets threshold, and the host's check passes.
+    let mut arguments = vec![
+        "sign".to_owned(),
+        "--tree".to_owned(),
+        text(&tree),
+        "--checkout".to_owned(),
+        text(&checkout()),
+    ];
+    for number in [1, 2] {
+        arguments.push("--key".to_owned());
+        arguments.push(text(&keys.join(format!("targets-{number}.pk8"))));
+    }
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let signed = tool(&arguments, "step b: sign");
+    assert!(signed.status.success(), "step b: {}", why(&signed));
+    let read = |path: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).expect("a document")).expect("JSON")
+    };
+    let threshold = read(&keys.join("root.json"))["signed"]["roles"]["targets"]["threshold"]
+        .as_u64()
+        .expect("step b: the root states a threshold for the targets role");
+    assert!(threshold >= 2, "step b: a threshold of more than one key");
+    let signatures = read(&tree.join(MANIFEST_FILE))["signatures"]
+        .as_array()
+        .expect("step b: the signatures")
+        .len();
+    assert_eq!(
+        u64::try_from(signatures).expect("a count"),
+        threshold,
+        "step b: the keys that signed are as many as the threshold"
+    );
+    let control = verify("step b: verify");
+    assert!(
+        control.status.success(),
+        "step b: the signed tree is refused: {}",
+        why(&control)
+    );
+
+    // (c) One byte added to the capability manifest after signing: the tree is not what its manifest
+    // says, and the one file that differs is that one.
+    let mut changed = committed.clone();
+    changed.push(b'\n');
+    std::fs::write(&file, &changed).expect("the manifest changed");
+    let refused = verify("step c: verify");
+    assert!(
+        !refused.status.success(),
+        "step c: a tree whose capability manifest changed after signing verified"
+    );
+    assert!(
+        why(&refused).contains(
+            "not what its manifest says: 1 of its files differ, 0 listed are missing and 0 are not listed"
+        ),
+        "step c: {}",
+        why(&refused)
+    );
+
+    // (d) The byte out again, and the tree passes. Then the file is changed again, and the release
+    // manifest's length and digest for it are edited to match, with no new signature.
+    std::fs::write(&file, &committed).expect("the byte out");
+    let restored = verify("step d: verify with the byte out");
+    assert!(
+        restored.status.success(),
+        "step d: the original bytes are refused: {}",
+        why(&restored)
+    );
+    let mut edited = committed.clone();
+    edited.push(b' ');
+    std::fs::write(&file, &edited).expect("the manifest edited");
+    let mut document = read(&tree.join(MANIFEST_FILE));
+    let entry = document["signed"]["files"]
+        .as_array_mut()
+        .expect("step d: the files")
+        .iter_mut()
+        .find(|entry| entry["path"] == CAPABILITIES)
+        .expect("step d: the entry");
+    *entry = serde_json::to_value(ReleaseFile {
+        path: listed.path.clone(),
+        length: length_of(&edited),
+        sha256: digest_of(&edited),
+        mode: listed.mode,
+    })
+    .expect("an entry");
+    std::fs::write(
+        tree.join(MANIFEST_FILE),
+        serde_json::to_string_pretty(&document).expect("a document"),
+    )
+    .expect("the document edited");
+    check_files(&tree, &manifest_of(&tree))
+        .expect("step d: the edited document says what the tree now is");
+    let unsigned = verify("step d: verify the edited document");
+    assert!(
+        !unsigned.status.success(),
+        "step d: a document edited with no new signature verified"
+    );
+    assert!(
+        why(&unsigned).contains("not signed by the number of keys the root names for the role"),
+        "step d: {}",
+        why(&unsigned)
+    );
 }
 
 /// KR-REQ-07.16: the flags each shell package is started with are the pins' own, and they are the
