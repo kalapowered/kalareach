@@ -1223,4 +1223,118 @@ final class PairingTests: DeviceTestCase {
         XCTAssertEqual(refused, 0, "the page did not send a file the phone picked")
         XCTAssertNil(notRun, "the Files pick did not run, so the leg did not pass: \(notRun ?? "")")
     }
+
+    // MARK: The reconnection leg
+
+    /// What the person writes in the host's second session before a draft is written in its first: the host's
+    /// record of its agents then shows, for the whole leg, that the first session's agent was sent nothing.
+    private let priming = "List the files changed since yesterday"
+
+    /// Sends the application to the background as the Home button does, and waits until the system has
+    /// suspended it.
+    private func goToBackground(_ what: String) {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackgroundSuspended, timeout: 90), "the system did not suspend the application (\(what))")
+    }
+
+    private func comeBack(_ what: String) {
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "the application did not come back to the front (\(what))")
+    }
+
+    private func sendIsEnabled() -> Bool { app.buttons["Send"].firstMatch.isEnabled }
+
+    /// Asks the host what each agent was sent, compares its answer with `expected` and keeps it under
+    /// `received-1-2-<kept>.txt`, which the script reads after the host's next answer has replaced it.
+    private func hostRecorded(_ expected: String, kept: String, _ what: String) {
+        askAbout("received", "1:2")
+        keep("received-1-2.txt", as: "received-1-2-\(kept).txt")
+        XCTAssertEqual(read("received-1-2.txt"), expected, what)
+    }
+
+    /// A phone that loses its host or goes away and comes back, through the shipped application and a real host,
+    /// on the Simulator, which shares this machine's network: it has no network of its own to change, so the
+    /// host is what goes away and comes back. A draft written in the host's first session is kept when the
+    /// application goes to the background and comes back, and when the process is ended and the application
+    /// starts afresh, and the host's agent is sent nothing; the host is switched off while the application is
+    /// suspended and the application says on its return that it is out of contact; and the host is switched on
+    /// again while it is suspended again, the draft is bound again on its return and is sent once, with
+    /// "Applied" only after the host answered. Run only when the script asks for the reconnection leg
+    /// (`KR_PAIRING_LEG=reconnect`).
+    func testZReconnectionAfterSuspensionAndAHostThatComesBack() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["KR_PAIRING_LEG"] == "reconnect", "the reconnection leg is not asked for")
+        pairWith("direct", valueFile: "host-value.txt", approve: "approve", shot: "first")
+        // The host's second session is sent a message, so that its agent's record shows what the first session's
+        // agent was sent: nothing, until the draft is sent.
+        openShell("Sessions")
+        rowsListed([1, 2], "the host's two sessions")
+        openSession(2)
+        writeAndSend(priming)
+        press("Back to sessions")
+        let primed = "h1s1=0 h1s2=1 h2s1=0 target=h1s2 text=\(priming)"
+        hostRecorded(primed, kept: "primed", "the second session's message")
+        openSession(1)
+        composer.tap()
+        composer.typeText(draft)
+        eventually("the composer to hold the draft") { composerText() == draft }
+        putTheKeyboardAway()
+        screenshot("reconnect-draft-written")
+
+        // (a) The application goes to the background and comes back.
+        goToBackground("the first time")
+        screenshot("reconnect-in-background")
+        comeBack("the first time")
+        eventually("the draft and an enabled Send after the return", timeout: 60) { composerText() == draft && sendIsEnabled() }
+        screenshot("reconnect-back-from-background")
+        hostRecorded(primed, kept: "background", "after the return from the background")
+        say("PAIRING a draft was kept when the application went to the background and came back, Send was enabled and the host's agent was sent nothing")
+
+        // (b) The system ends the backgrounded process, and the application starts afresh.
+        goToBackground("the second time")
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning, "the backgrounded application was not ended")
+        openShell("Sessions")
+        openSession(1)
+        eventually("the draft and an enabled Send after the fresh start", timeout: 60) { composerText() == draft && sendIsEnabled() }
+        screenshot("reconnect-after-fresh-start")
+        hostRecorded(primed, kept: "killed", "after the fresh start")
+        say("PAIRING a draft was kept when the system ended the backgrounded process and the application started afresh, and the host's agent was sent nothing")
+
+        // (c) The host goes away while the application is suspended, and the application says so on its return.
+        let lost = "Not in contact with this host. The draft is kept here."
+        goToBackground("the host goes away")
+        askHost("down", timeout: 120)
+        comeBack("with the host gone")
+        waitToShow(lost, timeout: 90)
+        XCTAssertEqual(composerText(), draft, "the draft was changed when the host was gone")
+        XCTAssertFalse(sendIsEnabled(), "a draft that lost its host can be sent")
+        XCTAssertFalse(shows("Applied"), "the phone says an action was applied while the host is gone")
+        screenshot("reconnect-host-gone")
+        say("PAIRING the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied while the host could not be reached")
+
+        // The host comes back while the application is suspended again, and the draft is bound again on its return.
+        goToBackground("the host comes back")
+        askHost("up", timeout: 180)
+        comeBack("with the host back")
+        let end = Date().addingTimeInterval(180)
+        let boundAgain = { !self.shows(lost) && self.sendIsEnabled() }
+        if !waitUntil(60, boundAgain) {
+            // The page did not bind the draft again in place: the person leaves the session and opens it again.
+            say("PAIRING-NOTE the draft was not bound again within 60 s in place; the session was left and opened again")
+            press("Back to sessions")
+            openSession(1)
+        }
+        eventually("the draft to be bound again", timeout: max(1, end.timeIntervalSinceNow)) { boundAgain() }
+        XCTAssertEqual(composerText(), draft, "the draft was changed while the host was out of contact")
+        screenshot("reconnect-host-back")
+        press("Send")
+        touch("go-sent")
+        waitFor("sent-first.txt", timeout: 90)
+        waitToShow("Applied", timeout: 60)
+        touch("go-counted")
+        waitFor("sent-result.txt", timeout: 90)
+        XCTAssertEqual(read("sent-result.txt"), "prompts=1 text=\(draft)", "the agent was not sent the draft once")
+        hostRecorded("h1s1=1 h1s2=1 h2s1=0 target=h1s2 text=\(priming)", kept: "final", "after the draft was sent")
+        say("PAIRING the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered")
+    }
 }
