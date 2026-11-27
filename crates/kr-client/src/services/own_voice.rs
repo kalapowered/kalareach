@@ -39,12 +39,14 @@ use futures_util::FutureExt;
 use kr_protocol::delivery::SecretText;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{ActionId, DeviceId};
+use kr_transport::clock::ContinuousClock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
+use super::SendGate;
 use super::ServiceFuture;
 use super::host_call::{
     HostCallControl, HostCallEvent, HostCallListener, HostFuture, SidebandEnd, SidebandState,
@@ -56,7 +58,7 @@ use super::own_registry::{CallRegistry, StartRefusal, StartSlot, StartTicket, Ta
 use super::voice::{
     OwnSession, StartAttempt, VOICE_CONTROL_FRAME_BYTES, VOICE_OFFER_BYTES, VoiceClosure,
     VoiceCommand, VoiceContextFrame, VoiceOwnKeyTerms, VoiceProviderService, VoiceProviderTerms,
-    VoiceRefusal, VoiceRefusalReason, VoiceSessionRequest, VoiceStart,
+    VoiceRefusal, VoiceRefusalReason, VoiceSessionRequest, VoiceStart, not_sent_in_time, send_gate,
 };
 use super::voice_control::ControlTimings;
 use super::voice_pacing::Pacer;
@@ -679,6 +681,8 @@ struct Core {
     keys: Arc<dyn OwnKeySource>,
     transport: Arc<dyn OwnVoiceTransport>,
     clock: Clock,
+    /// The clock a request's `send_by` is read on: the one the managed provider reads it on.
+    continuous: Arc<dyn ContinuousClock>,
     calls: Mutex<HashMap<String, Arc<Shared>>>,
     /// The start whose call was handed to its caller and is not yet published or refused: the
     /// call's name and the record of the start.
@@ -794,6 +798,7 @@ fn refused(reason: VoiceRefusalReason, message: String) -> VoiceStart {
 
 impl OwnVoiceProvider {
     /// A provider over the host's record, its registry, its key and a transport to OpenAI.
+    /// `continuous` is the clock a start's send limit is read on.
     #[must_use]
     pub fn new(
         ledger: Arc<dyn OwnCallLedger>,
@@ -801,6 +806,7 @@ impl OwnVoiceProvider {
         keys: Arc<dyn OwnKeySource>,
         transport: Arc<dyn OwnVoiceTransport>,
         clock: Clock,
+        continuous: Arc<dyn ContinuousClock>,
     ) -> Self {
         Self {
             core: Arc::new(Core {
@@ -809,6 +815,7 @@ impl OwnVoiceProvider {
                 keys,
                 transport,
                 clock,
+                continuous,
                 calls: Mutex::new(HashMap::new()),
                 publication: Mutex::new(None),
                 minted: AtomicU64::new(0),
@@ -1031,6 +1038,7 @@ impl OwnVoiceProvider {
         &self,
         mut guard: AttemptGuard,
         request: &VoiceSessionRequest,
+        gate: Option<SendGate>,
     ) -> Result<VoiceStart> {
         let core = Arc::clone(&self.core);
         // From here the row stays unless a rule below closes it.
@@ -1069,6 +1077,14 @@ impl OwnVoiceProvider {
             ));
         };
         let body = serde_json::to_vec(&creation_body(&request.offer_sdp)).unwrap_or_default();
+        // The limit is read after the key and the body are ready, immediately before the request
+        // is written, as the managed provider reads it. A limit that is reached sends nothing: the
+        // row is closed and the next start has all its time.
+        if gate.as_ref().is_some_and(SendGate::passed) {
+            core.mark_closed(&call_id);
+            core.registry.finished(ticket, StartEnd::Ended);
+            return Err(not_sent_in_time());
+        }
         let remaining = DISPATCH_BOUND.min(window_end.saturating_duration_since(Instant::now()));
         let reply = tokio::time::timeout(
             remaining + WATCHDOG_MARGIN,
@@ -1361,7 +1377,11 @@ impl VoiceProviderService for OwnVoiceProvider {
                     words::NOT_WRITTEN_DOWN,
                 ));
             };
-            self.create_call(guard, request).await
+            // A limit that no clock can read ends the start here, with the row deleted by the
+            // guard's drop. A limit that is reached is checked in `create_call`, immediately
+            // before the request is written.
+            let gate = send_gate(request.send_by, Some(&self.core.continuous))?;
+            self.create_call(guard, request, gate).await
         })
     }
 

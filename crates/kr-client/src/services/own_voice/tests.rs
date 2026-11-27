@@ -25,6 +25,8 @@ struct World {
     stand_in: StandIn,
     ledger: Arc<MemoryLedger>,
     keys: Arc<StaticKey>,
+    /// The continuous clock a request's send limit is read on.
+    continuous: kr_transport::clock::ManualClock,
 }
 
 fn fresh() -> World {
@@ -32,18 +34,21 @@ fn fresh() -> World {
     let ledger = MemoryLedger::new();
     let keys = StaticKey::holding(Some(KEY));
     let registry = CallRegistry::new(ledger.clone());
+    let continuous = kr_transport::clock::ManualClock::new();
     let provider = OwnVoiceProvider::new(
         ledger.clone(),
         registry,
         keys.clone(),
         Arc::new(stand_in.clone()),
         Arc::new(|| 1_700_000_000_000),
+        Arc::new(continuous.clone()),
     );
     World {
         provider,
         stand_in,
         ledger,
         keys,
+        continuous,
     }
 }
 
@@ -414,6 +419,50 @@ async fn an_attempt_given_up_before_anything_was_sent_deletes_its_row_and_asks_n
     drop(attempt);
     assert!(world.ledger.rows().expect("rows").is_empty());
     assert_eq!(world.provider.registry().state(), RegistryState::Idle);
+}
+
+/// A start whose limit is `seconds` after the continuous clock's present reading.
+fn limited(world: &World, seconds: u64) -> VoiceSessionRequest {
+    let mut limited = request(1);
+    limited.send_by = world
+        .continuous
+        .now()
+        .checked_add(Duration::from_secs(seconds));
+    limited
+}
+
+/// The limit is read on the continuous clock, where tokio's own time stands still: a start whose
+/// limit passed between the record and the request asks OpenAI for nothing, leaves no row and
+/// frees the registry for the next start.
+#[tokio::test(start_paused = true)]
+async fn a_start_past_its_send_limit_asks_nothing_and_leaves_no_row() {
+    let world = fresh();
+    let request = limited(&world, 30);
+    let attempt = world.provider.begin(&request).await.expect("begin");
+    assert_eq!(states(&world), [CallState::Creating]);
+    world.continuous.advance(Duration::from_secs(31));
+    let refusal = world
+        .provider
+        .dispatch(attempt, &request)
+        .await
+        .expect_err("the limit passed before the request was written");
+    assert_eq!(refusal.code(), ErrorCode::UpstreamUnavailable);
+    assert!(
+        world.stand_in.recorded().creates.is_empty(),
+        "nothing was sent past the limit"
+    );
+    assert!(world.ledger.rows().expect("rows").is_empty());
+    assert_eq!(world.provider.registry().state(), RegistryState::Idle);
+    // The next start has all its time and is asked for once.
+    let next = limited(&world, 30);
+    let attempt = world.provider.begin(&next).await.expect("begin");
+    let started = world
+        .provider
+        .dispatch(attempt, &next)
+        .await
+        .expect("a start inside its limit is sent");
+    assert!(matches!(started, VoiceStart::StartedOwn(_)), "{started:?}");
+    assert_eq!(world.stand_in.recorded().creates.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

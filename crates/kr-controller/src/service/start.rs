@@ -1171,6 +1171,7 @@ impl Controller {
                 )),
                 transport,
                 Arc::new(|| kr_ipc::now_ms().get()),
+                Arc::clone(&clock),
             ))
         };
         // Calls an earlier run of this daemon left on the owner's key are closed in the

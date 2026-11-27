@@ -179,13 +179,15 @@ pub struct VoiceSessionRequest {
     /// is no longer current with the rate as it is now ([`VoiceStart::RateChanged`]). A request
     /// that names none is refused here, before it is sent.
     pub expected_rate_version: Option<String>,
-    /// The latest instant at which this request may still be written, on the clock the broker was
-    /// given ([`ManagedVoiceBroker::with_continuous_clock`]).
+    /// The latest instant at which this request may still be written, on the clock the provider was
+    /// given ([`ManagedVoiceBroker::with_continuous_clock`] for the managed broker, the
+    /// constructor of the own-key provider for that one).
     ///
-    /// The broker checks it after its own preparation (the account token, and the transport's
-    /// setup) and immediately before the write, and sends nothing when the instant has been
-    /// reached. `None` sets no limit. A limit on a broker that has no clock sends nothing: a limit
-    /// that cannot be read is not one that has been kept.
+    /// The provider checks it after its own preparation (the account token and the transport's
+    /// setup for the managed broker, the key and the request's body for the own-key provider) and
+    /// immediately before the write, and sends nothing when the instant has been reached. `None`
+    /// sets no limit. A limit on a broker that has no clock sends nothing: a limit that cannot be
+    /// read is not one that has been kept.
     pub send_by: Option<ContinuousInstant>,
 }
 
@@ -1471,7 +1473,7 @@ impl ManagedVoiceBroker {
 
 /// The refusal for a start whose send limit was reached before its request was written. Nothing
 /// was sent; the person's next start can work.
-fn not_sent_in_time() -> ClientError {
+pub(super) fn not_sent_in_time() -> ClientError {
     ClientError::refusal(
         ErrorCode::UpstreamUnavailable,
         Shown::said(
@@ -1479,6 +1481,26 @@ fn not_sent_in_time() -> ClientError {
              service, so it did not ask. A later start can work.",
         ),
     )
+}
+
+/// The gate a request's send limit sets, or `None` where the request names no limit. Every
+/// provider takes its gate here and keeps it with [`SendGate::passed`], so the limit is compared
+/// in one place and read on one clock. A limit that no clock can read is not one that can be kept,
+/// so it is refused as a limit that was reached.
+pub(super) fn send_gate(
+    send_by: Option<ContinuousInstant>,
+    clock: Option<&Arc<dyn ContinuousClock>>,
+) -> Result<Option<SendGate>> {
+    let Some(by) = send_by else {
+        return Ok(None);
+    };
+    let Some(clock) = clock else {
+        return Err(not_sent_in_time());
+    };
+    Ok(Some(SendGate {
+        by,
+        clock: Arc::clone(clock),
+    }))
 }
 
 impl VoiceProviderService for ManagedVoiceBroker {
@@ -1527,7 +1549,7 @@ impl VoiceProviderService for ManagedVoiceBroker {
             // Read rather than classified into an error: a creation has three outcomes and two of
             // them arrive as refusals on this wire. Turning an unknown creation into an error here
             // would leave a caller with a failure it might retry.
-            let Some(by) = request.send_by else {
+            let Some(gate) = send_gate(request.send_by, self.clock.as_ref())? else {
                 let answer = self.exchange(VOICE_SESSIONS_PATH, body).await?;
                 return Ok(read_start_answer(&answer));
             };
@@ -1535,12 +1557,8 @@ impl VoiceProviderService for ManagedVoiceBroker {
             // part way can leave a refresh that the service made and this host did not keep. The
             // limit is checked after it, and after the transport's own setup, immediately before
             // the write. A limit that is reached sends nothing.
-            let Some(clock) = self.clock.clone() else {
-                return Err(not_sent_in_time());
-            };
             let authorisation = self.authorisation().await?;
             let url = format!("{}{VOICE_SESSIONS_PATH}", self.origin);
-            let gate = SendGate { by, clock };
             let answer = self
                 .http
                 .post_json_by(
