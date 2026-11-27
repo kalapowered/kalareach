@@ -11683,14 +11683,7 @@ export interface CatalogueBudgets {
  * challenge-consumption transition together.
  */
 export interface OwnerConfirmationProof {
-  /**
-   * The security key's authenticator data: its flags and its counter.
-   *
-   * Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
-   * a proof of any other channel has the bytes it had before a security key could sign one;
-   * present and null is not a second spelling of absent and is refused.
-   */
-  authenticator?: SecurityKeyAuthenticator | null
+  authenticator?: SecurityKeyAuthenticator
   /**
    * How the confirmation reached the host.
    */
@@ -11716,11 +11709,11 @@ export interface OwnerConfirmationProof {
   signer_key_id: string
 }
 /**
- * The authenticator data of one security-key signature that a host cannot recompute: the flags
- * byte and the signature counter. Both are inside what the key signed.
+ * The security key's authenticator data: its flags and its counter.
  *
- * The host accepts exactly the user-presence flag, alone or with the user-verification flag. The
- * counter is carried and never ordered.
+ * Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
+ * a proof of any other channel has the bytes it had before a security key could sign one;
+ * present and null is not a second spelling of absent and is refused.
  */
 export interface SecurityKeyAuthenticator {
   /**
@@ -22028,14 +22021,7 @@ export interface OwnerConfirmationCompleteParams {
  * challenge-consumption transition together.
  */
 export interface OwnerConfirmationProof1 {
-  /**
-   * The security key's authenticator data: its flags and its counter.
-   *
-   * Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
-   * a proof of any other channel has the bytes it had before a security key could sign one;
-   * present and null is not a second spelling of absent and is refused.
-   */
-  authenticator?: SecurityKeyAuthenticator | null
+  authenticator?: SecurityKeyAuthenticator
   /**
    * How the confirmation reached the host.
    */
@@ -23091,11 +23077,7 @@ export interface PresenceAssertion {
   signature: string
 }
 /**
- * The authenticator data of one security-key signature that a host cannot recompute: the flags
- * byte and the signature counter. Both are inside what the key signed.
- *
- * The host accepts exactly the user-presence flag, alone or with the user-verification flag. The
- * counter is carried and never ordered.
+ * The key's flags and counter.
  */
 export interface SecurityKeyAuthenticator1 {
   /**
@@ -24131,14 +24113,7 @@ export interface PluginGrantParams {
  * challenge-consumption transition together.
  */
 export interface OwnerConfirmationProof2 {
-  /**
-   * The security key's authenticator data: its flags and its counter.
-   *
-   * Present only on the enrolled presence signer's channel. Absent from the wire when unused, so
-   * a proof of any other channel has the bytes it had before a security key could sign one;
-   * present and null is not a second spelling of absent and is refused.
-   */
-  authenticator?: SecurityKeyAuthenticator | null
+  authenticator?: SecurityKeyAuthenticator
   /**
    * How the confirmation reached the host.
    */

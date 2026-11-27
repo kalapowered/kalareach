@@ -1998,6 +1998,7 @@ pub struct OwnerConfirmationProof {
     /// a proof of any other channel has the bytes it had before a security key could sign one;
     /// present and null is not a second spelling of absent and is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SecurityKeyAuthenticator")]
     pub authenticator: Option<SecurityKeyAuthenticator>,
 }
 

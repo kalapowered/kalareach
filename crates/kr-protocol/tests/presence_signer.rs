@@ -182,10 +182,42 @@ fn explicit_null_is_refused() {
     let bytes = kr_cbor::encode(&nulled);
     let refused = wire::decode::<OwnerConfirmationProof>(&bytes, &Limits::DEFAULT);
     assert!(refused.is_err(), "null is refused");
+    let error = refused.expect_err("null is refused");
+    assert_eq!(error.rule(), "non_canonical", "{error}");
+    assert_eq!(wire::refusal_code(&error).as_str(), "INVALID_ARGUMENT");
     // The same proof with the member left out is read.
     let left_out = kr_cbor::to_canonical_value(&proof(None)).expect("a value");
     let read = wire::from_value::<OwnerConfirmationProof>(&left_out);
     assert_eq!(read.expect("the member left out"), proof(None));
+}
+
+/// The published schema says what the wire accepts: the member may be absent and is never null, so
+/// a client type generated from it cannot hold a proof that the host refuses.
+#[test]
+fn the_schema_declares_the_member_optional_and_never_null() {
+    let schema = kr_protocol::schema::schema_for::<OwnerConfirmationProof>();
+    let member = &schema["properties"]["authenticator"];
+    assert_eq!(
+        member["$ref"], "#/$defs/SecurityKeyAuthenticator",
+        "the member is the authenticator and nothing else: {member}"
+    );
+    for alternative in ["anyOf", "oneOf", "type"] {
+        assert!(
+            member.get(alternative).is_none(),
+            "the member has no {alternative}, so it has no null arm: {member}"
+        );
+    }
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("a required list")
+        .iter()
+        .map(|name| name.as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        required,
+        ["request", "channel", "signer_key_id", "signature"],
+        "the member is not required"
+    );
 }
 
 /// A receiver whose schema predates the member refuses a proof that carries it as a schema it does

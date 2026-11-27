@@ -26917,14 +26917,7 @@
       "description": "An owner's answer to a confirmation challenge.\n\nThe verification ceremony itself is platform code; this object records its result and binds it\nto the exact challenge. The host's acceptance record keeps the user-presence evidence and the\nchallenge-consumption transition together.",
       "properties": {
         "authenticator": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SecurityKeyAuthenticator"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/SecurityKeyAuthenticator",
           "description": "The security key's authenticator data: its flags and its counter.\n\nPresent only on the enrolled presence signer's channel. Absent from the wire when unused, so\na proof of any other channel has the bytes it had before a security key could sign one;\npresent and null is not a second spelling of absent and is refused."
         },
         "channel": {
