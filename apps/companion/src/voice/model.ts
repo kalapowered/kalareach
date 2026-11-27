@@ -294,6 +294,24 @@ export function requestedSeconds(terms: VoiceManagedTerms): number | null {
 /** The call length the screen asks for when the service allows it: half an hour. */
 const CALL_SECONDS = 1800
 
+/**
+ * How long a call on the host owner's own key is asked for: half an hour, which is as long as the
+ * host lets such a call run. There is no service to publish a maximum and no rate to hold a budget
+ * against, so the length is the screen's own.
+ */
+export const OWN_KEY_CALL_SECONDS = CALL_SECONDS
+
+/**
+ * Whether a call can start from this choice: the managed service publishes terms that allow a call
+ * length this screen can ask for, or the host holds the owner's own key. A call is never offered
+ * on a provider that has not been shown.
+ */
+export function startable(choice: ProviderChoice): boolean {
+  if (choice.managed) return choice.managed.enabled && requestedSeconds(choice.managed) !== null
+  // A host that sent no disclosure has said nothing the person could read before the call.
+  return choice.ownKey?.held === true && choice.ownKey.disclosure.length > 0
+}
+
 /** A rate as a person reads it, in their own locale's spelling of the service's currency. */
 export interface RateWords {
   /** The price of one second, for example "US$0.02". */
@@ -465,6 +483,11 @@ export interface RunningCall {
    * device keeps each one, and the screen shows each while the call runs.
    */
   readonly problems: readonly string[]
+  /**
+   * How the host's sender is getting on with the call's opening context, in the device's words, or
+   * null before the call has asked for it.
+   */
+  readonly context?: string | null
 }
 
 /**
@@ -501,7 +524,8 @@ export function runningCallFrom(
     delegations: delegationsFrom(state.delegations),
     requests: [],
     admissionMeans,
-    problems: problemWords(state.problems)
+    problems: problemWords(state.problems),
+    context: state.context?.words ?? null
   }
 }
 
@@ -517,7 +541,8 @@ export function callAsReported(call: RunningCall, state: VoiceCallState): Runnin
     brokerReachable: state.control !== 'unreachable',
     callHost: state.host === 'lost' ? 'lost' : 'reachable',
     delegations: delegationsFrom(state.delegations),
-    problems: problemWords(state.problems)
+    problems: problemWords(state.problems),
+    context: state.context?.words ?? null
   }
 }
 
@@ -632,6 +657,9 @@ export function owedWords(owed: VoiceOwed): string {
   if (owed.kind === 'service_close') {
     return `${owed.words} This notice stays until ${until}, after the call's own limit.`
   }
+  // A call on the host's own key that the host closes by its own rule: the words state that rule,
+  // and the host is not being asked for anything.
+  if (owed.kind === 'host_close') return owed.words
   if (owed.kind !== 'revocation') return `${owed.words} It was asked of ${owed.host_name}.`
   return `${owed.host_name} may still hold a grant for this call open. It ends by itself by ${until}. ${owed.words}`
 }
@@ -660,10 +688,14 @@ const NO_LAPSE_FROM_MS = Number.MAX_SAFE_INTEGER
 /**
  * The moment the screen reads the device's state again because an entry lapses by itself, or null
  * when none does: an entry that no clock ends is not waited for, and an old entry that has a
- * finite end is, whatever its kind.
+ * finite end is, whatever its kind. A call left to the host does not lapse: it stands until the
+ * host says it is closed.
  */
 export function nextLapseOf(owed: readonly VoiceOwed[]): number | null {
-  const ends = owed.map((each) => each.until_ms).filter((until) => until <= NO_LAPSE_FROM_MS)
+  const ends = owed
+    .filter((each) => each.kind !== 'host_close')
+    .map((each) => each.until_ms)
+    .filter((until) => until <= NO_LAPSE_FROM_MS)
   return ends.length === 0 ? null : Math.min(...ends)
 }
 

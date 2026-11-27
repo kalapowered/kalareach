@@ -1313,6 +1313,12 @@ export interface RevocationView {
 
 /** What the page asks for when it starts a call. */
 export interface VoiceStartRequest {
+  /**
+   * Which provider the preparation the person was shown named. The device decides from it, before
+   * the host has answered, whether it needs an account for the call: a call on the host owner's
+   * own key is controlled through the host and holds none.
+   */
+  readonly provider: 'managed' | 'own_key'
   /** The sessions the call may reach, as the preparation the person was shown answered them. */
   readonly sessionIds: readonly string[]
   /**
@@ -1335,9 +1341,10 @@ export interface VoiceStartRequest {
    * The version of the managed rate the person was shown, as the host's preparation answered it.
    *
    * A start names it so the call runs under the terms the person saw. The service refuses a
-   * version that is no longer current, and the answer carries the rate as it is now.
+   * version that is no longer current, and the answer carries the rate as it is now. A call on the
+   * host owner's own key has no rate, so it names none.
    */
-  readonly expectedRateVersion: string
+  readonly expectedRateVersion: string | null
 }
 
 /** One action a voice grant permits by default, as the person is shown it before allowing it. */
@@ -1444,6 +1451,11 @@ export interface VoiceCallState {
   /** The delegations the provider announced, and what this version did with each. */
   readonly delegations: readonly VoiceDelegationRow[]
   /**
+   * How the host's sender is getting on with the call's opening context, once the call has asked
+   * for it: sending, done or stopped, with the counts and what stopped it, in words for a person.
+   */
+  readonly context?: VoiceContextView | null
+  /**
    * What the call met that a person is told, each problem once, from the moment it was met until
    * another call begins: the screen shows them on the running call, and after it for the person who
    * starts the next. This is native code's own state for the screen, not a kept type.
@@ -1508,9 +1520,28 @@ export interface VoiceEnded {
    * What the voice service did: `pending` while its closure is awaited, then `closed`,
    * `closed_by_service`, `closed_by_host`, `closed_over_http` or `not_confirmed`; `unknown` when
    * the host never said whether it made a call, so the service may hold one this device cannot
-   * name; `not_needed` when the host never created a call.
+   * name; `not_needed` when the host never created a call. A call the host controls on its owner's
+   * own key has no voice service: its end is `closed_by_host`, `left_to_host` when the host did not
+   * confirm the provider's closure, and `host_unknown` when the host never said whether it made
+   * the call.
    */
   readonly broker: string
+}
+
+/** Where the host's sender stands with a call's opening context, as native code words it. */
+export interface VoiceContextView {
+  /** `sending`, `done` or `stopped`. */
+  readonly state: string
+  /** How many parts the host has sent. */
+  readonly appended: number
+  /** How many parts it has to send, or 0 while it has not said. */
+  readonly of: number
+  /** How many parts the host sent and did not learn whether the provider took. */
+  readonly unconfirmed: number
+  /** What stopped it, for `stopped`. */
+  readonly stopped_by: string | null
+  /** What a person is told. */
+  readonly words: string
 }
 
 /** A delegation the provider announced, and the answer this version gives it. */
@@ -1541,7 +1572,8 @@ export interface VoiceOwed {
    * `revocation` when a call's grant may still be live; `start_unknown` for a start never answered
    * and `start_unconfirmed` for a start whose creation the host could not confirm, which are the
    * only start entries the device shows; `service_close` when the voice service has not confirmed
-   * that it closed a call.
+   * that it closed a call; `host_close` when a call on the host owner's own key was left to the
+   * host to close at the provider.
    */
   readonly kind: string
   /** What a person is told. */
