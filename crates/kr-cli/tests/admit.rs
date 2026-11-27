@@ -1210,3 +1210,35 @@ fn a_prefix_copy_with_no_current_release_in_the_store_checks_its_own_library() {
     assert_eq!(stopped.status.code(), Some(69), "{}", said(&stopped));
     assert!(said(&stopped).contains(FAILED_START), "{}", said(&stopped));
 }
+
+/// KR-REQ-26.03: a store whose `kr` cannot start its library does not turn a healthy package
+/// manager's copy of a newer release into a refusal that names the store's `kr`: the offer ends as
+/// a wait does, the command goes on as the store's `kr`, which says what is wrong, and the record
+/// of the update is as it was.
+#[test]
+fn a_store_kr_that_cannot_start_its_library_ends_an_offer_without_a_refusal_of_its_own() {
+    let home = Home::new();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let first = home.prefix("Cellar", &one);
+    assert!(home.first_command(&kr(&first)).0.status.success());
+    let stores = home.store.stable(Program::Kr);
+    let second = home.prefix("Cellar", &two);
+    let record = std::fs::read(home.store.record()).expect("the store's record");
+
+    let stopped = home.run_failing_for(&stores, &kr(&second), &["host", "paths"]);
+    let said = said(&stopped);
+    assert_eq!(stopped.status.code(), Some(69), "{said}");
+    assert!(said.contains(FAILED_START), "{said}");
+    assert!(!said.contains("was not admitted"), "{said}");
+    assert!(!said.contains("runs the release that is current"), "{said}");
+    assert_eq!(
+        std::fs::read(home.store.record()).expect("the store's record"),
+        record,
+        "the record of the update is as it was"
+    );
+    assert_eq!(
+        home.store.current().expect("reads"),
+        Some(one.name().clone())
+    );
+}

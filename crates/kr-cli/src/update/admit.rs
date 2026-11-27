@@ -272,6 +272,8 @@ fn not_to_admit(
 /// The tree is packed as the release archive that update takes, in a directory of the store's
 /// staging place that only this user reads, and the package manager is named once the release is
 /// current. An update that waits (exit 9) leaves the current release in place and is not a failure.
+/// A current `kr` that cannot start its security library (exit 69) made no update either: the
+/// offer ends as a wait does, and the command goes on as that `kr`, which says why.
 /// An update that fails is a refusal, and is not offered again. The current `kr` says why on
 /// standard error; a reason that stream refuses is lost, and a current release of this version or
 /// a later one still ends a wait with 9. What it prints to standard output is its report of the
@@ -288,7 +290,7 @@ fn hand_to_current(
     let _ = std::fs::remove_dir_all(&staging);
     let status = handed?;
     match status.code() {
-        Some(0 | 9) => {}
+        Some(0 | 9 | 69) => {}
         // Another command's update may have switched to this release between the look and the
         // lock, which the current release's own refusal then reads as no update to make.
         _ if store.current().ok().flatten().as_ref() == Some(release) => {}
