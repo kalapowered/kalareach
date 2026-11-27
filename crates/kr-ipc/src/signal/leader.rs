@@ -81,3 +81,63 @@ pub(super) fn leads_live(number: i32) -> Leads {
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// The class of the two answers, and whether the second question was asked.
+    fn classified(group: rustix::io::Result<()>, process: rustix::io::Result<()>) -> (Leads, bool) {
+        let asked = Cell::new(false);
+        let class = classify(group, || {
+            asked.set(true);
+            process
+        });
+        (class, asked.get())
+    }
+
+    #[test]
+    fn a_number_the_system_finds_in_its_own_thread_group_leads_it() {
+        // The second answer would say "not found" if it were asked, and it is not.
+        assert_eq!(classified(Ok(()), Err(Errno::SRCH)), (Leads::Leader, false));
+    }
+
+    #[test]
+    fn a_leader_that_the_caller_may_not_signal_still_leads_its_group() {
+        assert_eq!(
+            classified(Err(Errno::PERM), Err(Errno::SRCH)),
+            (Leads::Leader, false)
+        );
+    }
+
+    #[test]
+    fn a_number_that_exists_only_as_a_thread_of_another_group_does_not_lead() {
+        assert_eq!(classified(Err(Errno::SRCH), Ok(())), (Leads::Thread, true));
+        assert_eq!(
+            classified(Err(Errno::SRCH), Err(Errno::PERM)),
+            (Leads::Thread, true)
+        );
+    }
+
+    #[test]
+    fn a_number_that_no_process_or_thread_holds_is_not_in_use() {
+        assert_eq!(
+            classified(Err(Errno::SRCH), Err(Errno::SRCH)),
+            (Leads::NotInUse, true)
+        );
+    }
+
+    #[test]
+    fn an_answer_that_is_not_success_or_a_known_refusal_is_unreadable() {
+        assert_eq!(
+            classified(Err(Errno::INVAL), Ok(())),
+            (Leads::Unreadable, false)
+        );
+        assert_eq!(
+            classified(Err(Errno::SRCH), Err(Errno::INVAL)),
+            (Leads::Unreadable, true)
+        );
+    }
+}

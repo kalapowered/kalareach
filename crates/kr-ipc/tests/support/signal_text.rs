@@ -24,31 +24,41 @@ pub const RECORDER_FILES: [&str; 3] = [
     "tests/support/container_facts_door.rs",
 ];
 
-/// Whole identifiers that send a signal by a number, or name a send of the platform.
-const SEND_WORDS: [&str; 6] = [
+/// Whole identifiers that send a signal by a number, by a handle or to the caller, or name a send
+/// of the platform, and the held send of the identity module.
+const SEND_WORDS: [&str; 10] = [
     "kill_process_group",
     "kill_current_process_group",
     "kill_process",
     "killpg",
     "sigqueue",
     "tgkill",
+    "pidfd_send_signal",
+    "raise",
+    "pthread_kill",
+    "stop_process",
 ];
 
 /// The system call numbers of a signal send.
-const SYS_WORDS: [&str; 5] = [
+const SYS_WORDS: [&str; 6] = [
     "SYS_kill",
     "SYS_tkill",
     "SYS_tgkill",
     "SYS_rt_sigqueueinfo",
     "SYS_rt_tgsigqueueinfo",
+    "SYS_pidfd_send_signal",
 ];
 
 /// The reads of a group or session that only the readers of the caller's numbers may make.
 const READ_WORDS: [&str; 4] = ["getpgid", "getsid", "getpgrp", "tcgetsid"];
 
-/// Words that send a signal when a `use` of the C library names them in its braces. The plain
-/// send word is made in [`plain_send_word`].
-const BRACE_WORDS: [&str; 3] = ["killpg", "sigqueue", "tgkill"];
+/// Words of a form that can make a call this check does not read: a foreign declaration, and
+/// inline assembly.
+const FORM_WORDS: [&str; 3] = ["extern", "asm", "global_asm"];
+
+/// The characters that end a word inside a string literal: whitespace, the shell's separators and
+/// the quotes, so that a quoted command word is read as the word it is.
+const LITERAL_SEPARATORS: &str = ";&|()'\"`";
 
 /// The attribute names that run code before a test is entered.
 const START_UP_ATTRIBUTES: [&str; 4] = ["link_section", "ctor", "dtor", "used"];
@@ -83,8 +93,20 @@ fn command_words() -> Vec<String> {
 enum Kind {
     Word(String),
     Punct(char),
-    /// A literal, with its contents.
-    Literal(String),
+    /// A literal, with its contents, and whether a string that is not raw holds a `\x` or `\u`
+    /// escape, which can make a word that the text does not show.
+    Literal(String, bool),
+}
+
+/// Whether the contents of a string literal, as written, hold a `\x` or `\u` escape.
+fn has_numeric_escape(contents: &str) -> bool {
+    let mut chars = contents.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && matches!(chars.next(), Some('x' | 'u')) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Token {
@@ -140,11 +162,12 @@ fn lex(text: &str) -> Vec<Token> {
         } else if c == '"' {
             let (begun, started) = (at + 1, line);
             at = past_string(&chars, begun, &mut line);
-            let contents = chars[begun..at.saturating_sub(1).max(begun)]
+            let contents: String = chars[begun..at.saturating_sub(1).max(begun)]
                 .iter()
                 .collect();
+            let escaped = has_numeric_escape(&contents);
             tokens.push(Token {
-                kind: Kind::Literal(contents),
+                kind: Kind::Literal(contents, escaped),
                 line: started,
             });
         } else if c == '\'' {
@@ -155,13 +178,13 @@ fn lex(text: &str) -> Vec<Token> {
                 }
                 at += 1;
                 tokens.push(Token {
-                    kind: Kind::Literal(String::new()),
+                    kind: Kind::Literal(String::new(), false),
                     line,
                 });
             } else if chars.get(at + 2) == Some(&'\'') {
                 at += 3;
                 tokens.push(Token {
-                    kind: Kind::Literal(String::new()),
+                    kind: Kind::Literal(String::new(), false),
                     line,
                 });
             } else {
@@ -185,7 +208,7 @@ fn lex(text: &str) -> Vec<Token> {
                     .iter()
                     .collect();
                 tokens.push(Token {
-                    kind: Kind::Literal(contents),
+                    kind: Kind::Literal(contents, false),
                     line: started,
                 });
             } else {
@@ -264,7 +287,7 @@ fn punct(tokens: &[Token], at: usize) -> Option<char> {
 fn literal(tokens: &[Token], at: usize) -> Option<&str> {
     match tokens.get(at) {
         Some(Token {
-            kind: Kind::Literal(text),
+            kind: Kind::Literal(text, _),
             ..
         }) => Some(text),
         _ => None,
@@ -329,32 +352,35 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
         let Some(name) = word(tokens, at) else {
             continue;
         };
-        if SEND_WORDS.contains(&name) || SYS_WORDS.contains(&name) || READ_WORDS.contains(&name) {
+        if SEND_WORDS.contains(&name)
+            || SYS_WORDS.contains(&name)
+            || READ_WORDS.contains(&name)
+            || FORM_WORDS.contains(&name)
+        {
             refuse(found, file, tokens, at, name.to_owned());
         }
         if (name == "libc" || name == "signal") && run(tokens, at, &[name, &plain]) {
             refuse(found, file, tokens, at, format!("{name}::{plain}"));
         }
-        if name == "use" && word(tokens, at + 1) == Some("libc") {
-            let mut depth = 0_usize;
-            let mut next = at + 2;
+        if name == "use" {
+            // A path may begin with `::`. Every `use` is read to its `;`: the plain send word may
+            // not be brought in by name from any path, and a `use` of the C library may not alias
+            // anything in it or bring in all of it.
+            let mut first = at + 1;
+            if punct(tokens, first) == Some(':') && punct(tokens, first + 1) == Some(':') {
+                first += 2;
+            }
+            let from_libc = word(tokens, first) == Some("libc");
+            let mut next = at + 1;
             while next < tokens.len() && punct(tokens, next) != Some(';') {
-                match punct(tokens, next) {
-                    Some('{') => depth += 1,
-                    Some('}') => depth = depth.saturating_sub(1),
-                    _ => {}
+                if word(tokens, next) == Some(plain.as_str()) {
+                    refuse(found, file, tokens, next, format!("use with {plain}"));
                 }
-                if depth > 0
-                    && word(tokens, next)
-                        .is_some_and(|inner| inner == plain || BRACE_WORDS.contains(&inner))
-                {
-                    refuse(
-                        found,
-                        file,
-                        tokens,
-                        next,
-                        format!("use libc with {}", word(tokens, next).unwrap_or("")),
-                    );
+                if from_libc && word(tokens, next) == Some("as") {
+                    refuse(found, file, tokens, next, "use libc with as".to_owned());
+                }
+                if from_libc && punct(tokens, next) == Some('*') {
+                    refuse(found, file, tokens, next, "use libc with *".to_owned());
                 }
                 next += 1;
             }
@@ -407,9 +433,18 @@ fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
         match &tokens[at].kind {
             Kind::Punct('{') => depth += 1,
             Kind::Punct('}') => depth = depth.saturating_sub(1),
-            Kind::Literal(text) => {
+            Kind::Literal(text, escaped) => {
+                if *escaped {
+                    refuse(
+                        found,
+                        file,
+                        tokens,
+                        at,
+                        "a numeric escape in a string".to_owned(),
+                    );
+                }
                 let named = text
-                    .split(|c: char| c.is_whitespace() || ";&|()".contains(c))
+                    .split(|c: char| c.is_whitespace() || LITERAL_SEPARATORS.contains(c))
                     .filter(|part| !part.is_empty())
                     .filter_map(|part| part.rsplit('/').next())
                     .find(|part| commands.iter().any(|command| command == part));
@@ -537,6 +572,15 @@ fn reference(file: &str, relative: &str, line: usize, found: &mut Vec<Found>) {
             word: format!("a file that is not in the list: {named}"),
         });
     }
+}
+
+/// What the check refuses in the given texts, as the words it names for each: the same scan that
+/// [`text_guard`] makes, so that a case can show each refusal on a sample.
+pub fn refused_words(texts: &[(&str, &str)]) -> Vec<String> {
+    scan_recorder(texts)
+        .into_iter()
+        .map(|found| found.word)
+        .collect()
 }
 
 /// Everything the check refuses in the recorder program's texts, given as pairs of a file's path

@@ -131,158 +131,259 @@ fn process_leads(
     (answer, calls.into_inner(), asked.into_inner())
 }
 
-/// The group `number` is refused for `reason`, with this sentence, and nothing is sent.
-fn group_refused(own: &Own, number: i32, reason: Reason, tail: &str) {
-    let (answer, calls) = group_with(own, number, Signal::URG, Ok(()));
+/// What the door answered for `number`, when it should have refused it for `reason` with this
+/// sentence and sent nothing. The helpers below return what they found and assert nothing: each
+/// case asserts the answer in its own body.
+fn refusal_found(
+    what: &str,
+    answered: (Answer, Calls),
+    wanted: (Target, i32, Reason, String),
+) -> Result<(), String> {
+    let (answer, calls) = answered;
+    let (target, number, reason, sentence) = wanted;
     let Err(SignalError::Refused(refused)) = &answer else {
-        panic!("group {number} was not refused: {answer:?}");
+        return Err(format!("{what} {number} was not refused: {answer:?}"));
     };
-    assert_eq!(refused.target(), Target::Group);
-    assert_eq!(refused.number(), i64::from(number));
-    assert_eq!(refused.reason(), reason, "group {number}");
-    assert_eq!(
-        refused.to_string(),
-        format!("refused to signal process group {number}: {tail}")
-    );
-    assert!(calls.is_empty(), "nothing was sent: {calls:?}");
+    if (refused.target(), refused.number(), refused.reason()) != (target, i64::from(number), reason)
+    {
+        return Err(format!(
+            "{what} {number} was refused as {refused:?}, not as {reason:?}"
+        ));
+    }
+    if refused.to_string() != sentence {
+        return Err(format!("{what} {number} said {refused}, not {sentence}"));
+    }
+    if !calls.is_empty() {
+        return Err(format!("{what} {number}: something was sent: {calls:?}"));
+    }
+    Ok(())
+}
+
+/// What the door answered for `number`, when it should have passed it and called the send once with
+/// that number and the signal.
+fn pass_found(what: &str, number: i32, answered: (Answer, Calls)) -> Result<(), String> {
+    let (answer, calls) = answered;
+    if answer != Ok(Sent::Delivered) {
+        return Err(format!("{what} {number} was not delivered: {answer:?}"));
+    }
+    if calls != [(number, Signal::URG)] {
+        return Err(format!("{what} {number}: the send was called as {calls:?}"));
+    }
+    Ok(())
+}
+
+/// The group `number` is refused for `reason`, with this sentence, and nothing is sent.
+fn group_refused(own: &Own, number: i32, reason: Reason, tail: &str) -> Result<(), String> {
+    refusal_found(
+        "group",
+        group_with(own, number, Signal::URG, Ok(())),
+        (
+            Target::Group,
+            number,
+            reason,
+            format!("refused to signal process group {number}: {tail}"),
+        ),
+    )
 }
 
 /// The process `number` is refused for `reason`, with this sentence, and nothing is sent.
-fn process_refused(own: &Own, number: i32, reason: Reason, tail: &str) {
-    let (answer, calls) = process_with(own, number, Signal::URG, Ok(()));
-    let Err(SignalError::Refused(refused)) = &answer else {
-        panic!("process {number} was not refused: {answer:?}");
-    };
-    assert_eq!(refused.target(), Target::Process);
-    assert_eq!(refused.number(), i64::from(number));
-    assert_eq!(refused.reason(), reason, "process {number}");
-    assert_eq!(
-        refused.to_string(),
-        format!("refused to signal process {number}: {tail}")
-    );
-    assert!(calls.is_empty(), "nothing was sent: {calls:?}");
+fn process_refused(own: &Own, number: i32, reason: Reason, tail: &str) -> Result<(), String> {
+    refusal_found(
+        "process",
+        process_with(own, number, Signal::URG, Ok(())),
+        (
+            Target::Process,
+            number,
+            reason,
+            format!("refused to signal process {number}: {tail}"),
+        ),
+    )
 }
 
 /// The group `number` passes, and the send is called once with that number and the signal.
-fn group_passes(own: &Own, number: i32) {
-    let (answer, calls) = group_with(own, number, Signal::URG, Ok(()));
-    assert_eq!(answer, Ok(Sent::Delivered), "group {number}");
-    assert_eq!(calls, [(number, Signal::URG)]);
+fn group_passes(own: &Own, number: i32) -> Result<(), String> {
+    pass_found(
+        "group",
+        number,
+        group_with(own, number, Signal::URG, Ok(())),
+    )
 }
 
 /// The process `number` passes, and the send is called once with that number and the signal.
-fn process_passes(own: &Own, number: i32) {
-    let (answer, calls) = process_with(own, number, Signal::URG, Ok(()));
-    assert_eq!(answer, Ok(Sent::Delivered), "process {number}");
-    assert_eq!(calls, [(number, Signal::URG)]);
+fn process_passes(own: &Own, number: i32) -> Result<(), String> {
+    pass_found(
+        "process",
+        number,
+        process_with(own, number, Signal::URG, Ok(())),
+    )
 }
 
 #[test]
 fn d1_a_group_of_one_or_less_is_refused_first() {
     text_guard();
     for number in [1, 0, -1, -5, i32::MIN] {
-        group_refused(&own(), number, Reason::TooLow, TOO_LOW);
+        assert_eq!(
+            group_refused(&own(), number, Reason::TooLow, TOO_LOW),
+            Ok(())
+        );
     }
     // The first refusal decides: a number of 1 or less is refused for it even when the caller's
     // own numbers could not be read.
     let unreadable = Own::injected(40, -1, -1, Some((17, -1, 17)));
-    group_refused(&unreadable, 1, Reason::TooLow, TOO_LOW);
+    assert_eq!(
+        group_refused(&unreadable, 1, Reason::TooLow, TOO_LOW),
+        Ok(())
+    );
 }
 
 #[test]
 fn d2_a_process_of_one_or_less_is_refused_first() {
     text_guard();
     for number in [1, 0, -1, -5, i32::MIN] {
-        process_refused(&own(), number, Reason::TooLow, TOO_LOW);
+        assert_eq!(
+            process_refused(&own(), number, Reason::TooLow, TOO_LOW),
+            Ok(())
+        );
     }
     let unreadable = Own::injected(40, -1, -1, Some((17, -1, 17)));
-    process_refused(&unreadable, 1, Reason::TooLow, TOO_LOW);
+    assert_eq!(
+        process_refused(&unreadable, 1, Reason::TooLow, TOO_LOW),
+        Ok(())
+    );
 }
 
 #[test]
 fn d3_to_d6_a_group_is_refused_for_the_number_it_shares_with_this_process() {
     text_guard();
-    group_refused(&own(), 41, Reason::OwnGroup, OWN_GROUP);
-    group_refused(&own(), 42, Reason::OwnSession, SESSION_NUMBER);
-    group_refused(&own(), 17, Reason::Parent, PARENT_NUMBER);
-    group_refused(&own(), 18, Reason::ParentGroup, PARENT_GROUP);
+    assert_eq!(
+        group_refused(&own(), 41, Reason::OwnGroup, OWN_GROUP),
+        Ok(())
+    );
+    assert_eq!(
+        group_refused(&own(), 42, Reason::OwnSession, SESSION_NUMBER),
+        Ok(())
+    );
+    assert_eq!(
+        group_refused(&own(), 17, Reason::Parent, PARENT_NUMBER),
+        Ok(())
+    );
+    assert_eq!(
+        group_refused(&own(), 18, Reason::ParentGroup, PARENT_GROUP),
+        Ok(())
+    );
 }
 
 #[test]
 fn d7_a_group_is_refused_by_the_first_check_that_applies() {
     text_guard();
     // The group and the session of this process are one number: it is the group.
-    group_refused(
-        &Own::injected(40, 41, 41, Some((17, 18, 17))),
-        41,
-        Reason::OwnGroup,
-        OWN_GROUP,
+    assert_eq!(
+        group_refused(
+            &Own::injected(40, 41, 41, Some((17, 18, 17))),
+            41,
+            Reason::OwnGroup,
+            OWN_GROUP,
+        ),
+        Ok(())
     );
     // The parent's number is this process's session: it is the session.
-    group_refused(
-        &Own::injected(40, 41, 42, Some((42, 18, 42))),
-        42,
-        Reason::OwnSession,
-        SESSION_NUMBER,
+    assert_eq!(
+        group_refused(
+            &Own::injected(40, 41, 42, Some((42, 18, 42))),
+            42,
+            Reason::OwnSession,
+            SESSION_NUMBER,
+        ),
+        Ok(())
     );
 }
 
 #[test]
 fn d8_a_group_is_refused_when_a_number_to_compare_with_could_not_be_read() {
     text_guard();
-    group_refused(
-        &Own::injected(40, -1, 42, Some((17, 18, 17))),
-        4001,
-        Reason::OwnGroupUnreadable,
-        OWN_GROUP_UNREADABLE,
+    assert_eq!(
+        group_refused(
+            &Own::injected(40, -1, 42, Some((17, 18, 17))),
+            4001,
+            Reason::OwnGroupUnreadable,
+            OWN_GROUP_UNREADABLE,
+        ),
+        Ok(())
     );
-    group_refused(
-        &Own::injected(40, 41, -1, Some((17, 18, 17))),
-        4001,
-        Reason::OwnSessionUnreadable,
-        OWN_SESSION_UNREADABLE,
+    assert_eq!(
+        group_refused(
+            &Own::injected(40, 41, -1, Some((17, 18, 17))),
+            4001,
+            Reason::OwnSessionUnreadable,
+            OWN_SESSION_UNREADABLE,
+        ),
+        Ok(())
     );
-    group_refused(
-        &Own::injected(40, 41, 42, Some((17, -1, 17))),
-        4001,
-        Reason::ParentGroupUnreadable,
-        PARENT_GROUP_UNREADABLE,
+    assert_eq!(
+        group_refused(
+            &Own::injected(40, 41, 42, Some((17, -1, 17))),
+            4001,
+            Reason::ParentGroupUnreadable,
+            PARENT_GROUP_UNREADABLE,
+        ),
+        Ok(())
     );
     // An earlier check decides first: the group is this process's own though the parent's group
     // could not be read.
-    group_refused(
-        &Own::injected(40, 41, 42, Some((17, -1, 17))),
-        41,
-        Reason::OwnGroup,
-        OWN_GROUP,
+    assert_eq!(
+        group_refused(
+            &Own::injected(40, 41, 42, Some((17, -1, 17))),
+            41,
+            Reason::OwnGroup,
+            OWN_GROUP,
+        ),
+        Ok(())
     );
 }
 
 #[test]
 fn d9_a_group_outside_this_namespace_equals_no_number() {
     text_guard();
-    group_passes(&Own::injected(40, 0, 42, Some((17, 18, 17))), 4001);
-    group_passes(&Own::injected(40, 41, 0, Some((17, 18, 17))), 4001);
-    group_passes(&Own::injected(40, 41, 42, Some((17, 0, 17))), 4001);
+    assert_eq!(
+        group_passes(&Own::injected(40, 0, 42, Some((17, 18, 17))), 4001),
+        Ok(())
+    );
+    assert_eq!(
+        group_passes(&Own::injected(40, 41, 0, Some((17, 18, 17))), 4001),
+        Ok(())
+    );
+    assert_eq!(
+        group_passes(&Own::injected(40, 41, 42, Some((17, 0, 17))), 4001),
+        Ok(())
+    );
 }
 
 #[test]
 fn d10_a_parent_outside_this_namespace_adds_no_check() {
     text_guard();
-    group_passes(&Own::injected(40, 41, 42, None), 4001);
+    assert_eq!(group_passes(&Own::injected(40, 41, 42, None), 4001), Ok(()));
 }
 
 #[test]
 fn d11_a_parent_that_is_process_one_has_no_exception() {
     text_guard();
-    group_refused(
-        &Own::injected(40, 41, 42, Some((1, -1, 1))),
-        4001,
-        Reason::ParentGroupUnreadable,
-        PARENT_GROUP_UNREADABLE,
+    assert_eq!(
+        group_refused(
+            &Own::injected(40, 41, 42, Some((1, -1, 1))),
+            4001,
+            Reason::ParentGroupUnreadable,
+            PARENT_GROUP_UNREADABLE,
+        ),
+        Ok(())
     );
-    group_passes(&Own::injected(40, 41, 42, Some((1, 1, 1))), 4001);
-    group_passes(&Own::injected(40, 41, 42, Some((1, 0, 1))), 4001);
+    assert_eq!(
+        group_passes(&Own::injected(40, 41, 42, Some((1, 1, 1))), 4001),
+        Ok(())
+    );
+    assert_eq!(
+        group_passes(&Own::injected(40, 41, 42, Some((1, 0, 1))), 4001),
+        Ok(())
+    );
 }
 
 #[test]
@@ -336,29 +437,50 @@ fn d14_the_answer_of_a_process_send_says_what_the_system_said() {
 #[test]
 fn d15_a_process_is_refused_for_each_number_it_shares_with_this_process() {
     text_guard();
-    process_refused(&own(), 40, Reason::ItSelf, IT_SELF);
-    process_refused(&own(), 42, Reason::SessionLeader, SESSION_NUMBER);
-    process_refused(&own(), 17, Reason::Parent, PARENT_PROCESS);
-    process_refused(&own(), 41, Reason::OwnGroupLeader, GROUP_NUMBER);
-    process_refused(&own(), 18, Reason::ParentGroupLeader, PARENT_GROUP_NUMBER);
-    process_refused(&own(), 1, Reason::TooLow, TOO_LOW);
-    process_refused(
-        &Own::injected(40, 41, -1, Some((17, 18, 17))),
-        4001,
-        Reason::OwnSessionUnreadable,
-        OWN_SESSION_UNREADABLE,
+    assert_eq!(process_refused(&own(), 40, Reason::ItSelf, IT_SELF), Ok(()));
+    assert_eq!(
+        process_refused(&own(), 42, Reason::SessionLeader, SESSION_NUMBER),
+        Ok(())
     );
-    process_refused(
-        &Own::injected(40, -1, 42, Some((17, 18, 17))),
-        4001,
-        Reason::OwnGroupUnreadable,
-        OWN_GROUP_UNREADABLE,
+    assert_eq!(
+        process_refused(&own(), 17, Reason::Parent, PARENT_PROCESS),
+        Ok(())
     );
-    process_refused(
-        &Own::injected(40, 41, 42, Some((17, -1, 17))),
-        4001,
-        Reason::ParentGroupUnreadable,
-        PARENT_GROUP_UNREADABLE,
+    assert_eq!(
+        process_refused(&own(), 41, Reason::OwnGroupLeader, GROUP_NUMBER),
+        Ok(())
+    );
+    assert_eq!(
+        process_refused(&own(), 18, Reason::ParentGroupLeader, PARENT_GROUP_NUMBER),
+        Ok(())
+    );
+    assert_eq!(process_refused(&own(), 1, Reason::TooLow, TOO_LOW), Ok(()));
+    assert_eq!(
+        process_refused(
+            &Own::injected(40, 41, -1, Some((17, 18, 17))),
+            4001,
+            Reason::OwnSessionUnreadable,
+            OWN_SESSION_UNREADABLE,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        process_refused(
+            &Own::injected(40, -1, 42, Some((17, 18, 17))),
+            4001,
+            Reason::OwnGroupUnreadable,
+            OWN_GROUP_UNREADABLE,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        process_refused(
+            &Own::injected(40, 41, 42, Some((17, -1, 17))),
+            4001,
+            Reason::ParentGroupUnreadable,
+            PARENT_GROUP_UNREADABLE,
+        ),
+        Ok(())
     );
 }
 
@@ -366,48 +488,78 @@ fn d15_a_process_is_refused_for_each_number_it_shares_with_this_process() {
 fn d16_a_process_is_refused_by_the_first_check_that_applies() {
     text_guard();
     // This process is its own session: it is itself, before it is the session.
-    process_refused(
-        &Own::injected(40, 41, 40, Some((17, 18, 17))),
-        40,
-        Reason::ItSelf,
-        IT_SELF,
+    assert_eq!(
+        process_refused(
+            &Own::injected(40, 41, 40, Some((17, 18, 17))),
+            40,
+            Reason::ItSelf,
+            IT_SELF,
+        ),
+        Ok(())
     );
     // The parent's number is the session's: it is the session.
-    process_refused(
-        &Own::injected(40, 41, 42, Some((42, 18, 42))),
-        42,
-        Reason::SessionLeader,
-        SESSION_NUMBER,
+    assert_eq!(
+        process_refused(
+            &Own::injected(40, 41, 42, Some((42, 18, 42))),
+            42,
+            Reason::SessionLeader,
+            SESSION_NUMBER,
+        ),
+        Ok(())
     );
     // The own group could not be read: the number is still the session's.
-    process_refused(
-        &Own::injected(40, -1, 42, Some((17, 18, 17))),
-        42,
-        Reason::SessionLeader,
-        SESSION_NUMBER,
+    assert_eq!(
+        process_refused(
+            &Own::injected(40, -1, 42, Some((17, 18, 17))),
+            42,
+            Reason::SessionLeader,
+            SESSION_NUMBER,
+        ),
+        Ok(())
     );
 }
 
 #[test]
 fn d17_a_process_in_a_group_outside_this_namespace_equals_no_number() {
     text_guard();
-    process_passes(&Own::injected(40, 0, 42, Some((17, 18, 17))), 4001);
-    process_passes(&Own::injected(40, 41, 0, Some((17, 18, 17))), 4001);
-    process_passes(&Own::injected(40, 41, 42, Some((17, 0, 17))), 4001);
+    assert_eq!(
+        process_passes(&Own::injected(40, 0, 42, Some((17, 18, 17))), 4001),
+        Ok(())
+    );
+    assert_eq!(
+        process_passes(&Own::injected(40, 41, 0, Some((17, 18, 17))), 4001),
+        Ok(())
+    );
+    assert_eq!(
+        process_passes(&Own::injected(40, 41, 42, Some((17, 0, 17))), 4001),
+        Ok(())
+    );
 }
 
 #[test]
 fn d18_a_process_checks_a_parent_as_a_group_does() {
     text_guard();
-    process_passes(&Own::injected(40, 41, 42, None), 4001);
-    process_refused(
-        &Own::injected(40, 41, 42, Some((1, -1, 1))),
-        4001,
-        Reason::ParentGroupUnreadable,
-        PARENT_GROUP_UNREADABLE,
+    assert_eq!(
+        process_passes(&Own::injected(40, 41, 42, None), 4001),
+        Ok(())
     );
-    process_passes(&Own::injected(40, 41, 42, Some((17, 18, 17))), 4001);
-    process_passes(&Own::injected(40, 41, 42, Some((1, 1, 1))), 4001);
+    assert_eq!(
+        process_refused(
+            &Own::injected(40, 41, 42, Some((1, -1, 1))),
+            4001,
+            Reason::ParentGroupUnreadable,
+            PARENT_GROUP_UNREADABLE,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        process_passes(&Own::injected(40, 41, 42, Some((17, 18, 17))), 4001),
+        Ok(())
+    );
+    assert_eq!(
+        process_passes(&Own::injected(40, 41, 42, Some((1, 1, 1))), 4001),
+        Ok(())
+    );
 }
 
 #[test]
@@ -471,8 +623,8 @@ fn d23_a_target_of_zero_is_refused_first_by_both_forms() {
     let unreadable = Own::injected(40, -1, -1, Some((17, -1, 17)));
     let outside = Own::injected(40, 0, 0, Some((17, 0, 17)));
     for caller in [own(), unreadable, outside] {
-        group_refused(&caller, 0, Reason::TooLow, TOO_LOW);
-        process_refused(&caller, 0, Reason::TooLow, TOO_LOW);
+        assert_eq!(group_refused(&caller, 0, Reason::TooLow, TOO_LOW), Ok(()));
+        assert_eq!(process_refused(&caller, 0, Reason::TooLow, TOO_LOW), Ok(()));
     }
 }
 
@@ -485,8 +637,14 @@ fn d24_a_negative_target_is_refused_first_by_both_forms() {
     let unreadable = Own::injected(40, -1, -1, Some((17, -1, 17)));
     for caller in [own(), unreadable] {
         for number in [-1, -2, -41, i32::MIN] {
-            group_refused(&caller, number, Reason::TooLow, TOO_LOW);
-            process_refused(&caller, number, Reason::TooLow, TOO_LOW);
+            assert_eq!(
+                group_refused(&caller, number, Reason::TooLow, TOO_LOW),
+                Ok(())
+            );
+            assert_eq!(
+                process_refused(&caller, number, Reason::TooLow, TOO_LOW),
+                Ok(())
+            );
         }
     }
 }
@@ -498,12 +656,15 @@ fn d24_a_negative_target_is_refused_first_by_both_forms() {
 #[test]
 fn d25_the_largest_number_the_door_takes_passes_and_the_cast_of_a_larger_one_is_refused() {
     text_guard();
-    group_passes(&own(), i32::MAX);
-    process_passes(&own(), i32::MAX);
+    assert_eq!(group_passes(&own(), i32::MAX), Ok(()));
+    assert_eq!(process_passes(&own(), i32::MAX), Ok(()));
     for held in [i32::MAX.cast_unsigned() + 1, u32::MAX] {
         let cast = held.cast_signed();
-        group_refused(&own(), cast, Reason::TooLow, TOO_LOW);
-        process_refused(&own(), cast, Reason::TooLow, TOO_LOW);
+        assert_eq!(group_refused(&own(), cast, Reason::TooLow, TOO_LOW), Ok(()));
+        assert_eq!(
+            process_refused(&own(), cast, Reason::TooLow, TOO_LOW),
+            Ok(())
+        );
     }
 }
 
@@ -774,6 +935,175 @@ fn d30_the_number_of_a_thread_of_another_process_is_refused_by_the_live_form() {
         format!("refused to signal process {thread}: {NOT_GROUP_LEADER}")
     );
     assert!(calls.borrow().is_empty(), "nothing was sent");
+}
+
+/// A sample text and the word the check names when it refuses it.
+fn sample(text: &str, word: &str) -> (String, String) {
+    (text.to_owned(), word.to_owned())
+}
+
+/// What the check refuses in `text`, given as the text of this program beside empty texts for the
+/// two files it includes.
+fn refused_in(text: &str) -> Vec<String> {
+    let files = signal_text::RECORDER_FILES;
+    signal_text::refused_words(&[(files[0], text), (files[1], ""), (files[2], "")])
+}
+
+/// Each form the text check refuses is shown on a sample text that holds it, and a sample that
+/// holds none is passed, so that a check that refused nothing, or everything, fails here. Every
+/// word that names a send, a command or an escape is made from parts in this program, so that its
+/// own text passes the check it tests. The forms the check does not see (a name built from parts,
+/// a computed `include!`, a call through a pointer, a macro a dependency defines) have no sample.
+#[test]
+fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
+    text_guard();
+    let plain = ["k", "ill"].concat();
+    let hex = ["\\", "x41"].concat();
+    let unicode = ["\\", "u{41}"].concat();
+    let commands: Vec<String> = [
+        ["k", "ill"],
+        ["pk", "ill"],
+        ["k", "illall"],
+        ["sk", "ill"],
+        ["tk", "ill"],
+        ["taskk", "ill"],
+    ]
+    .iter()
+    .map(|parts| parts.concat())
+    .collect();
+    let mut red = Vec::new();
+    for word in [
+        "tgkill",
+        "sigqueue",
+        "pidfd_send_signal",
+        "raise",
+        "pthread_kill",
+        "stop_process",
+        "SYS_tgkill",
+        "SYS_pidfd_send_signal",
+        "getsid",
+        "extern",
+        "asm",
+        "global_asm",
+        "to_group",
+        "to_process",
+    ] {
+        red.push(sample(&format!("fn a() {{ {word}(1); }}"), word));
+    }
+    for command in &commands {
+        red.push(sample(
+            &format!("fn a() {{ let s = \"sh -c {command} 1\"; }}"),
+            &format!("a command word in a string: {command}"),
+        ));
+    }
+    let in_a_string = format!("a command word in a string: {plain}");
+    red.extend([
+        sample(
+            &format!("fn a() {{ libc::{plain}(1, 9); }}"),
+            &format!("libc::{plain}"),
+        ),
+        sample(
+            &format!("fn a() {{ signal::{plain}(1, 9); }}"),
+            &format!("signal::{plain}"),
+        ),
+        sample("use libc::{self as c};", "use libc with as"),
+        sample("use libc as c;", "use libc with as"),
+        sample("use libc::*;", "use libc with *"),
+        sample(
+            &format!("use ::libc::{{{plain}}};"),
+            &format!("use with {plain}"),
+        ),
+        sample(
+            &format!("use nix::sys::signal::{{{plain}}};"),
+            &format!("use with {plain}"),
+        ),
+        sample("fn a() { syscall(1, 2); }", "syscall"),
+        sample("fn a() { signal::send::x(); }", "signal"),
+        sample("fn a() { super::send::x(); }", "super"),
+        sample(
+            &format!("fn a() {{ let s = \"'{plain}' -9 -1\"; }}"),
+            &in_a_string,
+        ),
+        sample(
+            &format!("fn a() {{ let s = \"/bin/{plain} 1\"; }}"),
+            &in_a_string,
+        ),
+        sample(
+            &format!("fn a() {{ let s = \"{hex}\"; }}"),
+            "a numeric escape in a string",
+        ),
+        sample(
+            &format!("fn a() {{ let s = \"{unicode}\"; }}"),
+            "a numeric escape in a string",
+        ),
+        sample("vec![1];", "a macro outside every function: vec!"),
+        sample("macro_rules! m { () => {} }", "macro_rules!"),
+        sample("#[ctor] fn a() {}", "a start-up attribute: ctor"),
+        sample(
+            "#[cfg_attr(a, test)] fn a() {}",
+            "an attribute the check does not know: cfg_attr",
+        ),
+        sample(
+            "#[tokio::test] fn a() {}",
+            "an attribute the check does not know: tokio::test",
+        ),
+        sample(
+            "#[bench] fn a() {}",
+            "an attribute the check does not know: bench",
+        ),
+        sample(
+            "mod other;",
+            "a file that is not in the list: tests/other.rs",
+        ),
+        sample(
+            "fn a() { include!(\"other.rs\"); }",
+            "a file that is not in the list: tests/other.rs",
+        ),
+        sample(
+            "#[path = \"elsewhere.rs\"] mod x;",
+            "a file that is not in the list: tests/elsewhere.rs",
+        ),
+    ]);
+    for (text, wanted) in &red {
+        let words = refused_in(text);
+        assert!(
+            words.contains(wanted),
+            "`{text}` is refused as `{wanted}`, not as {words:?}"
+        );
+    }
+    let green = [
+        "fn a() -> u32 { 1 }".to_owned(),
+        "use std::cell::Cell; use libc::c_long; fn a() { let _ = 1; }".to_owned(),
+        "fn a() { syscall(SYS_getpid, 0); }".to_owned(),
+        "fn a() { let s = \"the 'owner' installs the plugin\"; }".to_owned(),
+        format!("fn a() {{ let s = r\"{hex}\"; }}"),
+    ];
+    for text in &green {
+        assert_eq!(refused_in(text), Vec::<String>::new(), "`{text}`");
+    }
+    // The rules about the files of the program.
+    let files = signal_text::RECORDER_FILES;
+    let outside = signal_text::refused_words(&[
+        (files[0], ""),
+        (files[1], ""),
+        (files[2], ""),
+        ("tests/other.rs", ""),
+    ]);
+    assert!(outside.contains(&"a text that is not in the list".to_owned()));
+    let twice = signal_text::refused_words(&[
+        (files[0], ""),
+        (files[0], ""),
+        (files[1], ""),
+        (files[2], ""),
+    ]);
+    assert!(twice.contains(&"a text given twice".to_owned()));
+    let missing = signal_text::refused_words(&[(files[0], ""), (files[1], "")]);
+    assert!(missing.contains(&"a file of the list that the program did not give".to_owned()));
+    let whole = signal_text::refused_words(&[(files[0], ""), (files[1], ""), (files[2], "")]);
+    assert!(
+        whole.is_empty(),
+        "the three files, empty, hold nothing: {whole:?}"
+    );
 }
 
 /// What a role that has every fact reads, in the tool: the first process is the tool, and the
