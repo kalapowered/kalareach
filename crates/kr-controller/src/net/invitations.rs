@@ -1,6 +1,6 @@
 //! The host's durable pairing records.
 //!
-//! Six tables in the daemon's registry database, beside the device directory and written through
+//! Seven tables in the daemon's registry database, beside the device directory and written through
 //! its connection, so one transaction can hold a device row and the records of how it was admitted:
 //!
 //! | Table | What it holds |
@@ -11,6 +11,7 @@
 //! | `host_owner` | Whether, and how, this host has an owner |
 //! | `owner_confirmations` | The acceptance record: each owner confirmation answered, and the effect that consumed it |
 //! | `pairing_actions` | Every pairing mutation this host answered: whose, under which action identifier, with the digest of which payload, and what it acted on |
+//! | `presence_signers` | The security keys the owner enrolled as presence signers, those removed kept as ended rows (see [`super::signers`]) |
 //!
 //! # One action identity per answer
 //!
@@ -149,13 +150,28 @@ pub fn prepare(directory: &DeviceDirectory) -> Result<()> {
                      proof BLOB NOT NULL,
                      consumed_at_ms INTEGER,
                      consumed_by TEXT
-                 );",
+                 );
+                 CREATE TABLE IF NOT EXISTS presence_signers (
+                     signer_id BLOB PRIMARY KEY NOT NULL,
+                     key_id BLOB NOT NULL,
+                     algorithm TEXT NOT NULL,
+                     public_key BLOB NOT NULL,
+                     application TEXT NOT NULL,
+                     label TEXT NOT NULL,
+                     enrolling_confirmation_id BLOB NOT NULL UNIQUE,
+                     enrol_assertion BLOB NOT NULL,
+                     enrolled_at_ms INTEGER NOT NULL,
+                     removed_at_ms INTEGER,
+                     removed_by TEXT
+                 );
+                 CREATE UNIQUE INDEX IF NOT EXISTS presence_signers_live_key ON presence_signers (key_id) WHERE removed_at_ms IS NULL;",
             )
             .map_err(ControllerError::registry)?;
         // Forward-only, and applied to tables that already exist: the device that answered a
-        // confirmation, so that a spend stands only while that device's record does, and the
-        // device a refused invitation was refused for.
+        // confirmation, so that a spend stands only while that device's record does, the signer
+        // row that answered it, and the device a refused invitation was refused for.
         add_column(transaction, "owner_confirmations", "signer_device_id BLOB")?;
+        add_column(transaction, "owner_confirmations", "signer_row_id BLOB")?;
         add_column(
             transaction,
             "pairing_invitations",
@@ -2144,7 +2160,7 @@ fn from_text<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
         .map_err(|_| ControllerError::registry(format!("{text:?} is not a name this host stores")))
 }
 
-fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     kr_cbor::to_canonical_vec(value).map_err(ControllerError::registry)
 }
 
@@ -2162,11 +2178,11 @@ fn uuid(bytes: Option<&[u8]>) -> Result<Uuid> {
 
 /// SQLite integers are signed. Every value stored here is a millisecond count or a counter well
 /// below `i64::MAX`, and saturating keeps an impossible one impossible rather than negative.
-fn to_sql(value: u64) -> i64 {
+pub(super) fn to_sql(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn from_sql(value: i64) -> u64 {
+pub(super) fn from_sql(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 

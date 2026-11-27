@@ -77,6 +77,7 @@ pub mod proxy_login;
 mod reconnects;
 pub mod rendezvous;
 pub mod rendezvous_https;
+pub mod signers;
 
 use std::sync::{Arc, Weak};
 

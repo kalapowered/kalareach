@@ -581,6 +581,7 @@ pub fn table() -> Vec<Store> {
                 protocol::<invitation::PairingSecurityEvent>("PairingSecurityEvent"),
                 protocol::<pairing::OwnerConfirmationRequest>("OwnerConfirmationRequest"),
                 protocol::<pairing::OwnerConfirmationProof>("OwnerConfirmationProof"),
+                protocol::<pairing::PresenceAssertion>("PresenceAssertion"),
                 Kept::Source(
                     "crates/kr-controller/src/grants/durable.rs",
                     &[

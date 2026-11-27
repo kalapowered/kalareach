@@ -66,7 +66,10 @@ use crate::error::{ControllerError, Result};
 /// opens the other three before it writes the version, at a daemon's start and when an update
 /// brings the file forward alike, so a file that records `N` has all four at the shape `N` stands
 /// for.
-pub const SCHEMA_VERSION: i64 = 25;
+///
+/// This release writes 27 and reads through 28. No release wrote 17, 20, 24 or 26: a registry
+/// that records one is refused as it is, and the other writers do not open it first.
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// The newest schema version above [`SCHEMA_VERSION`] that this build reads without writing it.
 ///
@@ -76,7 +79,7 @@ pub const SCHEMA_VERSION: i64 = 25;
 /// update reads it. Its own next acceptance records the document at the version it writes, in a
 /// registry that stays at this version. A copy of the accepted document that this build cannot
 /// read stops the daemon's start ([`crate::config::from_record`]).
-pub const READS_THROUGH_SCHEMA_VERSION: i64 = 26;
+pub const READS_THROUGH_SCHEMA_VERSION: i64 = 28;
 
 /// The oldest schema version this build brings forward. A writer that stops handling an older
 /// shape raises this past the last version that wrote it.
@@ -675,8 +678,8 @@ impl Registry {
     /// version, one with no version or several, an empty file, a link or what is not a file: they
     /// are left, `None`, for [`Registry::open_to_read`] to refuse in its own words. A registry
     /// that lost an evidence table is refused here, by the table's name, because opening it would
-    /// make that table again, empty. A registry at version 17, 20 or 24, which no release wrote, is
-    /// refused here by its version, after the log is taken in and the lost-table check, and before
+    /// make that table again, empty. A registry at version 17, 20, 24 or 26, which no release wrote,
+    /// is refused here by its version, after the log is taken in and the lost-table check, and before
     /// the file is opened for the migration. The file is opened for writing without being created,
     /// and the name is checked to still name the file that was looked at and to record the same
     /// version on that connection, so a file replaced by another regular file between the look and
@@ -1140,6 +1143,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(2) => {
                 self.migrate_2_to_3()?;
@@ -1162,6 +1166,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(3) => {
                 self.migrate_3_to_4()?;
@@ -1183,6 +1188,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(4) => {
                 self.migrate_4_to_5()?;
@@ -1203,6 +1209,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(5) => {
                 self.migrate_5_to_6()?;
@@ -1222,6 +1229,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(6) => {
                 self.migrate_6_to_7()?;
@@ -1240,6 +1248,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(7) => {
                 self.migrate_7_to_8()?;
@@ -1257,6 +1266,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(8) => {
                 self.migrate_8_to_9()?;
@@ -1273,6 +1283,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(9) => {
                 self.migrate_9_to_10()?;
@@ -1288,6 +1299,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(10) => {
                 self.migrate_10_to_11()?;
@@ -1302,6 +1314,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(11) => {
                 self.migrate_11_to_12()?;
@@ -1315,6 +1328,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(12) => {
                 self.migrate_12_to_13()?;
@@ -1327,6 +1341,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(13) => {
                 self.migrate_13_to_14()?;
@@ -1338,6 +1353,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(14) => {
                 self.migrate_14_to_15()?;
@@ -1348,6 +1364,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(15) => {
                 self.migrate_15_to_16()?;
@@ -1357,6 +1374,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(16) => {
                 self.migrate_16_to_18()?;
@@ -1365,6 +1383,7 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(18) => {
                 self.migrate_18_to_19()?;
@@ -1372,23 +1391,31 @@ impl Registry {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(19) => {
                 self.migrate_19_to_21()?;
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(21) => {
                 self.migrate_21_to_22()?;
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
             Some(22) => {
                 self.migrate_22_to_23()?;
                 self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
             }
-            Some(23) => self.migrate_23_to_25()?,
+            Some(23) => {
+                self.migrate_23_to_25()?;
+                self.migrate_25_to_27()?;
+            }
+            Some(25) => self.migrate_25_to_27()?,
             // The caller refuses these versions first, before a statement of ours writes; this arm
             // returns the same refusal.
             Some(version) => return Err(refused_version(version)),
@@ -1992,6 +2019,25 @@ impl Registry {
                 Err(error)
             }
         }
+    }
+
+    /// Version 25 to 27: the registry file gained the table of enrolled presence signers, its index
+    /// that gives a key one live row, and the column of the owner confirmations that binds an
+    /// answer to the signer row that gave it; and the stored proof of an owner confirmation may hold
+    /// an authenticator member.
+    ///
+    /// The pairing tables' own open makes the table, the index and the column, and a migration
+    /// opens it before it writes a version, so the step writes the version and nothing else. A
+    /// proof stored before holds no member and reads as it did. The chain goes from 25 to 27
+    /// because no release wrote 26.
+    ///
+    /// This migration goes in the first release after every install has opened the registry at
+    /// this version.
+    fn migrate_25_to_27(&self) -> Result<()> {
+        self.connection
+            .execute("UPDATE schema_version SET version = 27", [])
+            .map_err(ControllerError::registry)?;
+        Ok(())
     }
 
     /// Settles every record of a process in whole seconds that the kernel can settle.
@@ -3558,19 +3604,20 @@ fn begin_write(connection: &mut Connection) -> Result<rusqlite::Transaction<'_>>
         .map_err(ControllerError::registry)
 }
 
-/// Whether this build refuses a registry at `version`: 17, 20 and 24, which no release wrote, and every
-/// version outside the range this build reads.
+/// Whether this build refuses a registry at `version`: 17, 20, 24 and 26, which no release wrote, and
+/// every version outside the range this build reads.
 const fn is_refused_version(version: i64) -> bool {
     version == 17
         || version == 20
         || version == 24
+        || version == 26
         || version < OLDEST_SCHEMA_VERSION
         || version > READS_THROUGH_SCHEMA_VERSION
 }
 
 /// The refusal of a registry at a version that [`is_refused_version`] names.
 fn refused_version(version: i64) -> ControllerError {
-    let detail = if version == 17 || version == 20 || version == 24 {
+    let detail = if version == 17 || version == 20 || version == 24 || version == 26 {
         format!("this registry is at schema version {version}, which no release wrote")
     } else {
         format!(
@@ -5291,9 +5338,11 @@ mod tests {
         assert_eq!(document.revision, 4);
     }
 
-    /// KR-REQ-22.10: a registry at 19, at 21, at 22 or at 23 comes forward to this version by the steps that
-    /// write it, and holds the tables a new registry has, the two that the step from 19 makes
-    /// among them. A registry at 17, at 20 or at 24, which no release wrote, is not brought forward.
+    /// KR-REQ-22.10: a registry at 18, at 19, at 21, at 22, at 23 or at 25 comes forward to this version by
+    /// the steps that write it, and holds the tables a new registry has, the two that the step from 19
+    /// makes and the signer table, its index and its column among them: the step to this version writes
+    /// the version and nothing else. A registry at 17, at 20, at 24 or at 26, which no release wrote, is
+    /// not brought forward.
     #[test]
     fn a_registry_at_the_two_versions_before_comes_forward_with_the_tables_a_new_one_has() {
         let shape = |path: &std::path::Path| -> Vec<(String, Option<String>)> {
@@ -5314,7 +5363,8 @@ mod tests {
             version(&Registry::open(&fresh_path, environment()).expect("opens")),
             SCHEMA_VERSION
         );
-        for from in (SCHEMA_VERSION - 6..SCHEMA_VERSION).filter(|from| ![17, 20, 24].contains(from))
+        for from in
+            (SCHEMA_VERSION - 9..SCHEMA_VERSION).filter(|from| ![17, 20, 24, 26].contains(from))
         {
             let directory = tempfile::tempdir().expect("a directory");
             let path = directory.path().join("registry.sqlite3");
@@ -5337,9 +5387,9 @@ mod tests {
     /// later.
     #[test]
     fn a_registry_at_an_earlier_version_comes_forward_with_the_rows_it_held() {
-        // Versions 17, 20 and 24 were never written by a release: a registry that records one is
+        // Versions 17, 20, 24 and 26 were never written by a release: a registry that records one is
         // refused.
-        for from in (9..SCHEMA_VERSION).filter(|from| ![17, 20, 24].contains(from)) {
+        for from in (9..SCHEMA_VERSION).filter(|from| ![17, 20, 24, 26].contains(from)) {
             let directory = tempfile::tempdir().expect("a directory");
             let path = directory.path().join("registry.sqlite3");
             drop(Registry::open(&path, environment()).expect("a registry"));
