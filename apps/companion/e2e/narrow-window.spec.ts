@@ -57,6 +57,10 @@ const SHORT_REASON = 'The host is not running.'
 const LONG_REASON =
   'Not in contact: the host at /var/lib/someone/Application Support/KalaReach/sockets/controller-0123456789abcdef0123456789abcdef.sock refused the connection, and the retry twenty seconds later did not get through either.'
 
+/** The name of a paired host as long as its owner can write one, with a part that has no place to break. */
+const LONG_HOST_NAME =
+  'The shared build machine in the second floor lab, rack four, left side, behind the printers: build-machine-0412.lab.internal.example.test'
+
 /**
  * The keys that move between controls. WebKit on a Mac stops at text fields with a plain Tab and
  * moves between every control with Option+Tab; every other engine moves between them with Tab.
@@ -848,6 +852,77 @@ test.describe('the words in the top bar', () => {
       expect(end.scrolled + read.box, 'the whole reason has been scrolled through').toBeGreaterThanOrEqual(read.box + read.more - 1)
     })
   }
+
+  /**
+   * A live connection to a paired host names it in a name as long as its owner wrote it, with a part
+   * that has no place to break; in the narrowest window, at the smallest height and the largest text
+   * size, the words keep to a fifth of the window, the page below the bar keeps half of it, the bar is
+   * the sum of its parts, the first line is whole and clear of the fade, and the keys reach the whole
+   * name. The bar's share of the window is read from 480 points up only, because below it the words
+   * stand on a row of their own under the control.
+   */
+  test('320 points wide and 480 high at the largest size: a long host name keeps to a fifth of the window, the page below keeps half of it, and the keys reach the end of the name', async ({
+    page
+  }) => {
+    await openWindow(page, 320, LARGEST, 480)
+    await page.evaluate((name) => {
+      window.krTestHost?.reachAsPairedDevice()
+      window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name })
+    }, LONG_HOST_NAME)
+    const words = wordsOf(page)
+    await expect(words, 'the words name the paired host').toContainText('Connected to The shared build machine')
+    const read = await page.evaluate(() => {
+      const bar = document.querySelector('.topbar') as HTMLElement
+      const element = document.querySelector('.topbar .connection') as HTMLElement
+      const style = getComputedStyle(element)
+      const fade = /calc\(100% - ([\d.]+)px\)/.exec(style.maskImage || style.webkitMaskImage || '')
+      const barStyle = getComputedStyle(bar)
+      const row = bar.querySelector('.row') as HTMLElement
+      return {
+        box: element.clientHeight,
+        more: element.scrollHeight - element.clientHeight,
+        line: parseFloat(style.lineHeight),
+        fade: fade ? parseFloat(fade[1] ?? 'NaN') : Number.NaN,
+        bar: bar.getBoundingClientRect().height,
+        parts:
+          parseFloat(barStyle.paddingTop) +
+          (bar.querySelector('button') as HTMLElement).getBoundingClientRect().height +
+          parseFloat(getComputedStyle(row).rowGap) +
+          element.getBoundingClientRect().height +
+          parseFloat(barStyle.paddingBottom) +
+          parseFloat(barStyle.borderBottomWidth),
+        window: window.innerHeight
+      }
+    })
+    expect(read.window, 'the window is the smallest one').toBe(480)
+    expect(read.box, 'the words keep to a fifth of the window').toBeLessThanOrEqual(0.2 * read.window + 1)
+    expect(read.window - read.bar, 'the page below the bar keeps half of the window').toBeGreaterThanOrEqual(0.5 * read.window)
+    expect(Math.abs(read.bar - read.parts), 'the bar is its padding, the control, the gap, the words and the border, and no more').toBeLessThanOrEqual(1)
+    await expect(words, 'what does not show is reached by scrolling').toHaveAttribute('data-more', 'true')
+    expect(read.box, 'the first line is whole').toBeGreaterThanOrEqual(read.line - 1)
+    expect(read.box - read.fade, 'the first line is clear of the fade').toBeGreaterThanOrEqual(read.line - 1)
+    expect(read.more, 'more of the name lies below what is shown').toBeGreaterThan(0)
+
+    await menuOf(page).focus()
+    await page.keyboard.press(tabKeys().forward)
+    await expect(words, 'the Tab after the control reaches the words').toBeFocused()
+    await expect
+      .poll(async () => {
+        await page.keyboard.press('ArrowDown')
+        return (await shown(page)).scrolled
+      }, 'an arrow key scrolls the words')
+      .toBeGreaterThan(0)
+    await expect
+      .poll(async () => {
+        await page.keyboard.press('End')
+        return (await shown(page)).more
+      }, 'at the end nothing follows')
+      .toBe('false')
+    const end = await shown(page)
+    expect(end.mask, 'at the end there is no fade').toBe('none')
+    expect(end.scrolled + read.box, 'the whole name has been scrolled through').toBeGreaterThanOrEqual(read.box + read.more - 1)
+    await expect(words, 'the whole name is in the words').toHaveText(`Connected to ${LONG_HOST_NAME}`)
+  })
 
   test('a short reason at the largest size fits its window: no stop, no role and no fade', async ({ page }) => {
     await openWindow(page, 480, LARGEST)
