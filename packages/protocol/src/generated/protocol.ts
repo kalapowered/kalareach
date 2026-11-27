@@ -12916,6 +12916,16 @@ export interface ConfigurationCeilings {
    */
   grant_rights?: string[] | null
   /**
+   * The sizes this host holds its connections to, and the most attachments it carries.
+   *
+   * Absent leaves every one at the compiled maximum. Present narrows the ones it names: a
+   * value below its floor or above its maximum is refused, since the setting only
+   * narrows. A document that does not use the ceiling writes no member for it. A release
+   * that lacks the member refuses the document whole, which is why the document's version
+   * rose with it.
+   */
+  limits?: ConfiguredLimits | null
+  /**
    * The most sessions this host admits, when the owner chooses a number.
    *
    * Section 2 makes 128 the default and says the owner configures it; the intersection is
@@ -12999,6 +13009,57 @@ export interface ConfiguredEnrolmentBudgets {
    * How many bytes one synchronisation may transfer.
    */
   transfer_bytes?: number | null
+}
+/**
+ * The limits the owner chooses, each present only where the owner wrote one.
+ *
+ * Every member is an ordinary file number, as `session_limit` is. A limit left out is the
+ * compiled maximum, and one written as `null` is left out. The words of each member are the
+ * words the host's own page uses for its row.
+ */
+export interface ConfiguredLimits {
+  /**
+   * The most attachments this host carries across all its sessions. This release limits
+   * attachments for each session and does not count them for the whole host, so a
+   * document that sets this is refused.
+   */
+  attachments_per_host?: number | null
+  /**
+   * The largest control frame this host reads from a local client or a paired device, in
+   * bytes. A client is told the value when it connects and refuses a larger request
+   * itself; the host refuses a larger frame after its length, before it reads the rest. A
+   * paired device's connection carries one size in both directions, so the host sends a
+   * device no control frame larger: a read whose answer is larger is refused, and a change
+   * whose answer is larger is reported as possibly made, without its result, and a
+   * notification too large for the connection is replaced and the connection stays. A
+   * device that declares less than 262144 is refused when it connects. A local client
+   * receives what the worker builds within the size it declared and what the daemon
+   * encodes within the compiled codec's limits; the client's own reader is the compiled
+   * one.
+   */
+  control_frame_bytes?: number | null
+  /**
+   * The largest input frame this host reads from a local client or a paired device, in
+   * bytes. A local input write is counted in raw bytes; a client is told the value when it
+   * connects. On a paired device's input stream, a refusal that does not fit the frame
+   * size is sent in fixed short words with the same code.
+   */
+  input_frame_bytes?: number | null
+  /**
+   * The most changes one actor can have in flight in one session. A running session
+   * applies a lower value to each change it begins to admit afterwards. A client or a
+   * paired device that is already connected holds itself to the value it was told, so a
+   * higher value reaches it up to that value at once and beyond it when it reconnects.
+   */
+  outstanding_mutations?: number | null
+  /**
+   * The most this host holds queued for one connection, in total across its streams, in
+   * bytes. A connection that falls behind by more than that is told to resynchronise. For
+   * a paired device the host holds two queues at this value, one in the session's worker
+   * and one in the daemon's relay, and a device that falls behind in the relay is
+   * disconnected.
+   */
+  send_queue_bytes?: number | null
 }
 /**
  * The two settings an owner has for session descriptions.
