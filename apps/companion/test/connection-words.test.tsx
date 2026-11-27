@@ -64,18 +64,20 @@ describe('the words of a live connection in the top bar', () => {
     expect(indicator(container)).not.toContain('ref-7f3a91c2')
   })
 
-  it('says the host you chose when the host has no name, or only blanks for one', async () => {
+  // Native code names a host that gave it no name "your host"; a name that is present and blank is the
+  // same state, so the page says the same word.
+  it('says your host when the name is empty or only blanks', async () => {
     const { controls, view } = shell()
     controls.reachAsPairedDevice()
     controls.setHostInUse(paired(''))
     const { container } = view()
     await waitFor(() => {
-      expect(indicator(container)).toBe('Connected to the host you chose')
+      expect(indicator(container)).toBe('Connected to your host')
     })
     act(() => {
       controls.setHostInUse(paired('   '))
     })
-    expect(indicator(container)).toBe('Connected to the host you chose')
+    expect(indicator(container)).toBe('Connected to your host')
   })
 
   it('shows a name without the blanks around it', async () => {
@@ -86,6 +88,60 @@ describe('the words of a live connection in the top bar', () => {
     await waitFor(() => {
       expect(indicator(container)).toBe('Connected to Studio')
     })
+  })
+
+  // A name is another machine's text inside a sentence about which machine a person is connected to.
+  it('does not let a name that turns the words round read as this machine', async () => {
+    const { controls, view } = shell()
+    controls.reachAsPairedDevice()
+    // The override character makes what follows it read right to left: "enihcam siht" reads "this machine".
+    controls.setHostInUse(paired('‮enihcam siht'))
+    const { container } = view()
+    await waitFor(() => {
+      expect(indicator(container)).toBe('Connected to ‹U+202E›enihcam siht')
+    })
+    expect(indicator(container)).not.toContain('‮')
+  })
+
+  it('shows the marks of a name made only of invisible characters and does not take it for blank', async () => {
+    const { controls, view } = shell()
+    controls.reachAsPairedDevice()
+    controls.setHostInUse(paired('​'))
+    const { container } = view()
+    await waitFor(() => {
+      expect(indicator(container)).toBe('Connected to ‹U+200B›')
+    })
+    act(() => {
+      controls.setHostInUse(paired('  ⁠​  '))
+    })
+    expect(indicator(container)).toBe('Connected to ‹U+2060›‹U+200B›')
+  })
+
+  // The two cases below hold what the page's rule for a name leaves alone: it marks only the
+  // characters that hide or reorder text, so combining marks and the letters of a right-to-left
+  // script stay as written.
+  it('leaves a name with combining marks as it is', async () => {
+    const { controls, view } = shell()
+    controls.reachAsPairedDevice()
+    controls.setHostInUse(paired('Café build lab, Zoë'))
+    const { container } = view()
+    await waitFor(() => {
+      expect(indicator(container)).toBe('Connected to Café build lab, Zoë')
+    })
+  })
+
+  it('leaves a name in a right-to-left script as it is', async () => {
+    const { controls, view } = shell()
+    controls.reachAsPairedDevice()
+    controls.setHostInUse(paired('מחשב הבנייה'))
+    const { container } = view()
+    await waitFor(() => {
+      expect(indicator(container)).toBe('Connected to מחשב הבנייה')
+    })
+    act(() => {
+      controls.setHostInUse(paired('خادم البناء'))
+    })
+    expect(indicator(container)).toBe('Connected to خادم البناء')
   })
 
   it('keeps the state first and the whole of a long name in the node that a reader reads', async () => {
@@ -145,21 +201,26 @@ describe('the words of a live connection in the top bar', () => {
     expect(indicator(container)).toBe('Connected to this machine')
   })
 
-  // `paired` is the fact about the live connection; the host in use only gives the name.
-  it('says the host you chose for a connection to a paired host that names no host', async () => {
+  // `paired` is the fact about the live connection; the host in use only gives the name. The native
+  // side never reports a live connection together with a host in use that disagrees with it (a host
+  // switch ends the connection first), so this case and the next are defensive: only the scripted
+  // host makes these states.
+  it('says your host for a connection to a paired host that names no host', async () => {
     const { controls, view } = shell()
     controls.reachAsPairedDevice()
     controls.setHostInUse(null)
     const { container } = view()
     await waitFor(() => {
-      expect(indicator(container)).toBe('Connected to the host you chose')
+      expect(indicator(container)).toBe('Connected to your host')
     })
     act(() => {
       controls.setHostInUse({ kind: 'local' })
     })
-    expect(indicator(container)).toBe('Connected to the host you chose')
+    expect(indicator(container)).toBe('Connected to your host')
   })
 
+  // Defensive, as the case above: the native side does not report a paired host in use with a
+  // connection that is not to a paired host.
   it('says this machine for a connection that is not to a paired host, whatever host is in use', async () => {
     const { controls, view } = shell()
     controls.setHostInUse(paired('Studio'))
