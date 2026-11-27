@@ -1038,7 +1038,7 @@ pub const TABLE: &[Group] = &[
     // omission-counts
     Group {
         class: Class::Pending(
-            "a count of what the reader's own history filter withheld, which the omission work changes: whether the count a bounded device reads still says how many entries or items the filter kept out, or has to say less; which work finds out",
+            "a count of what the reader's own history filter withheld inside the history its grant reaches: what a history bound cut is not counted by this release, and an earlier release still counts it; which class the count has, and how a total over answers of mixed releases reads, the omission work finds out",
         ),
         owner: Some(Owner::OmissionCounts),
         fields: &[
