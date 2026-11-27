@@ -35,7 +35,9 @@ pub enum Owner {
     /// The attention change log's visit cursors.
     ChangeLog,
     /// The numbering of a session's output: positions, ordinals and counters, and the offsets of the
-    /// log views.
+    /// log views. It also holds the rows whose class is not known that count with them: the numbers
+    /// of drafts, receipts, frames, notifications, alerts, attention gaps and worker statements
+    /// ([`PENDING_WORKER_ROWS`]).
     WorkerNumbering,
     /// The omission counts a device that has a history bound reads: how many entries or items the
     /// reader's own history filter withheld.
@@ -84,10 +86,11 @@ pub enum Class {
         reason: &'static str,
         /// Who can read it, from the method table and the places that use the type.
         readers: &'static str,
-        /// The types that directly hold the rows of this group that no device reads. The case that
-        /// holds the table to the roots of the schema proves that no root a device may read
-        /// reaches them, by a reference of any depth: every root of the schema is one a device
-        /// may read unless [`ALLOWED_ROOTS`] names it with its reason. It proves the types only.
+        /// The types that directly hold the rows of this group, none of which a device reads: every
+        /// row of the group is held by one of them. The case that holds the table to the roots of
+        /// the schema proves that no root a device may read reaches them, by a reference of any
+        /// depth: every root of the schema is one a device may read unless [`ALLOWED_ROOTS`] names
+        /// it with its reason. It proves the types only.
         unread_holders: &'static [&'static str],
     },
     /// A number whose class is not known yet, with what is not known.
@@ -1295,7 +1298,7 @@ pub const TABLE: &[Group] = &[
     // worker-statements
     Group {
         class: Class::Pending(
-            "a position in the worker's own order of its statements about a session (the daemon applies a statement only when it comes after the last one it applied): a question record's sequence is copied into an event cursor and, when records are missing, into the end of an attention gap, which a caller whose history reaches every moment is shown; whether a caller with a history bound is shown a number copied from any of these rows by any path is not read, and the group is split into groups with complete reasons when it is",
+            "a position in the worker's own order of its statements about a session (the daemon applies a statement only when it comes after the last one it applied): a question record's sequence is copied into an event cursor and, when records are missing, into the end of an attention gap (the rows of the attention-gap group, pending too), which a caller whose history reaches every moment is shown; a host record's sequence is copied by host_event into the version of a completed turn, which is the current version of that turn's review state (a row of the version-review group) and is shown to a caller with a history bound whose history reaches the date of the record; whether a caller with a history bound is shown a number copied from any of these rows by any other path is not read, and the group is split into groups with complete reasons when it is",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &[
@@ -1439,7 +1442,7 @@ pub const TABLE: &[Group] = &[
     // receipt-revision
     Group {
         class: Class::Pending(
-            "a receipt's revision: it starts at one when the worker's journal accepts the receipt and rises by one at each update of that receipt, so it counts the receipt's own updates and not the host's receipts; whether every reader of a receipt is shown each update it counts is not read",
+            "a receipt's revision: it starts at one when the receipt is first written and rises by one at each update of that receipt, so it counts the receipt's own updates and not the host's receipts; the worker's journal writes it for the receipts of the worker's actions and the plugin catalogue writes it for the receipts that action.read answers for a catalogue action; whether every reader of a receipt is shown each update it counts is not read",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &["Receipt.revision"],
