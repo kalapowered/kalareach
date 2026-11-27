@@ -140,8 +140,9 @@ pub enum WithheldReason {
     /// The two admit functions for questions and approvals give this reason in place of exactly
     /// three: [`Self::BeforeHistoryBound`], [`Self::NoRetainedHistory`] and
     /// [`Self::OutsideTheVisibleScreen`]. So it hides from a viewer why the decision was kept back,
-    /// and it is not counted. A new source of this reason must be counted, or named in
-    /// [`Self::is_counted`], before it is added.
+    /// and it is not counted. Do not give this reason to a new kind of withholding whose number a
+    /// caller should be told: give that kind a reason of its own, and make [`Self::is_counted`]
+    /// say it is counted.
     NotNamedByTheGrant,
     /// It is derived from an interval that crosses this viewer's scope, and could not be
     /// recomputed inside it.

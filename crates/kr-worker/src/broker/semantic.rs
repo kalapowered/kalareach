@@ -15,10 +15,13 @@
 //! * **A gap is reported, never filled.** [`Replay::history_gap`] is set when the reader asked for
 //!   a cursor this log no longer holds. Nothing here reconstructs the missing entries from
 //!   anything, because there is nothing to reconstruct them from that would be honest.
-//! * **A filtered answer says how much it withheld.** The shared host-side history filter decides
-//!   what one actor may see. What this returns is the entries it admitted and the count it did
-//!   not, so a reader can tell a short answer from a complete one without being shown what it may
-//!   not see.
+//! * **A filtered answer says how many entries it withheld inside the history the actor reaches.**
+//!   The shared host-side history filter decides what one actor may see. What this returns is the
+//!   entries it admitted and a count of the entries it withheld that the actor is told of. An
+//!   entry from before the actor's history bound is not counted, and neither is an entry that a
+//!   grant with no retained history is kept from: a number would say how much history lies outside
+//!   the history the actor reaches, so a reader cannot tell a short answer from a complete one by
+//!   it.
 //!
 //! A part of a replay is also bounded by what carries it. Each entry is paid for at what it
 //! encodes to, against the allowance the caller gives, which is at most section 8's 16 MiB: a
@@ -78,7 +81,8 @@ pub trait HistoryFilter {
     fn admits(&self, cursor: StreamCursor, entry: &AgentSnapshotEntry) -> bool;
 
     /// Returns true when an entry that [`Self::admits`] refused is told of in the count of what
-    /// was withheld. A filter by position has no bound to leave out and counts what it refuses.
+    /// was withheld. A filter by position is not a history bound by time, so what it refuses is
+    /// counted.
     fn is_counted_when_withheld(&self, _cursor: StreamCursor, _entry: &AgentSnapshotEntry) -> bool {
         true
     }

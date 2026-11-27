@@ -108,6 +108,10 @@ impl Withheld {
     }
 
     /// The sentence a message says for this reason when it does not say how many.
+    ///
+    /// A message says it only for a reason it carries with the count 0. A line left out because
+    /// its resource is not granted is always counted, so the sentence for
+    /// [`Self::ResourceNotGranted`] is not sent today; it stays so that every reason has one.
     const fn said_without_a_number(self) -> &'static str {
         match self {
             Self::OutsideHistoryScope => {
