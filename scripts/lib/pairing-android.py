@@ -40,9 +40,11 @@ Six commands:
       Runs the reconnection leg against the sessions leg's host (`KR_PAIRING_LEG=reconnect`): the phone is
       paired with the first host, a draft is written in its first session and is kept when the application
       goes to the background and comes back and when its backgrounded process is ended and it starts afresh;
-      then the phone's networks are taken away (airplane mode), the phone says the host is out of contact,
-      and with them given back, as a new default network, the draft is bound again and sent once. The networks
-      are given back whatever the result. Lines are printed as `drive` prints them.
+      then the phone changes from its Wi-Fi network to the cellular path (the Wi-Fi radio is switched off) and
+      the host is sent a message through it, and the phone changes back; then the phone's networks are taken away
+      (airplane mode), the phone says the host is out of contact, and with them given back, as a new default
+      network, the draft is bound again and sent once. The Wi-Fi radio and the networks are put back whatever
+      the result. Lines are printed as `drive` prints them.
 
   release <adb> <serial> <harness directory> <screenshot directory> <port> <attempts file>
       Drives the minified release build through its pairing screen, for
@@ -1995,6 +1997,8 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
 # record show, for the whole leg, that the first session's agent was sent nothing (the host's record of a session's
 # prompts is only written once something was sent to the session it names).
 PRIMING = "List the files changed since yesterday"
+# The message sent to the first host's second session through the cellular path.
+SECOND = "Summarise the open pull requests"
 LOST_CONTACT = "Not in contact with this host. The draft is kept here."
 # How long the application stays in the background before it is brought back: not a wait for a condition but the
 # time a person is away, which is what the system's handling of a cached process needs to be seen.
@@ -2002,6 +2006,7 @@ AWAY_SECONDS = 15
 BACKGROUND_WAIT = 90
 KILL_WAIT = 30
 BOUND_AGAIN_WAIT = 180
+NETWORK_WAIT = 90
 
 
 def application_is_resumed(phone: Phone) -> bool:
@@ -2169,22 +2174,37 @@ def reconnect_steps(phone: Phone, directory: Path, port: str) -> None:
     print(f"PAIRING-NOTE the process {before} was ended by the system's activity manager; the fresh start is process {after}", flush=True)
     say("a draft was kept when the system ended the backgrounded process and the application started afresh, and the host's agent was sent nothing")
 
-    reconnect_network(phone, directory, primed)
+    after_cellular = reconnect_wifi_change(phone, directory)
+    reconnect_network(phone, directory, after_cellular)
 
 
 def set_network(phone: Phone, lost: bool) -> None:
-    """Takes the phone's networks away, or gives them back, through the system's airplane mode: the emulator's phone
-    really loses its network and gets a new one back. The radios are not switched one by one on purpose: the
-    emulator's Wi-Fi joins a network of its own once its radio is switched on again, and that network carries no
-    connection to this machine's loopback interface, where the host is, so the phone would not get its host back."""
+    """Takes all of the phone's networks away, or gives them back, through the system's airplane mode: the emulator's
+    phone really loses its network and gets new ones back."""
     phone.run("shell", "cmd", "connectivity", "airplane-mode", "enable" if lost else "disable")
 
 
-def default_network(phone: Phone) -> str:
-    """The number of the phone's default network, which the system gives anew each time the phone gets a network back."""
+def default_network(phone: Phone) -> tuple[str, str]:
+    """The number and the kind (`WIFI`, `MOBILE`) of the phone's default network, or `none`: the system gives a
+    network a new number each time the phone gets one back."""
     text = phone.run("shell", "dumpsys", "connectivity").stdout.decode("utf-8", "replace")
-    found = re.search(r"Active default network: (\S+)", text)
-    return found.group(1) if found else "unknown"
+    found = re.search(r"Active default network: (\d+)", text)
+    if not found:
+        return "none", "none"
+    kind = re.search(r"NetworkAgentInfo\{network\{" + found.group(1) + r"\}.*?ni\{([A-Z]+)", text)
+    return found.group(1), kind.group(1) if kind else "unknown"
+
+
+def wait_for_default_kind(phone: Phone, kind: str, what: str, timeout: float) -> str:
+    """Waits until the phone's default network is of `kind` and returns its number."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        number, found = default_network(phone)
+        if found == kind:
+            return number
+        time.sleep(1)
+    phone.give_up(f"{what}: the phone's default network is {default_network(phone)}, not a {kind} one")
+    return ""
 
 
 def restore_network(phone: Phone) -> None:
@@ -2193,7 +2213,42 @@ def restore_network(phone: Phone) -> None:
     networks back when the run ends)."""
     if os.environ.get("KR_PAIRING_FAULT") == "path-stays-down":
         return
+    phone.run("shell", "svc", "wifi", "enable")
     set_network(phone, lost=False)
+
+
+def stays_in_contact(nodes: list[dict]) -> bool:
+    """Whether the screen holds the draft with Send enabled and without the words for a lost host."""
+    return shows(nodes, DRAFT) and send_is_enabled(nodes) and not shows(nodes, LOST_CONTACT)
+
+
+def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
+    """(c1) The phone changes from its Wi-Fi network to the cellular path and back: the emulator's phone joins its
+    Wi-Fi network a few seconds after it boots, so the Wi-Fi radio is switched off while that network is the default
+    one, and the host, still reached at 10.0.2.2, is sent a message through the cellular path. Returns what the
+    host's record of the first host reads after that message."""
+    wifi = wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network", NETWORK_WAIT)
+    phone.run("shell", "svc", "wifi", "disable")
+    mobile = wait_for_default_kind(phone, "MOBILE", "the phone to change to the cellular path", 60)
+    print(f"PAIRING-NOTE the phone's default network changed from {wifi} (WIFI) to {mobile} (MOBILE) when its Wi-Fi radio was switched off", flush=True)
+    phone.wait_screen(stays_in_contact, "the draft, an enabled Send and contact with the host after the change to the cellular path", 60)
+    phone.shot("reconnect-on-cellular")
+    leave_session(phone)
+    open_a_session(phone, 2)
+    write_and_send(phone, SECOND)
+    leave_session(phone)
+    after = f"h1s1=0 h1s2=2 h2s1=0 target=h1s2 text={SECOND}"
+    host_recorded(directory, "1:2", "received-1-2-cellular.txt", after, "after the message sent through the cellular path")
+    open_a_session_holding(phone, 1, DRAFT)
+    phone.wait_screen(stays_in_contact, "the draft and an enabled Send after the message sent through the cellular path", 60)
+    say("the phone changed from its Wi-Fi network to the cellular path, kept the draft with Send enabled, and the host was sent a message through the cellular path")
+    phone.run("shell", "svc", "wifi", "enable")
+    again = wait_for_default_kind(phone, "WIFI", "the phone to be on its Wi-Fi network again", NETWORK_WAIT)
+    phone.wait_screen(stays_in_contact, "the draft and an enabled Send after the change back to Wi-Fi", 60)
+    phone.shot("reconnect-back-on-wifi")
+    print(f"PAIRING-NOTE the phone's default network changed from {mobile} (MOBILE) to {again} (WIFI) when its Wi-Fi radio was switched on", flush=True)
+    say("the phone changed back to its Wi-Fi network, kept the draft and Send was still enabled")
+    return after
 
 
 def holds_within(phone: Phone, holds, timeout: float) -> bool:
@@ -2207,10 +2262,10 @@ def holds_within(phone: Phone, holds, timeout: float) -> bool:
     return False
 
 
-def reconnect_network(phone: Phone, directory: Path, primed: str) -> None:
+def reconnect_network(phone: Phone, directory: Path, recorded: str) -> None:
     # (c) The phone's networks go: the phone says it is out of contact, keeps the draft, cannot send it and
     # says nothing was applied.
-    network_before = default_network(phone)
+    before_number, before_kind = default_network(phone)
     set_network(phone, lost=True)
     phone.wait(lambda each: each == LOST_CONTACT, "the words for a draft that lost its host", 90)
     if composer_text(phone) != DRAFT:
@@ -2237,10 +2292,10 @@ def reconnect_network(phone: Phone, directory: Path, primed: str) -> None:
         open_a_session_holding(phone, 1, DRAFT)
     phone.wait_screen(bound, "the draft to be bound again", max(1.0, BOUND_AGAIN_WAIT - (time.monotonic() - started)))
     bound_after = time.monotonic() - started
-    network_after = default_network(phone)
-    if network_after in ("unknown", "none") or network_after == network_before:
-        phone.give_up(f"the phone's default network was {network_before} before the loss and is {network_after} after the return: not a new one")
-    print(f"PAIRING-NOTE the phone's default network was {network_before} before the loss and is {network_after} after the return", flush=True)
+    after_number, after_kind = default_network(phone)
+    if after_kind in ("unknown", "none") or after_number == before_number:
+        phone.give_up(f"the phone's default network was {before_number} ({before_kind}) before the loss and is {after_number} ({after_kind}) after the return: not a new one")
+    print(f"PAIRING-NOTE the phone's default network was {before_number} ({before_kind}) before the loss and is {after_number} ({after_kind}) after the return", flush=True)
     say("the phone's networks came back as a new default network, not the one it lost")
     if composer_text(phone) != DRAFT:
         phone.give_up("the draft was changed while the phone had no network")
@@ -2255,7 +2310,7 @@ def reconnect_network(phone: Phone, directory: Path, primed: str) -> None:
     wait_for_file(directory, "sent-result.txt", 90)
     if read(directory, "sent-result.txt") != f"prompts=1 text={DRAFT}":
         raise SystemExit(f"the agent was not sent the draft once: {read(directory, 'sent-result.txt')}")
-    host_recorded(directory, "1:2", "received-1-2-final.txt", primed.replace("h1s1=0", "h1s1=1"), "after the draft was sent")
+    host_recorded(directory, "1:2", "received-1-2-final.txt", recorded.replace("h1s1=0", "h1s1=1"), "after the draft was sent")
     print(f"PAIRING-NOTE the draft was bound again {bound_after:.0f} s after the networks came back", flush=True)
     say("the draft was bound again once the host was reachable, sent once, and Applied came only after the host answered")
 

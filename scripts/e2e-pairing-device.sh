@@ -85,16 +85,18 @@
 # written in the first session. The draft is kept, with Send enabled and nothing sent, when the application goes to
 # the background and comes back, and when the backgrounded process is ended and the application starts afresh
 # (`XCUIDevice.shared.press(.home)`, a terminate and a launch on the simulator; the Home key and the activity
-# manager's `am kill` on the emulator). Then the phone's path to the host is dropped: on the emulator the phone's
-# networks are taken away through the system's airplane mode, which the emulator's phone really loses and gets
-# back as a new default network (the leg reads the network's number before and after); the simulator shares this
-# machine's network and has none to switch, so the host is switched off and on while the application is
-# suspended. The phone says the host is out of contact, keeps the draft, shows Send disabled and no "Applied";
-# with the path back, the draft is bound again within 180 s and sent once, and "Applied" comes only after the host
-# answered. The airplane mode the leg switches on is switched off again in this script's exit trap, whatever the
-# result. (The emulator's own Wi-Fi network carries no connection to this machine's loopback interface, where the
-# host is, so the leg shows no change between the cellular path and Wi-Fi.) KR_PAIRING_FAULT=path-stays-down (emulator) or host-stays-down (simulator) leaves the path or
-# the host away at the return step, to show the leg stopping on a phone that never gets its host back.
+# manager's `am kill` on the emulator). On the emulator the phone then changes from its Wi-Fi network (it joins the
+# emulator's Wi-Fi a few seconds after it boots) to the cellular path, when the Wi-Fi radio is switched off, and the
+# host is sent a message through the cellular path; the Wi-Fi radio is switched on again and the phone changes back.
+# Then the phone's path to the host is dropped: on the emulator the phone's networks are taken away through the
+# system's airplane mode, which the emulator's phone really loses and gets back as a new default network (the leg
+# reads the network's number and kind before and after); the simulator shares this machine's network and has none
+# to switch, so the host is switched off and on while the application is suspended. The phone says the host is out
+# of contact, keeps the draft, shows Send disabled and no "Applied"; with the path back, the draft is bound again
+# within 180 s and sent once, and "Applied" comes only after the host answered. The Wi-Fi radio and the airplane
+# mode the leg switches are put back in this script's exit trap, whatever the result.
+# KR_PAIRING_FAULT=path-stays-down (emulator) or host-stays-down (simulator) leaves the path or the host away at
+# the return step, to show the leg stopping on a phone that never gets its host back.
 # KR_PAIRING_SHOTS is where the screenshots go (default /tmp/kr-pair-phone); KR_PAIRING_GRPC_PORT is the
 # port of the Android emulator's controller (default 8754), which must be free: the camera is moved
 # through it, so a port that already answers would move another emulator's.
@@ -227,9 +229,10 @@ finish() {
         if [ "$emulator_checked" = 1 ]; then
             # The screen lock the confirmations case set, taken off again.
             "$emulator_adb" -s "$emulator_serial" shell locksettings clear --old "$screen_lock_pin" >/dev/null 2>&1
-            # The airplane mode the reconnection leg switched on, switched off again whatever the result: the
+            # The Wi-Fi radio and the airplane mode the reconnection leg switched, put back whatever the result: the
             # emulator's settings outlive the run.
             if [ "$radios_touched" = 1 ]; then
+                "$emulator_adb" -s "$emulator_serial" shell svc wifi enable >/dev/null 2>&1
                 "$emulator_adb" -s "$emulator_serial" shell cmd connectivity airplane-mode disable >/dev/null 2>&1
             fi
             "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
@@ -574,6 +577,8 @@ reconnect_checks=(
 )
 if [ "$platform" = android ]; then
     reconnect_checks+=(
+        "the phone changed from its Wi-Fi network to the cellular path, kept the draft with Send enabled, and the host was sent a message through the cellular path"
+        "the phone changed back to its Wi-Fi network, kept the draft and Send was still enabled"
         "with the phone's networks gone the phone said the host was out of contact, kept the draft, showed Send disabled and no Applied"
         "the phone's networks came back as a new default network, not the one it lost"
     )
@@ -607,8 +612,12 @@ judge_reconnect() { # <driver output>
     host_equals "the host's second session's agent was sent the message written there, and the first session's agent nothing" received-1-2-primed.txt "$primed"
     host_equals "the first session's agent was sent nothing while the application was in the background and after it came back" received-1-2-background.txt "$primed"
     host_equals "the first session's agent was sent nothing after the backgrounded process was ended and the application started afresh" received-1-2-killed.txt "$primed"
+    local second="Summarise the open pull requests" after="h1s1=1 h1s2=1 h2s1=0 target=h1s2 text=$priming"
+    if [ "$platform" = android ]; then
+        host_equals "the second session's agent was sent a second message through the cellular path, and the first session's agent nothing" received-1-2-cellular.txt "h1s1=0 h1s2=2 h2s1=0 target=h1s2 text=$second"
+        after="h1s1=1 h1s2=2 h2s1=0 target=h1s2 text=$second"
+    fi
     host_equals "the first session's agent was sent the draft once, after the host was reachable again" sent-result.txt "prompts=1 text=Check the release notes before tagging"
-    local after="h1s1=1 h1s2=1 h2s1=0 target=h1s2 text=$priming"
     host_equals "at the end the first session's agent had been sent one message, the draft, and no other agent anything more" received-1-2-final.txt "$after"
     if [ "$logs_searched" -ge 1 ] && [ "$logs_found" = 0 ] && [ -z "$log_problem" ]; then
         say "check=no log holds an invitation's text or secret ok=1 detail=$logs_searched log read whole"
