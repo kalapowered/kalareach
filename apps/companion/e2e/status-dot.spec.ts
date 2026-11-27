@@ -243,7 +243,7 @@ const SCENARIOS: readonly Scenario[] = [
     line: topBar
   },
   {
-    // At 480 points and the largest size the two words that say the connection need two lines.
+    // At 480 points and the largest size the connection label needs two lines.
     place: 'the top bar, connected',
     root: '.topbar',
     state: 'wrapped',
@@ -388,9 +388,12 @@ test.describe('the status dot', () => {
     page
   }) => {
     // The browser replaces a background in forced colours, so a dot that is only a background would
-    // vanish and leave its gap; the words say the state, so every dot may be the same ring.
+    // vanish and leave its gap; the words say the state, so every dot may be the same ring, in
+    // contact or not. Every scenario is read: four have a dot that is in contact and three have
+    // one that is not.
     await page.emulateMedia({ forcedColors: 'active' })
-    for (const scenario of SCENARIOS.filter((entry) => entry.state === 'on one line')) {
+    const seen = new Set<boolean>()
+    for (const scenario of SCENARIOS) {
       await open(page, scenario.url, scenario.width, scenario.height, 1)
       await scenario.prepare(page)
       expect(await page.evaluate(() => matchMedia('(forced-colors: active)').matches), `${scenario.place}: forced colours are on`).toBe(true)
@@ -406,19 +409,28 @@ test.describe('the status dot', () => {
         const system = getComputedStyle(probe).color
         probe.remove()
         return {
-          width: style.borderTopWidth,
-          kind: style.borderTopStyle,
-          colour: style.borderTopColor,
+          offline: dot.classList.contains('offline'),
+          sides: [
+            { side: 'top', width: style.borderTopWidth, kind: style.borderTopStyle, colour: style.borderTopColor },
+            { side: 'right', width: style.borderRightWidth, kind: style.borderRightStyle, colour: style.borderRightColor },
+            { side: 'bottom', width: style.borderBottomWidth, kind: style.borderBottomStyle, colour: style.borderBottomColor },
+            { side: 'left', width: style.borderLeftWidth, kind: style.borderLeftStyle, colour: style.borderLeftColor }
+          ],
           system,
           size: box.width,
           font: parseFloat(getComputedStyle(dot.parentElement as Element).fontSize)
         }
       })
-      expect(ring.width, `${scenario.place}: the dot has a border`).toBe('1px')
-      expect(ring.kind, `${scenario.place}: the border is drawn`).toBe('solid')
-      expect(ring.colour, `${scenario.place}: the border is in the system text colour`).toBe(ring.system)
-      expect(Math.abs(ring.size - Math.max(6, 0.46 * ring.font)), `${scenario.place}: the ring is the dot's size`).toBeLessThanOrEqual(0.5)
+      seen.add(ring.offline)
+      const label = `${scenario.place}, ${ring.offline ? 'not in contact' : 'in contact'}`
+      for (const side of ring.sides) {
+        expect(side.width, `${label}: the ${side.side} border is 1px`).toBe('1px')
+        expect(side.kind, `${label}: the ${side.side} border is drawn`).toBe('solid')
+        expect(side.colour, `${label}: the ${side.side} border is in the system text colour`).toBe(ring.system)
+      }
+      expect(Math.abs(ring.size - Math.max(6, 0.46 * ring.font)), `${label}: the ring is the dot's size`).toBeLessThanOrEqual(0.5)
     }
+    expect([...seen].sort(), 'a dot that is in contact and one that is not were both read').toEqual([false, true])
   })
 
   test('each dot is hidden from assistive technology while its words say the state', async ({ page }) => {
