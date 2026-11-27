@@ -7109,6 +7109,15 @@ async fn a_device_whose_history_starts_at_a_moment_is_shown_a_version_as_the_hos
     assert!(first >= OFFSET_FLOOR, "{shown:?}");
     assert_eq!(newest, first + 1, "the host's numbers differ by one");
     assert_eq!(read.version.version.get(), newest);
+    // The first number shown is the host's number of that version, 2, and the offset the host
+    // draws for this change set and this bound: nothing of the version before it is in it.
+    let offset = recorded
+        .host
+        .controller()
+        .attention()
+        .change_set_offset(change_set_id, dates[1].1)
+        .expect("the host draws the offset of this change set and bound");
+    assert_eq!(first, 2 + offset);
     let again: ChangesetReadResult = session
         .read(Method::ChangesetRead, &latest)
         .await
@@ -7233,5 +7242,123 @@ async fn a_device_whose_history_starts_at_a_moment_is_shown_a_version_as_the_hos
         "a number the other device was shown names no version to this one"
     );
     drop(wide);
+    recorded.stop().await;
+}
+
+/// The owner captures a version into `change_set_id`, or into a new change set that nothing pins
+/// when none is named.
+async fn captured_into(
+    recorded: &mut Recorded,
+    change_set_id: Nullable<kr_protocol::ids::ChangeSetId>,
+) -> kr_protocol::changeset::ChangesetCaptureResult {
+    let env = recorded.host.environment_id;
+    typed(
+        &local_mutation(
+            &mut recorded.control,
+            env,
+            Method::ChangesetCapture,
+            &kr_protocol::changeset::ChangesetCaptureParams {
+                change_set_id,
+                ..a_capture_of(recorded.workspace)
+            },
+        )
+        .await
+        .expect("the owner captures a version"),
+    )
+}
+
+/// KR-REQ-10.49: a version recorded after the floor of its change set was read, with a number at
+/// or above that floor and a date before the moment a device's history reaches back to, is refused
+/// by its date. The floor alone would admit its number, so the date test stands beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn a_version_dated_before_the_bound_is_refused_by_its_date_though_the_floor_admits_its_number()
+ {
+    use kr_controller::changeset::{
+        OutOfScope, ScopedEnvironments, VersionScope, version_in_scope,
+    };
+    use kr_protocol::ids::ChangeSetVersion;
+    use kr_protocol::scalars::TimestampMs;
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let service = recorded.host.controller().changesets().service().clone();
+    // A change set of its own, which no pin holds, so that its versions can be deleted.
+    let change_set_id = captured_into(&mut recorded, Nullable::null())
+        .await
+        .version
+        .change_set_id;
+    for _ in 0..2 {
+        captured_into(&mut recorded, Nullable::some(change_set_id)).await;
+    }
+    let dates: Vec<(u64, u64)> = (1..=3)
+        .map(|number| {
+            let record = service
+                .record(change_set_id, Some(ChangeSetVersion::new(number)))
+                .expect("the version is recorded");
+            (number, record.captured_at_ms.get())
+        })
+        .collect();
+    assert!(
+        dates[0].1 < dates[1].1 && dates[1].1 < dates[2].1,
+        "the three versions were captured at three moments: {dates:?}"
+    );
+
+    // The history of a device reaches back to when the second version was captured, and the floor
+    // that is read first is that version.
+    let bound = TimestampMs::new(dates[1].1);
+    let floor = service
+        .reach_floor(change_set_id, bound)
+        .expect("the floor is read")
+        .expect("the second and third versions are reached");
+    assert_eq!(floor.get(), 2);
+
+    // Both versions the history reaches are deleted, and the next one is dated a moment before the
+    // bound, as a clock that stepped back would date it.
+    for number in [2, 3] {
+        service
+            .delete_version(change_set_id, ChangeSetVersion::new(number), None)
+            .expect("nothing holds the version");
+    }
+    service.inject_clock(Some(std::sync::Arc::new(move || {
+        TimestampMs::new(bound.get() - 1)
+    })));
+    captured_into(&mut recorded, Nullable::some(change_set_id)).await;
+    service.inject_clock(None);
+    let late = service
+        .record(change_set_id, None)
+        .expect("the newest version is recorded");
+    assert!(late.version.get() > floor.get(), "numbers are never reused");
+    assert!(late.captured_at_ms.get() < bound.get());
+
+    let scope = VersionScope {
+        environments: ScopedEnvironments::One(env),
+        workspace: None,
+        sessions: None,
+        captured_since: Some(bound),
+    };
+    assert!(
+        matches!(
+            version_in_scope(&service, change_set_id, None, &scope),
+            Err(OutOfScope::History)
+        ),
+        "the version is dated before the moment the history reaches back to"
+    );
+    assert!(
+        matches!(
+            version_in_scope(&service, change_set_id, Some(late.version), &scope),
+            Err(OutOfScope::History)
+        ),
+        "naming it changes nothing"
+    );
+    // A floor read after the record sits past it, so at rest the floor refuses it as well.
+    assert_eq!(
+        service.reach_floor(change_set_id, bound).expect("read"),
+        None
+    );
     recorded.stop().await;
 }

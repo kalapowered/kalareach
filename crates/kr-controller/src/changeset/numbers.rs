@@ -108,6 +108,27 @@ impl VersionNumbers {
         let _ = self.of(change_set_id);
     }
 
+    /// Judges one version of a change set for this device and returns the host's number of it when
+    /// the device reaches it.
+    ///
+    /// The floor of the change set is read first, and then `read` reads the version, which is the
+    /// one named or the latest, and gives its number only when the grant's other tests admit it.
+    /// The floor test stands beside those tests, so a version recorded after the floor was read,
+    /// and dated before the moment the history reaches back to, is refused by its date.
+    pub(crate) fn reached(
+        &self,
+        change_set_id: ChangeSetId,
+        read: impl FnOnce() -> Option<ChangeSetVersion>,
+    ) -> Option<ChangeSetVersion> {
+        self.prime(change_set_id);
+        let version = read()?;
+        self.reaches(VersionRef {
+            change_set_id,
+            version,
+        })
+        .then_some(version)
+    }
+
     /// Whether this device is shown one version: it is at or above the first one its history
     /// reaches.
     pub(crate) fn reaches(&self, version: VersionRef) -> bool {
@@ -376,5 +397,41 @@ mod tests {
             numbers.turned_back(cs, ChangeSetVersion::new(7)),
             Some(ChangeSetVersion::new(7))
         );
+    }
+
+    /// KR-REQ-10.49: the floor of a change set is read before the version is, so that a version is
+    /// judged by a floor that is not newer than it, and a version the other tests refuse is refused
+    /// whatever its number.
+    #[test]
+    fn the_floor_is_read_before_the_version_it_judges_and_the_other_tests_stand_beside_it() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        let cs = change_set(1);
+        let steps = Arc::new(AtomicU8::new(0));
+        let floor_read_at = Arc::new(AtomicU8::new(0));
+        let numbers = {
+            let (steps, floor_read_at) = (Arc::clone(&steps), Arc::clone(&floor_read_at));
+            VersionNumbers::from_source(Some(Box::new(move |asked| {
+                floor_read_at.store(steps.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                (asked == cs).then_some((4, OFFSET))
+            })))
+        };
+        let version_read_at = Arc::new(AtomicU8::new(0));
+        let reached = numbers.reached(cs, || {
+            version_read_at.store(steps.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            Some(ChangeSetVersion::new(6))
+        });
+        assert_eq!(reached, Some(ChangeSetVersion::new(6)));
+        assert_eq!(floor_read_at.load(Ordering::SeqCst), 1, "the floor first");
+        assert_eq!(
+            version_read_at.load(Ordering::SeqCst),
+            2,
+            "then the version"
+        );
+
+        // A version the grant's other tests refuse is refused although its number is above the
+        // floor, and a version below the floor is refused although the other tests admit it.
+        assert_eq!(numbers.reached(cs, || None), None);
+        assert_eq!(numbers.reached(cs, || Some(ChangeSetVersion::new(3))), None);
     }
 }

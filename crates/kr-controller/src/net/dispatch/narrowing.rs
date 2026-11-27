@@ -389,18 +389,11 @@ impl RemoteConnection {
         };
         let service = std::sync::Arc::clone(self.controller.changesets().service());
         let checked = tokio::task::spawn_blocking(move || {
-            // The floor is read first, so that a version is judged by a floor that is not newer
-            // than the version, and the date test stands beside it.
-            numbers.prime(change_set_id);
-            let record =
+            numbers.reached(change_set_id, || {
                 crate::changeset::version_in_scope(&service, change_set_id, version, &scope)
-                    .ok()?;
-            numbers
-                .reaches(VersionRef {
-                    change_set_id,
-                    version: record.version,
-                })
-                .then_some(record.version)
+                    .ok()
+                    .map(|record| record.version)
+            })
         })
         .await;
         match checked {
