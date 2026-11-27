@@ -1,0 +1,380 @@
+//! The numbers a paired device is shown for the versions of a change set.
+//!
+//! A device whose history reaches back to a moment is shown a version as the host's number plus an
+//! offset that only the host can draw, and only from the first version its history reaches (the
+//! change set's floor). A version below the floor is not shown, so the numbers say nothing of how
+//! many versions came before the first one the device is shown. A reference to a version that is
+//! not shown is empty where the field may be, and where the field is required the entry that holds
+//! it is left out; a reference is exact, and is never moved to the floor.
+//!
+//! A device whose history reaches back to the beginning of time is shown the host's own numbers.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use kr_changeset::ChangeSetService;
+use kr_protocol::changeset::{
+    ChangeSetVersionRecord, ChangeSetVersionSummary, ChangesetCaptureResult, ChangesetReadResult,
+    DiffApplyResult, DiffReadResult, EvidenceReference, MaterialisationRecord,
+    MaterialisationResult, Provenance, VersionRef,
+};
+use kr_protocol::ids::{ChangeSetId, ChangeSetVersion};
+use kr_protocol::numbering::{OFFSET_FLOOR, Offset};
+use kr_protocol::scalars::{Nullable, TimestampMs};
+
+use crate::attention::AttentionModule;
+
+/// What the versions of one change set are shown as.
+#[derive(Clone, Copy, Debug)]
+struct Numbers {
+    /// The first version the device's history reaches.
+    floor: u64,
+    /// The host's number turned into the device's, and back.
+    offset: Offset,
+}
+
+/// Where the floor and the offset of a change set come from: its first reached version and the
+/// offset its versions are shown by, or nothing when no version of it is reached.
+type Source = Box<dyn Fn(ChangeSetId) -> Option<(u64, u64)> + Send + Sync>;
+
+/// The numbers one device is shown for the versions of the change sets an answer names.
+///
+/// The floor of each change set is read once, on the first call about it, and kept for the life of
+/// the value: a request is numbered by one reading, and the floor is read before the version it
+/// judges.
+pub(crate) struct VersionNumbers {
+    /// Where a floor and an offset are read from, or nothing for a device that is shown the host's
+    /// own numbers.
+    source: Option<Source>,
+    known: Mutex<BTreeMap<ChangeSetId, Option<Numbers>>>,
+}
+
+impl VersionNumbers {
+    /// The numbers of a device whose history reaches back to `bound` milliseconds: the host's own
+    /// when the bound is zero, which is the beginning of time, and otherwise the numbers the change
+    /// set's store and the attention store's key give.
+    pub(crate) fn new(
+        service: Arc<ChangeSetService>,
+        attention: Arc<AttentionModule>,
+        bound: u64,
+    ) -> Self {
+        if bound == 0 {
+            return Self::from_source(None);
+        }
+        Self::from_source(Some(Box::new(move |change_set_id| {
+            let floor = service
+                .reach_floor(change_set_id, TimestampMs::new(bound))
+                .ok()
+                .flatten()?;
+            let offset = attention.change_set_offset(change_set_id, bound).ok()?;
+            Some((floor.get(), offset))
+        })))
+    }
+
+    fn from_source(source: Option<Source>) -> Self {
+        Self {
+            source,
+            known: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Returns what the versions of one change set are shown as, or nothing when no version of it
+    /// is at or after the moment the device's history reaches back to, when there is no such change
+    /// set or when the store cannot be read: nothing of it is shown then.
+    fn of(&self, change_set_id: ChangeSetId) -> Option<Numbers> {
+        let Some(source) = self.source.as_ref() else {
+            return Some(Numbers {
+                floor: 0,
+                offset: Offset::new(0, 0, OFFSET_FLOOR - 1),
+            });
+        };
+        let mut known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = known.get(&change_set_id) {
+            return *held;
+        }
+        let found = source(change_set_id).map(|(floor, offset)| Numbers {
+            floor,
+            offset: Offset::new(offset, floor, OFFSET_FLOOR - 1),
+        });
+        known.insert(change_set_id, found);
+        found
+    }
+
+    /// Reads the floor of one change set, so that it is read before the version it judges.
+    pub(crate) fn prime(&self, change_set_id: ChangeSetId) {
+        let _ = self.of(change_set_id);
+    }
+
+    /// Whether this device is shown one version: it is at or above the first one its history
+    /// reaches.
+    pub(crate) fn reaches(&self, version: VersionRef) -> bool {
+        self.of(version.change_set_id)
+            .is_some_and(|numbers| version.version.get() >= numbers.floor)
+    }
+
+    /// Returns the host's number of the version a device names by the number it was shown, when the
+    /// number is one that it was shown: a number in the range from the first version it reaches.
+    pub(crate) fn turned_back(
+        &self,
+        change_set_id: ChangeSetId,
+        shown: ChangeSetVersion,
+    ) -> Option<ChangeSetVersion> {
+        self.of(change_set_id)?
+            .offset
+            .cursor(shown.get())
+            .map(ChangeSetVersion::new)
+    }
+
+    /// Returns the number a version is shown by, or nothing when it is not shown.
+    fn number(
+        &self,
+        change_set_id: ChangeSetId,
+        version: ChangeSetVersion,
+    ) -> Option<ChangeSetVersion> {
+        let numbers = self.of(change_set_id)?;
+        (version.get() >= numbers.floor)
+            .then(|| ChangeSetVersion::new(numbers.offset.shown(version.get())))
+    }
+
+    /// Returns a version reference in the device's number, or nothing when it is not shown.
+    pub(crate) fn shown_ref(&self, reference: VersionRef) -> Option<VersionRef> {
+        Some(VersionRef {
+            change_set_id: reference.change_set_id,
+            version: self.number(reference.change_set_id, reference.version)?,
+        })
+    }
+
+    /// A reference a record may leave empty: empty when the version is not shown.
+    fn nullable(&self, reference: Nullable<VersionRef>) -> Nullable<VersionRef> {
+        Nullable(reference.0.and_then(|reference| self.shown_ref(reference)))
+    }
+
+    /// A provenance whose source version is not shown names no source and gives no sentence about
+    /// it, because both would name it.
+    fn provenance(&self, mut provenance: Provenance) -> Provenance {
+        if provenance.derived_from.0.is_some() {
+            provenance.derived_from = self.nullable(provenance.derived_from);
+            if provenance.derived_from.0.is_none() {
+                provenance.derivation.clear();
+            }
+        }
+        provenance
+    }
+
+    /// A version's record in the device's number, or nothing when the version is not shown.
+    pub(crate) fn record(
+        &self,
+        mut record: ChangeSetVersionRecord,
+    ) -> Option<ChangeSetVersionRecord> {
+        record.version = self.number(record.change_set_id, record.version)?;
+        record.provenance = self.provenance(record.provenance);
+        Some(record)
+    }
+
+    fn summary(&self, mut summary: ChangeSetVersionSummary) -> Option<ChangeSetVersionSummary> {
+        summary.version = self.number(summary.change_set_id, summary.version)?;
+        summary.derived_from = self.nullable(summary.derived_from);
+        Some(summary)
+    }
+
+    /// A materialisation names its version in a field that is always there, so one whose version is
+    /// not shown is left out.
+    pub(crate) fn materialisation(
+        &self,
+        mut record: MaterialisationRecord,
+    ) -> Option<MaterialisationRecord> {
+        record.version = self.shown_ref(record.version)?;
+        Some(record)
+    }
+
+    fn result(&self, mut result: MaterialisationResult) -> Option<MaterialisationResult> {
+        result.input_version = self.shown_ref(result.input_version)?;
+        result.tested_version = self.nullable(result.tested_version);
+        result.derived_output_version = self.nullable(result.derived_output_version);
+        Some(result)
+    }
+
+    fn evidence(&self, mut evidence: EvidenceReference) -> Option<EvidenceReference> {
+        evidence.version = self.shown_ref(evidence.version)?;
+        Some(evidence)
+    }
+
+    /// The answer to `changeset.read` in the device's numbers, or nothing when the version it reads
+    /// is not shown.
+    pub(crate) fn read(&self, read: ChangesetReadResult) -> Option<ChangesetReadResult> {
+        Some(ChangesetReadResult {
+            version: self.record(read.version)?,
+            versions: read
+                .versions
+                .into_iter()
+                .filter_map(|summary| self.summary(summary))
+                .collect(),
+            materialisations: read
+                .materialisations
+                .into_iter()
+                .filter_map(|record| self.materialisation(record))
+                .collect(),
+            results: read
+                .results
+                .into_iter()
+                .filter_map(|result| self.result(result))
+                .collect(),
+            evidence: read
+                .evidence
+                .into_iter()
+                .filter_map(|evidence| self.evidence(evidence))
+                .collect(),
+        })
+    }
+
+    /// The answer to a capture in the device's numbers, or nothing when the version it recorded is
+    /// not shown.
+    pub(crate) fn capture(&self, result: ChangesetCaptureResult) -> Option<ChangesetCaptureResult> {
+        Some(ChangesetCaptureResult {
+            version: self.record(result.version)?,
+            ..result
+        })
+    }
+
+    /// The answer to `diff.read` in the device's numbers.
+    pub(crate) fn diff(&self, mut result: DiffReadResult) -> DiffReadResult {
+        result.source_version = self.nullable(result.source_version);
+        result
+    }
+
+    /// The answer to an apply or a revert in the device's numbers, or nothing when the version it
+    /// applied is not shown.
+    pub(crate) fn apply(&self, mut result: DiffApplyResult) -> Option<DiffApplyResult> {
+        result.applied_version = self.shown_ref(result.applied_version)?;
+        result.proposal_version = self.nullable(result.proposal_version);
+        result.recovery.before_version = self.nullable(result.recovery.before_version);
+        result.recovery.after_version = self.nullable(result.recovery.after_version);
+        result.recovery.applied_version = self.nullable(result.recovery.applied_version);
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_protocol::changeset::{EvidenceKind, EvidenceReference};
+
+    const OFFSET: u64 = OFFSET_FLOOR + 12_345;
+
+    fn change_set(_which: u8) -> ChangeSetId {
+        ChangeSetId::new(kr_ipc::new_uuid())
+    }
+
+    fn version(change_set_id: ChangeSetId, version: u64) -> VersionRef {
+        VersionRef {
+            change_set_id,
+            version: ChangeSetVersion::new(version),
+        }
+    }
+
+    /// One change set whose first reached version is 4, shown by `OFFSET`; every other has none.
+    fn numbers(only: ChangeSetId) -> VersionNumbers {
+        VersionNumbers::from_source(Some(Box::new(move |asked| {
+            (asked == only).then_some((4, OFFSET))
+        })))
+    }
+
+    /// KR-REQ-10.49: a version at or above the first one the device reaches is shown as the host's
+    /// number plus the offset, a version below it is not shown, and a gap or a hole stays a gap or
+    /// a hole in the numbers.
+    #[test]
+    fn a_version_is_shown_as_the_hosts_number_plus_the_offset_from_the_first_it_reaches() {
+        let cs = change_set(1);
+        let numbers = numbers(cs);
+        assert_eq!(
+            numbers.shown_ref(version(cs, 4)),
+            Some(version(cs, OFFSET + 4))
+        );
+        assert_eq!(
+            numbers.shown_ref(version(cs, 9)),
+            Some(version(cs, OFFSET + 9))
+        );
+        assert_eq!(numbers.shown_ref(version(cs, 3)), None, "below the floor");
+        assert_eq!(
+            numbers.shown_ref(version(change_set(2), 9)),
+            None,
+            "a change set none of whose versions is reached"
+        );
+        // A version left out for scope or deleted leaves a gap: the numbers shown differ by what
+        // the host's differ by.
+        let five = numbers
+            .shown_ref(version(cs, 5))
+            .expect("shown")
+            .version
+            .get();
+        let seven = numbers
+            .shown_ref(version(cs, 7))
+            .expect("shown")
+            .version
+            .get();
+        assert_eq!(seven - five, 2);
+    }
+
+    /// KR-REQ-10.49: a number a device sends back is turned into the host's only when it is one the
+    /// device was shown: the host's own number, the offset, a number below the first one shown and
+    /// one past the version space are not, and every number below the first answers alike.
+    #[test]
+    fn only_a_number_the_device_was_shown_is_turned_back() {
+        let cs = change_set(1);
+        let numbers = numbers(cs);
+        let back = |shown: u64| numbers.turned_back(cs, ChangeSetVersion::new(shown));
+        assert_eq!(back(OFFSET + 4), Some(ChangeSetVersion::new(4)));
+        assert_eq!(back(OFFSET + 9), Some(ChangeSetVersion::new(9)));
+        for refused in [0, 1, 4, 9, OFFSET, OFFSET + 1, OFFSET + 3, u64::MAX] {
+            assert_eq!(back(refused), None, "{refused}");
+        }
+        assert_eq!(
+            numbers.turned_back(change_set(2), ChangeSetVersion::new(OFFSET + 9)),
+            None,
+            "a change set none of whose versions is reached"
+        );
+    }
+
+    /// KR-REQ-10.49: a reference is exact. Where the field may be empty a version that is not shown
+    /// leaves it empty, and never moves it to the first version shown; where the field is required
+    /// the entry that holds it is left out and nothing says that one was.
+    #[test]
+    fn a_reference_to_a_version_that_is_not_shown_is_empty_or_leaves_its_entry_out() {
+        let cs = change_set(1);
+        let numbers = numbers(cs);
+        let hidden = version(cs, 3);
+        let shown = version(cs, 6);
+        assert_eq!(numbers.nullable(Nullable::some(hidden)), Nullable::null());
+        assert_eq!(
+            numbers.nullable(Nullable::some(shown)),
+            Nullable::some(version(cs, OFFSET + 6))
+        );
+        let evidence = |version| EvidenceReference {
+            version,
+            kind: EvidenceKind::TestResult,
+            detail: String::new(),
+            recorded_at_ms: TimestampMs::new(1),
+        };
+        assert_eq!(numbers.evidence(evidence(hidden)), None, "left out");
+        assert_eq!(
+            numbers.evidence(evidence(shown)).map(|kept| kept.version),
+            Some(version(cs, OFFSET + 6))
+        );
+    }
+
+    /// A device that is shown the host's own numbers has every version as it is, and a number it
+    /// sends is the host's.
+    #[test]
+    fn a_device_whose_history_starts_at_the_beginning_of_time_is_shown_the_hosts_numbers() {
+        let cs = change_set(1);
+        let numbers = VersionNumbers::from_source(None);
+        assert_eq!(numbers.shown_ref(version(cs, 1)), Some(version(cs, 1)));
+        assert_eq!(
+            numbers.turned_back(cs, ChangeSetVersion::new(7)),
+            Some(ChangeSetVersion::new(7))
+        );
+    }
+}

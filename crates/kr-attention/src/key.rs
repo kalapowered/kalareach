@@ -171,6 +171,37 @@ impl KeySecret {
         )
     }
 
+    /// Returns the offset the versions of one change set are shown by to a reader whose history
+    /// reaches back to `bound` (milliseconds): the key's form of [`Domain::ChangeSetVersion`],
+    /// drawn from the change set and the bound, so every session's subject of the change set and
+    /// every method that names one of its versions shows the same number for a version.
+    #[must_use]
+    pub fn change_set_offset(
+        &self,
+        change_set_id: kr_protocol::ids::ChangeSetId,
+        bound: u64,
+    ) -> u64 {
+        self.offset(
+            Domain::ChangeSetVersion,
+            &Subject::new("change-set", change_set_id.to_string().into_bytes()),
+            bound,
+        )
+    }
+
+    /// Returns the token a reader whose history reaches back to `bound` is shown for `version` of
+    /// the completed turn that `subject_key` names: the key's form of [`Domain::TurnVersion`], the
+    /// same on every read, changing with the version, and saying nothing of the turn's other
+    /// versions or of any other turn.
+    #[must_use]
+    pub fn turn_token(&self, subject_key: &str, version: u64, bound: u64) -> u64 {
+        self.token(
+            Domain::TurnVersion,
+            &Subject::new("turn", subject_key.as_bytes()),
+            version,
+            bound,
+        )
+    }
+
     /// Returns the form of `subject` a key carries: a digest under this secret, and nothing else.
     #[must_use]
     pub fn keyable(&self, subject: &str) -> String {
@@ -385,6 +416,38 @@ mod tests {
 
     fn session(byte: u8) -> Subject {
         Subject::session(session_id(byte))
+    }
+
+    /// KR-REQ-10.49: the offset a change set's versions are shown by is the same whenever it is asked
+    /// for under one secret, in the range no version number reaches, and differs with the change
+    /// set, the bound and the secret, so a number from one is no number of another.
+    #[test]
+    fn the_offset_of_a_change_sets_versions_is_fixed_by_the_change_set_the_bound_and_the_secret() {
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let change_set = |byte: u8| {
+            kr_protocol::ids::ChangeSetId::new(kr_protocol::scalars::Uuid::from_bytes([byte; 16]))
+        };
+        let offset = secret.change_set_offset(change_set(1), 5_000);
+        assert_eq!(offset, secret.change_set_offset(change_set(1), 5_000));
+        assert!((1 << 60..1 << 61).contains(&offset), "{offset}");
+        assert_ne!(offset, secret.change_set_offset(change_set(2), 5_000));
+        assert_ne!(offset, secret.change_set_offset(change_set(1), 5_001));
+        assert_ne!(
+            offset,
+            KeySecret::from_bytes([8; SECRET_BYTES]).change_set_offset(change_set(1), 5_000)
+        );
+    }
+
+    /// KR-REQ-10.49: the token a completed turn's version is shown as is the same whenever it is
+    /// asked for, and differs with the version, the turn and the bound.
+    #[test]
+    fn the_token_of_a_turns_version_is_fixed_by_the_turn_the_version_and_the_bound() {
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let token = secret.turn_token("turn|a|b", 41, 5_000);
+        assert_eq!(token, secret.turn_token("turn|a|b", 41, 5_000));
+        assert_ne!(token, secret.turn_token("turn|a|b", 42, 5_000));
+        assert_ne!(token, secret.turn_token("turn|a|c", 41, 5_000));
+        assert_ne!(token, secret.turn_token("turn|a|b", 41, 5_001));
     }
 
     /// KR-REQ-10.49: the offset of a domain is the same whenever it is asked for under one secret,

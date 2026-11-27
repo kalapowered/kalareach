@@ -1253,7 +1253,7 @@ impl RemoteConnection {
             // What a device may ask for is a version inside its grant, and what it is told is the
             // materialisation without the host path of its directory.
             DeviceWrite::Materialisation => {
-                self.check_materialisation(mutation).await?;
+                let mutation = &self.check_materialisation(mutation).await?;
                 if let Err(refusal) = self.claim_route(mutation, None, validated, own_claim) {
                     return Err(refusal.into_error());
                 }
@@ -1279,7 +1279,7 @@ impl RemoteConnection {
                     Ok(Ok(given)) => noting(
                         crate::service::net::AtTheNetworkDoor::here(),
                         &mut origin,
-                        given.map(super::narrowing::shown_materialisation),
+                        given.map(|answer| self.shown_materialisation(answer)),
                     ),
                     Ok(Err(_)) | Err(_) => failure(request_id, outcome_unknown()),
                 }
@@ -1291,13 +1291,14 @@ impl RemoteConnection {
             // it the owner. This replaces the refusal these three were given whatever the host
             // and the grant.
             DeviceWrite::WorkingTree => {
-                self.check_working_tree_request(
-                    entry.method,
-                    &mutation.params,
-                    &decided.acting,
-                    super::narrowing::Earlier::Nothing,
-                )
-                .await?;
+                let mutation = &self
+                    .check_working_tree_mutation(
+                        entry.method,
+                        mutation,
+                        &decided.acting,
+                        super::narrowing::Earlier::Nothing,
+                    )
+                    .await?;
                 if let Err(refusal) = self.claim_route(mutation, None, validated, own_claim) {
                     return Err(refusal.into_error());
                 }
@@ -1324,9 +1325,7 @@ impl RemoteConnection {
                     Ok(Ok(given)) => noting(
                         crate::service::net::AtTheNetworkDoor::here(),
                         &mut origin,
-                        given.map(|answer| {
-                            super::narrowing::shown_working_tree_change(answer, method)
-                        }),
+                        given.map(|answer| self.shown_working_tree_change(answer, method)),
                     ),
                     Ok(Err(_)) | Err(_) => failure(request_id, outcome_unknown()),
                 }

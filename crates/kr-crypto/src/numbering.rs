@@ -231,6 +231,7 @@ mod tests {
             (Domain::Geometry, 1_349_748_341_919_740_951),
             (Domain::InputLease, 2_272_924_190_239_872_255),
             (Domain::VisitCursor, 1_582_033_944_860_824_186),
+            (Domain::ChangeSetVersion, 1_652_460_943_515_447_413),
         ];
         assert_eq!(
             offsets

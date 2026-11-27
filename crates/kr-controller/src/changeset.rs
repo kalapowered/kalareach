@@ -27,6 +27,8 @@
 //! service that produced a result knows that about it, so each service keeps its own record rather
 //! than handing another one bytes it cannot read.
 
+mod numbers;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -52,6 +54,8 @@ use kr_protocol::test_report::{MAX_REPORTS_PER_ANSWER, TestReportsParams, TestRe
 
 use crate::error::{ControllerError, Result};
 use crate::given::{Given, Recorded};
+
+pub(crate) use numbers::VersionNumbers;
 
 /// What a change-set call answers with: the method's result, or the refusal the service decided.
 pub type Answer<T> = std::result::Result<T, ProtocolError>;

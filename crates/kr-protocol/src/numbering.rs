@@ -63,11 +63,15 @@ pub enum Domain {
     InputLease,
     /// The cursors of one session's attention change log that a visit acknowledges.
     VisitCursor,
+    /// The versions of one change set: a reader whose history starts at a moment is shown a
+    /// version as the host's number plus the change set's offset, from the first version it
+    /// reaches.
+    ChangeSetVersion,
 }
 
 impl Domain {
     /// Every domain, in declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Output,
         Self::Node,
         Self::ResourceSequence,
@@ -82,6 +86,7 @@ impl Domain {
         Self::Geometry,
         Self::InputLease,
         Self::VisitCursor,
+        Self::ChangeSetVersion,
     ];
 
     /// Returns the label the domain's offsets and tokens are drawn under.
@@ -102,6 +107,7 @@ impl Domain {
             Self::Geometry => "geometry",
             Self::InputLease => "input-lease",
             Self::VisitCursor => "visit-cursor",
+            Self::ChangeSetVersion => "change-set-version",
         }
     }
 }

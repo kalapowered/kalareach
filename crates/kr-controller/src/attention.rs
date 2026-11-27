@@ -2813,6 +2813,22 @@ impl AttentionModule {
         })
     }
 
+    /// Returns the offset the versions of one change set are shown by to a device whose history
+    /// reaches back to `bound` milliseconds, drawn from the store's own secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal for a store that cannot be asked.
+    pub fn change_set_offset(
+        &self,
+        change_set_id: kr_protocol::ids::ChangeSetId,
+        bound: u64,
+    ) -> Answer<u64> {
+        let store = self.store()?;
+        let engine = store.engine().map_err(refusal)?;
+        Ok(engine.key_secret().change_set_offset(change_set_id, bound))
+    }
+
     /// Returns the key one session's fingerprints are made under, derived from the store's own
     /// secret so it is the same for the session whenever it is asked for.
     fn fingerprint_key(&self, session_id: SessionId) -> Answer<[u8; 32]> {

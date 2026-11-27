@@ -14,7 +14,7 @@ use kr_protocol::session::SessionListResult;
 
 use super::acting::Acting;
 use super::{RemoteConnection, failure, outcome_not_shown};
-use crate::changeset::{ScopedEnvironments, VersionScope};
+use crate::changeset::{ScopedEnvironments, VersionNumbers, VersionScope};
 use crate::given::Recorded;
 
 impl RemoteConnection {
@@ -231,6 +231,49 @@ impl RemoteConnection {
         })
     }
 
+    /// Returns the numbers this device is shown for versions, or nothing when its grant retains no
+    /// history, which reaches none.
+    fn version_numbers(&self) -> Option<VersionNumbers> {
+        let bound = self.device.grant.history.lower_bound_ms.0?;
+        Some(VersionNumbers::new(
+            std::sync::Arc::clone(self.controller.changesets().service()),
+            std::sync::Arc::clone(self.controller.attention()),
+            bound.get(),
+        ))
+    }
+
+    /// Turns the number a device names a version of a change set by back into the host's own.
+    ///
+    /// The device sends the number it was shown, which is the host's plus an offset from the first
+    /// version its history reaches. A number that is not one of those is refused as a version the
+    /// grant does not reach, whatever it is: the host's own number is one, and the refusal does not
+    /// repeat the number it was sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal when the number is not one the device was shown.
+    pub(super) async fn turn_back(
+        &self,
+        change_set_id: kr_protocol::ids::ChangeSetId,
+        shown: kr_protocol::ids::ChangeSetVersion,
+    ) -> Result<kr_protocol::ids::ChangeSetVersion, ProtocolError> {
+        let Some(numbers) = self.version_numbers() else {
+            return Err(retains_no_history());
+        };
+        let turned = tokio::task::spawn_blocking(move || {
+            numbers.prime(change_set_id);
+            numbers.turned_back(change_set_id, shown)
+        })
+        .await
+        .map_err(|_| {
+            ProtocolError::new(
+                ErrorCode::OutcomeUnknown,
+                "this host could not check the version against this device's grant",
+            )
+        })?;
+        turned.ok_or_else(|| version_not_reached(change_set_id))
+    }
+
     /// Holds what a `changeset.read` says about other versions to this device's grant.
     ///
     /// The version asked for was checked before the read, and what is listed about it is its own:
@@ -255,17 +298,23 @@ impl RemoteConnection {
             // other read of a recorded version gives it.
             return encoded(request_id, &read);
         };
+        let Some(numbers) = self.version_numbers() else {
+            return encoded(request_id, &read);
+        };
         let service = std::sync::Arc::clone(self.controller.changesets().service());
         let held = tokio::task::spawn_blocking(move || {
             let mut read = read;
+            // The floor of the change set is read before the versions it judges.
+            numbers.prime(read.version.change_set_id);
             let reaches = |version: VersionRef| {
-                crate::changeset::version_in_scope(
-                    &service,
-                    version.change_set_id,
-                    Some(version.version),
-                    &scope,
-                )
-                .is_ok()
+                numbers.reaches(version)
+                    && crate::changeset::version_in_scope(
+                        &service,
+                        version.change_set_id,
+                        Some(version.version),
+                        &scope,
+                    )
+                    .is_ok()
             };
             read.versions.retain(|summary| {
                 reaches(VersionRef {
@@ -291,11 +340,18 @@ impl RemoteConnection {
                 provenance.derived_from = kr_protocol::scalars::Nullable::null();
                 provenance.derivation.clear();
             }
-            read
+            numbers.read(read)
         })
         .await;
         match held {
-            Ok(read) => encoded(request_id, &read),
+            Ok(Some(read)) => encoded(request_id, &read),
+            Ok(None) => failure(
+                request_id,
+                ProtocolError::new(
+                    ErrorCode::OutcomeUnknown,
+                    "this host read the change set and could not state its answer to a paired device",
+                ),
+            ),
             Err(_) => failure(
                 request_id,
                 ProtocolError::new(
@@ -328,21 +384,28 @@ impl RemoteConnection {
         change_set_id: kr_protocol::ids::ChangeSetId,
         version: Option<kr_protocol::ids::ChangeSetVersion>,
     ) -> Result<kr_protocol::ids::ChangeSetVersion, ProtocolError> {
-        let Some(scope) = self.version_scope() else {
-            return Err(ProtocolError::new(
-                ErrorCode::PermissionDenied,
-                "this device's grant retains no history, so it does not read a recorded \
-                 change-set version",
-            ));
+        let (Some(scope), Some(numbers)) = (self.version_scope(), self.version_numbers()) else {
+            return Err(retains_no_history());
         };
         let service = std::sync::Arc::clone(self.controller.changesets().service());
         let checked = tokio::task::spawn_blocking(move || {
-            crate::changeset::version_in_scope(&service, change_set_id, version, &scope)
+            // The floor is read first, so that a version is judged by a floor that is not newer
+            // than the version, and the date test stands beside it.
+            numbers.prime(change_set_id);
+            let record =
+                crate::changeset::version_in_scope(&service, change_set_id, version, &scope)
+                    .ok()?;
+            numbers
+                .reaches(VersionRef {
+                    change_set_id,
+                    version: record.version,
+                })
+                .then_some(record.version)
         })
         .await;
         match checked {
-            Ok(Ok(record)) => Ok(record.version),
-            Ok(Err(_)) => Err(version_not_reached(change_set_id)),
+            Ok(Some(version)) => Ok(version),
+            Ok(None) => Err(version_not_reached(change_set_id)),
             Err(_) => Err(ProtocolError::new(
                 ErrorCode::OutcomeUnknown,
                 "this host could not check the version against this device's grant",
@@ -368,9 +431,11 @@ impl RemoteConnection {
                     kr_project::git::redact(&error.to_string()),
                 )
             })?;
-        let checked = self
-            .check_version(params.change_set_id, params.version.0)
-            .await?;
+        let named = match params.version.0 {
+            Some(shown) => Some(self.turn_back(params.change_set_id, shown).await?),
+            None => None,
+        };
+        let checked = self.check_version(params.change_set_id, named).await?;
         let pinned = kr_protocol::changeset::ChangesetReadParams {
             version: kr_protocol::scalars::Nullable::some(checked),
             ..params
@@ -405,13 +470,35 @@ impl RemoteConnection {
             }
             Err(error) => return failure(request.request_id, error),
         };
-        if let Err(error) = self
-            .check_version(version.change_set_id, Some(version.version))
-            .await
-        {
+        let host = match self.turn_back(version.change_set_id, version.version).await {
+            Ok(host) => host,
+            Err(error) => return failure(request.request_id, error),
+        };
+        if let Err(error) = self.check_version(version.change_set_id, Some(host)).await {
             return failure(request.request_id, error);
         }
-        without_host_text(self.controller.changesets().read_frame(request, None).await)
+        let pinned = match ParamsValue::from_typed(&DiffReadParams {
+            version: kr_protocol::scalars::Nullable::some(host),
+            ..params.clone()
+        }) {
+            Ok(params) => Request {
+                params,
+                ..request.clone()
+            },
+            Err(error) => {
+                return failure(
+                    request.request_id,
+                    ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()),
+                );
+            }
+        };
+        let answer =
+            without_host_text(self.controller.changesets().read_frame(&pinned, None).await);
+        numbered(
+            answer,
+            self.version_numbers().as_ref(),
+            |numbers, read: kr_protocol::changeset::DiffReadResult| Some(numbers.diff(read)),
+        )
     }
 
     /// Answers a device's `diff.read` of a working copy.
@@ -458,6 +545,65 @@ impl RemoteConnection {
     ///
     /// Returns the refusal for the first of these that does not hold.
     pub(super) async fn check_working_tree_request(
+        &self,
+        method: Method,
+        params: &ParamsValue,
+        acting: &Acting,
+        earlier: Earlier,
+    ) -> Result<ParamsValue, ProtocolError> {
+        let turned = self.turned_working_tree_params(method, params).await?;
+        self.check_turned_working_tree_request(method, &turned, acting, earlier)
+            .await?;
+        Ok(turned)
+    }
+
+    /// Checks a mutation of a working tree as [`Self::check_working_tree_request`] does, and
+    /// returns the mutation with the version it names turned back into the host's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check_working_tree_request`].
+    pub(super) async fn check_working_tree_mutation(
+        &self,
+        method: Method,
+        mutation: &MutationRequest,
+        acting: &Acting,
+        earlier: Earlier,
+    ) -> Result<MutationRequest, ProtocolError> {
+        let params = self
+            .check_working_tree_request(method, &mutation.params, acting, earlier)
+            .await?;
+        Ok(MutationRequest {
+            params,
+            ..mutation.clone()
+        })
+    }
+
+    /// Turns the version an apply or a revert names back into the host's own: the request that is
+    /// claimed, performed and recorded names the host's number, so a repeat of it finds the record
+    /// whatever the numbers the device is shown now.
+    async fn turned_working_tree_params(
+        &self,
+        method: Method,
+        params: &ParamsValue,
+    ) -> Result<ParamsValue, ProtocolError> {
+        if !matches!(method, Method::DiffApply | Method::DiffRevert) {
+            return Ok(params.clone());
+        }
+        let named: kr_protocol::changeset::DiffApplyParams =
+            params.to_typed().map_err(|error| {
+                ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    kr_project::git::redact(&error.to_string()),
+                )
+            })?;
+        let version = self.turn_back(named.change_set_id, named.version).await?;
+        ParamsValue::from_typed(&kr_protocol::changeset::DiffApplyParams { version, ..named })
+            .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()))
+    }
+
+    /// The checks of [`Self::check_working_tree_request`] on a request whose version is the host's.
+    async fn check_turned_working_tree_request(
         &self,
         method: Method,
         params: &ParamsValue,
@@ -532,6 +678,17 @@ impl RemoteConnection {
         method: Method,
         acting: &Acting,
     ) -> Result<Option<Recorded<ControlFrame>>, ProtocolError> {
+        // The record was written under the host's number, so the repeat is looked up under it.
+        let Ok(turned) = self
+            .turned_working_tree_params(method, &mutation.params)
+            .await
+        else {
+            return Ok(None);
+        };
+        let mutation = &MutationRequest {
+            params: turned,
+            ..mutation.clone()
+        };
         let Some(retained) = self
             .controller
             .changesets()
@@ -547,12 +704,12 @@ impl RemoteConnection {
         };
         // What the record holds is the outcome of the action, which a device the grant no longer
         // reaches it for is told neither was refused nor what it came to.
-        self.check_working_tree_request(method, &mutation.params, acting, earlier)
+        self.check_turned_working_tree_request(method, &mutation.params, acting, earlier)
             .await
             .map_err(|_| outcome_not_shown())?;
-        Ok(Some(Recorded::read(shown_working_tree_change(
-            retained, method,
-        ))))
+        Ok(Some(Recorded::read(
+            self.shown_working_tree_change(retained, method),
+        )))
     }
 
     /// Checks the version a device asks to have materialised.
@@ -564,16 +721,36 @@ impl RemoteConnection {
     pub(super) async fn check_materialisation(
         &self,
         mutation: &MutationRequest,
-    ) -> Result<(), ProtocolError> {
+    ) -> Result<MutationRequest, ProtocolError> {
+        let turned = self.turned_materialisation(mutation).await?;
+        let params: ChangesetMaterializeParams = turned
+            .params
+            .to_typed()
+            .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()))?;
+        self.check_version(params.change_set_id, Some(params.version))
+            .await?;
+        Ok(turned)
+    }
+
+    /// Returns the materialisation `mutation` asks for with the version it names turned back into
+    /// the host's own, which is the request that is claimed, performed and recorded.
+    async fn turned_materialisation(
+        &self,
+        mutation: &MutationRequest,
+    ) -> Result<MutationRequest, ProtocolError> {
         let params: ChangesetMaterializeParams = mutation.params.to_typed().map_err(|error| {
             ProtocolError::new(
                 ErrorCode::InvalidArgument,
                 kr_project::git::redact(&error.to_string()),
             )
         })?;
-        self.check_version(params.change_set_id, Some(params.version))
-            .await
-            .map(|_| ())
+        let version = self.turn_back(params.change_set_id, params.version).await?;
+        let params = ParamsValue::from_typed(&ChangesetMaterializeParams { version, ..params })
+            .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()))?;
+        Ok(MutationRequest {
+            params,
+            ..mutation.clone()
+        })
     }
 
     /// Answers a repeat of a materialisation this device asked for, from the record the first
@@ -590,18 +767,23 @@ impl RemoteConnection {
         actor_id: &ActorId,
         mutation: &MutationRequest,
     ) -> Result<Option<Recorded<ControlFrame>>, ProtocolError> {
+        let Ok(turned) = self.turned_materialisation(mutation).await else {
+            return Ok(None);
+        };
         let Some(retained) = self
             .controller
             .changesets()
-            .retained_frame(actor_id, mutation, Method::ChangesetMaterialize)
+            .retained_frame(actor_id, &turned, Method::ChangesetMaterialize)
             .await
         else {
             return Ok(None);
         };
-        self.check_materialisation(mutation)
+        let params: ChangesetMaterializeParams =
+            turned.params.to_typed().map_err(|_| outcome_not_shown())?;
+        self.check_version(params.change_set_id, Some(params.version))
             .await
             .map_err(|_| outcome_not_shown())?;
-        Ok(Some(Recorded::read(shown_materialisation(retained))))
+        Ok(Some(Recorded::read(self.shown_materialisation(retained))))
     }
 }
 
@@ -683,33 +865,48 @@ pub(super) fn without_service_text(answer: ControlFrame) -> ControlFrame {
     }
 }
 
-/// Puts the answer to a materialisation in the form a device is shown: no host path.
-pub(super) fn shown_materialisation(answer: ControlFrame) -> ControlFrame {
-    let ControlFrame::Response(Response {
-        request_id,
-        outcome: Outcome::Ok(value),
-    }) = answer
-    else {
-        return without_host_text(answer);
-    };
-    match value.to_typed::<ChangesetMaterializeResult>() {
-        Ok(result) => encoded(
-            request_id,
-            &ChangesetMaterializeResult {
-                materialisation: crate::changeset::shown_to_a_device(result.materialisation),
-                ..result
-            },
-        ),
-        // An answer that is not a materialisation's is not passed on as it is: it may carry what
-        // this form exists to leave out.
-        Err(_) => failure(
-            request_id,
-            ProtocolError::new(
-                ErrorCode::OutcomeUnknown,
-                "this host performed the action and could not state its answer to a paired device",
-            ),
-        ),
+impl RemoteConnection {
+    /// Puts the answer to a materialisation in the form this device is shown: no host path, and the
+    /// version in the number the device is shown.
+    pub(super) fn shown_materialisation(&self, answer: ControlFrame) -> ControlFrame {
+        materialisation_shown(answer, self.version_numbers().as_ref())
     }
+
+    /// Puts the answer to a capture, an apply or a revert in the form this device is shown.
+    pub(super) fn shown_working_tree_change(
+        &self,
+        answer: ControlFrame,
+        method: Method,
+    ) -> ControlFrame {
+        working_tree_change_shown(answer, method, self.version_numbers().as_ref())
+    }
+}
+
+/// Puts the answer to a materialisation in the form a device is shown: no host path, and the
+/// version in the number `numbers` gives it.
+fn materialisation_shown(answer: ControlFrame, numbers: Option<&VersionNumbers>) -> ControlFrame {
+    if !matches!(
+        &answer,
+        ControlFrame::Response(Response {
+            outcome: Outcome::Ok(_),
+            ..
+        })
+    ) {
+        return without_host_text(answer);
+    }
+    // An answer that is not a materialisation's is not passed on as it is: it may carry what this
+    // form exists to leave out.
+    numbered(
+        answer,
+        numbers,
+        |numbers, result: ChangesetMaterializeResult| {
+            Some(ChangesetMaterializeResult {
+                materialisation: numbers
+                    .materialisation(crate::changeset::shown_to_a_device(result.materialisation))?,
+                ..result
+            })
+        },
+    )
 }
 
 /// Puts the answer to a capture, an apply or a revert in the form a device is shown.
@@ -717,48 +914,41 @@ pub(super) fn shown_materialisation(answer: ControlFrame) -> ControlFrame {
 /// A capture's answer is a recorded version, which names filesystem identities and no path of this
 /// host. An apply's answer names a staging directory and carries sentences of this host's own about
 /// what it found in the tree, which can quote the directory the workspace is in, so a device is
-/// told the directory's class and the sentences' lengths instead.
-pub(super) fn shown_working_tree_change(answer: ControlFrame, method: Method) -> ControlFrame {
-    let ControlFrame::Response(Response {
-        request_id,
-        outcome: Outcome::Ok(value),
-    }) = answer
-    else {
+/// told the directory's class and the sentences' lengths instead. Every version in either is in
+/// the number `numbers` gives it.
+fn working_tree_change_shown(
+    answer: ControlFrame,
+    method: Method,
+    numbers: Option<&VersionNumbers>,
+) -> ControlFrame {
+    if !matches!(
+        &answer,
+        ControlFrame::Response(Response {
+            outcome: Outcome::Ok(_),
+            ..
+        })
+    ) {
         return without_service_text(answer);
-    };
+    }
     if method == Method::ChangesetCapture {
-        return ControlFrame::Response(Response {
-            request_id,
-            outcome: Outcome::Ok(value),
-        });
+        return numbered(answer, numbers, |numbers, result| numbers.capture(result));
     }
-    match value.to_typed::<DiffApplyResult>() {
-        Ok(mut result) => {
-            use kr_protocol::hostinfo::export::{ContentClass, withheld};
-            if let Some(staged) = result.recovery.staged_path.0.take() {
-                result.recovery.staged_path =
-                    kr_protocol::scalars::Nullable::some(withheld(ContentClass::Path, &staged));
-            }
-            result.recovery.detail = withheld(ContentClass::Message, &result.recovery.detail);
-            result.detail = withheld(ContentClass::Message, &result.detail);
-            for progress in &mut result.progress {
-                progress.detail = withheld(ContentClass::Message, &progress.detail);
-            }
-            for conflict in &mut result.conflicts {
-                conflict.detail = withheld(ContentClass::Message, &conflict.detail);
-            }
-            encoded(request_id, &result)
+    numbered(answer, numbers, |numbers, mut result: DiffApplyResult| {
+        use kr_protocol::hostinfo::export::{ContentClass, withheld};
+        if let Some(staged) = result.recovery.staged_path.0.take() {
+            result.recovery.staged_path =
+                kr_protocol::scalars::Nullable::some(withheld(ContentClass::Path, &staged));
         }
-        // An answer that is not an apply's is not passed on as it is: it may carry what this form
-        // exists to leave out.
-        Err(_) => failure(
-            request_id,
-            ProtocolError::new(
-                ErrorCode::OutcomeUnknown,
-                "this host performed the action and could not state its answer to a paired device",
-            ),
-        ),
-    }
+        result.recovery.detail = withheld(ContentClass::Message, &result.recovery.detail);
+        result.detail = withheld(ContentClass::Message, &result.detail);
+        for progress in &mut result.progress {
+            progress.detail = withheld(ContentClass::Message, &progress.detail);
+        }
+        for conflict in &mut result.conflicts {
+            conflict.detail = withheld(ContentClass::Message, &conflict.detail);
+        }
+        numbers.apply(result)
+    })
 }
 
 /// The read an answer to a device's `changeset.read` carries, or the answer to give in its place.
@@ -786,6 +976,41 @@ fn change_set_read(
             ),
         ))),
     }
+}
+
+/// Writes an answer in the numbers a device is shown for versions, or says the host could not
+/// state it. A refusal is passed on as it is.
+fn numbered<T: kr_protocol::wire::WireMessage>(
+    answer: ControlFrame,
+    numbers: Option<&VersionNumbers>,
+    show: impl FnOnce(&VersionNumbers, T) -> Option<T>,
+) -> ControlFrame {
+    let ControlFrame::Response(Response {
+        request_id,
+        outcome: Outcome::Ok(value),
+    }) = answer
+    else {
+        return answer;
+    };
+    let shown = numbers.and_then(|numbers| show(numbers, value.to_typed::<T>().ok()?));
+    match shown {
+        Some(shown) => encoded(request_id, &shown),
+        None => failure(
+            request_id,
+            ProtocolError::new(
+                ErrorCode::OutcomeUnknown,
+                "this host performed the action and could not state its answer to a paired device",
+            ),
+        ),
+    }
+}
+
+/// The refusal for a grant that retains no history, which reaches no recorded version.
+fn retains_no_history() -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::PermissionDenied,
+        "this device's grant retains no history, so it does not read a recorded change-set version",
+    )
 }
 
 /// The refusal for a recorded version this device's grant does not reach, which is also the one
@@ -851,7 +1076,7 @@ mod tests {
             ErrorCode::StorageUnavailable,
             &format!("could not flush the directory {path}"),
         );
-        let (code, message) = said(&shown_materialisation(from_the_store));
+        let (code, message) = said(&materialisation_shown(from_the_store, None));
         assert_eq!(code, ErrorCode::StorageUnavailable, "the code travels");
         assert!(
             message.starts_with("[message withheld, ") && !message.contains(path),
@@ -862,7 +1087,7 @@ mod tests {
             ErrorCode::PermissionDenied,
             "the authority this connection was admitted under has been withdrawn",
         );
-        let (code, message) = said(&shown_materialisation(withdrawn));
+        let (code, message) = said(&materialisation_shown(withdrawn, None));
         assert_eq!(code, ErrorCode::PermissionDenied);
         assert!(message.contains("withdrawn"), "{message}");
         // And an answer that is not a materialisation's is refused rather than passed on.
@@ -870,7 +1095,7 @@ mod tests {
             RequestId::new(8),
             &kr_protocol::scalars::Nullable::<u8>::null(),
         );
-        let (code, _) = said(&shown_materialisation(other));
+        let (code, _) = said(&materialisation_shown(other, None));
         assert_eq!(code, ErrorCode::OutcomeUnknown);
     }
 

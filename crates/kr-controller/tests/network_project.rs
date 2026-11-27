@@ -56,13 +56,13 @@ const PROJECT_RIGHTS: &[ActionRight] = &[
 ];
 
 /// What a device is paired with when it holds `rights`. A device that may change a working copy
-/// reaches back to the start of time, since the versions it captures and applies are read by the
-/// rule a recorded version is read by, which refuses a grant whose history reaches back to no
-/// moment.
+/// reaches back to the start of time (moment zero, which is shown the host's own version numbers),
+/// since the versions it captures and applies are read by the rule a recorded version is read by,
+/// which refuses a grant whose history reaches back to no moment.
 fn a_proposal_holding(rights: &[ActionRight]) -> kr_protocol::pairing::ProposedGrant {
     let mut proposal = net_support::proposal(rights);
     if rights.contains(&ActionRight::ChangesetCreate) {
-        proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(1));
+        proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(0));
     }
     proposal
 }
@@ -2022,8 +2022,9 @@ impl Recorded {
         Session,
     ) {
         let mut proposal = net_support::proposal(VERSION_RIGHTS);
-        // History reaches back to the start of the host's life unless a test says otherwise.
-        proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(1));
+        // History reaches back to the start of time, so the device is shown the host's own version
+        // numbers, unless a test says otherwise.
+        proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(0));
         adjust(&mut proposal);
         let device = net_support::Device::create().await;
         let record = net_support::pair_with(&self.host, &device, &self.owner, proposal).await;
@@ -2714,6 +2715,13 @@ async fn a_read_of_a_derived_version_names_no_source_the_grant_does_not_reach() 
             .collect::<Vec<_>>()
     };
 
+    // A device whose history starts at a moment is shown a version's number as the host's plus an
+    // offset, so it names the version it reads by what it was told: the change set's latest.
+    let latest_of = |reference: VersionRef| ChangesetReadParams {
+        change_set_id: reference.change_set_id,
+        version: Nullable::null(),
+    };
+
     // A grant that reaches back only to the moment the changed copy's version was captured.
     let (_a, narrow) = recorded
         .device(|grant| {
@@ -2721,12 +2729,13 @@ async fn a_read_of_a_derived_version_names_no_source_the_grant_does_not_reach() 
         })
         .await;
     let read: ChangesetReadResult = narrow
-        .read(Method::ChangesetRead, &read_of_version(changed))
+        .read(Method::ChangesetRead, &latest_of(changed))
         .await
         .expect("the version captured after the bound is read");
+    assert!(read.version.version.get() >= kr_protocol::numbering::OFFSET_FLOOR);
     assert_eq!(
         numbers(&read),
-        [changed.version.get()],
+        [read.version.version.get()],
         "{:?}",
         read.versions
     );
@@ -2757,7 +2766,7 @@ async fn a_read_of_a_derived_version_names_no_source_the_grant_does_not_reach() 
         })
         .await;
     let read: ChangesetReadResult = narrow
-        .read(Method::ChangesetRead, &read_of_version(proposal))
+        .read(Method::ChangesetRead, &latest_of(proposal))
         .await
         .expect("the proposal captured after the bound is read");
     assert!(read.version.provenance.derived_from.0.is_none());
@@ -2968,7 +2977,7 @@ async fn a_materialisation_asked_for_by_a_device_whose_authority_has_gone_is_not
     let recorded = Recorded::start().await;
     let env = recorded.host.environment_id;
     let mut proposal = net_support::proposal(VERSION_RIGHTS);
-    proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(1));
+    proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(0));
     let device = net_support::Device::create().await;
     let record = net_support::pair_with(&recorded.host, &device, &recorded.owner, proposal).await;
     let session = net_support::connect(&recorded.host, &device, &record).await;
@@ -3049,7 +3058,7 @@ async fn a_connection_authorised_before_authority_was_withdrawn_is_not_served_af
     let recorded = Recorded::start().await;
     let env = recorded.host.environment_id;
     let mut proposal = net_support::proposal(VERSION_RIGHTS);
-    proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(1));
+    proposal.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(0));
     let device = net_support::Device::create().await;
     let record = net_support::pair_with(&recorded.host, &device, &recorded.owner, proposal).await;
     let (arrived, release) = recorded.host.controller().pause_connection_registration();
@@ -5454,8 +5463,6 @@ async fn a_location_withdrawn_before_a_removal_leaves_the_path_where_it_is() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repeat_of_a_capture_an_apply_and_a_revert_on_a_new_connection_gets_the_retained_result()
 {
-    use kr_protocol::changeset::{ApplyOutcomeClass, ChangesetCaptureResult, DiffApplyResult};
-
     let _place = take_a_place().await;
     let Some(granted) = Granted::on_a_qualified_host_holding(
         "a_repeat_of_a_capture_an_apply_and_a_revert_on_a_new_connection_gets_the_retained_result",
@@ -5465,6 +5472,38 @@ async fn a_repeat_of_a_capture_an_apply_and_a_revert_on_a_new_connection_gets_th
     else {
         return;
     };
+    a_repeat_gets_the_retained_result(granted, false).await;
+}
+
+/// KR-REQ-10.49 and section 9: the same repeat, for a device whose history starts at a moment. The
+/// device names the version it applies and reverts by the number it was shown, the host turns that
+/// back into its own before the action is claimed, performed and recorded, so the repeat finds the
+/// first attempt's record through the rewritten number and is answered in the number the device was
+/// shown. The host's own number for the version is not one the device was shown, and is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeat_of_an_apply_and_a_revert_by_a_shown_version_number_gets_the_retained_result() {
+    let _place = take_a_place().await;
+    let Some(granted) = Granted::on_a_qualified_host_with(
+        "a_repeat_of_an_apply_and_a_revert_by_a_shown_version_number_gets_the_retained_result",
+        CHANGE_RIGHTS,
+        |grant| {
+            grant.history.lower_bound_ms =
+                Nullable::some(kr_protocol::scalars::TimestampMs::new(1));
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    a_repeat_gets_the_retained_result(granted, true).await;
+}
+
+/// A capture, an apply and a revert, each repeated on a new connection under the action identity
+/// and window of the first attempt. `numbered` says the device is shown versions as the host's
+/// number plus an offset, which the repeats must find the records through.
+async fn a_repeat_gets_the_retained_result(granted: Granted, numbered: bool) {
+    use kr_protocol::changeset::{ApplyOutcomeClass, ChangesetCaptureResult, DiffApplyResult};
+
     let target = ActionTarget::environment(granted.host.environment_id);
     let review = a_working_copy(&granted, "review").await;
     let second = a_working_copy(&granted, "second").await;
@@ -5490,6 +5529,48 @@ async fn a_repeat_of_a_capture_an_apply_and_a_revert_on_a_new_connection_gets_th
             .expect("the device captures"),
     );
     let version = named_by(&captured.version);
+    if numbered {
+        assert!(
+            version.version.get() >= kr_protocol::numbering::OFFSET_FLOOR,
+            "the device is shown the version as the host's number plus an offset: {version:?}"
+        );
+        // The host's own number is not one the device was shown, in either action.
+        let host = kr_protocol::changeset::VersionRef {
+            change_set_id: version.change_set_id,
+            version: kr_protocol::ids::ChangeSetVersion::new(1),
+        };
+        for method in [Method::DiffApply, Method::DiffRevert] {
+            let refused = first
+                .mutate_in(
+                    window.clone(),
+                    method,
+                    ActionId::new(kr_ipc::new_uuid()),
+                    target.clone(),
+                    &expecting_readme(&granted.root, second, host, "second"),
+                )
+                .await
+                .expect_err("the host's own number names no version the device was shown");
+            assert_eq!(refused.code, ErrorCode::PermissionDenied, "{method:?}");
+            assert!(
+                refused.message.contains("does not reach change set"),
+                "{method:?}: {}",
+                refused.message
+            );
+            assert!(
+                !refused
+                    .message
+                    .replace(&host.change_set_id.to_string(), "<change set>")
+                    .contains(&host.version.get().to_string()),
+                "{method:?}: the refusal repeats no number: {}",
+                refused.message
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&readme).expect("the file"),
+            "a repository\n",
+            "nothing was applied for the host's own number"
+        );
+    }
     let apply = expecting_readme(&granted.root, second, version, "second");
     let apply_id = ActionId::new(kr_ipc::new_uuid());
     let applied: DiffApplyResult = typed(
@@ -6939,4 +7020,218 @@ async fn the_door_follows_the_last_proof_and_the_doctor_proves_again() {
     assert!(!host.work().join("door").exists());
     session.close();
     host.stop().await;
+}
+
+/// KR-REQ-10.49: a device whose history starts at a moment is shown a version of a change set as
+/// the host's number plus an offset that only the host can draw, from the first version its history
+/// reaches. It reads, diffs and materialises the version by that number; the host's own number, a
+/// number below the first one shown and a number past the newest are each refused in the words of a
+/// version the grant does not reach, and the refusal repeats none of them. A repeat of the
+/// materialisation under the first attempt's identity finds its record and is answered in the
+/// number the device was shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn a_device_whose_history_starts_at_a_moment_is_shown_a_version_as_the_hosts_number_plus_an_offset()
+ {
+    use kr_protocol::changeset::{
+        ChangesetCaptureParams, ChangesetCaptureResult, ChangesetMaterializeResult,
+        ChangesetReadParams, ChangesetReadResult, DiffReadResult, VersionRef,
+    };
+    use kr_protocol::ids::ChangeSetVersion;
+    use kr_protocol::numbering::OFFSET_FLOOR;
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let change_set_id = recorded.plain.change_set_id;
+    for _ in 0..2 {
+        let _: ChangesetCaptureResult = typed(
+            &local_mutation(
+                &mut recorded.control,
+                env,
+                Method::ChangesetCapture,
+                &ChangesetCaptureParams {
+                    change_set_id: Nullable::some(change_set_id),
+                    ..a_capture_of(recorded.workspace)
+                },
+            )
+            .await
+            .expect("the owner captures a later version of the change set"),
+        );
+    }
+    let latest = ChangesetReadParams {
+        change_set_id,
+        version: Nullable::null(),
+    };
+    let reference = |number: u64| VersionRef {
+        change_set_id,
+        version: ChangeSetVersion::new(number),
+    };
+
+    // The control: a device from the start of time is shown the host's own numbers, and with the
+    // dates of the three versions the bound that puts the first one before it can be chosen.
+    let (_wide_device, wide) = recorded.device(|_| {}).await;
+    let host: ChangesetReadResult = wide
+        .read(Method::ChangesetRead, &latest)
+        .await
+        .expect("a device from the start of time reads the change set");
+    let mut dates: Vec<(u64, u64)> = host
+        .versions
+        .iter()
+        .map(|summary| (summary.version.get(), summary.captured_at_ms.get()))
+        .collect();
+    dates.sort_unstable();
+    assert_eq!(dates.iter().map(|d| d.0).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(
+        dates[0].1 < dates[1].1 && dates[1].1 < dates[2].1,
+        "the three versions were captured at three moments: {dates:?}"
+    );
+
+    // A device whose history starts when the second version was captured reaches the second and
+    // the third.
+    let (device, record, session) = recorded
+        .paired(|grant| {
+            grant.history.lower_bound_ms =
+                Nullable::some(kr_protocol::scalars::TimestampMs::new(dates[1].1));
+        })
+        .await;
+    let read: ChangesetReadResult = session
+        .read(Method::ChangesetRead, &latest)
+        .await
+        .expect("the device reads the change set's newest version");
+    let mut shown: Vec<u64> = read.versions.iter().map(|s| s.version.get()).collect();
+    shown.sort_unstable();
+    assert_eq!(shown.len(), 2, "{:?}", read.versions);
+    let (first, newest) = (shown[0], shown[1]);
+    assert!(first >= OFFSET_FLOOR, "{shown:?}");
+    assert_eq!(newest, first + 1, "the host's numbers differ by one");
+    assert_eq!(read.version.version.get(), newest);
+    let again: ChangesetReadResult = session
+        .read(Method::ChangesetRead, &latest)
+        .await
+        .expect("the same read");
+    assert_eq!(again.version.version, read.version.version, "stable");
+
+    // The number it was shown reads; every other is refused, and the refusal says none of them.
+    let named = |number: u64| ChangesetReadParams {
+        change_set_id,
+        version: Nullable::some(ChangeSetVersion::new(number)),
+    };
+    let read: ChangesetReadResult = session
+        .read(Method::ChangesetRead, &named(first))
+        .await
+        .expect("the first number the device was shown reads its version");
+    assert_eq!(read.version.version.get(), first);
+    for refused in [1, 2, 3, first - 1, newest + 1] {
+        let error = session
+            .read::<_, ChangesetReadResult>(Method::ChangesetRead, &named(refused))
+            .await
+            .expect_err("a number the device was not shown");
+        let told = said(&error);
+        assert!(
+            told.contains("does not reach change set"),
+            "{refused}: {told}"
+        );
+        assert!(
+            !told
+                .replace(&change_set_id.to_string(), "<change set>")
+                .contains(&refused.to_string()),
+            "{refused}: the refusal repeats the number: {told}"
+        );
+    }
+
+    // The same for a diff of the version.
+    let diff: DiffReadResult = session
+        .read(Method::DiffRead, &read_of(reference(first)))
+        .await
+        .expect("a diff of the version by the number the device was shown");
+    assert_eq!(diff.source_version.0, Some(reference(first)));
+    for refused in [2, 3, first - 1] {
+        let error = session
+            .read::<_, DiffReadResult>(Method::DiffRead, &read_of(reference(refused)))
+            .await
+            .expect_err("a number the device was not shown");
+        assert!(
+            said(&error).contains("does not reach change set"),
+            "{refused}: {}",
+            said(&error)
+        );
+    }
+
+    // And for a materialisation, which is also repeated under its first attempt's identity.
+    for refused in [2, 3, first - 1] {
+        let error = remote_mutation(
+            &session,
+            env,
+            Method::ChangesetMaterialize,
+            &materialise_of(reference(refused)),
+        )
+        .await
+        .expect_err("a number the device was not shown");
+        assert!(
+            said(&error).contains("does not reach change set"),
+            "{refused}: {}",
+            said(&error)
+        );
+    }
+    let params = materialise_of(reference(first));
+    let target = kr_protocol::envelope::ActionTarget::environment(env);
+    let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
+    let one = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
+    one.claim();
+    let window = one.action_window_id();
+    let made: ChangesetMaterializeResult = typed(
+        &one.mutate_in(
+            window.clone(),
+            Method::ChangesetMaterialize,
+            action,
+            target.clone(),
+            &params,
+        )
+        .await
+        .expect("the device has the version written out by the number it was shown"),
+    );
+    assert_eq!(made.materialisation.version, reference(first));
+    one.close();
+    let two = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
+    two.claim();
+    let repeated: ChangesetMaterializeResult = typed(
+        &two.mutate_in(
+            window,
+            Method::ChangesetMaterialize,
+            action,
+            target,
+            &params,
+        )
+        .await
+        .expect("the repeat finds the first attempt's record through the host's number"),
+    );
+    assert_eq!(repeated, made, "the materialisation was not made twice");
+    two.close();
+
+    // Another bound is another offset: the first device's numbers name nothing to this one.
+    let (_later_device, later) = recorded
+        .device(|grant| {
+            grant.history.lower_bound_ms =
+                Nullable::some(kr_protocol::scalars::TimestampMs::new(dates[2].1));
+        })
+        .await;
+    let read: ChangesetReadResult = later
+        .read(Method::ChangesetRead, &latest)
+        .await
+        .expect("a device that reaches the newest version alone reads it");
+    assert_eq!(read.versions.len(), 1, "{:?}", read.versions);
+    assert!(read.version.version.get() >= OFFSET_FLOOR);
+    assert!(
+        later
+            .read::<_, ChangesetReadResult>(Method::ChangesetRead, &named(first))
+            .await
+            .is_err(),
+        "a number the other device was shown names no version to this one"
+    );
+    drop(wide);
+    recorded.stop().await;
 }
