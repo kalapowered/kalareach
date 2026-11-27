@@ -73,9 +73,11 @@ one reads it again while the page is shown: on a cadence, and at once when the p
 or the host is heard to be back. It has one read on its way at a time, and a read asked for
 meanwhile, as after an action, follows it. The inbox and review state are read page by page, and
 a list the bound cut short says the host holds more. The conversation reads each agent's history
-from the entry after the last one it holds, and counts what the host withheld from this device once
-however often it reads; an entry withheld after a read passed its place can go uncounted, so the
-count is a lower bound and says "at least". An agent's history goes with it when it ends, so the conversation says when
+from the entry after the last one it holds, and counts what the host says it withheld from this
+device once however often it reads. An entry withheld after a read passed its place can go
+uncounted, so the count is a lower bound and says "at least". A worker of this release does not
+count the entries before this device's history bound, and a worker of an earlier release does.
+An agent's history goes with it when it ends, so the conversation says when
 one it was reading ended before its last entries were read. The conversation shows a package's nodes when a host sends them, and a node already held is replaced only by a newer revision of it. This host sends none: the worker reads and drops the documents a component draws, so no package node arrives on the event stream and the conversation shows none.
 
 A button that a package shows, when a host sends the node that holds it, runs that package's action on the session's own worker. The call
@@ -104,10 +106,11 @@ the reader to the node or page they were reading, or to the live end if they wer
 
 A session exports two files, each where the platform's save dialog puts it. The semantic archive
 holds each entry of every live agent's history as the session's worker gives it, with its time, at
-the session's own size, and declares the entries this device's filter withheld, the ones cut short
-and the ranges the host no longer kept. The recording holds each screen the raw terminal view drew
-while it was open, when it drew it and at the size it drew it, and plays back at the last size. A
-screen is written as positions and colours, never as the bytes the session printed. The recording
+the session's own size, and declares the entries that the host counted as withheld from this
+device, when it counted any, the ones cut short and the ranges the host no longer kept. The
+recording holds each screen the raw terminal view drew while it was open, when it drew it and at
+the size it drew it, and plays back at the last size. A screen is written as positions and
+colours, never as the bytes the session printed. The recording
 keeps at most 2,000 screens and 8 MiB of drawing, counted in bytes of UTF-8, and declares the
 earlier screens it let go, a screen larger than all of that, and the screens drawn at another size.
 Every colour is drawn as the view resolved it through the session's palette; the cursor's shape and
