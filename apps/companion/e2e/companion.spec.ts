@@ -989,7 +989,7 @@ test.describe('the words of a live connection in the desktop bar', () => {
   const LONG_NAME =
     'The shared build machine in the second floor lab, rack four, left side, behind the printers and the old plotter'
 
-  test('names a paired host and not this machine, and wraps a long name under the state', async ({
+  test('names a paired host and not this machine, and keeps a long name whole in the words', async ({
     page
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
@@ -1006,8 +1006,8 @@ test.describe('the words of a live connection in the desktop bar', () => {
     await expect(connection.locator('.status-dot')).toHaveCount(1)
     await page.screenshot({ path: shotFor('desktop-connection-paired-1280'), fullPage: true })
 
-    // A name as long as a sentence, at a narrow window: the state stays first, the whole name is in
-    // the words, and the bar does not widen the page.
+    // A name as long as a sentence, at a narrow window: the words keep the state first and the whole
+    // name, and the bar does not widen the page. The bar's height is not measured here.
     await page.setViewportSize({ width: 320, height: 720 })
     await page.evaluate((name) => {
       window.krTestHost?.setHostInUse({ kind: 'paired', reference: 'studio-reference', name })
