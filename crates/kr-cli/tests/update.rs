@@ -1890,6 +1890,79 @@ async fn a_daemon_that_does_not_start_again_before_the_switch_keeps_the_update_f
     assert_eq!(record["previous"], one.name().as_str(), "{record}");
 }
 
+/// KR-REQ-26.09: an update that went on past a failed one and then ended before its own switch,
+/// with a daemon it stopped that does not start again from the release still current, names the
+/// archive of that release as what to run, and says where to get help when `kr` itself cannot run
+/// the command. The first update switches and its daemon does not start from the target; the second
+/// is stopped by a registry that is not a regular file, which is refused and never opened.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_that_went_on_past_a_failed_one_and_ended_before_its_switch_names_what_to_run() {
+    let mut host = Host::bare();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let three = Assembled::at_this_level("0.3.0+cccccccccccc", 3);
+    host.install(&one);
+    let started_through_current = host.store.stable(Program::Controller);
+    host.start_daemon(&started_through_current).await;
+    let scratch = host.scratch("archives");
+    let second = scratch.join("two.tar.gz");
+    two.archive(&second);
+    let second = second.display().to_string();
+    let third = scratch.join("three.tar.gz");
+    three.archive(&third);
+    let third = third.display().to_string();
+
+    // The first update switches to the second release, and its daemon does not start from it.
+    let (output, said) = host.update_whose_daemons_fail(&second);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(host.record()["update"]["state"], "switched");
+
+    // A daemon of the release now current serves another environment, so that the next update has
+    // one to stop; the daemon the first update owed stays down, so that update is not settled first.
+    let second_environment = Second::start(&host.store.stable(Program::Controller)).await;
+    // A third environment of the store, no daemon of it running, whose registry is a pipe: the next
+    // update finds nothing holding it before it stops the daemon of the second, and refuses to read
+    // it after.
+    let other = kr_ipc::testing::TempHost::create();
+    host.store
+        .record_roots(other.paths().runtime_root(), other.paths().state_root())
+        .expect("records the other environment's roots");
+    let registry = other.environment().registry_database();
+    let made = Command::new("mkfifo")
+        .arg(&registry)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "a pipe is made");
+
+    let (output, said) = host.update_whose_daemons_fail(&third);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        message.contains(&other.environment_id().to_string())
+            && message.contains("is not a regular file"),
+        "the pipe is refused by the reader, and never opened: {said}"
+    );
+    assert!(
+        message.ends_with(&format!(
+            "; try kr host update --archive of {}, the release now current, to start it again; if \
+             kr itself cannot run the command, get help at reach.kala.to/support",
+            two.name()
+        )),
+        "{said}"
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone())
+    );
+    let record = host.record();
+    assert!(
+        !record["update"]["abandoned"].is_null(),
+        "the update went on past the failed one: {record}"
+    );
+    drop(second_environment);
+}
+
 /// KR-REQ-26.09: a daemon an update prepared, and may have told to stop, is taken back for the
 /// environment's daemon only once it has resumed, so no stop of that attempt still on its way can
 /// end it afterwards, however the daemon is prepared again meanwhile: the stop names the attempt it
