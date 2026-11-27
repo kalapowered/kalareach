@@ -277,6 +277,114 @@ kr: the update to 0.3.0+9f1c2b3a4d5e waits: session 7 runs kr-worker/0.2.0+4254a
 
 A daemon whose configuration document chooses the service start is started again by the service manager; any other is started from the release `current` names, read once, with the arguments it was started with, in the directory it was started in, with the variables it had that decide its paths, writing to the environment's `controller.log`. A live session is never stopped, restarted or moved: its worker, its shell and its agents go on running the release they started from, and that release, its module tree among it, stays in the store until nothing holds it.
 
+## Updating from a channel
+
+```sh
+kr host update                               # read the update channel and update to the newest release it signs for this system
+kr host update --check                       # read it, check the release, change nothing
+kr host update --policy automatic --source https://updates.example.net/kalareach
+kr host update --policy manual               # take the choice back
+kr host update --automatic                   # what a scheduler of your own runs
+```
+
+With no `--archive`, `kr host update` reads the update channel that `updates.source` in the
+default environment's configuration document names, and updates to the newest release the channel
+signs for this system, with every check an archive gets. A document with no `updates.source` has no
+channel: the command says so and names `--archive`. The channel is a folder of The Update
+Framework's signed metadata (`metadata/`) and the releases it lists (`targets/`), served over
+`https`, or over `http` on this machine. This host reads it with the root it already holds, so a
+channel can offer a release only if the keys of that root signed it.
+
+The read is bounded, and it changes nothing of the host until the release is whole:
+
+- The metadata is checked as a client of that framework checks it: signed by the keys of the held
+  root, not expired, and not older than the metadata the channel served this host before. This host
+  keeps what it last read in `channel/` beside `versions/`, and keeps it only after the channel's
+  root has been compared with the held one. A channel whose own root has moved on is refused before
+  any release is asked for: `kr host update --archive <file>` takes a release that carries the next
+  root, and a person decides that.
+- Each answer to a request for metadata is at most 64 KiB. A connection is given ten seconds to
+  open, a channel may be silent for thirty, the metadata has two minutes in all, and one release
+  has forty-five minutes and at most 2 GiB, whatever the channel signs. The request goes through
+  the proxy `network.proxy_url` names, and through none otherwise; a redirect is not followed. A
+  proxy that asks for a login is said to, and the command names `--archive`: the login lives in the
+  control daemon's store, and an update outside the daemon cannot give it.
+- An entry of the channel is a release for this host when its file's name is
+  `kalareach-<target>-<release>.tar.gz` and the release, the sequence and the target the channel
+  signed for it say the same, the target is this system's, the release is not the current one, and
+  its sequence is above the current release's. Of those entries the highest sequence is taken. A
+  channel that offers none is an update that finds the release already current, and no release is
+  read.
+- The free space is checked first: the signed length and 64 MiB to spare. The release is written
+  to a file in the staging area, and is handed to the checks of an archive only when the stream
+  ended with exactly the length and the SHA-256 digest the channel signed. A release that is
+  longer, shorter or different is refused, and nothing of it is kept.
+- A refused read, or one that ended part way, leaves the staging area as it was and the kept
+  metadata as it was. What an earlier read left in the staging area is removed by the next update,
+  which holds the update lock.
+
+`--check` reads the channel, takes the release and checks it as an archive is checked, and
+installs nothing; the only thing it keeps is the channel's metadata.
+
+### The policy
+
+`updates.policy` in the same document is `automatic` or `manual`; absent it is `manual`.
+`kr host update --policy automatic --source <address>` chooses `automatic`, and
+`kr host update --policy manual` takes the whole section out. Choosing `automatic` gives this host
+the power to switch itself to a release nobody named, so it is done where a person can be asked:
+at a terminal, outside every session, with a word typed that no flag stands for. That is a guard
+against an accident, and not against other code that runs as the same account: such code can write
+the document itself. Choosing `manual` is a restriction, and asks for neither. It also lets the
+document's level fall to what its other sections need, so a rollback to a release that predates
+the section leaves a document that release can edit. A host whose releases a package manager
+installed refuses `automatic`, and so does a Windows host in this release.
+
+This release installs no timer. `kr host update --automatic` is the update that a scheduler of the
+owner's own runs, and it is the only thing that changes the release by itself. A Linux service
+manager ends the daemon that an update restarted when the unit that ran the update ends, so this
+release does not promise that a systemd timer works.
+
+`kr host update --automatic` first reads the document. If the policy is not `automatic`, it does
+nothing and exits 0, however it was asked to find the release, `--archive` included. A document
+that cannot be used, one that chooses `automatic` and names no channel among them, is a refusal
+with exit 1: the run cannot know what the host chose, so it does nothing, and says so again until
+the document is put right. Otherwise it updates as above, with these changes:
+
+- It takes a release only if that release carries the root this host holds, lists every public
+  major the current release lists, is for this system, and has a sequence above the release this
+  host rolled back from, if it did. The root and the majors are a guard for compatibility and not
+  a limit on what the release may do. An explicit `kr host rollback` holds the release it left:
+  the automatic update will not take it, or any release not above it, again. A release the guard
+  refuses is refused with its reason and exit 1, and stays out of `versions/`; a person decides it
+  with `kr host update --archive <file>`.
+- It does nothing and exits 0, naming the reason, where another update is running, where this
+  `kr` is not the current release's, where the update waits (a live worker that the new release
+  does not speak to, a process that does not answer, a session or a create not yet settled, a
+  lock or a check of the stores each hold an update), where the channel could not be reached, or
+  where its metadata has expired or this host's clock is behind the last read. A release that
+  waits stays staged, as it does for an update a person runs, and the next run starts again. The
+  update a person runs exits 9 when it waits and 1 when the channel cannot be read.
+- Where a release is not what the channel signed, or the channel's metadata is not signed by the
+  held root, is older than before, or names another root, or the guard refuses the release, it
+  exits 1. Nothing was stopped or switched.
+
+Nothing changed here means that no release was switched and no daemon was handed over. The
+channel's kept metadata, the log below and the recovery of an earlier update can change.
+
+An update that is switched restarts this host's control daemon. A new session is refused while the
+gate is closed, a paired device reconnects when the new daemon runs, and every live session keeps
+the release it started from. The release before stays in the store for `kr host rollback`, where
+its stores permit it. On macOS the system asks again for the permissions a program holds, once
+for each release.
+
+Each automatic run appends one line to `automatic-update.log` in the store: the time in UTC, an
+outcome word (`updated`, `current`, `skipped`, `waits` or `failed`), the release that was current
+and the release it went to or `none`, and the reason. The file is emptied before a run writes to it
+once it is longer than 1 MiB, as `controller.log` is. Nothing reads it back: the document, the
+store and the record decide what an update does. A line that cannot be written is said on standard
+error. `kr host versions` says the policy and the channel, and lists the unsettled update the
+record holds, if there is one.
+
 ## What a release is, and how it is checked
 
 A release archive is `kalareach-<target>-<release>.tar.gz`: one top directory holding `bin/`,

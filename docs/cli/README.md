@@ -35,8 +35,12 @@ worker directly for what a session owns.
 | `kr host repair-grants` | — | Remove the grants rows this build cannot read and withdraw the live grants below them, or put back the copy a repair made, while its daemon is stopped |
 | `kr host install` | — | Put a first release into this user's store of releases and make it current |
 | `kr host update --archive <file>` | — | Update this host to a newer release: its control daemons are handed over, and every live session keeps the release it started from |
+| `kr host update` | — | Update this host to the newest release its update channel signs for this system, read as `updates.source` of the configuration document names it |
+| `kr host update --policy automatic --source <address>` | — | Let this host switch itself to the releases a channel publishes: chosen at a terminal outside every session, confirmed by a typed word |
+| `kr host update --policy manual` | — | Take that choice back: the host changes release only when a person runs `kr host update` |
+| `kr host update --automatic` | — | The update a scheduler of the owner's own runs: it does nothing unless the policy is automatic, and takes only a release that keeps what this host holds |
 | `kr host rollback [--to <release>]` | — | Go back to an older release this host keeps: its control daemons are handed over as an update hands them over, and every live session keeps the release it started from |
-| `kr host versions` | — | The releases this host keeps, and which one is current |
+| `kr host versions` | — | The releases this host keeps and which one is current, what this host's update policy is, and an update that stopped part way |
 | `kr host machine [join/merge/split/plan/finish/undo]` | — | Show the machine group an environment records for itself, take one owner-approved step that changes it, or keep a merge over several environments as a plan |
 | `kr host clock --establish` | — | Trust this host's clock again, as its owner |
 | `kr host policy --confirm` | — | Confirm, as the person at this machine, the policy this host holds after it found that policy restored from an earlier state |
@@ -3244,6 +3248,9 @@ own, and `kr host update` moves it to a newer one without touching a live sessio
 kalareach-<target>-<release>/bin/kr host install   # run as the unpacked release's own kr
 kr host update --archive kalareach-<target>-<release>.tar.gz
 kr host update --archive <archive> --check          # checks, and changes nothing
+kr host update                                      # reads the update channel
+kr host update --policy automatic --source <address>
+kr host update --policy manual
 kr host versions
 ```
 
@@ -3269,6 +3276,28 @@ past no earlier failed one, the next run starts the daemon from the release stil
 Otherwise `kr host update --archive` of the release now current starts it, and any other run asks
 whether it answers.
 
+Without `--archive`, `kr host update` reads the update channel that `updates.source` of the default
+environment's configuration document names, and takes the newest release it signs for this system
+with the checks an archive gets, and the checks of the channel's signed metadata besides. With
+`--check` it reads and checks and installs nothing. A channel that cannot be reached, or whose
+metadata has expired, is a failure of the command that a person runs, and exits with 1.
+`kr host update --policy automatic --source <address>` writes `updates.policy` and `updates.source`;
+it asks for a terminal outside every session and a typed word, refuses on a host whose releases a
+package manager installed and on Windows, and installs no timer. `--policy manual` takes the
+section out and asks for neither.
+
+`kr host update --automatic` is the update that a scheduler of the owner's own runs. It reads the
+document first and does nothing, with exit 0 and the reason said, unless the policy is `automatic`.
+It then takes only a release that carries the root this host holds, lists
+every public major the current release lists, and is above the release this host rolled back from.
+Exit 0: switched, already current, the policy is manual, another update is running, this `kr` is
+not the current release's, the update waits (it exits 9 when a person runs it), the channel could
+not be reached or its metadata has expired. Exit 1: a release the guard refuses, a release that is
+not what the channel signed, metadata the held root did not sign or that is older than before, a
+channel whose root has moved on, a document that cannot be used, a Windows host, and a host whose
+releases a package manager installed. Each run appends one line to `automatic-update.log` in the
+store. See `docs/host/updates.md`, "Updating from a channel".
+
 An environment whose daemon has not run since an earlier schema step does not stop an update: the
 update brings its registry forward before it classes it, and says so. An environment that is no
 longer present, such as one whose container has been removed, is named by its recorded roots and
@@ -3277,7 +3306,7 @@ skipped. See `docs/host/updates.md` for details.
 `kr host rollback [--to <release>]` goes back to an older release which is still available in the store. By default it rolls back to the release that the host was running on before the most recent time that the host switched to a new release. Alternatively the `--to` option can be used to select a specific release to roll back to. In the case where an update has been performed but the control daemon of the new release failed to start, the rollback target will be the release that the update was performed from. After a chain of such updates, it is the release the first of them was performed from, or, when that is the release now current, the one the last of them was performed from. The roll-back process will hand each control daemon over as for an update. It does not move an existing session, and it exits with status 9, without switching, when a session runs a worker at a compatibility level the rolled-back release's control daemon does not speak. Prior to rolling back, all stores mentioned in the release being rolled back to are checked to see if they are available in a version that can be read by that release. If they are not, then no attempt is made to switch to the new release or to bring any stores forward, and the command will exit with exit status 1 having reported which stores could not be read by the release being rolled back to. The same exit follows when an organisation's policy states an adapter list and the release being rolled back to has no store for it, because that release would admit every adapter: the report names the organisation, and `kr organisation withdraw <id>` for each one, after `kr organisation exclusive off` on a host that is exclusively organisation-managed, is the way through. A policy that states no list does not stop a rollback. When the release being rolled back to reads the transfers journal below schema version 6, the rollback first brings each environment's journal that is at version 6 back to version 5, keeps the binding revisions of its drafts in `draft-revisions.sqlite3` beside it, and names each journal in its output. A refusal that follows leaves those journals at version 5 and says which ones it had brought back. See `docs/host/updates.md` for the rules that are used.
 
 With `--json`, `kr host update` returns JSON with the keys `source`, `target`, `checked_only`
-(whether it only checked), `restarted` (the environments whose daemons it started again), `carried`
+(whether it only checked), `skipped` (only when `--automatic` did nothing, with exit 0: the reason), `restarted` (the environments whose daemons it started again), `carried`
 (the registries it brought forward, each a map with the keys `environment`, `from` and `to`, where
 `from` is the schema the registry was at and `to` the schema the migration brought it to), `not_reached` (the
 recorded environments it could not reach, each a map with the keys `runtime_root`, `state_root` and
@@ -3285,9 +3314,12 @@ recorded environments it could not reach, each a map with the keys `runtime_root
 program gave, each a map with the keys `release`, which is null when the failure is not one release's (what an earlier removal left in the store's trash, the failure to read which releases exist or which one is current, which keeps the update from removing any, or the directory the update unpacked the archive into), and `reason`)
 `brought_back` (the transfers journals a rollback brought back, each a map with the keys `environment`, `from` and `to`, the schema versions the journal was at and was brought to; empty for an update), `draft_limit` (whether the release a rollback went to records a prompt that names a draft under the binding revision in force at the prompt, not the one the draft was written under, so that the rollback ended no draft; false for an update)
 and `rolled_back` (whether it went back to an older release, which is what
-`kr host rollback` returns). `kr host versions` returns one object per
+`kr host rollback` returns). `kr host versions` returns `releases`, one object per
 release, with the keys `release`, `sequence`, and whether it is `current`, `previous`, `staged` or
-`held` by a running program. `docs/host/updates.md` has the store, how a release is checked, the
+`held` by a running program; `policy` (`automatic` or `manual`, and null when the configuration
+document cannot be used); `source` (the update channel's address, or null); and `unsettled` (null,
+or a map with the keys `source` and `target` of an update that stopped part way and that the next
+update settles first). `docs/host/updates.md` has the store, how a release is checked, the
 handover and what happens when an update stops part way.
 
 ## `--json` shapes

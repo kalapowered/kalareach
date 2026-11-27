@@ -1,0 +1,207 @@
+//! What an automatic update does around the update itself: the gate that reads this host's policy
+//! first, the exit each way it can end has, and the line it leaves in the store's log.
+//!
+//! `kr host update --automatic` is the update that a scheduler of the owner's own runs, and nobody
+//! reads its exit as it happens. It changes the release only where the host's configuration
+//! document says `automatic` and names a channel. A run that finds the host unready for it, or the
+//! channel out of reach, or another update running or waiting, does nothing, says why and exits 0:
+//! the next run goes on from where this one stopped. A run that refuses what it was offered, or
+//! could not do what it set out to, exits 1. The update a person runs keeps every exit it had.
+//! Each run appends one line to [`LOG_FILE`], which nothing reads back: the document, the store and
+//! the record decide what an update does.
+
+use std::io::Write as _;
+
+use kr_client::shown;
+use kr_client::shown::{Said as _, Shown};
+use kr_ipc::install::Store;
+use kr_ipc::paths::HostPaths;
+use kr_protocol::hostinfo::configuration::UpdatePolicy;
+use kr_protocol::update::ReleaseName;
+
+use super::Updated;
+use crate::error::{CliError, Result};
+use crate::output::{Asked, Line, Request};
+use crate::stdout_line;
+
+/// The log in the store that each automatic run adds one line to.
+const LOG_FILE: &str = "automatic-update.log";
+
+/// The size past which the log is emptied before a run writes to it, as the control daemon's log
+/// is.
+const LOG_LIMIT: u64 = 1024 * 1024;
+
+/// What the policy says of this run.
+pub enum Gate {
+    /// The document chooses automatic updates and names a channel.
+    Open,
+    /// It does not: why, for the person who reads the log.
+    Closed(Shown),
+}
+
+/// What the default environment's configuration document chooses for updates.
+pub struct Choice {
+    /// The policy; a document that holds none reads as manual.
+    pub policy: UpdatePolicy,
+    /// The channel's address, where one is named.
+    pub source: Option<String>,
+}
+
+/// Reads what this host's configuration document chooses for updates.
+///
+/// # Errors
+///
+/// Returns a refusal when the document cannot be used, so that nothing it chooses is known.
+pub fn choice(paths: &HostPaths) -> Result<Choice> {
+    let environment = crate::resolve::select(paths, None)?;
+    let loaded = crate::doctor::configuration::load(&environment.paths);
+    if loaded.fails_closed() {
+        return Err(CliError::Other(Shown::said(
+            "this host's configuration document cannot be used, so whether this host updates \
+             itself is not known; kr host update --archive <file> updates this host",
+        )));
+    }
+    let updates = loaded.document.as_ref().map(|document| &document.updates);
+    Ok(Choice {
+        policy: updates
+            .and_then(|updates| updates.policy())
+            .unwrap_or(UpdatePolicy::Manual),
+        source: updates
+            .and_then(|updates| updates.source())
+            .map(str::to_owned),
+    })
+}
+
+/// What `kr host versions` says of the choice: the words of the policy that is in force.
+#[must_use]
+pub fn choice_lines(choice: Option<&Choice>) -> Vec<Line> {
+    match choice {
+        None => vec![stdout_line!(
+            "updates.policy is not known: this host's configuration document cannot be used."
+        )],
+        Some(Choice {
+            policy: UpdatePolicy::Automatic,
+            source: Some(source),
+        }) => vec![stdout_line!(
+            "updates.policy is automatic: when kr host update --automatic runs, this host reads \
+             {}, and installs the newest release the update channel has signed for this system, \
+             as kr host update does, and keeps the release before it for kr host rollback, where \
+             its stores permit. Running sessions keep the release they started from. The control \
+             daemon restarts, and a new session is refused while it does. This release installs \
+             no timer: a scheduler of your own runs kr host update --automatic. A new channel \
+             root, a release that drops a protocol major this host accepts, and a release that is \
+             not above one this host rolled back from are never installed this way: kr host \
+             update --archive <file> takes them.",
+            Asked::text(Request::Updates, source)
+        )],
+        Some(_) => vec![stdout_line!(
+            "updates.policy is manual: this host changes release only when you run kr host \
+             update."
+        )],
+    }
+}
+
+/// Reads this host's policy, before an automatic run does anything else. A policy of `automatic`
+/// with no source is a document that cannot be used, so it is a refusal and not a closed gate.
+///
+/// # Errors
+///
+/// Returns a refusal when the document cannot be used, so that the policy is not known, and where
+/// the policy is automatic but this host is a Windows one, or one whose releases a package manager
+/// keeps: neither is updated by itself.
+pub fn gate(paths: &HostPaths, store: &Store) -> Result<Gate> {
+    let choice = choice(paths)?;
+    if choice.policy != UpdatePolicy::Automatic {
+        return Ok(Gate::Closed(Shown::said(
+            "this host's update policy is manual, so this automatic update did nothing; kr host \
+             update --policy automatic --source <address> chooses automatic updates",
+        )));
+    }
+    if cfg!(windows) {
+        return Err(CliError::Other(Shown::said(
+            "automatic updates are not available on Windows in this release; kr host update \
+             --archive <file> updates this host",
+        )));
+    }
+    if super::installer(store)?.is_some() {
+        return Err(CliError::Other(Shown::said(
+            "a package manager installed this host's releases and updates them, so an automatic \
+             update of kr would work against it",
+        )));
+    }
+    Ok(Gate::Open)
+}
+
+/// How an automatic run ended, in the word its log line carries and in the result the command
+/// ends with.
+///
+/// An update that waits is an exit 9 for a person, who runs it again once what holds it has
+/// changed. Nobody is there to read that exit when a scheduler runs the command, and the next run
+/// goes on, so here it is an exit 0 with the reason said.
+pub fn ended(result: Result<Updated>, current: &ReleaseName) -> (&'static str, Result<Updated>) {
+    match result {
+        Ok(updated) if updated.skipped.is_some() => ("skipped", Ok(updated)),
+        Ok(updated) if updated.source == updated.target => ("current", Ok(updated)),
+        Ok(updated) => ("updated", Ok(updated)),
+        Err(CliError::UpdateDeferred(why)) => ("waits", Ok(Updated::skipped(current.clone(), why))),
+        Err(error) => ("failed", Err(error)),
+    }
+}
+
+/// Adds the line for a run that ended as `outcome` to the store's log. A line that cannot be
+/// written is said on standard error, and changes nothing about how the run ended.
+pub fn record(store: &Store, current: &ReleaseName, outcome: &str, ended: &Result<Updated>) {
+    let (target, reason) = match ended {
+        Ok(updated) if updated.skipped.is_none() => (Some(&updated.target), None),
+        Ok(updated) => (None, updated.skipped.clone()),
+        Err(error) => (None, Some(error.said())),
+    };
+    let line = format!(
+        "{} {} {} {} {}\n",
+        jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        outcome,
+        crate::shown::release(current),
+        target.map_or_else(
+            || "none".to_owned(),
+            |target| crate::shown::release(target).to_string()
+        ),
+        reason.map_or_else(
+            || "-".to_owned(),
+            |reason| reason.to_string().replace('\n', " ")
+        ),
+    );
+    if let Err(error) = append(store, &line) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            shown!(
+                "this automatic update could not be recorded in {}: {}",
+                Shown::root(&store.root().join(LOG_FILE)),
+                Shown::io(&error)
+            )
+        );
+    }
+}
+
+/// Appends `line` to the log, never through a link and never waiting on it, emptying the log first
+/// when it has grown past [`LOG_LIMIT`].
+fn append(store: &Store, line: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(store.root().join(LOG_FILE))?;
+    let about = file.metadata()?;
+    if !about.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    if about.len() > LOG_LIMIT {
+        file.set_len(0)?;
+    }
+    file.write_all(line.as_bytes())
+}

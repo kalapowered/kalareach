@@ -546,8 +546,15 @@ fn automatic(host: &Host, archive: &Path) -> (Output, Value) {
     automatic_with(host, &host.store.stable(Program::Kr), archive)
 }
 
-/// As [`automatic`], by the `kr` at `kr`.
+/// As [`automatic`], by the `kr` at `kr`, on a host whose document chooses automatic updates: the
+/// automatic update reads the policy before it does anything.
 fn automatic_with(host: &Host, kr: &Path, archive: &Path) -> (Output, Value) {
+    choose_channel(host, SOURCE);
+    automatic_run(host, kr, archive)
+}
+
+/// `kr host update --automatic --archive` as the document finds it.
+fn automatic_run(host: &Host, kr: &Path, archive: &Path) -> (Output, Value) {
     let output = host.run(
         kr,
         &[
@@ -612,13 +619,19 @@ fn an_automatic_update_refuses_a_release_that_carries_another_root() {
 
     let host = installed();
     let (output, _) = automatic(&host, &packed(&host, &two));
-    assert!(!output.status.success(), "{}", words(&output));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a release the guard refuses is exit 1, as it was: {}",
+        words(&output)
+    );
     assert!(
         words(&output).contains("update channel root"),
         "{}",
         words(&output)
     );
     assert_not_admitted(&host, &two);
+    assert!(automatic_log(&host).contains(" failed "));
 }
 
 /// A release that no longer lists a public major the current release lists is taken by the update
@@ -728,9 +741,9 @@ fn an_automatic_update_run_by_a_stale_kr_skips_and_succeeds() {
     );
 }
 
-/// An update that finds another running waits, exit 9, without touching the store. The automatic
-/// one says that it is the automatic update that did nothing; the update a person runs has the
-/// words it had.
+/// An update that finds another running waits without touching the store: the update a person runs
+/// exits 9 with the words it had. The automatic one says that it is the automatic update that did
+/// nothing, and succeeds: nobody reads an exit 9 when a scheduler runs it.
 #[test]
 fn an_update_that_finds_another_running_waits_and_the_automatic_one_says_so() {
     let host = installed();
@@ -741,13 +754,15 @@ fn an_update_that_finds_another_running_waits_and_the_automatic_one_says_so() {
         .expect("the update lock")
         .expect("nothing else updates");
 
-    let (output, _) = automatic(&host, &archive);
-    assert_eq!(output.status.code(), Some(9), "{}", words(&output));
+    let (output, said) = automatic(&host, &archive);
+    assert!(output.status.success(), "{said} {}", words(&output));
     assert!(
-        words(&output).contains("automatic update"),
-        "{}",
-        words(&output)
+        said["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("automatic update")),
+        "{said}"
     );
+    assert!(automatic_log(&host).contains(" waits "));
     let (output, _) = explicit(&host, &archive);
     assert_eq!(output.status.code(), Some(9), "{}", words(&output));
     assert!(
@@ -1232,4 +1247,268 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         percent_decoded(&asked[0]).ends_with(&Signed::honest(&two).file),
         "and it was the one that agrees: {asked:?}"
     );
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* The automatic gate, the exit each end has, and the log                                         */
+/* -------------------------------------------------------------------------------------------- */
+
+/// The log in the store that each automatic run adds a line to.
+const AUTOMATIC_LOG: &str = "automatic-update.log";
+
+/// What the host's log of automatic updates holds.
+fn automatic_log(host: &Host) -> String {
+    std::fs::read_to_string(host.store.root().join(AUTOMATIC_LOG)).unwrap_or_default()
+}
+
+/// Writes a document at level 8 whose `updates` section holds `policy` and, when given, `source`,
+/// as a hand-edit or an earlier release may leave it.
+fn write_policy(host: &Host, policy: &str, source: Option<&str>) {
+    let path = host.tree.environment().state_dir().join("config.json");
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+    let mut updates = serde_json::json!({ "policy": policy });
+    if let Some(source) = source {
+        updates["source"] = Value::from(source);
+    }
+    let document = serde_json::json!({ "level": 8, "updates": updates });
+    std::fs::write(&path, serde_json::to_vec(&document).expect("a document")).expect("written");
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .expect("a mode");
+}
+
+/// An automatic run does nothing, and succeeds with the reason said, where the document does not
+/// choose automatic updates: no document, and a manual policy that names a channel. It reads no
+/// channel and takes no archive, and it writes its line.
+#[test]
+fn an_automatic_run_where_the_policy_is_not_automatic_does_nothing_and_succeeds() {
+    let host = installed();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let archive = packed(&host, &two);
+    let kr = host.store.stable(Program::Kr);
+
+    let (output, said) = automatic_run(&host, &kr, &archive);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        said["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("update policy is manual")),
+        "no document: {said}"
+    );
+    assert_not_admitted(&host, &two);
+
+    write_policy(&host, "manual", Some(SOURCE));
+    let (output, said) = automatic_run(&host, &kr, &archive);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        said["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("update policy is manual")),
+        "a manual policy: {said}"
+    );
+    assert_not_admitted(&host, &two);
+
+    let log = automatic_log(&host);
+    assert_eq!(log.lines().count(), 2, "one line for each run: {log}");
+    assert!(log.lines().all(|line| line.contains(" skipped ")), "{log}");
+}
+
+/// A document that chooses `automatic` and names no channel is one the host's own check refuses, so
+/// the automatic run cannot know what the host chose: it does nothing, and exits 1 with the words
+/// of a document that cannot be used, which the next run says again until it is put right.
+#[test]
+fn an_automatic_run_over_a_document_that_cannot_be_used_is_refused() {
+    let host = installed();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let archive = packed(&host, &two);
+    write_policy(&host, "automatic", None);
+    let (output, _) = automatic_run(&host, &host.store.stable(Program::Kr), &archive);
+    assert_eq!(output.status.code(), Some(1), "{}", words(&output));
+    assert!(
+        words(&output).contains("configuration document cannot be used"),
+        "{}",
+        words(&output)
+    );
+    assert_not_admitted(&host, &two);
+    let log = automatic_log(&host);
+    assert!(
+        log.lines().count() == 1 && log.contains(" failed "),
+        "{log}"
+    );
+}
+
+/// An automatic run where the policy is automatic reads the channel and switches to what it offers,
+/// and its line says what it did. The update a person runs writes no line.
+#[test]
+fn an_automatic_run_switches_to_what_the_channel_offers_and_logs_it() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, _server) = channel_host(&[&first(), &two]);
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone())
+    );
+    let log = automatic_log(&host);
+    assert_eq!(log.lines().count(), 1, "{log}");
+    let line = log.lines().next().expect("a line");
+    let mut parts = line.split(' ');
+    assert!(
+        parts.next().is_some_and(|time| time.ends_with('Z')),
+        "the time is UTC: {line}"
+    );
+    assert_eq!(
+        parts.collect::<Vec<_>>()[..3],
+        ["updated", first().name().as_str(), two.name().as_str()],
+        "{line}"
+    );
+
+    let (host, _server) = channel_host(&[&first(), &two]);
+    let (output, said) = from_channel(&host, &[]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(automatic_log(&host), "", "a person's update writes no line");
+}
+
+/// A channel that cannot be reached, or whose metadata has expired, ends an automatic run with
+/// success and the reason said, and changes nothing; the update a person runs fails.
+#[test]
+fn a_channel_out_of_reach_ends_an_automatic_run_with_success() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    publish_channel(&host.scratch("channel"), &[&two], 1, "2020-01-01T00:00:00Z");
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        said["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("has expired")),
+        "{said}"
+    );
+    assert_not_admitted(&host, &two);
+
+    drop(server);
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        said["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("could not be read")),
+        "{said}"
+    );
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+
+    let log = automatic_log(&host);
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.lines().all(|line| line.contains(" skipped ")), "{log}");
+    let (output, _) = from_channel(&host, &[]);
+    assert!(!output.status.success(), "the update a person runs fails");
+}
+
+/// A release that is not what the channel signed ends an automatic run with exit 1, as a release
+/// that a guard refuses does; nothing is admitted, and the line says it failed.
+#[test]
+fn a_release_that_is_refused_ends_an_automatic_run_with_exit_1() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, _server) = channel_host(&[&two]);
+    let archive = channel_archive(&host, &two);
+    let mut changed = std::fs::read(&archive).expect("the archive");
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    std::fs::write(&archive, &changed).expect("written");
+    let (output, _) = from_channel(&host, &["--automatic"]);
+    assert_eq!(output.status.code(), Some(1), "{}", words(&output));
+    assert!(
+        words(&output).contains("its digest differs"),
+        "{}",
+        words(&output)
+    );
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+    let log = automatic_log(&host);
+    assert!(
+        log.lines().count() == 1 && log.contains(" failed "),
+        "{log}"
+    );
+}
+
+/// An automatic run is refused where a package manager installed the releases, whatever the
+/// document says: that manager updates them.
+#[cfg(unix)]
+#[test]
+fn an_automatic_run_is_refused_where_a_package_manager_installed_the_releases() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&first(), &two]);
+    std::fs::write(host.store.root().join("installer"), "apt\n").expect("names an installer");
+    let (output, _) = from_channel(&host, &["--automatic"]);
+    assert_eq!(output.status.code(), Some(1), "{}", words(&output));
+    assert!(
+        words(&output).contains("package manager"),
+        "{}",
+        words(&output)
+    );
+    assert!(server.requests().is_empty(), "the channel was not read");
+    assert_not_admitted(&host, &two);
+}
+
+/// The log is emptied before a run writes to it once it is longer than a megabyte.
+#[test]
+fn the_log_of_automatic_updates_is_emptied_when_it_is_longer_than_a_megabyte() {
+    let (host, _server) = channel_host(&[&first()]);
+    let log = host.store.root().join(AUTOMATIC_LOG);
+    let old_lines = "an earlier line\n".repeat(70_000);
+    assert!(old_lines.len() > 1024 * 1024);
+    std::fs::write(&log, old_lines).expect("a long log");
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    let kept = automatic_log(&host);
+    assert_eq!(kept.lines().count(), 1, "only this run's line is left");
+    assert!(!kept.contains("earlier"), "nothing of the old log is left");
+    assert!(kept.contains(" current "), "{kept}");
+}
+
+/// `kr host versions` says what the policy is and where the channel is, and names an update the
+/// record holds unsettled.
+#[test]
+fn versions_says_the_policy_and_the_unsettled_update() {
+    let host = installed();
+    let (output, said) = host.kr_json(&["host", "versions", "--json"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["policy"], "manual", "{said}");
+    assert_eq!(said["unsettled"], Value::Null, "{said}");
+    let said = host.run(&host.store.stable(Program::Kr), &["host", "versions"]);
+    assert!(
+        words(&said).contains("updates.policy is manual"),
+        "{}",
+        words(&said)
+    );
+
+    choose_channel(&host, SOURCE);
+    let (_, said) = host.kr_json(&["host", "versions", "--json"]);
+    assert_eq!(said["policy"], "automatic", "{said}");
+    assert_eq!(said["source"], SOURCE, "{said}");
+    let said = host.run(&host.store.stable(Program::Kr), &["host", "versions"]);
+    assert!(
+        words(&said).contains("updates.policy is automatic") && words(&said).contains(SOURCE),
+        "{}",
+        words(&said)
+    );
+
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.put(&two);
+    host.write_record(&serde_json::json!({
+        "format": kr_cli::update::RECORD_FORMAT,
+        "previous": null,
+        "staged": two.name().as_str(),
+        "update": {
+            "source": first().name().as_str(),
+            "target": two.name().as_str(),
+            "state": "switched",
+            "restarts": [],
+        },
+    }));
+    let (_, said) = host.kr_json(&["host", "versions", "--json"]);
+    assert_eq!(said["unsettled"]["target"], two.name().as_str(), "{said}");
+    let said = host.run(&host.store.stable(Program::Kr), &["host", "versions"]);
+    assert!(words(&said).contains("is not settled"), "{}", words(&said));
 }

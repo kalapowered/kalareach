@@ -1775,8 +1775,12 @@ pub struct UpdateArguments {
     /// address on this machine, whose `metadata/` and `targets/` folders hold the channel.
     #[arg(long, requires = "policy")]
     pub source: Option<String>,
-    /// Update as the automatic update does: take only a release that keeps what this host holds,
-    /// and say that nothing was done, with success, where another kr is the current release's.
+    /// Update as the automatic update does, for a scheduler of your own: read this host's policy
+    /// first and do nothing, with success, unless it is `automatic` and names a channel; take only
+    /// a release that keeps what this host holds; say that nothing was done, with success, where
+    /// the channel is out of reach, another update runs or waits, or another kr is the current
+    /// release's. A release that is refused or an update that cannot be done exits 1. Each run adds
+    /// a line to `automatic-update.log` in the store.
     #[arg(long, conflicts_with_all = ["check", "policy"])]
     pub automatic: bool,
 }

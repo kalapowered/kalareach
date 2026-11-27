@@ -1549,20 +1549,11 @@ async fn run(cli: Cli) -> Result<Completion> {
                 Ok(Completion::Done)
             }
             HostCommand::Versions => {
-                let kept = kr_cli::update::versions()?;
+                let versions = kr_cli::update::versions(&paths)?;
                 if cli.json {
-                    output::document(
-                        &Document::new().with("ok", true).with(
-                            "releases",
-                            kept.iter()
-                                .map(kr_cli::update::Kept::document)
-                                .collect::<Vec<_>>(),
-                        ),
-                    );
+                    output::document(&versions.document());
                 } else {
-                    for release in &kept {
-                        output::say(&release.said());
-                    }
+                    output::lines(&versions.lines());
                 }
                 Ok(Completion::Done)
             }

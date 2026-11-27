@@ -314,8 +314,10 @@ own check of a release: the signatures against the root, then every file against
 `kr-release dev-keys --out DIR` makes a root and the keys for it (`--signers N` sets how many keys
 must sign and how many are made, two by default): `root-key.pk8`, `snapshot-key.pk8`,
 `timestamp-key.pk8` and one `targets-<n>.pk8` for each signer, with a root that names each role's own
-key. A host checks no snapshot or timestamp of the update channel, but a root has a key for each
-role, and each is a key of its own. A run that proves the pipeline
+key. A host that reads an update channel checks its timestamp, snapshot and targets metadata
+against the root it holds ([updating from a channel](../host/updates.md#updating-from-a-channel)),
+so a root has a key for each role, and each is a key of its own. A host that updates from an archive
+checks only the release's own manifest. A run that proves the pipeline
 signs with those and throws them away with the run. The macOS and Linux releases are signed with the
 keys of the channel committed in `release/tester-channel/root.json` instead ([signing keys](keys.md)),
 which are never in a tree, an archive or a repository.

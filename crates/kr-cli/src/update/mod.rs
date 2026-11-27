@@ -54,6 +54,7 @@
 pub mod admit;
 #[cfg(windows)]
 pub mod archive;
+pub mod automatic;
 pub mod channel;
 pub(crate) mod formats;
 pub(crate) mod handover;
@@ -528,6 +529,73 @@ impl Kept {
     }
 }
 
+/// What `kr host versions` says.
+pub struct Versions {
+    /// The releases the store keeps.
+    pub releases: Vec<Kept>,
+    /// What the host's document chooses for updates, where it can be read.
+    pub choice: Option<automatic::Choice>,
+    /// The release an update that stopped part way began from, and the one it was to switch to,
+    /// where the record still holds one: the next update settles it first.
+    pub unsettled: Option<(ReleaseName, ReleaseName)>,
+}
+
+impl Versions {
+    /// What `--json` says.
+    #[must_use]
+    pub fn document(&self) -> Document {
+        Document::new()
+            .with("ok", true)
+            .with(
+                "releases",
+                self.releases.iter().map(Kept::document).collect::<Vec<_>>(),
+            )
+            .with(
+                "policy",
+                self.choice.as_ref().map(|choice| choice.policy.as_str()),
+            )
+            .with(
+                "source",
+                self.choice
+                    .as_ref()
+                    .and_then(|choice| choice.source.as_deref())
+                    .map(|source| {
+                        crate::output::Asked::text(crate::output::Request::Updates, source)
+                    }),
+            )
+            .with(
+                "unsettled",
+                self.unsettled.as_ref().map(|(source, target)| {
+                    Document::new()
+                        .with("source", crate::shown::release(source))
+                        .with("target", crate::shown::release(target))
+                }),
+            )
+    }
+
+    /// What is said to a person: a line for each release, then what updates do on this host, then
+    /// an update that is not settled.
+    #[must_use]
+    pub fn lines(&self) -> Vec<crate::output::Line> {
+        use crate::stdout_line;
+        let mut lines: Vec<_> = self
+            .releases
+            .iter()
+            .map(|release| stdout_line!("{}", release.said()))
+            .collect();
+        lines.extend(automatic::choice_lines(self.choice.as_ref()));
+        if let Some((source, target)) = &self.unsettled {
+            lines.push(stdout_line!(
+                "An earlier update from {} to {} is not settled, because it stopped part way. \
+                 The next kr host update settles it first.",
+                crate::shown::release(source),
+                crate::shown::release(target)
+            ));
+        }
+        lines
+    }
+}
+
 /// What `kr host install` did.
 pub struct Installed {
     /// The store.
@@ -798,8 +866,9 @@ impl Unreached {
 }
 
 impl Updated {
-    /// What an automatic update returns where it did nothing, and an update a person runs would
-    /// have failed.
+    /// What an automatic update returns where it did nothing and exits with success: the policy is
+    /// not automatic, another kr is the current release's, the channel is out of reach or its
+    /// metadata stale, or the update waits. An update a person runs fails or waits instead.
     fn skipped(release: ReleaseName, why: Shown) -> Self {
         Self {
             source: release.clone(),
@@ -1190,7 +1259,7 @@ fn remove_staging(staging: &std::path::Path) -> std::io::Result<()> {
 /// # Errors
 ///
 /// Returns a failure when this kr is not of an installed release, or the store cannot be read.
-pub fn versions() -> Result<Vec<Kept>> {
+pub fn versions(paths: &kr_ipc::paths::HostPaths) -> Result<Versions> {
     let running = kr_ipc::install::this_process().map_err(|error| CliError::Other(said(error)))?;
     let Some(store) = running.store() else {
         return Err(CliError::HostUnavailable(Shown::said(
@@ -1223,17 +1292,25 @@ pub fn versions() -> Result<Vec<Kept>> {
             release,
         });
     }
-    Ok(kept)
+    Ok(Versions {
+        releases: kept,
+        // A document that cannot be used says nothing of the policy: the lines say so.
+        choice: automatic::choice(paths).ok(),
+        unsettled: record.update.map(|update| (update.source, update.target)),
+    })
 }
 
-/// `kr host update`: updates this host to the release in `archive`, or says whether it could now
-/// with `check`.
+/// `kr host update`: updates this host to the release in `archive`, or to the newest release its
+/// update channel signs, or says whether it could now with `check`.
+///
+/// The automatic update reads the host's policy first and ends as [`automatic::ended`] says; it
+/// leaves a line in the store's log.
 ///
 /// # Errors
 ///
 /// Returns [`CliError::UpdateDeferred`] (exit 9) when something live holds the update, naming what
 /// and what to do, with every daemon it stopped started again from the release still current; and
-/// a refusal or a failure otherwise.
+/// a refusal or a failure otherwise. The automatic update reports a wait as a success.
 pub async fn update(
     paths: &kr_ipc::paths::HostPaths,
     archive: Option<&std::path::Path>,
@@ -1241,6 +1318,30 @@ pub async fn update(
     mode: Mode,
 ) -> Result<Updated> {
     let (store, source) = this_release_store()?;
+    if mode == Mode::Explicit {
+        return run(&store, source, paths, archive, check, mode).await;
+    }
+    let current = source.clone();
+    let ran = match automatic::gate(paths, &store) {
+        Ok(automatic::Gate::Open) => run(&store, source, paths, archive, check, mode).await,
+        Ok(automatic::Gate::Closed(why)) => Ok(Updated::skipped(source, why)),
+        Err(error) => Err(error),
+    };
+    let (outcome, ended) = automatic::ended(ran, &current);
+    automatic::record(&store, &current, outcome, &ended);
+    ended
+}
+
+/// Updates, once the policy has allowed it: the lock, the settling of an earlier update, the
+/// release (from the archive, or from the channel), and the update itself.
+async fn run(
+    store: &Store,
+    source: ReleaseName,
+    paths: &kr_ipc::paths::HostPaths,
+    archive: Option<&std::path::Path>,
+    check: bool,
+    mode: Mode,
+) -> Result<Updated> {
     // Without an archive, the release comes from the channel the configuration document names.
     let channel = match archive {
         Some(_) => None,
@@ -1264,29 +1365,29 @@ pub async fn update(
     // Only now: what `current` names, the root it carries and its sequence are what this update
     // is checked against, and another update may have moved it on before this one took the lock.
     // Another kr that is current's is no fault of an automatic update, which starts again with it.
-    match ensure_current(&store, &source) {
+    match ensure_current(store, &source) {
         Err(CliError::HostUnavailable(why)) if mode == Mode::Automatic => {
             return Ok(Updated::skipped(source, why));
         }
         refused => refused?,
     }
-    let mut record = Record::read(&store)?;
+    let mut record = Record::read(store)?;
     // An update an earlier run left part way is settled first. It never switches `current`, so
     // this kr is still the current release's afterwards. One that happened and whose daemons do
     // not start stays recorded, and an update to another release goes on past it.
     let mut left = None;
     if !check && record.update.is_some() {
-        match recover(&store, &mut record).await? {
+        match recover(store, &mut record).await? {
             Recovered::Settled => {}
             Recovered::Failed(why) => left = Some(why),
         }
     }
-    let current_manifest = installed_manifest(&store, &source)?;
-    let trusted = trusted_root(&store, &record, &source)?;
+    let current_manifest = installed_manifest(store, &source)?;
+    let trusted = trusted_root(store, &record, &source)?;
     let held_to = match mode {
         Mode::Explicit => None,
         Mode::Automatic => Some(AutomaticHold {
-            rolled_back_from: rolled_back_from(&store, &record, &current_manifest)?,
+            rolled_back_from: rolled_back_from(store, &record, &current_manifest)?,
         }),
     };
     let cycle_id = kr_ipc::new_uuid().to_string();
@@ -1295,7 +1396,7 @@ pub async fn update(
     // and a read of the channel is the one thing that makes such a directory under it.
     let mut left_over = Vec::new();
     if channel.is_some() {
-        left_over.extend(channel::leftovers(&store));
+        left_over.extend(channel::leftovers(store));
     }
     let cycle = store
         .staging()
@@ -1303,7 +1404,7 @@ pub async fn update(
     let staged = match &channel {
         None => match archive {
             Some(archive) => stage_archive(
-                &store,
+                store,
                 &update_lock,
                 &trusted,
                 &current_manifest,
@@ -1312,10 +1413,11 @@ pub async fn update(
                 (check, held_to.as_ref()),
             ),
             None => unreachable!("an update without an archive has a channel"),
-        },
+        }
+        .map(|target| Staged::Release(Box::new(target))),
         Some(channel) => {
             stage_from_channel(
-                &store,
+                store,
                 &update_lock,
                 &trusted,
                 &current_manifest,
@@ -1342,7 +1444,17 @@ pub async fn update(
     // closure, and no step is awaited inside another future: the whole command runs on the main
     // thread, whose stack the futures of every command share.
     let also = |error: CliError| with_staging_left(error, staging_left.first());
-    let target = staged.map_err(also)?;
+    let target = match staged.map_err(also)? {
+        Staged::Release(target) => *target,
+        Staged::Unreachable(why) => {
+            // The channel gave no release and the host is as it was: an automatic run says so,
+            // and the next one tries again.
+            return Ok(Updated {
+                not_removed: staging_left,
+                ..Updated::skipped(source, why)
+            });
+        }
+    };
     if target.release == source {
         // The release that is current is not an update to go on past a failed one with: the daemons
         // it left unstarted are owed their start from it. An archive of any other release is
@@ -1351,14 +1463,14 @@ pub async fn update(
         // run that would move the host off it.
         let mut restarted = Vec::new();
         if let (Some(_), Some(failed)) = (left, record.update.clone()) {
-            match start_recorded(&store, &failed, true).await {
+            match start_recorded(store, &failed, true).await {
                 Ok(started) => {
-                    settle(&store, &mut record).map_err(also)?;
+                    settle(store, &mut record).map_err(also)?;
                     restarted = started;
                 }
                 Err(still) => {
                     let back = goes_back_to(&failed);
-                    let goes_back = older_than(&store, &current_manifest, &back).then_some(&back);
+                    let goes_back = older_than(store, &current_manifest, &back).then_some(&back);
                     return Err(also(left_part_way(&still.said(), true, goes_back)));
                 }
             }
@@ -1382,10 +1494,10 @@ pub async fn update(
     // decides: an update that waits uses it again.
     if !check {
         record.staged = Some(target.release.clone());
-        record.write(&store).map_err(also)?;
+        record.write(store).map_err(also)?;
     }
     let mut updated = carry_out(
-        &store,
+        store,
         &update_lock,
         &mut record,
         source,
@@ -1881,6 +1993,16 @@ fn stage_archive(
     Ok(manifest)
 }
 
+/// What reading the channel for a release came to.
+enum Staged {
+    /// The release to go on with: staged and checked, or the current release's own manifest where
+    /// the channel offers nothing above it.
+    Release(Box<kr_protocol::update::ReleaseManifest>),
+    /// The channel could not be reached or has gone stale, and the run is an automatic one, which
+    /// does nothing then and succeeds. The update a person runs fails instead.
+    Unreachable(Shown),
+}
+
 /// Reads the channel for a release and stages it as [`stage_archive`] stages an archive. A channel
 /// that offers nothing above the current release gives the current release's own manifest, which
 /// the update takes as the release already being current.
@@ -1892,14 +2014,11 @@ async fn stage_from_channel(
     (channel, cycle): (&channel::Named, &std::path::Path),
     staging: &std::path::Path,
     held: (bool, Option<&AutomaticHold>),
-) -> Result<kr_protocol::update::ReleaseManifest> {
+) -> Result<Staged> {
     kr_ipc::paths::create_private_tree(store.root(), cycle)?;
-    match channel::read(store, channel, trusted, current, cycle)
-        .await
-        .map_err(channel::Failure::into_error)?
-    {
-        channel::Offer::UpToDate => Ok(current.clone()),
-        channel::Offer::Release { archive } => stage_archive(
+    match channel::read(store, channel, trusted, current, cycle).await {
+        Ok(channel::Offer::UpToDate) => Ok(Staged::Release(Box::new(current.clone()))),
+        Ok(channel::Offer::Release { archive }) => stage_archive(
             store,
             update_lock,
             trusted,
@@ -1907,7 +2026,11 @@ async fn stage_from_channel(
             &archive,
             staging,
             held,
-        ),
+        )
+        .map(|target| Staged::Release(Box::new(target))),
+        // An automatic run is the one that holds a release to the hold.
+        Err(channel::Failure::Unreachable(why)) if held.1.is_some() => Ok(Staged::Unreachable(why)),
+        Err(failure) => Err(failure.into_error()),
     }
 }
 

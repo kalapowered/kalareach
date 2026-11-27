@@ -201,12 +201,17 @@ fn summary(source: &str) -> Vec<Line> {
         stdout_line!(
             "A release is switched to only if the root this host already holds signs it, it is \
              for this platform, it keeps every public major this host accepts now, and it is \
-             above any release this host rolled back from. A switch restarts this host's control \
-             daemon."
+             above any release this host rolled back from; an explicit rollback holds the release \
+             it left. A switch restarts this host's control daemon, and a new session is refused \
+             while it does. The release before stays for kr host rollback, where its stores \
+             permit it. On macOS the system asks again for the permissions a program holds, once \
+             for each release."
         ),
         stdout_line!(
             "This command only records the choice. It installs no timer: nothing updates this \
-             host by itself until you, or a scheduler of your own, runs an update."
+             host by itself until you, or a scheduler of your own, runs kr host update \
+             --automatic. Typing the word guards against an accident, and not against other code \
+             that runs as the same account."
         ),
         stdout_line!("kr host update --policy manual takes the choice back."),
     ]
