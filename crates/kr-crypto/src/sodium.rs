@@ -1151,7 +1151,8 @@ mod tests {
 
     /// A key that libsodium wrote into a heap allocation stays in that allocation, and dropping
     /// the secret wipes it there: the allocation is kept alive after the drop, and its own bytes are
-    /// read at the address the tag was written to.
+    /// read at the address the tag was written to. The bytes are checked not to be zero before the
+    /// drop, so the case cannot pass when the keyed hash wrote nothing.
     #[test]
     fn a_key_written_in_place_is_wiped_in_its_allocation_when_it_is_dropped() {
         use crate::kdf::{hmac_sha256, hmac_sha256_secret};
@@ -1168,6 +1169,10 @@ mod tests {
         let address = Box::into_raw(derived);
         // SAFETY: the allocation is live and holds a written secret of 32 bytes.
         let before = unsafe { allocation_bytes(address.cast::<u8>(), 32) };
+        assert!(
+            before.iter().any(|byte| *byte != 0),
+            "the tag is written into the allocation before it is dropped"
+        );
         assert_eq!(
             before.as_slice(),
             expected.as_bytes(),
