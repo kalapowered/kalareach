@@ -884,8 +884,8 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
         ]
     );
     // The files that only a test build reads: the four outside files that a test module names, and
-    // the modules that `#[cfg(test)] mod tests;` names (two shown, one of them the file that names
-    // an outside one). The roots, and the build modules that a build script names, are read by a
+    // the modules that `#[cfg(test)] mod tests;` names (three shown: one names an outside file, and
+    // two share their file name with a module of a parent directory). The roots, and the build modules that a build script names, are read by a
     // product build.
     let read_by = |name: &str| {
         files
@@ -898,6 +898,7 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
         "crates/kr-controller/tests/net_support/pooled_origin.rs",
         "crates/kr-controller/tests/voice_provider/mod.rs",
         "crates/kr-cli/src/doctor/content/tests.rs",
+        "crates/kr-cli/src/doctor/content/redact/tests.rs",
         "crates/kr-plugin-catalogue/tests/support/mod.rs",
         "crates/kr-transport/tests/support/tls.rs",
     ] {
