@@ -3452,7 +3452,8 @@ subject they read, and that session is the one the grant is checked against and 
 to. `agent.snapshot` and `agent.approval.inspect` carry retained content, so each goes to the worker
 with the history scope of the device's grant, and the worker holds the answer to it through the
 shared history filter: a snapshot carries what the agent said at or after the moment the grant
-reaches back to, and does not say how many entries came before that moment. An approval's record
+reaches back to. A worker of this release does not say how many entries came before that moment,
+and a worker of an earlier release counts them. An approval's record
 from before that moment is answered as a resource the host does not hold,
 unless the grant names that approval and it can still
 be decided. Every worker of a level this release retains says in its answer to the daemon's hello
@@ -7147,23 +7148,24 @@ equality and cannot put in order. A number that is not the item's current token 
 is answered as stale, not refused. The one exception is a number that the store cannot hold (above
 9223372036854775807): it is refused as an invalid argument for every caller, and it refuses the
 whole request. The owner and a device whose grant reaches every moment are shown the host's own
-revisions, and for them a revision beyond the item's own refuses the whole request with nothing
-written. A token that a device was shown under a bound and sends later under such a grant is past
-every revision, and it is refused the same way. A stored grant keeps its bound, so this arises only
-when the device is given a new grant that reaches every moment. A key whose item has gone, moved
-past the named revision or is outside what the actor may see records nothing and is answered as
-stale. Each actor has one revision for the environment, advanced by its acknowledgements of
+revisions. For them, a revision beyond the item's own refuses the whole request with nothing
+written, when the item is one they are shown. A token that a device was shown under a bound and
+sends later under such a grant is compared with the item's own revision like any other number, and
+is refused when it is larger. A stored grant keeps its bound, so a device sends a held token under
+such a grant only when it is given a new grant that reaches every moment. A key whose item has gone,
+moved past the named revision or is outside what the actor may see records nothing and is answered
+as stale. Each actor has one revision for the environment, advanced by its acknowledgements of
 attention, review and visits.
 
 A token is drawn from the host's secret, the item's key, its revision and the moment the caller's
-history reaches back to, and from nothing else. It names no device and no grant, so two devices
-with one bound are shown the same token for an item that both may see. A bound that returns gives
-back the tokens it gave before. A token sent for an item the caller may not see is answered as
-stale and nothing is recorded. Tokens are drawn from 2^60 up to 2^61, so two tokens can be equal by
-chance, with a probability of about 2 to the power of minus 60 for a pair. The host's own revisions
-come from one counter for every item. A device whose grant reaches every moment and names only some
-sessions therefore reads steps between its revisions that count the occurrences of items in
-sessions it is not shown.
+history reaches back to, and from nothing else. It names no device and no grant, so two devices with
+one bound are shown the same token for an item that both may see. A bound that returns is shown the
+same token again for an item whose key and revision have not changed. A token sent for an item the
+caller may not see is answered as stale and nothing is recorded. Tokens are drawn from 2^60 up to,
+but not including, 2^61, so two tokens can be equal by chance, with a probability of about 2 to the
+power of minus 60 for a pair. The host's own revisions come from one counter for every item. A
+device whose grant reaches every moment and names only some sessions therefore reads steps between
+its revisions that count the occurrences of items in sessions it is not shown.
 
 Every change the group makes is the daemon's own action: its record is committed in the same
 transaction as its effect, the admission it carries is checked again inside that transaction
@@ -7213,23 +7215,24 @@ A device whose grant does not reach every moment is not told how many changes ca
 history. The cursors it is shown (`from_cursor`, `to_cursor` and each change's `cursor`) are the
 log's own, taken no lower than the first change its history reaches, plus an offset: a keyed digest
 of the session and of the moment its history reaches back to, under the attention store's secret, in
-the range from 2^60 up to 2^61. The offset is the same whenever it is asked for and nothing stores
-it. It changes with the store, so the numbers of a replaced store stop being valid by themselves.
-The device sends back in `visit.acknowledge` the number it was shown, and the host takes the offset
-away. A number below the first number of its history, or past the last change its history reaches
-(or where its own stored visit stands, when that is further), is refused as one the host does not
-take from that device now, and the log's own cursor is such a number. The line is drawn at the first
-number of its history and not at the offset, so that a device cannot find the offset, and with it
-how many changes came before its history, by trying numbers below its first. When retention lets go
-of the changes a device's history started at, its first number moves up, and so does the number an
-empty view was shown when a change the device cannot read is recorded. A number shown before is then
-refused the same way, with a refusal that tells the device to read its view again. The store and
-every record of an answer keep the log's own cursor, and the answer is numbered as it leaves, for
-the caller that receives it, so a repeat of the action under a later bound is answered in that
-bound's numbers. The owner and a device whose grant starts at the beginning of time are shown the
-log's own cursors and are not numbered: a number past the end of the log that one of them sends is
-taken as the end, so a number kept from a bounded grant and sent under a grant that reaches every
-moment marks the log read to its end.
+the range from 2^60 up to, but not including, 2^61. The offset is the same whenever it is asked for
+and nothing stores it. It changes with the store, so the numbers of a replaced store stop being
+valid by themselves. The device sends back in `visit.acknowledge` the number it was shown, and the
+host takes the offset away. A number below the first number of its history, or past the last change
+its history reaches (or where its own stored visit stands, when that is further), is refused as one
+the host does not take from that device now, and the log's own cursor is such a number. The line is
+drawn at the first number of its history and not at the offset, so that a device cannot find the
+offset, and with it how many changes came before its history, by trying numbers below its first.
+When retention lets go of the changes a device's history started at, its first number moves up, and
+so does the number an empty view was shown when a change the device cannot read is recorded. A
+number shown before is then refused the same way, with a refusal that tells the device to read its
+view again. The store and every record of an answer keep the log's own cursor, and the answer is
+numbered as it leaves, for the caller that receives it, so a repeat of the action under a later
+bound is answered in that bound's numbers. The owner and a device whose grant starts at the
+beginning of time are shown the log's own cursors and are not numbered: a number past the end of the
+log that one of them sends is taken as the end, unless it is above 9223372036854775807, which is
+refused as an invalid argument. A number kept from a bounded grant is within that range, so sent
+under a grant that reaches every moment it marks the log read to its end.
 
 The numbering has two limits. The first is the step between two cursors a device is shown. A change
 recorded after the bound but dated before it takes a place in the log that the device cannot read,
