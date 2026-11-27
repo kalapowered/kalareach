@@ -473,3 +473,46 @@ fn a_document_with_a_description_budget_the_host_cannot_honour_is_unusable() {
         );
     }
 }
+
+/// KR-REQ-26.10, KR-REQ-09.22: a document names the owner's limits when `ceilings` has a `limits`
+/// member in any form, a value, `null` or an empty object, because a release before them refuses
+/// all three; a document that does not name the member, and one whose `ceilings` is not a
+/// section, do not. Text that is not JSON is an error and never an answer of "no limits".
+#[test]
+fn a_document_names_the_limits_in_every_form_a_release_before_them_refuses() {
+    for (text, named) in [
+        (fixture("version-5-limits.json"), true),
+        (
+            r#"{"version": 4, "ceilings": {"limits": {}}}"#.to_owned(),
+            true,
+        ),
+        (
+            r#"{"version": 4, "ceilings": {"limits": null}}"#.to_owned(),
+            true,
+        ),
+        (
+            r#"{"ceilings": {"session_limit": 3, "limits": {"send_queue_bytes": 1}}}"#.to_owned(),
+            true,
+        ),
+        (fixture("version-5.json"), false),
+        (fixture("version-5-description-budgets.json"), false),
+        (r#"{"version": 5}"#.to_owned(), false),
+        (r#"{"ceilings": {}}"#.to_owned(), false),
+        (r#"{"ceilings": null}"#.to_owned(), false),
+        (r#"{"ceilings": [{"limits": {}}]}"#.to_owned(), false),
+        (r#"{"limits": {}}"#.to_owned(), false),
+        (r#"[]"#.to_owned(), false),
+    ] {
+        assert_eq!(
+            configuration::holds_limits(text.as_bytes()).expect("a JSON document"),
+            named,
+            "{text}"
+        );
+    }
+    for text in ["", "{", "not json", "{\"ceilings\": {\"limits\": }}"] {
+        assert!(
+            configuration::holds_limits(text.as_bytes()).is_err(),
+            "{text:?} is not a document that can be asked"
+        );
+    }
+}

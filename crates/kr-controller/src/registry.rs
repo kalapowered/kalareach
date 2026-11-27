@@ -328,19 +328,8 @@ pub fn recorded_version(
     path: &std::path::Path,
     recorded: RecordedIn<'_>,
 ) -> std::result::Result<Option<i64>, VersionRefusal> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Err(VersionRefusal::NotARegularFile),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(VersionRefusal::Unlooked(error)),
-    }
-    let mut shared_memory = path.as_os_str().to_owned();
-    shared_memory.push("-shm");
-    match std::fs::symlink_metadata(&shared_memory) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Err(VersionRefusal::SharedMemoryNotARegularFile),
-        Err(error) => return Err(VersionRefusal::Unlooked(error)),
+    if !is_there_to_read(path)? {
+        return Ok(None);
     }
     Registry::take_in_its_log(path).map_err(|_| VersionRefusal::LogNotTaken)?;
     let connection = open_immutable(path).map_err(|_| VersionRefusal::Unopened)?;
@@ -372,6 +361,66 @@ pub fn recorded_version(
             .map(Some)
             .map_err(|_| VersionRefusal::Unread),
     }
+}
+
+/// Whether a database file is there to be read alone: `false` where it is not, an error where it
+/// or the shared-memory file beside it is not a regular file or cannot be looked at.
+fn is_there_to_read(path: &std::path::Path) -> std::result::Result<bool, VersionRefusal> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(VersionRefusal::NotARegularFile),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(VersionRefusal::Unlooked(error)),
+    }
+    let mut shared_memory = path.as_os_str().to_owned();
+    shared_memory.push("-shm");
+    match std::fs::symlink_metadata(&shared_memory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(VersionRefusal::SharedMemoryNotARegularFile),
+        Err(error) => return Err(VersionRefusal::Unlooked(error)),
+    }
+    Ok(true)
+}
+
+/// The configuration documents a registry file records as accepted, read as the file alone.
+///
+/// For an update that checks what a release reads, which reads a registry's accepted copy through
+/// its own document reader and does not start over one it cannot read. Built as
+/// [`recorded_version`] is: a file that is not a regular file is refused before anything is opened,
+/// and what a daemon that ended by a signal left in a log or a journal is taken into the file
+/// first ([`Registry::take_in_its_log`]), because the file alone does not hold it. Each
+/// environment that recorded a document gives its text. A file that is not there, a registry of a
+/// shape from before the copy was kept, and an environment with no copy give none. The caller
+/// holds the lock that keeps the store's writer out.
+///
+/// # Errors
+///
+/// Returns the [`VersionRefusal`] that says what stops the copies being read. The table of
+/// environments, which every registry has, is [`VersionRefusal::NoTable`] when it is not there and
+/// [`VersionRefusal::Unread`] when a row cannot be read.
+pub fn recorded_accepted_documents(
+    path: &std::path::Path,
+) -> std::result::Result<Vec<String>, VersionRefusal> {
+    if !is_there_to_read(path)? {
+        return Ok(Vec::new());
+    }
+    Registry::take_in_its_log(path).map_err(|_| VersionRefusal::LogNotTaken)?;
+    let connection = open_immutable(path).map_err(|_| VersionRefusal::Unopened)?;
+    let mut statement = connection
+        .prepare("SELECT * FROM environment")
+        .map_err(|_| VersionRefusal::NoTable)?;
+    let Some(column) = statement
+        .column_names()
+        .position(|name| name == "accepted_document")
+    else {
+        return Ok(Vec::new());
+    };
+    let copies: Vec<Option<String>> = statement
+        .query_map([], |row| row.get(column))
+        .and_then(Iterator::collect)
+        .map_err(|_| VersionRefusal::Unread)?;
+    Ok(copies.into_iter().flatten().collect())
 }
 
 /// Every schema version a registry records: one row, in every registry this host wrote.

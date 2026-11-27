@@ -2411,6 +2411,106 @@ async fn a_rollback_that_would_lift_an_organisations_adapter_list_is_refused_unt
     host.worker_ended(&updated.worker).await;
 }
 
+/// KR-REQ-26.10, KR-REQ-09.22: the release before does not read the owner's limits, and refuses a
+/// configuration document that names them whole, so a rollback to it is refused while the file
+/// does, and then while the copy the daemon accepted does. Each refusal names where the member is
+/// and the way through: the file put right, and `kr doctor` run with the daemon serving, which
+/// accepts it. After that the rollback goes on and the release before serves.
+///
+/// The document names the limits under the version the release before lists, as one that was
+/// written by hand does: this release reads that as a document at its own version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_to_the_release_before_is_refused_while_the_owners_limits_are_set_in_the_file_or_the_copy()
+ {
+    let updated = Updated::start_on(previous(), Setup::default()).await;
+    let host = &updated.host;
+    let listed = updated.listed_by_the_release_before("configuration");
+    let document = kr_worker::config::document_path(&host.tree.environment());
+    let setting = format!(
+        "{{\"version\": {listed}, \"ceilings\": {{\"limits\": {{\"outstanding_mutations\": 8}}}}}}"
+    );
+    let refused_rollback = |what: &str| {
+        let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{what}: {said} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        said["message"].as_str().unwrap_or_default().to_owned()
+    };
+
+    // The file sets the limits.
+    updated.puts_the_stores_back_for_the_release_before();
+    std::fs::create_dir_all(document.parent().expect("the document has a directory"))
+        .expect("the state directory");
+    kr_ipc::paths::write_owner_only_file(&document, setting.as_bytes()).expect("the document");
+    let message = refused_rollback("a file that sets the limits");
+    for part in [
+        document.display().to_string(),
+        "sets limits (ceilings.limits)".to_owned(),
+        updated.one.name().to_string(),
+        "run `kr doctor` with the control daemon running".to_owned(),
+    ] {
+        assert!(message.contains(&part), "{part}: {message}");
+    }
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(updated.two.name().clone()),
+        "nothing was switched"
+    );
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", updated.two.name()),
+        "the daemon the rollback stopped serves again"
+    );
+
+    // The file put right. The daemon that started again accepted it as it was, so the registry's
+    // copy sets the limits still.
+    configure_the_host(host, &updated.one, None, false);
+    updated.puts_the_stores_back_for_the_release_before();
+    let message = refused_rollback("a copy that sets the limits");
+    for part in [
+        "records an accepted configuration that sets limits (ceilings.limits)".to_owned(),
+        host.tree
+            .environment()
+            .registry_database()
+            .display()
+            .to_string(),
+        "the control daemon would not start".to_owned(),
+    ] {
+        assert!(message.contains(&part), "{part}: {message}");
+    }
+
+    // The daemon accepts the file, and the copy goes with the member.
+    let (output, said) = host.kr_json(&["--json", "doctor"]);
+    assert!(
+        output.status.success(),
+        "kr doctor: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    updated.puts_the_stores_back_for_the_release_before();
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "kr host rollback: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(updated.one.name().clone())
+    );
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", updated.one.name()),
+        "the daemon is the release before's again"
+    );
+    updated.the_worker_is_as_it_was().await;
+    host.close(&updated.kr_before(), &updated.display);
+    host.worker_ended(&updated.worker).await;
+}
+
 /// KR-REQ-26.10, KR-REQ-26.08: a policy that states no adapter list lifts nothing, so a rollback to
 /// a release whose manifest names no store for the policies goes on while the host keeps the
 /// policy, and the file the policy is kept in stays on disk.

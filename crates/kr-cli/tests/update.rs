@@ -6709,6 +6709,141 @@ async fn a_rollback_is_refused_naming_a_configuration_document_the_older_release
     );
 }
 
+/// The stores of a release that lists the configuration store at the version before the owner's
+/// limits and reads through the one where they arrived: it reads every document this build writes
+/// except one that names the limits, which it refuses whole.
+fn reading_the_configuration_without_the_limits() -> Vec<ReleaseStore> {
+    use kr_protocol::hostinfo::configuration::{FIRST_VERSION_WITH_LIMITS, VERSION};
+
+    release_stores()
+        .into_iter()
+        .map(|store| {
+            if store.store == "configuration" {
+                ReleaseStore {
+                    version: u32::try_from(FIRST_VERSION_WITH_LIMITS - 1).expect("a small number"),
+                    reads_through: Some(u32::try_from(VERSION).expect("a small number")),
+                    ..store
+                }
+            } else {
+                store
+            }
+        })
+        .collect()
+}
+
+/// KR-REQ-26.10, KR-REQ-09.22: a rollback to a release that lists the configuration store below the
+/// version where the owner's limits arrived is refused while a configuration file sets them, and
+/// while the registry's accepted copy of the configuration does, each naming where it is and the way
+/// through. Nothing is switched, and both are left as they were. With neither it goes back.
+///
+/// The environment is one no daemon serves, so no restart of a daemon accepts the file between the
+/// steps.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_to_a_release_that_does_not_read_the_limits_is_refused_while_they_are_set() {
+    use kr_controller::registry::{AcceptedConfiguration, Registry};
+
+    let (host, one, two, archive) = host_to_update_between(
+        Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1)
+            .reading(reading_the_configuration_without_the_limits()),
+        Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2),
+    )
+    .await;
+    let (output, said) = host.kr_json(&["host", "update", "--archive", &archive, "--json"]);
+    assert!(
+        output.status.success(),
+        "kr host update: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let idle = Idle::new(&host.store);
+    let environment = idle.temp.environment();
+    let document = kr_cli::doctor::configuration::document_path(&environment);
+    let registry = idle.registry();
+    let setting = r#"{"version": 5, "ceilings": {"limits": {"outstanding_mutations": 8}}}"#;
+    let accept = |text: Option<&str>| {
+        let mut registry = Registry::open(idle.registry(), idle.temp.environment_id())
+            .expect("the registry opens");
+        registry
+            .record_accepted_configuration(&AcceptedConfiguration {
+                revision: 1,
+                document: text.map(str::to_owned),
+            })
+            .expect("records the copy");
+    };
+    let refused_rollback = |what: &str| {
+        let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{what}: {said} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        said["message"].as_str().unwrap_or_default().to_owned()
+    };
+    let nothing_was_switched = || async {
+        assert_eq!(
+            host.store.current().expect("reads"),
+            Some(two.name().clone()),
+            "nothing was switched"
+        );
+        assert_eq!(
+            host.daemon_build().await,
+            format!("kr-controller/{}", two.name()),
+            "the daemon the rollback stopped serves again"
+        );
+    };
+
+    // A configuration file that sets them.
+    kr_ipc::paths::write_owner_only_file(&document, setting.as_bytes()).expect("a document");
+    let message = refused_rollback("a file that sets the limits");
+    for part in [
+        format!(
+            "configuration of environment {}",
+            idle.temp.environment_id()
+        ),
+        document.display().to_string(),
+        "sets limits (ceilings.limits)".to_owned(),
+        one.name().to_string(),
+        "run `kr doctor` with the control daemon running".to_owned(),
+    ] {
+        assert!(message.contains(&part), "{part}: {message}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&document).expect("the document"),
+        setting,
+        "the document was left as it was"
+    );
+    nothing_was_switched().await;
+
+    // The file put right, and the copy the registry accepted still sets them.
+    kr_ipc::paths::write_owner_only_file(&document, br#"{"version": 5}"#).expect("a document");
+    accept(Some(setting));
+    let message = refused_rollback("a registry whose accepted copy sets the limits");
+    for part in [
+        format!("registry of environment {}", idle.temp.environment_id()),
+        registry.display().to_string(),
+        "records an accepted configuration that sets limits (ceilings.limits)".to_owned(),
+        one.name().to_string(),
+        "the control daemon would not start".to_owned(),
+    ] {
+        assert!(message.contains(&part), "{part}: {message}");
+    }
+    nothing_was_switched().await;
+
+    // Neither sets them.
+    accept(Some(r#"{"version": 5}"#));
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert!(
+        output.status.success(),
+        "kr host rollback: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", one.name())
+    );
+}
+
 /// KR-REQ-26.10: an update is held to the same rule, forward: a release that reads a version of the
 /// registry above the one a host's registry is at, and one that migrates from a version above it,
 /// are both refused naming the store, with nothing switched.

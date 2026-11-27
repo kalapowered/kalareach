@@ -1825,6 +1825,24 @@ pub mod configuration {
     /// in any form.
     pub const FIRST_VERSION_WITH_LIMITS: u64 = 5;
 
+    /// Whether the document `text` has a `limits` member in its `ceilings`, in any form: a value,
+    /// `null` or an empty object.
+    ///
+    /// A release that lists the configuration store below [`FIRST_VERSION_WITH_LIMITS`] refuses a
+    /// document that names the member whole, whatever it holds, so the updater asks whether the
+    /// member is there and not what this build would make of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when `text` is not JSON: whether it names the member is not known.
+    pub fn holds_limits(text: &[u8]) -> Result<bool, serde_json::Error> {
+        let document: serde_json::Value = serde_json::from_slice(text)?;
+        Ok(document
+            .get("ceilings")
+            .and_then(|ceilings| ceilings.get("limits"))
+            .is_some())
+    }
+
     /// The newest version above [`VERSION`] that this build reads without writing it.
     ///
     /// A document at that version is read strictly, as one at [`VERSION`]: a member this build

@@ -58,6 +58,17 @@ enum Why {
     /// The store of applied organisation policies states an adapter list for each of these
     /// organisations, and the target names no store that would apply it.
     AppliedLists(Vec<OrganisationId>),
+    /// The target does not read the owner's limits (`ceilings.limits`), and one of the places it
+    /// would read them from sets them.
+    LimitsSet(Held),
+}
+
+/// Where the owner's limits are set.
+enum Held {
+    /// In a configuration file.
+    File,
+    /// In the configuration the registry records as accepted.
+    AcceptedCopy,
 }
 
 impl Refusal {
@@ -127,9 +138,34 @@ impl Refusal {
                 ),
                 release
             ),
+            Why::LimitsSet(Held::File) => shown!(
+                "{} at {} sets limits (ceilings.limits), and the target release {} does not read \
+                 them: it would refuse that file whole and keep the last copy it accepted, so \
+                 nothing set in the file would take effect; remove the limits member from ceilings \
+                 in the file, keeping a file this release reads as a document, run `kr doctor` \
+                 with the control daemon running so that it accepts the file, and then the switch \
+                 can be made again",
+                self.called(),
+                Shown::root(&self.place),
+                release
+            ),
+            Why::LimitsSet(Held::AcceptedCopy) => shown!(
+                "the {} at {} records an accepted configuration that sets limits \
+                 (ceilings.limits), and the target release {} does not read them: it would refuse \
+                 that copy whole, and the control daemon would not start; remove the limits member \
+                 from ceilings in the configuration file, keeping a file this release reads as a \
+                 document, run `kr doctor` with the control daemon running so that it records the \
+                 file as accepted, and then the switch can be made again",
+                self.called(),
+                Shown::root(&self.place),
+                release
+            ),
         }
     }
 }
+
+/// The name a release lists the registry under.
+const REGISTRY_STORE: &str = "registry";
 
 /// The name a release lists the store of the binding revisions of drafts under. A release that does
 /// not list it keeps no binding revision for a draft.
@@ -293,6 +329,7 @@ pub fn check(
     _writers: &kr_ipc::install::ExclusiveWriters,
 ) -> Checked {
     let mut refusals = unlookable(target);
+    let lacks_limits = lacks_limits(target);
     let mut unreached = Vec::new();
     let registered = registered(install, environments, &mut refusals, &mut unreached);
     let documents = install.recorded_documents().unwrap_or_else(|error| {
@@ -327,6 +364,9 @@ pub fn check(
                 Ok(found) => {
                     for file in found {
                         if let Some(why) = look(listed, &file, carries) {
+                            refuse(file.clone(), why);
+                        }
+                        if lacks_limits && let Some(why) = sets_limits(listed, &file) {
                             refuse(file, why);
                         }
                     }
@@ -343,6 +383,87 @@ pub fn check(
     Checked {
         refusals,
         unreached,
+    }
+}
+
+/// Whether `target` does not read the owner's limits: it lists the configuration store below the
+/// version where they arrived, read from its manifest and not from a release number, so a release
+/// that lists the version where they arrived or a later one is never refused for them.
+fn lacks_limits(target: &ReleaseManifest) -> bool {
+    target.stores.iter().any(|listed| {
+        listed.store == crate::doctor::configuration::WRITTEN.store
+            && u64::from(listed.version)
+                < kr_protocol::hostinfo::configuration::FIRST_VERSION_WITH_LIMITS
+    })
+}
+
+/// Says why a switch to a release that does not read the owner's limits is refused for `file`, a
+/// place of the store `listed`, when it sets them: the member `ceilings.limits` in any form, in a
+/// configuration file, and in the accepted copy of a registry.
+///
+/// Only those two stores hold a document. A file that is not there has none to refuse for; one that
+/// cannot be read, or is not JSON, is refused, because whether it sets limits is not known, unlike
+/// the version of a configuration document, which a daemon that cannot read it fails closed on.
+/// One refusal for each file, whatever the number of copies it holds.
+fn sets_limits(listed: &ReleaseStore, file: &Path) -> Option<Why> {
+    use kr_protocol::hostinfo::configuration::holds_limits;
+
+    const UNKNOWN: &str = "so whether it sets limits (ceilings.limits) is not known";
+    if listed.store == crate::doctor::configuration::WRITTEN.store {
+        let bytes = match kr_ipc::install::read_regular_file(file, super::RECORD_LIMIT) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Some(Why::Unreadable(Shown::said(
+                    "it is not a regular file, or is larger than a record of its kind",
+                )));
+            }
+            Err(error) => {
+                return Some(Why::Unreadable(shown!(
+                    "it could not be read: {}",
+                    Shown::io(&error)
+                )));
+            }
+        };
+        return match holds_limits(&bytes) {
+            Ok(true) => Some(Why::LimitsSet(Held::File)),
+            Ok(false) => None,
+            Err(_) => Some(Why::Unreadable(shown!(
+                "it is not JSON, {}",
+                Shown::said(UNKNOWN)
+            ))),
+        };
+    }
+    if listed.store == REGISTRY_STORE {
+        let copies = match kr_controller::registry::recorded_accepted_documents(file) {
+            Ok(copies) => copies,
+            Err(refusal) => return Some(Why::Unreadable(unread_copy(refusal))),
+        };
+        for copy in copies {
+            match holds_limits(copy.as_bytes()) {
+                Ok(true) => return Some(Why::LimitsSet(Held::AcceptedCopy)),
+                Ok(false) => {}
+                Err(_) => {
+                    return Some(Why::Unreadable(shown!(
+                        "the configuration it records as accepted is not JSON, {}",
+                        Shown::said(UNKNOWN)
+                    )));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What a registry's refusal to give the configuration it accepted says.
+fn unread_copy(refusal: kr_controller::registry::VersionRefusal) -> Shown {
+    use kr_controller::registry::VersionRefusal;
+
+    match refusal {
+        VersionRefusal::NoTable | VersionRefusal::Unread => {
+            Shown::said("the configuration it records as accepted could not be read")
+        }
+        other => refused(other),
     }
 }
 
@@ -714,7 +835,7 @@ fn look(listed: &ReleaseStore, file: &Path, carries: bool) -> Option<Why> {
     // The one store an update itself migrates: it brings a registry that is behind forward to the
     // version it reads, so that is the version the target meets. A rollback brings nothing forward.
     let brought_to = (carries
-        && listed.store == "registry"
+        && listed.store == REGISTRY_STORE
         && (kr_controller::registry::OLDEST_SCHEMA_VERSION
             ..kr_controller::registry::SCHEMA_VERSION)
             .contains(&i64::from(found)))
@@ -921,6 +1042,40 @@ mod tests {
                 "migrates_from": 1,
             })
         };
+        manifest_of(
+            stores
+                .iter()
+                .map(|(name, scope, path)| listed(name, scope, path))
+                .collect(),
+        )
+    }
+
+    /// A release that lists the configuration store at `version`, reading through `reads_through`,
+    /// and the registry at the schema version this build writes.
+    fn target_reading_configuration(version: u32, reads_through: u32) -> ReleaseManifest {
+        manifest_of(vec![
+            serde_json::json!({
+                "store": "configuration",
+                "scope": "configuration",
+                "path": "config.json",
+                "recording": { "kind": "json_member", "member": "version", "absent": 1 },
+                "version": version,
+                "migrates_from": 1,
+                "reads_through": reads_through,
+            }),
+            serde_json::json!({
+                "store": "registry",
+                "scope": "environment",
+                "path": "registry.sqlite",
+                "recording": { "kind": "sqlite_table", "table": "schema_version" },
+                "version": kr_controller::registry::SCHEMA_VERSION,
+                "migrates_from": 1,
+            }),
+        ])
+    }
+
+    /// A release that lists the stores `stores` gives, as JSON.
+    fn manifest_of(stores: Vec<serde_json::Value>) -> ReleaseManifest {
         let document = serde_json::json!({
             "signed": {
                 "_type": "kalareach-release",
@@ -935,10 +1090,7 @@ mod tests {
                 "shells": [],
                 "agents": [],
                 "dependencies": { "lock_sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "pinned": [], "vectors": [] },
-                "stores": stores
-                    .iter()
-                    .map(|(name, scope, path)| listed(name, scope, path))
-                    .collect::<Vec<_>>(),
+                "stores": stores,
                 "files": [],
             },
             "signatures": [],
@@ -1446,5 +1598,341 @@ mod tests {
             panic!("a store above what the release reads through was accepted");
         };
         assert_eq!((found, highest), (12, 11));
+    }
+
+    /// A surveyed environment under `temp`.
+    fn environment_of(temp: &kr_ipc::testing::TempHost) -> Environment {
+        Environment {
+            environment_id: temp.environment_id(),
+            paths: temp.environment(),
+            host: temp.paths().clone(),
+        }
+    }
+
+    /// What a person is told of each refusal in `checked`.
+    fn told(checked: &Checked, target: &ReleaseManifest) -> Vec<String> {
+        checked
+            .refusals
+            .iter()
+            .map(|refusal| refusal.said(target).to_string())
+            .collect()
+    }
+
+    /// KR-REQ-26.10, KR-REQ-09.22: a release that lists the configuration store below the version
+    /// where the owner's limits arrived refuses a document with the `limits` member whole, in any
+    /// form, so a switch to it is refused for each configuration file the check finds that has the
+    /// member: the one in the environment's own directory, one in a directory its daemon said, one a
+    /// command recorded and one in an environment only a command registered. A file without the
+    /// member, and a release that reads the member, are not refused.
+    #[test]
+    fn a_release_that_does_not_read_the_limits_is_refused_for_each_configuration_file_that_names_them()
+     {
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let published = directory.path().join("published");
+        let recorded = directory.path().join("recorded");
+        for place in [&published, &recorded] {
+            std::fs::create_dir_all(place).expect("a directory");
+        }
+        store
+            .record_document(environment.environment_id, &recorded.join("config.json"))
+            .expect("a recorded document");
+        let registered = kr_ipc::testing::TempHost::create();
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+
+            let mut registration = registered
+                .paths()
+                .runtime_root()
+                .as_os_str()
+                .as_bytes()
+                .to_vec();
+            registration.push(0);
+            registration.extend_from_slice(registered.paths().state_root().as_os_str().as_bytes());
+            kr_ipc::paths::create_private_directory(&store.roots()).expect("the records");
+            kr_ipc::paths::write_owner_only_file(
+                &store.roots().join("0123456789abcdef.registered"),
+                &registration,
+            )
+            .expect("a registration");
+        }
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let published_for = [(environment.environment_id, published.clone())];
+        let looked = |target: &ReleaseManifest| {
+            check(
+                target,
+                &store,
+                &[&environment],
+                &published_for,
+                false,
+                &writers,
+            )
+        };
+
+        let places = [
+            (
+                environment.paths.state_dir().join("config.json"),
+                environment.environment_id,
+            ),
+            (published.join("config.json"), environment.environment_id),
+            (recorded.join("config.json"), environment.environment_id),
+            (
+                registered.environment().state_dir().join("config.json"),
+                registered.environment_id(),
+            ),
+        ];
+        let write = |texts: [&str; 4]| {
+            for ((place, _), text) in places.iter().zip(texts) {
+                kr_ipc::paths::write_owner_only_file(place, text.as_bytes()).expect("a document");
+            }
+        };
+        let without = target_reading_configuration(4, 5);
+        let reading = target_reading_configuration(5, 6);
+
+        write([r#"{"version": 5}"#; 4]);
+        let checked = looked(&without);
+        assert!(
+            checked.refusals.is_empty(),
+            "no member, no refusal: {:?}",
+            told(&checked, &without)
+        );
+
+        // The member in a form for each place: a value, null, an empty object, and with no version.
+        write([
+            r#"{"version": 5, "ceilings": {"limits": {"outstanding_mutations": 8}}}"#,
+            r#"{"version": 5, "ceilings": {"limits": null}}"#,
+            r#"{"version": 4, "ceilings": {"limits": {}}}"#,
+            r#"{"ceilings": {"session_limit": 2, "limits": {"send_queue_bytes": 1048576}}}"#,
+        ]);
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 4, "one for each file: {said:?}");
+        for (place, environment_id) in &places {
+            let refusals: Vec<_> = said
+                .iter()
+                .filter(|said| said.contains(&place.display().to_string()))
+                .collect();
+            assert_eq!(
+                refusals.len(),
+                1,
+                "{} is refused once: {said:?}",
+                place.display()
+            );
+            for part in [
+                format!("configuration of environment {environment_id} at "),
+                "sets limits (ceilings.limits)".to_owned(),
+                "0.2.0+bbbbbbbbbbbb".to_owned(),
+                "run `kr doctor` with the control daemon running".to_owned(),
+            ] {
+                assert!(refusals[0].contains(&part), "{part}: {}", refusals[0]);
+            }
+        }
+        let checked = looked(&reading);
+        assert!(
+            checked.refusals.is_empty(),
+            "a release that lists the version where the limits arrived reads them: {:?}",
+            told(&checked, &reading)
+        );
+    }
+
+    /// KR-REQ-26.10, KR-REQ-09.22: a release that does not read the limits is refused for the
+    /// accepted copy that the registry records when it names them, as it is for the file: the daemon
+    /// of that release would refuse the copy whole and not start. The copy is read after what a
+    /// daemon that ended by a signal left in the registry's log is taken in, so a copy that stands
+    /// in the log alone is found. A copy without the member, no copy, a registry of a shape before
+    /// the copy was kept and a release that reads the member are not refused.
+    #[test]
+    fn a_release_that_does_not_read_the_limits_is_refused_for_an_accepted_copy_that_names_them() {
+        use kr_controller::registry::{AcceptedConfiguration, Registry};
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let database = environment.paths.registry_database();
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(4, 5);
+        let reading = target_reading_configuration(5, 6);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let accept = |document: Option<&str>| {
+            let mut registry =
+                Registry::open(&database, environment.environment_id).expect("a registry");
+            registry
+                .record_accepted_configuration(&AcceptedConfiguration {
+                    revision: 1,
+                    document: document.map(str::to_owned),
+                })
+                .expect("records the copy");
+        };
+        let clean = r#"{"version": 5, "ceilings": {"session_limit": 2}}"#;
+        let holding = r#"{"version": 5, "ceilings": {"limits": {"outstanding_mutations": 8}}}"#;
+
+        accept(None);
+        assert!(looked(&without).refusals.is_empty(), "no copy");
+        accept(Some(clean));
+        assert!(
+            looked(&without).refusals.is_empty(),
+            "a copy without the member"
+        );
+
+        // The copy in the registry's log alone, as a daemon that a signal ended leaves it: the
+        // file holds the copy without the member.
+        let mut registry =
+            Registry::open(&database, environment.environment_id).expect("a registry");
+        registry
+            .record_accepted_configuration(&AcceptedConfiguration {
+                revision: 2,
+                document: Some(holding.to_owned()),
+            })
+            .expect("records the copy");
+        let beside = |suffix: &str| {
+            let mut named = database.as_os_str().to_owned();
+            named.push(suffix);
+            PathBuf::from(named)
+        };
+        let log = beside("-wal");
+        let image = directory.path().join("image");
+        std::fs::create_dir_all(&image).expect("a directory");
+        let bytes = |from: &Path, to: &Path| {
+            std::fs::write(to, std::fs::read(from).expect("reads")).expect("writes");
+        };
+        bytes(&database, &image.join("registry"));
+        bytes(&log, &image.join("registry-wal"));
+        drop(registry);
+        bytes(&image.join("registry"), &database);
+        bytes(&image.join("registry-wal"), &log);
+        let _ = std::fs::remove_file(beside("-shm"));
+        assert!(
+            std::fs::metadata(&log).expect("the log").len() > 0,
+            "the copy is in the log"
+        );
+        let file_alone: Option<String> = kr_controller::registry::open_immutable(&database)
+            .expect("opens")
+            .query_row("SELECT accepted_document FROM environment", [], |row| {
+                row.get(0)
+            })
+            .expect("reads");
+        assert_eq!(
+            file_alone.as_deref(),
+            Some(clean),
+            "the file alone has none"
+        );
+
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            format!("registry of environment {} at ", environment.environment_id),
+            database.display().to_string(),
+            "records an accepted configuration that sets limits (ceilings.limits)".to_owned(),
+            "0.2.0+bbbbbbbbbbbb".to_owned(),
+            "the control daemon would not start".to_owned(),
+            "records the file as accepted".to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(
+            looked(&reading).refusals.is_empty(),
+            "a release that reads the member is not refused"
+        );
+
+        // A registry of a shape before the copy was kept has none to refuse for.
+        rusqlite_open(&database)
+            .execute_batch("ALTER TABLE environment DROP COLUMN accepted_document;")
+            .expect("an earlier shape");
+        assert!(
+            looked(&without).refusals.is_empty(),
+            "{:?}",
+            told(&looked(&without), &without)
+        );
+    }
+
+    /// KR-REQ-26.10, KR-REQ-09.22: a source that cannot be checked for the limits is refused, and
+    /// never taken to have none: a configuration file and an accepted copy that are not JSON, and
+    /// a registry that has no table of environments.
+    #[test]
+    fn a_source_that_cannot_be_checked_for_the_limits_is_refused() {
+        use kr_controller::registry::{AcceptedConfiguration, Registry};
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let store = kr_ipc::install::Store::at(directory.path().join("host"));
+        store.create_directories().expect("the store");
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let writers = store
+            .try_lock_writers()
+            .expect("asks")
+            .expect("no command is writing");
+        let without = target_reading_configuration(4, 5);
+        let reading = target_reading_configuration(5, 6);
+        let looked =
+            |target: &ReleaseManifest| check(target, &store, &[&environment], &[], false, &writers);
+        let file = environment.paths.state_dir().join("config.json");
+        let database = environment.paths.registry_database();
+
+        kr_ipc::paths::write_owner_only_file(&file, b"{ not a document").expect("a file");
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            file.display().to_string(),
+            "cannot be read".to_owned(),
+            "whether it sets limits (ceilings.limits) is not known".to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(
+            looked(&reading).refusals.is_empty(),
+            "a release that reads the member does not need to know"
+        );
+        std::fs::remove_file(&file).expect("the file goes");
+        assert!(looked(&without).refusals.is_empty(), "no file, no refusal");
+
+        let mut registry =
+            Registry::open(&database, environment.environment_id).expect("a registry");
+        registry
+            .record_accepted_configuration(&AcceptedConfiguration {
+                revision: 1,
+                document: Some("{ not a document".to_owned()),
+            })
+            .expect("records the copy");
+        drop(registry);
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        for part in [
+            database.display().to_string(),
+            "cannot be read".to_owned(),
+            "whether it sets limits (ceilings.limits) is not known".to_owned(),
+        ] {
+            assert!(said[0].contains(&part), "{part}: {}", said[0]);
+        }
+        assert!(looked(&reading).refusals.is_empty());
+
+        // A registry that records a version and has no table of environments.
+        std::fs::remove_file(&database).expect("the registry goes");
+        rusqlite_open(&database)
+            .execute_batch(&format!(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES ({});",
+                kr_controller::registry::SCHEMA_VERSION
+            ))
+            .expect("a database");
+        let checked = looked(&without);
+        let said = told(&checked, &without);
+        assert_eq!(checked.refusals.len(), 1, "{said:?}");
+        assert!(said[0].contains("cannot be read"), "{}", said[0]);
+        assert!(looked(&reading).refusals.is_empty());
     }
 }
