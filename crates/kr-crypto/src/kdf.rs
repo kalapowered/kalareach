@@ -79,7 +79,7 @@ pub(crate) fn hmac_sha256_with<T>(
 /// Computes `HMAC-SHA256(key, message)`.
 ///
 /// The tag is the returned value and does not wipe itself. Nothing else of the computation
-/// outlives the call: see [`hmac_sha256_with`].
+/// outlives the call: see `hmac_sha256_with`.
 #[must_use]
 pub fn hmac_sha256(key: &SymmetricKey, message: &[u8]) -> Mac256 {
     hmac_sha256_with(key.expose(), message, |digest| Mac256::from_bytes(*digest))
@@ -89,7 +89,7 @@ pub fn hmac_sha256(key: &SymmetricKey, message: &[u8]) -> Mac256 {
 ///
 /// The digest goes into a [`Secret`], which is wiped when it is dropped and prints nothing. No
 /// other value of the computation outlives the call, apart from the stack copy that returning the
-/// secret by value may leave: see [`hmac_sha256_with`].
+/// secret by value may leave: see `hmac_sha256_with`.
 #[must_use]
 pub fn hmac_sha256_secret(key: &[u8; 32], message: &[u8]) -> SymmetricKey {
     hmac_sha256_with(key, message, |digest| Secret::from_bytes(*digest))
