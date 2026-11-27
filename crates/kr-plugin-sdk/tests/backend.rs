@@ -141,8 +141,9 @@ fn kr_req_12_07_a_backend_with_a_table_the_gateway_reads_is_accepted() {
 /// KR-REQ-12.07: a package written before the backend existed reads and writes as it did. Every
 /// committed manifest and connector table (the bundled and released packages, the examples and the
 /// catalogue fixtures) reads into the typed document and comes back as it was, and comes back with
-/// no `backend` and no `messages` member unless it is the Codex package 0.3.0, which declares a
-/// gateway on purpose, so no other package's bytes or hash depend on the new members.
+/// no `backend` and no `messages` member unless it is a Codex package that declares a gateway on
+/// purpose (the released 0.3.0 and the 0.4.0 the host ships), so no other package's bytes or hash
+/// depend on the new members.
 #[test]
 fn kr_req_12_07_a_package_written_before_the_backend_reads_and_writes_as_before() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -182,8 +183,15 @@ fn kr_req_12_07_a_package_written_before_the_backend_reads_and_writes_as_before(
                 "{} is written back as read",
                 path.display()
             );
-            // The one package that declares a gateway: the released Codex package 0.3.0.
-            if path.starts_with(root.join("fixtures/plugins/released/kalareach/codex/0.3.0")) {
+            // The packages that declare a gateway: the released Codex package 0.3.0 and the Codex
+            // package 0.4.0 that the bundled catalogue holds.
+            if [
+                "fixtures/plugins/released/kalareach/codex/0.3.0",
+                "bundled-plugins/targets/packages/kalareach/codex/0.4.0",
+            ]
+            .iter()
+            .any(|declaring| path.starts_with(root.join(declaring)))
+            {
                 continue;
             }
             let text = original.to_string();

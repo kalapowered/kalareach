@@ -276,15 +276,15 @@ fn foreground(typed: &Typed, program: &Path, bypass: CommandBypassReason) -> For
 /// adapters that declare a command integration do not apply it.
 ///
 /// The packages are the shipped ones, admitted with the ceiling the seed gives them. Claude Code,
-/// Gemini CLI and Qoder CLI each declare an integration for their command, and it applies only
+/// Codex, Gemini CLI and Qoder CLI each declare an integration for their command, and it applies only
 /// under the capability `command_integration.launch`, which the ceiling does not include: no
 /// connector the worker installed stands for any of the six names, so the entries a session is
 /// given are none. The integration's own decision (`resolve`), given the line `<name> --exact
 /// the_stand_in_program --test-threads 1` and those entries, bypasses the invocation as not
 /// integrated, and the command and the argument vector it will run are the ones typed, with nothing
 /// added. That is the native terminal route every bundled agent has by default. The control grants
-/// the capability besides: the three that declare an integration are then found by their command
-/// names, and the other three are not, so the lookup above is not empty by construction.
+/// the capability besides: the four that declare an integration are then found by their command
+/// names, and the other two are not, so the lookup above is not empty by construction.
 #[test]
 fn each_agent_name_typed_under_the_default_configuration_is_run_as_typed() {
     let setup = Setup::new();
@@ -310,7 +310,7 @@ fn each_agent_name_typed_under_the_default_configuration_is_run_as_typed() {
     for command in AGENT_COMMANDS {
         assert_eq!(
             launching.sources.for_command(command).is_some(),
-            ["claude", "gemini", "qodercli"].contains(&command),
+            ["claude", "codex", "gemini", "qodercli"].contains(&command),
             "{command}: the adapters that declare an integration apply it once the capability is granted"
         );
     }
