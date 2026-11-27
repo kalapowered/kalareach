@@ -53,6 +53,8 @@ cap-std.workspace = true
 clap.workspace = true
 # A release archive `kr host update` stages: gzip, then tar.
 flate2.workspace = true
+# The release an update channel serves is read as a stream of chunks, each written as it arrives.
+futures.workspace = true
 kr-cbor.workspace = true
 kr-client = { workspace = true, features = ["terminal"] }
 kr-controller = { workspace = true }
@@ -73,6 +75,9 @@ kr-term.workspace = true
 # The sign-in address, opened in the default browser.
 open.workspace = true
 qrcodegen.workspace = true
+# The update channel is read with the client this product builds for its own requests, which hands
+# a response's body over as a stream.
+reqwest = { workspace = true, features = ["stream"] }
 rmcp.workspace = true
 schemars.workspace = true
 # The free space staging a release needs is read from the filesystem it goes to.

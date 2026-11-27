@@ -54,6 +54,7 @@
 pub mod admit;
 #[cfg(windows)]
 pub mod archive;
+pub mod channel;
 pub(crate) mod formats;
 pub(crate) mod handover;
 pub(crate) mod inventory;
@@ -1233,13 +1234,17 @@ pub fn versions() -> Result<Vec<Kept>> {
 /// Returns [`CliError::UpdateDeferred`] (exit 9) when something live holds the update, naming what
 /// and what to do, with every daemon it stopped started again from the release still current; and
 /// a refusal or a failure otherwise.
-pub async fn update(archive: Option<&std::path::Path>, check: bool, mode: Mode) -> Result<Updated> {
+pub async fn update(
+    paths: &kr_ipc::paths::HostPaths,
+    archive: Option<&std::path::Path>,
+    check: bool,
+    mode: Mode,
+) -> Result<Updated> {
     let (store, source) = this_release_store()?;
-    let Some(archive) = archive else {
-        return Err(CliError::Usage(Shown::said(
-            "this host has no update channel to fetch a release from; name a release archive with \
-             --archive",
-        )));
+    // Without an archive, the release comes from the channel the configuration document names.
+    let channel = match archive {
+        Some(_) => None,
+        None => Some(channel::named(paths)?),
     };
     let update_lock = store
         .try_lock_update()
@@ -1284,25 +1289,59 @@ pub async fn update(archive: Option<&std::path::Path>, check: bool, mode: Mode) 
             rolled_back_from: rolled_back_from(&store, &record, &current_manifest)?,
         }),
     };
-    let staging = store.staging().join(kr_ipc::new_uuid().to_string());
-    let staged = stage_archive(
-        &store,
-        &update_lock,
-        &trusted,
-        &current_manifest,
-        archive,
-        &staging,
-        (check, held_to.as_ref()),
-    );
-    let staging_left = remove_staging(&staging).err().map(|error| NotRemoved {
-        what: Remains::Staging,
-        reason: shown!("{}: {}", Shown::root(&staging), Shown::io(&error)),
-    });
+    let cycle_id = kr_ipc::new_uuid().to_string();
+    let staging = store.staging().join(&cycle_id);
+    // What an earlier read of the channel left behind is removed first: the update lock is held,
+    // and a read of the channel is the one thing that makes such a directory under it.
+    let mut left_over = Vec::new();
+    if channel.is_some() {
+        left_over.extend(channel::leftovers(&store));
+    }
+    let cycle = store
+        .staging()
+        .join(format!("{cycle_id}{}", channel::CYCLE_ENDING));
+    let staged = match &channel {
+        None => match archive {
+            Some(archive) => stage_archive(
+                &store,
+                &update_lock,
+                &trusted,
+                &current_manifest,
+                archive,
+                &staging,
+                (check, held_to.as_ref()),
+            ),
+            None => unreachable!("an update without an archive has a channel"),
+        },
+        Some(channel) => {
+            stage_from_channel(
+                &store,
+                &update_lock,
+                &trusted,
+                &current_manifest,
+                (channel, &cycle),
+                &staging,
+                (check, held_to.as_ref()),
+            )
+            .await
+        }
+    };
+    left_over.push(cycle);
+    left_over.push(staging.clone());
+    let staging_left: Vec<NotRemoved> = left_over
+        .iter()
+        .filter_map(|directory| {
+            remove_staging(directory).err().map(|error| NotRemoved {
+                what: Remains::Staging,
+                reason: shown!("{}: {}", Shown::root(directory), Shown::io(&error)),
+            })
+        })
+        .collect();
     // Whatever the rest of the run decides, the directory that could not be removed is told: beside
     // the result, or beside the failure. The steps below return their failure through the first
     // closure, and no step is awaited inside another future: the whole command runs on the main
     // thread, whose stack the futures of every command share.
-    let also = |error: CliError| with_staging_left(error, staging_left.as_ref());
+    let also = |error: CliError| with_staging_left(error, staging_left.first());
     let target = staged.map_err(also)?;
     if target.release == source {
         // The release that is current is not an update to go on past a failed one with: the daemons
@@ -1329,7 +1368,7 @@ pub async fn update(archive: Option<&std::path::Path>, check: bool, mode: Mode) 
             source,
             restarted,
             removed: Vec::new(),
-            not_removed: staging_left.into_iter().collect(),
+            not_removed: staging_left,
             carried: Vec::new(),
             brought_back: Vec::new(),
             draft_limit: false,
@@ -1840,6 +1879,36 @@ fn stage_archive(
     release::seal(&staged, &manifest)?;
     release::admit(&staged, store, &manifest.release)?;
     Ok(manifest)
+}
+
+/// Reads the channel for a release and stages it as [`stage_archive`] stages an archive. A channel
+/// that offers nothing above the current release gives the current release's own manifest, which
+/// the update takes as the release already being current.
+async fn stage_from_channel(
+    store: &Store,
+    update_lock: &kr_ipc::install::StoreLock,
+    trusted: &release::ChannelRoot,
+    current: &kr_protocol::update::ReleaseManifest,
+    (channel, cycle): (&channel::Named, &std::path::Path),
+    staging: &std::path::Path,
+    held: (bool, Option<&AutomaticHold>),
+) -> Result<kr_protocol::update::ReleaseManifest> {
+    kr_ipc::paths::create_private_tree(store.root(), cycle)?;
+    match channel::read(store, channel, trusted, current, cycle)
+        .await
+        .map_err(channel::Failure::into_error)?
+    {
+        channel::Offer::UpToDate => Ok(current.clone()),
+        channel::Offer::Release { archive } => stage_archive(
+            store,
+            update_lock,
+            trusted,
+            current,
+            &archive,
+            staging,
+            held,
+        ),
+    }
 }
 
 /// What an update that waits returns: [`CliError::UpdateDeferred`], exit 9, naming the target,

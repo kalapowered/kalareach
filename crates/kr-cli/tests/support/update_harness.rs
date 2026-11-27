@@ -80,6 +80,10 @@ struct Keys {
     /// The targets key a rotation of the channel's root names in place of `targets`.
     next_targets: Ed25519KeyPair,
     stranger: Ed25519KeyPair,
+    /// The documents of the three keys that sign a channel's metadata, for a signer that builds the
+    /// key again each time it signs.
+    #[allow(dead_code)]
+    metadata_documents: [Vec<u8>; 3],
 }
 
 fn keys() -> &'static Keys {
@@ -90,13 +94,22 @@ fn keys() -> &'static Keys {
             let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("a key");
             Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("a key pair")
         };
+        let document = || {
+            Ed25519KeyPair::generate_pkcs8(&rng)
+                .expect("a key")
+                .as_ref()
+                .to_vec()
+        };
+        let metadata_documents = [document(), document(), document()];
+        let from = |bytes: &[u8]| Ed25519KeyPair::from_pkcs8(bytes).expect("a key pair");
         Keys {
             root: pair(),
-            targets: pair(),
-            snapshot: pair(),
-            timestamp: pair(),
+            targets: from(&metadata_documents[0]),
+            snapshot: from(&metadata_documents[1]),
+            timestamp: from(&metadata_documents[2]),
             next_targets: pair(),
             stranger: pair(),
+            metadata_documents,
         }
     })
 }

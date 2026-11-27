@@ -15,6 +15,7 @@ mod support;
 mod teardown;
 
 include!("support/update_harness.rs");
+include!("support/update_channel.rs");
 
 /// A loopback address, which `http` may name; the channel here is never read.
 const SOURCE: &str = "http://127.0.0.1:8790/host";
@@ -754,4 +755,260 @@ fn an_update_that_finds_another_running_waits_and_the_automatic_one_says_so() {
         "{}",
         words(&output)
     );
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* The update channel                                                                            */
+/* -------------------------------------------------------------------------------------------- */
+
+/// A host on the first release, whose configuration document names a channel that publishes
+/// `offered`.
+fn channel_host(offered: &[&Assembled]) -> (Host, ChannelServer) {
+    let host = installed();
+    let files = host.scratch("channel");
+    publish_channel(&files, offered, 1, FAR);
+    let server = ChannelServer::start(&files);
+    choose_channel(&host, &server.address());
+    (host, server)
+}
+
+/// `kr host update` with no archive, which reads the channel, with `more` after it.
+fn from_channel(host: &Host, more: &[&str]) -> (Output, Value) {
+    let mut arguments = vec!["host", "update"];
+    arguments.extend(more);
+    arguments.push("--json");
+    host.kr_json(&arguments)
+}
+
+/// Where the channel's file for `release` is.
+fn channel_archive(host: &Host, release: &Assembled) -> PathBuf {
+    host.scratch("channel").join("targets").join(format!(
+        "kalareach-{}-{}.tar.gz",
+        kr_cli::update::release::this_target(),
+        release.name()
+    ))
+}
+
+/// Asserts that the staging area holds nothing: what a read of the channel made is gone.
+fn assert_staging_is_empty(host: &Host) {
+    let left: Vec<_> = std::fs::read_dir(host.store.staging())
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "the staging area holds {left:?}");
+}
+
+/// The release the channel publishes above the current one is read, checked and installed as the
+/// release of an archive is, and the newest metadata the channel served is kept.
+#[test]
+fn a_newer_release_is_read_from_the_channel_and_installed() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, _server) = channel_host(&[&first(), &two]);
+    let (output, said) = from_channel(&host, &[]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["target"], "0.2.0+bbbbbbbbbbbb", "{said}");
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone())
+    );
+    assert!(
+        host.store
+            .root()
+            .join("channel")
+            .join("timestamp.json")
+            .is_file(),
+        "the newest metadata the channel served is kept"
+    );
+    assert_staging_is_empty(&host);
+}
+
+/// A channel that offers nothing above the current release costs no release's download.
+#[test]
+fn a_channel_with_nothing_newer_has_no_release_read() {
+    let (host, server) = channel_host(&[&first()]);
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["source"], said["target"], "{said}");
+    assert!(!server.asked_for_a_release(), "no release was asked for");
+    assert_staging_is_empty(&host);
+}
+
+/// A release that is not what the channel signed, by one byte or by more bytes than its length, is
+/// refused, and nothing of it is admitted or left.
+#[test]
+fn a_release_that_is_not_what_the_channel_signed_is_refused() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, _server) = channel_host(&[&two]);
+    let archive = channel_archive(&host, &two);
+    let signed = std::fs::read(&archive).expect("the archive");
+
+    let mut changed = signed.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    std::fs::write(&archive, &changed).expect("written");
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("its digest differs"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+
+    let mut longer = signed;
+    longer.extend_from_slice(&[0u8; 4096]);
+    std::fs::write(&archive, &longer).expect("written");
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("more than it signed"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+}
+
+/// Metadata that has expired is not read for a release.
+#[test]
+fn a_channel_whose_metadata_has_expired_gives_no_release() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    publish_channel(&host.scratch("channel"), &[&two], 1, "2020-01-01T00:00:00Z");
+    let (output, _) = from_channel(&host, &[]);
+    assert!(words(&output).contains("has expired"), "{}", words(&output));
+    assert!(!output.status.success());
+    assert!(!server.asked_for_a_release());
+    assert_not_admitted(&host, &two);
+}
+
+/// Metadata older than what the channel served before is refused by a later run: the newest
+/// metadata is kept in the store between runs.
+#[test]
+fn a_channel_that_goes_back_to_older_metadata_is_refused_by_a_later_run() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&first()]);
+    publish_channel(&host.scratch("channel"), &[&first()], 2, FAR);
+    let (output, said) = from_channel(&host, &[]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+
+    publish_channel(&host.scratch("channel"), &[&first(), &two], 1, FAR);
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("older than metadata it served before"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert!(!server.asked_for_a_release());
+    assert_not_admitted(&host, &two);
+}
+
+/// A channel whose root has moved on is refused before any release is read, whatever it offers.
+#[test]
+fn a_channel_whose_root_has_moved_on_is_refused_before_a_release_is_read() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    std::fs::write(
+        host.scratch("channel").join("metadata").join("2.root.json"),
+        channel_root(2, &keys().root, &[&keys().root]),
+    )
+    .expect("written");
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("root is not the one this host holds"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert!(!server.asked_for_a_release());
+    assert_not_admitted(&host, &two);
+}
+
+/// A channel that cannot be reached changes nothing.
+#[test]
+fn a_channel_that_cannot_be_reached_changes_nothing() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    drop(server);
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("could not be read"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+}
+
+/// A channel that ends the connection part way through a release, or goes silent, is given up on,
+/// and nothing of the release is admitted or left.
+#[test]
+fn a_channel_that_stops_part_way_through_a_release_is_given_up_on() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+
+    server.serve(Serving::CutHalfway);
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("could not be read"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+
+    server.serve(Serving::StallHalfway);
+    let (output, _) = host.kr_json_with(
+        &[("KR_UPDATE_CHANNEL_IDLE_MS", std::ffi::OsStr::new("500"))],
+        &["host", "update", "--json"],
+    );
+    assert!(
+        words(&output).contains("could not be read")
+            || words(&output).contains("stopped answering"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+}
+
+/// An answer to a request for metadata that is longer than metadata is allowed to be is refused.
+#[test]
+fn metadata_longer_than_allowed_is_refused() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    let timestamp = host
+        .scratch("channel")
+        .join("metadata")
+        .join("timestamp.json");
+    let mut padded = std::fs::read(&timestamp).expect("the timestamp");
+    padded.extend(std::iter::repeat_n(b' ', 70_000));
+    std::fs::write(&timestamp, padded).expect("written");
+    let (output, _) = from_channel(&host, &[]);
+    let said = words(&output);
+    assert!(
+        said.contains("could not be read") || said.contains("more than it signed"),
+        "{said}"
+    );
+    assert!(!output.status.success());
+    assert!(!server.asked_for_a_release());
+    assert_not_admitted(&host, &two);
+}
+
+/// What a read of the channel that ended without cleaning up left in the staging area is removed by
+/// the next update, which holds the update lock.
+#[test]
+fn what_an_earlier_read_of_the_channel_left_is_removed() {
+    let (host, _server) = channel_host(&[&first()]);
+    let left = host.store.staging().join("0123456789abcdef.channel");
+    std::fs::create_dir_all(left.join("channel")).expect("a folder");
+    std::fs::write(left.join("release.tar.gz"), b"half").expect("written");
+    let (output, said) = from_channel(&host, &[]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(!left.exists(), "the directory an earlier read left is gone");
+    assert_staging_is_empty(&host);
 }

@@ -1492,9 +1492,13 @@ async fn run(cli: Cli) -> Result<Completion> {
                     } else {
                         kr_cli::update::Mode::Explicit
                     };
-                    let updated =
-                        kr_cli::update::update(update.archive.as_deref(), update.check, mode)
-                            .await?;
+                    let updated = kr_cli::update::update(
+                        &paths,
+                        update.archive.as_deref(),
+                        update.check,
+                        mode,
+                    )
+                    .await?;
                     if cli.json {
                         output::document(&updated.document());
                     } else {

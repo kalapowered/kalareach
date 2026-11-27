@@ -1753,7 +1753,8 @@ pub struct InstallArguments {
 /// `kr host update`.
 #[derive(Args)]
 pub struct UpdateArguments {
-    /// The release archive to update to, `kalareach-<target>-<release>.tar.gz`.
+    /// The release archive to update to, `kalareach-<target>-<release>.tar.gz`. Without it, the
+    /// update reads the release from the update channel this host's configuration document names.
     #[arg(long)]
     pub archive: Option<PathBuf>,
     /// Check the release and what holds an update now, and change nothing.
@@ -1776,8 +1777,7 @@ pub struct UpdateArguments {
     pub source: Option<String>,
     /// Update as the automatic update does: take only a release that keeps what this host holds,
     /// and say that nothing was done, with success, where another kr is the current release's.
-    // Until the update channel is read, the automatic update takes the archive it is given.
-    #[arg(long, requires = "archive", conflicts_with_all = ["check", "policy"])]
+    #[arg(long, conflicts_with_all = ["check", "policy"])]
     pub automatic: bool,
 }
 
