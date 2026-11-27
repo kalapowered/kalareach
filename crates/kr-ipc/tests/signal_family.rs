@@ -79,7 +79,7 @@ fn rendered(token: &Token) -> String {
     match &token.kind {
         Kind::Word(word) => word.clone(),
         Kind::Punct(mark) => mark.to_string(),
-        Kind::Literal => "\"\"".to_owned(),
+        Kind::Literal(_) => "\"\"".to_owned(),
     }
 }
 
@@ -110,7 +110,7 @@ fn arguments(tokens: &[Token], open: usize) -> Vec<Vec<String>> {
 
 /// The calls of the family in the product code of `text`, a file called `file`.
 fn family_calls(file: &str, text: &str) -> Vec<Found> {
-    let tokens = product_tokens(text);
+    let tokens = product_tokens(file, text);
     let stands_in = functions(&tokens);
     let mut found = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
@@ -193,7 +193,7 @@ fn problems(files: &[(String, String)]) -> Vec<String> {
         }
     }
     for (file, text) in files.iter().filter(|(file, _)| file == QUESTIONS.0) {
-        let tokens = product_tokens(text);
+        let tokens = product_tokens(file, text);
         let Some(at) = tokens
             .windows(2)
             .position(|pair| pair[0].is_word("fn") && pair[1].is_word(QUESTIONS.1))
@@ -217,6 +217,7 @@ fn problems(files: &[(String, String)]) -> Vec<String> {
 fn product_files() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     source_scan::rust_files(&root)
+        .expect("the product directory reads")
         .into_iter()
         .map(|path| {
             let name = path

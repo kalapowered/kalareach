@@ -1,21 +1,34 @@
-//! Rust source read as words, for the programs that scan the product's text.
+//! Rust source read as tokens, for the programs that scan the product's text and the text of the
+//! signal door's recorder program.
 //!
-//! The reading is lexical. Comments are dropped, the contents of a literal are dropped (a literal
-//! stays as one token), and a word is a run of letters, digits and underscores; a raw identifier
-//! (`r#name`) is the word `name`. Each token knows
-//! the line it stands on, and each word knows the function it stands in.
+//! The reading is the lexer crate's own (`proc_macro2`, the lexer that procedural macros use), and
+//! this file lexes nothing by hand. Comments and whitespace are gone; a group is its two brackets
+//! and what stands between them; a name, a keyword and a number are each a word (a raw identifier
+//! `r#name` is the word `name`, and a number is its source text); a string, byte string, C string,
+//! character or byte literal is one literal that holds its decoded value (escapes and line joins
+//! read, a raw string as written, no terminating NUL of a C string); a doc comment is the
+//! attribute `#[doc = ".."]` that the lexer makes of it. Each token knows the line it stands on, and
+//! each word knows the function it stands in.
+//!
+//! The reading fails closed. A text that does not lex, a leading shebang line or dash line (the
+//! compiler skips them and the lexer does not), a group with no visible bracket and a literal that
+//! the syntax crate cannot decode into a known kind are each an error of [`read_tokens`], and
+//! [`tokens`] and [`product_tokens`] panic on it: no error is an empty list or a skipped file.
 
 use std::path::Path;
+
+use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
+use syn::ext::IdentExt;
 
 /// What a token is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A name, a keyword or a number, with a suffix if it has one.
+    /// A name, a keyword or a number (its source text, with a suffix if it has one).
     Word(String),
-    /// One other character.
+    /// One other character; a group is its opening and its closing bracket.
     Punct(char),
-    /// A string, byte string, character or byte literal, without its contents.
-    Literal,
+    /// A string, byte string, C string, character or byte literal, with its decoded value.
+    Literal(String),
 }
 
 /// A token and the line it stands on.
@@ -43,155 +56,113 @@ impl Token {
             _ => None,
         }
     }
-}
 
-/// The index just after the closing quote of a string whose body begins at `at`, closed by a quote
-/// and `hashes` marks, with escapes read unless the string is raw.
-fn past_string(chars: &[char], mut at: usize, hashes: usize, raw: bool, line: &mut usize) -> usize {
-    while at < chars.len() {
-        match chars[at] {
-            '\n' => *line += 1,
-            '\\' if !raw => {
-                at += 1;
-                if chars.get(at) == Some(&'\n') {
-                    *line += 1;
-                }
-            }
-            '"' if (1..=hashes).all(|mark| chars.get(at + mark) == Some(&'#')) => {
-                return at + 1 + hashes;
-            }
-            _ => {}
+    /// The decoded value, if this token is a literal (the text check reads it; a scan that
+    /// includes this file may not).
+    #[allow(dead_code)]
+    pub fn literal(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Literal(value) => Some(value),
+            _ => None,
         }
-        at += 1;
     }
-    at
 }
 
-/// Where a string literal that begins at `at` has its body, as the index after the opening quote,
-/// the number of marks, and whether it is raw. A string begins with `"`, `b"`, `r"`, `r#"`, `br"`
-/// or `br#"`.
-fn string_start(chars: &[char], at: usize) -> Option<(usize, usize, bool)> {
-    let mut next = at;
-    if chars.get(next) == Some(&'b') {
-        next += 1;
+/// The error of a text that the lexer does not accept.
+pub const NOT_LEXED: &str = "a text that does not lex";
+/// The error of a text that begins with a shebang line: the compiler drops it, the lexer does not.
+pub const SHEBANG: &str = "a text that begins with a shebang line";
+/// The error of a text that begins with a line of dashes: the compiler may read it as a block that
+/// it drops, and the lexer does not.
+pub const DASH_LINE: &str = "a text that begins with a dash";
+/// The error of a group that has no visible bracket, which source text never makes.
+pub const INVISIBLE_GROUP: &str = "a group with no visible bracket";
+/// The error of a literal that the syntax crate does not decode into a kind that this file knows
+/// (the lexer reads `(/*ERROR*/)` as one literal, for instance).
+pub const UNKNOWN_LITERAL: &str = "a literal of a kind this reading does not know";
+
+/// The token for a literal: its decoded value for the kinds that hold text, its source text for a
+/// number, and an error for any other kind.
+fn literal_token(literal: &Literal) -> Result<Kind, &'static str> {
+    let bytes_as_text = |bytes: &[u8]| bytes.iter().map(|byte| char::from(*byte)).collect();
+    match syn::Lit::new(literal.clone()) {
+        syn::Lit::Str(value) => Ok(Kind::Literal(value.value())),
+        syn::Lit::ByteStr(value) => Ok(Kind::Literal(bytes_as_text(&value.value()))),
+        syn::Lit::CStr(value) => Ok(Kind::Literal(bytes_as_text(value.value().to_bytes()))),
+        syn::Lit::Byte(value) => Ok(Kind::Literal(char::from(value.value()).to_string())),
+        syn::Lit::Char(value) => Ok(Kind::Literal(value.value().to_string())),
+        syn::Lit::Int(_) | syn::Lit::Float(_) => Ok(Kind::Word(literal.to_string())),
+        _ => Err(UNKNOWN_LITERAL),
     }
-    let raw = chars.get(next) == Some(&'r');
-    if raw {
-        next += 1;
-    }
-    let mut hashes = 0;
-    while raw && chars.get(next) == Some(&'#') {
-        hashes += 1;
-        next += 1;
-    }
-    (chars.get(next) == Some(&'"')).then_some((next + 1, hashes, raw))
 }
 
-/// Splits `text` into tokens, dropping comments and whitespace.
-pub fn tokens(text: &str) -> Vec<Token> {
-    let chars: Vec<char> = text.chars().collect();
+/// The tokens of `stream`, groups as their brackets, or the reason that one is refused.
+pub fn flatten(stream: TokenStream) -> Result<Vec<Token>, &'static str> {
     let mut found = Vec::new();
-    let mut at = 0;
-    let mut line = 1;
-    while at < chars.len() {
-        let c = chars[at];
-        let next = chars.get(at + 1).copied();
-        let after_word = at > 0 && (chars[at - 1].is_alphanumeric() || chars[at - 1] == '_');
-        if c == '\n' {
-            line += 1;
-            at += 1;
-        } else if c.is_whitespace() {
-            at += 1;
-        } else if c == '/' && next == Some('/') {
-            while at < chars.len() && chars[at] != '\n' {
-                at += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let mut depth = 1;
-            at += 2;
-            while at < chars.len() && depth > 0 {
-                match (chars[at], chars.get(at + 1)) {
-                    ('/', Some('*')) => {
-                        depth += 1;
-                        at += 2;
-                    }
-                    ('*', Some('/')) => {
-                        depth -= 1;
-                        at += 2;
-                    }
-                    (other, _) => {
-                        if other == '\n' {
-                            line += 1;
-                        }
-                        at += 1;
-                    }
-                }
-            }
-        } else if let Some((body, hashes, raw)) = string_start(&chars, at).filter(|_| !after_word) {
-            let start = line;
-            at = past_string(&chars, body, hashes, raw, &mut line);
-            found.push(Token {
-                kind: Kind::Literal,
-                line: start,
-            });
-        } else if c == '\'' {
-            // A character literal is `'x'` or `'\..'`; anything else is a lifetime, whose name is
-            // read as the word that follows.
-            let closes = if next == Some('\\') {
-                chars[at + 2..].iter().position(|&mark| mark == '\'')
-            } else {
-                (chars.get(at + 2) == Some(&'\'')).then_some(0)
-            };
-            if let Some(offset) = closes {
-                let end = if next == Some('\\') {
-                    at + 2 + offset
-                } else {
-                    at + 2
+    walk(stream, &mut found)?;
+    Ok(found)
+}
+
+/// Appends the tokens of `stream` to `found`.
+fn walk(stream: TokenStream, found: &mut Vec<Token>) -> Result<(), &'static str> {
+    for tree in stream {
+        match tree {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ('(', ')'),
+                    Delimiter::Brace => ('{', '}'),
+                    Delimiter::Bracket => ('[', ']'),
+                    Delimiter::None => return Err(INVISIBLE_GROUP),
                 };
                 found.push(Token {
-                    kind: Kind::Literal,
-                    line,
+                    kind: Kind::Punct(open),
+                    line: group.span_open().start().line,
                 });
-                at = end + 1;
-            } else {
-                at += 1;
-            }
-        } else if c.is_alphanumeric() || c == '_' {
-            let start = at;
-            while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
-                at += 1;
-            }
-            let word: String = chars[start..at].iter().collect();
-            let raw_name = word == "r"
-                && chars.get(at) == Some(&'#')
-                && chars
-                    .get(at + 1)
-                    .is_some_and(|next| next.is_alphabetic() || *next == '_');
-            if raw_name {
-                at += 1;
-                let named = at;
-                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
-                    at += 1;
-                }
+                walk(group.stream(), found)?;
                 found.push(Token {
-                    kind: Kind::Word(chars[named..at].iter().collect()),
-                    line,
-                });
-            } else {
-                found.push(Token {
-                    kind: Kind::Word(word),
-                    line,
+                    kind: Kind::Punct(close),
+                    line: group.span_close().start().line,
                 });
             }
-        } else {
-            found.push(Token {
-                kind: Kind::Punct(c),
-                line,
-            });
-            at += 1;
+            TokenTree::Ident(ident) => found.push(Token {
+                kind: Kind::Word(ident.unraw().to_string()),
+                line: ident.span().start().line,
+            }),
+            TokenTree::Punct(punct) => found.push(Token {
+                kind: Kind::Punct(punct.as_char()),
+                line: punct.span().start().line,
+            }),
+            TokenTree::Literal(literal) => found.push(Token {
+                kind: literal_token(&literal)?,
+                line: literal.span().start().line,
+            }),
         }
     }
-    found
+    Ok(())
+}
+
+/// Reads `text` as tokens, or says why it will not: see the errors above. The lexer itself may
+/// also panic on a text, which fails the case that reads it.
+pub fn read_tokens(text: &str) -> Result<Vec<Token>, &'static str> {
+    // The lexer drops a byte order mark; the compiler then drops a shebang line, which the lexer
+    // reads as tokens, so the checks are made on the text after the mark.
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if body
+        .strip_prefix("#!")
+        .is_some_and(|after| !after.trim_start().starts_with('['))
+    {
+        return Err(SHEBANG);
+    }
+    if body.trim_start().starts_with('-') {
+        return Err(DASH_LINE);
+    }
+    flatten(body.parse().map_err(|_| NOT_LEXED)?)
+}
+
+/// The tokens of `text`, the source of the file called `file`; a text that cannot be read fails
+/// the case with the file's name and the reason.
+pub fn tokens(file: &str, text: &str) -> Vec<Token> {
+    read_tokens(text).unwrap_or_else(|reason| panic!("{file} is not read: {reason}"))
 }
 
 /// The index of the token that closes the bracket that `tokens[open]` opens, or the end.
@@ -244,10 +215,10 @@ fn only_in_test_builds(expression: &[Token]) -> bool {
     }
 }
 
-/// The tokens of `text` without the items that only a test build compiles: each item after an
+/// The tokens of `text`, the source of `file`, without the items that only a test build compiles: each item after an
 /// attribute `#[cfg(test)]` or `#[cfg(all(test, ..))]`, to its closing brace or its semicolon.
-pub fn product_tokens(text: &str) -> Vec<Token> {
-    let all = tokens(text);
+pub fn product_tokens(file: &str, text: &str) -> Vec<Token> {
+    let all = tokens(file, text);
     let mut kept = Vec::new();
     let mut at = 0;
     while at < all.len() {
@@ -328,16 +299,18 @@ pub fn functions(tokens: &[Token]) -> Vec<Option<String>> {
     named
 }
 
-/// Every `.rs` file under `directory`, as a path, in a fixed order.
-pub fn rust_files(directory: &Path) -> Vec<std::path::PathBuf> {
+/// Every `.rs` file under `directory`, as a path, in a fixed order; a directory or an entry that
+/// does not read is an error, so that no file is skipped.
+pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     let mut found = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(next) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&next) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        let entries = std::fs::read_dir(&next)
+            .map_err(|error| format!("the directory {} does not read: {error}", next.display()))?;
+        for entry in entries {
+            let path = entry
+                .map_err(|error| format!("an entry of {} does not read: {error}", next.display()))?
+                .path();
             if path.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
@@ -346,5 +319,5 @@ pub fn rust_files(directory: &Path) -> Vec<std::path::PathBuf> {
         }
     }
     found.sort();
-    found
+    Ok(found)
 }

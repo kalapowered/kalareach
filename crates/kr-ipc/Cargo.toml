@@ -65,6 +65,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The roster scan reads the root manifest's list of workspace members as TOML, the way cargo does,
 # and not as lines of text.
 toml.workspace = true
+# The text scans read a source as tokens (the lexer crate that procedural macros use, with line
+# numbers), and decode the value of a literal with the syntax crate, so no scan lexes Rust by hand.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn.workspace = true
 
 # The workspace forbids unsafe code, which a crate that asks the kernel directly cannot honour. This
 # crate denies it instead and allows it in exactly twenty-one modules, each of which says why:

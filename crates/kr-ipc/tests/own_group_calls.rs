@@ -38,7 +38,7 @@ mod source_scan;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use source_scan::{Token, functions, product_tokens};
+use source_scan::{Kind, Token, functions, product_tokens};
 
 /// Names that make a call when a `(` follows and no `.` stands before them.
 const CALLS: [&str; 10] = [
@@ -87,7 +87,7 @@ struct Seen {
 
 /// The sites of `text`, a file called `file`.
 fn sites_in(file: &str, text: &str) -> BTreeMap<Site, Seen> {
-    let tokens = product_tokens(text);
+    let tokens = product_tokens(file, text);
     let stands_in = functions(&tokens);
     // The token ranges between the parentheses of each `.pre_exec(` call whose argument is a
     // closure written there (`|..|`, `||`, `move |..|` or `move ||`): only the body of that closure
@@ -204,7 +204,7 @@ fn product_directories(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
 fn sites_of(root: &Path) -> BTreeMap<Site, Seen> {
     let mut found = BTreeMap::new();
     for directory in product_directories(root).expect("the members are read") {
-        for path in source_scan::rust_files(&directory) {
+        for path in source_scan::rust_files(&directory).expect("a member directory reads") {
             let file = path
                 .strip_prefix(root)
                 .expect("a file under the root")
@@ -505,6 +505,10 @@ fn s(command: &mut Command) { rustix::process::setsid(); unsafe { command.pre_ex
 fn t(command: &mut Command) { unsafe { command.pre_exec({ rustix::process::setsid()?; || Ok(()) }) }; }
 fn u(command: &mut Command) { unsafe { command.pre_exec(move || { rustix::process::setsid()?; Ok(()) }) }; }
 fn v(command: &mut Command) { let child = || { rustix::process::setsid() }; unsafe { command.pre_exec(child) }; }
+fn w() { let s = c"."; rustix::process::setsid(); }
+fn x() { let s = cr"\"; rustix::process::setsid(); let t = "q"; }
+/// A doc comment that holds setsid(); is no call.
+fn y() {}
 #[cfg(test)]
 mod tests { fn g() { setsid(); } }
 #[cfg(all(test, unix))]
@@ -545,6 +549,8 @@ fn k() { setpgid(0, 0); }
         ("u", "setsid"),
         ("v", "pre_exec"),
         ("v", "setsid"),
+        ("w", "setsid"),
+        ("x", "setsid"),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -592,6 +598,153 @@ fn k() { setpgid(0, 0); }
         seen("v", "setsid").outside,
         1,
         "in a closure bound to a name before the call: refused in the safe direction"
+    );
+}
+
+/// The reader that the scans share refuses each text that it cannot read, with a reason of its own
+/// for each, and reads each form of the lexer as the token it is.
+#[test]
+fn the_reader_refuses_each_text_it_cannot_read_and_reads_each_form_of_the_lexer() {
+    const BOM: char = '\u{feff}';
+    let call = "rustix::process::setsid()";
+    for (text, reason) in [
+        (
+            "fn a() { let s = \"unended; }".to_owned(),
+            source_scan::NOT_LEXED,
+        ),
+        ("fn a() { ) }".to_owned(), source_scan::NOT_LEXED),
+        ("fn a( {".to_owned(), source_scan::NOT_LEXED),
+        // The lexer reads an argument list that holds only a comment as one literal, and the
+        // compiler reads it as an empty list: no call is seen where the compiler makes one.
+        (
+            "fn a() { rustix::process::setsid(/*ERROR*/); }".to_owned(),
+            source_scan::UNKNOWN_LITERAL,
+        ),
+        // The compiler drops a first line `#!..` that no `[` follows, the lexer reads it as tokens,
+        // so a text with a quote on that line hides what stands after it from the lexer only.
+        (
+            format!("#!/x \"\n#[allow(unsafe_code)] fn a() {{ {call}; }}\n// \"\n"),
+            source_scan::SHEBANG,
+        ),
+        (
+            format!("{BOM}#!/x \"\nfn a() {{ {call}; }}\n// \"\n"),
+            source_scan::SHEBANG,
+        ),
+        (format!("#!\nfn a() {{ {call}; }}"), source_scan::SHEBANG),
+        (
+            format!("---\nfn a() {{ {call}; }}\n---\n"),
+            source_scan::DASH_LINE,
+        ),
+        (
+            format!("\n  ---\nfn a() {{ {call}; }}"),
+            source_scan::DASH_LINE,
+        ),
+    ] {
+        assert_eq!(
+            source_scan::read_tokens(&text).map(|tokens| tokens.len()),
+            Err(reason),
+            "`{text}`"
+        );
+    }
+    // A group that has no visible bracket is refused too; source text never makes one, so the
+    // stream is made here.
+    let invisible = proc_macro2::TokenStream::from(proc_macro2::TokenTree::Group(
+        proc_macro2::Group::new(proc_macro2::Delimiter::None, "a".parse().expect("a stream")),
+    ));
+    assert_eq!(
+        source_scan::flatten(invisible).map(|tokens| tokens.len()),
+        Err(source_scan::INVISIBLE_GROUP)
+    );
+    // An inner attribute at the start is no shebang, with or without a space, and a byte order
+    // mark is dropped.
+    for text in [
+        "#![allow(dead_code)]\nfn a() {}",
+        "#! [allow(dead_code)]\nfn a() {}",
+        "\u{feff}#![allow(dead_code)]\nfn a() {}",
+    ] {
+        assert!(source_scan::read_tokens(text).is_ok(), "`{text}`");
+    }
+    let word = |text: &str| Kind::Word(text.to_owned());
+    let literal = |text: &str| Kind::Literal(text.to_owned());
+    let punct = Kind::Punct;
+    let kinds = |text: &str| -> Vec<Kind> {
+        source_scan::read_tokens(text)
+            .expect(text)
+            .into_iter()
+            .map(|token| token.kind)
+            .collect()
+    };
+    // Names: a raw identifier is its name, a keyword is a word, a number is its source text, a
+    // lifetime is its quote and its name.
+    assert_eq!(kinds("r#name"), [word("name")]);
+    assert_eq!(kinds("fn r#fn"), [word("fn"), word("fn")]);
+    assert_eq!(
+        kinds("0 0_i32 1.5 0x10u8"),
+        [word("0"), word("0_i32"), word("1.5"), word("0x10u8")]
+    );
+    assert_eq!(
+        kinds("&'a x"),
+        [punct('&'), punct('\''), word("a"), word("x")]
+    );
+    // Groups are their brackets.
+    assert_eq!(
+        kinds("f(a)[b]{c}"),
+        [
+            word("f"),
+            punct('('),
+            word("a"),
+            punct(')'),
+            punct('['),
+            word("b"),
+            punct(']'),
+            punct('{'),
+            word("c"),
+            punct('}'),
+        ]
+    );
+    // Literals hold their decoded value: escapes and a line join are read, a raw string is as
+    // written, a C string has no terminating NUL, a byte and a character are one character.
+    assert_eq!(kinds("\"a\\x62c\""), [literal("abc")]);
+    assert_eq!(kinds("\"a\\u{62}c\""), [literal("abc")]);
+    assert_eq!(kinds("\"ab\\\n   cd\""), [literal("abcd")]);
+    assert_eq!(kinds("r\"a\\x62\""), [literal("a\\x62")]);
+    assert_eq!(kinds("r#\"a\"b\"#"), [literal("a\"b")]);
+    assert_eq!(kinds("b\"ab\""), [literal("ab")]);
+    assert_eq!(kinds("br\"a\\b\""), [literal("a\\b")]);
+    assert_eq!(kinds("c\"ab\""), [literal("ab")]);
+    assert_eq!(kinds("cr\"a\\\""), [literal("a\\")]);
+    assert_eq!(
+        kinds("'x' b'y' '\\n'"),
+        [literal("x"), literal("y"), literal("\n")]
+    );
+    // A comment holds nothing, a doc comment is the attribute that the lexer makes of it, and a
+    // comment's quote does not open a string.
+    assert_eq!(kinds("/* c \" */ // \"\nx"), [word("x")],);
+    assert_eq!(
+        kinds("/// d\nx"),
+        [
+            punct('#'),
+            punct('['),
+            word("doc"),
+            punct('='),
+            literal(" d"),
+            punct(']'),
+            word("x"),
+        ]
+    );
+    // Each token knows its line.
+    let lines: Vec<usize> = source_scan::read_tokens("fn a() {\n  b(\n  );\n}")
+        .expect("a text")
+        .iter()
+        .map(|token| token.line)
+        .collect();
+    assert_eq!(lines, [1, 1, 1, 1, 1, 2, 2, 3, 3, 4]);
+    // A directory that does not read is an error, not an empty list.
+    assert!(
+        source_scan::rust_files(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/absent_directory")
+        )
+        .is_err()
     );
 }
 
