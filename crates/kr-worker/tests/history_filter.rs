@@ -1009,8 +1009,10 @@ const fn told_as_a_count(reason: WithheldReason) -> bool {
 
 /// The neutral reason that hides from a
 /// device why a question or an approval was kept back arises from the three reasons that are not
-/// counted and from nothing else, and it is not counted. The walk covers every shape of scope
-/// that decides differently, every state, and a moment on each side of the bound.
+/// counted and from nothing else, and it is not counted. Each of the three is seen to become the
+/// neutral reason (or the entry is admitted), and none reaches a caller as itself. The walk covers
+/// every shape of scope that decides differently, every state, and a moment on each side of the
+/// bound.
 #[test]
 fn the_neutral_reason_arises_only_from_the_three_that_are_not_counted() {
     let named_question = question_id(7);
@@ -1021,6 +1023,7 @@ fn the_neutral_reason_arises_only_from_the_three_that_are_not_counted() {
         WithheldReason::OutsideTheVisibleScreen,
     ];
     let mut seen = std::collections::BTreeSet::new();
+    let mut neutral_from = std::collections::BTreeSet::new();
     for bound in [None, Some(CUTOFF_MS)] {
         for live_screen in [false, true] {
             for actions in [
@@ -1057,13 +1060,27 @@ fn the_neutral_reason_arises_only_from_the_three_that_are_not_counted() {
                         }
                     }
                     for answer in answers {
+                        // Each of the three reasons that are not counted reaches a caller as the
+                        // neutral reason or not at all, never as itself.
+                        if let Err(from) = base
+                            && not_counted.contains(&from)
+                        {
+                            assert!(
+                                matches!(answer, Ok(()) | Err(WithheldReason::NotNamedByTheGrant)),
+                                "{from} reached a caller as {answer:?}"
+                            );
+                        }
                         let Err(reason) = answer else { continue };
                         seen.insert(reason);
                         if reason == WithheldReason::NotNamedByTheGrant {
+                            let Err(from) = base else {
+                                panic!("the neutral reason came from {base:?}");
+                            };
                             assert!(
-                                matches!(base, Err(from) if not_counted.contains(&from)),
-                                "the neutral reason came from {base:?}"
+                                not_counted.contains(&from),
+                                "the neutral reason came from {from}"
                             );
+                            neutral_from.insert(from);
                         } else {
                             assert_eq!(Err(reason), base, "any other reason is the entry's own");
                         }
@@ -1094,6 +1111,54 @@ fn the_neutral_reason_arises_only_from_the_three_that_are_not_counted() {
             && seen.contains(&WithheldReason::NoSessionView),
         "the walk reaches both reasons the two functions give: {seen:?}"
     );
+    assert_eq!(
+        neutral_from,
+        not_counted.into_iter().collect(),
+        "the neutral reason arises from each of the three sources"
+    );
+}
+
+/// The owner's bound is the first moment, and the date is tested before the session view and the
+/// owner's own authority: the owner is admitted at moment 0 on every surface because no moment is
+/// before its bound, and a viewer that also lacks `session.view` is told the date's reason for
+/// what is before its bound and the missing right's reason for what is inside it.
+#[test]
+fn the_owners_bound_is_the_first_moment_and_the_date_is_tested_first() {
+    let scope_of_the_owner = ViewerScope::owner();
+    assert_eq!(
+        scope_of_the_owner.lower_bound_ms(),
+        Some(0),
+        "the owner reaches the first moment"
+    );
+    let owner = HistoryFilter::new(scope_of_the_owner);
+    let without_view = HistoryFilter::new(ViewerScope::from_grant(&grant(
+        scope(Some(CUTOFF_MS), false, &[], &[]),
+        &[ActionRight::FilesRead],
+    )));
+    for surface in [
+        Surface::EventPage,
+        Surface::LoadedConversation,
+        Surface::SemanticSnapshot,
+        Surface::VoiceContext,
+    ] {
+        for at_ms in [0, 1, CUTOFF_MS, u64::MAX] {
+            assert_eq!(
+                owner.admit_at(surface, at_ms),
+                Ok(()),
+                "{surface}: the owner reaches moment {at_ms}"
+            );
+        }
+        assert_eq!(
+            without_view.admit_at(surface, CUTOFF_MS - 1),
+            Err(WithheldReason::BeforeHistoryBound),
+            "{surface}: the date is tested before the session view"
+        );
+        assert_eq!(
+            without_view.admit_at(surface, CUTOFF_MS),
+            Err(WithheldReason::NoSessionView),
+            "{surface}: inside the bound the missing right decides"
+        );
+    }
 }
 
 /// A grant that reaches no retained history has every entry

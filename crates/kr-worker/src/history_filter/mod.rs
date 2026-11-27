@@ -173,6 +173,11 @@ impl WithheldReason {
     /// told how many entries lie off its visible screen, for the same reason. The neutral reason
     /// stands in for those three where a viewer is not told why, so it is not counted either.
     ///
+    /// One shape is counted that the sentences above do not cover: a grant with no bound and no
+    /// `session.view`. It has no date to test, so what it cannot see is [`Self::NoSessionView`] and
+    /// is counted. No path that serves a caller builds that shape today: a grant's null bound is
+    /// read as its own start before the grant reaches this filter.
+    ///
     /// The match has no wildcard: a reason added later has to be placed here.
     #[must_use]
     pub const fn is_counted(self) -> bool {
