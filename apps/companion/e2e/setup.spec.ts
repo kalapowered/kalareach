@@ -891,17 +891,54 @@ test.describe('the first-start assistant', () => {
           'the card during a fetch draws past its box'
         ).toEqual([])
 
-        // While the host does not answer: the control that asks again.
+        // While the host does not answer: the control that asks again. The card reads the setup
+        // every second while a fetch runs, and a read the host refuses takes the control that stops
+        // the fetch away, so a press on it is not a step of this case: the case waits for the
+        // control that asks again. A press made before that read has a case of its own below.
         await page.evaluate(() => {
           window.krTestHost?.setConnected(false)
         })
-        await card.getByTestId('setup-model-cancel').click()
         await expect(card.getByTestId('setup-model-retry')).toHaveText('Ask again')
         await footerHolds(page, 'the card while the host does not answer', card, footer, width)
         await capture(page, `setup-descriptions-footer-${size}-${width}-22.01`)
       })
     }
   }
+
+  // KR-REQ-22.01: a press on the control that stops a fetch, made after the host stopped answering
+  // and before the card read that, reaches the host and is refused in the host's words, and the
+  // read that follows leaves the one control that asks again. The card's reads are held, and held
+  // at the moment the host is lost, so that no read of the card can take the control away before
+  // the press.
+  test('refuses a press on the control that stops the fetch when the host stopped answering first, 390 wide', async ({
+    page
+  }) => {
+    await openSetup(page)
+    await step(page, 'host')
+    await sizeTo(page, 390, 844, LARGEST)
+    const card = page.getByTestId('setup-model')
+    const footer = card.locator('footer')
+
+    await card.getByTestId('setup-model-download').click()
+    await expect(card.getByTestId('setup-model-cancel')).toHaveText('Cancel the download')
+
+    const reads = await page.evaluateHandle(() => {
+      const host = window.krTestHost
+      if (!host) throw new Error('the harness has no scripted host')
+      const held = host.hold('descriptionSetup')
+      host.setConnected(false)
+      return held
+    })
+    await card.getByTestId('setup-model-cancel').click()
+    await expect(card.getByTestId('setup-model-refused')).toContainText('cannot be contacted')
+
+    await reads.evaluate((held) => {
+      held.release()
+    })
+    await expect(card.getByTestId('setup-model-retry')).toHaveText('Ask again')
+    await expect(card.getByTestId('setup-model-cancel')).toHaveCount(0)
+    await footerHolds(page, 'the card after a refused press', card, footer, 390)
+  })
 
   // KR-REQ-26.04: the four offers and the commands that carry them out stay inside the window at
   // the largest text size, on a wide window and a narrow one, in the runner's face: the terminal
