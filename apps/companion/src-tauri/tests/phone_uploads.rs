@@ -1677,8 +1677,9 @@ async fn kr_req_13_12_an_entry_of_another_version_is_left_with_its_copy() {
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12: a copy ends with its entry: after a published upload, for an upload found
-/// unrecoverable, for a copy a stopped process left half written, and for one no entry names.
+/// KR-REQ-13.12: a copy ends with its entry: after a published upload, for a copy a stopped process
+/// left half written, and for one no entry names. The copy of an upload found unrecoverable stays
+/// with its entry: its bytes may be the only copy the person has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_copy_that_no_upload_needs_is_removed_at_the_next_reach() {
     let adopted = Adopted::start(1).await;
@@ -1695,7 +1696,7 @@ async fn kr_req_13_12_a_copy_that_no_upload_needs_is_removed_at_the_next_reach()
     desk.restart(paired.clone()).await;
     assert_eq!(copies_in(&root), 0, "a published upload keeps no copy");
 
-    // Found unrecoverable: it cannot resume, so its copy is of no use.
+    // Found unrecoverable: it cannot resume, and its copy stays with its entry.
     let lost = kr_ipc::new_uuid();
     testing::keep(
         &root,
@@ -1716,7 +1717,12 @@ async fn kr_req_13_12_a_copy_that_no_upload_needs_is_removed_at_the_next_reach()
     std::fs::write(&staged, b"half").expect("the staged file");
     testing::keep_copy(&root, kr_ipc::new_uuid(), b"no entry");
     desk.restart(paired).await;
-    assert_eq!(copies_in(&root), 0, "no copy stands");
+    assert_eq!(
+        testing::read_copy(&root, lost),
+        Some(vec![0; 10]),
+        "the unrecoverable entry keeps its copy, and no other copy stands"
+    );
+    assert_eq!(copies_in(&root), 1, "no other copy stands");
     assert!(!staged.exists(), "the half-written file is removed");
     assert_eq!(
         open(&phone.companion)
@@ -4195,174 +4201,42 @@ async fn kr_req_13_12_a_late_reach_of_an_old_pairing_does_not_finish_its_own_can
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU1): a send that the start section refuses removes no copy but its own. A cleanup
-/// that records no cancel ended the first send's upload and its copy, a second send under the same
-/// key wrote a copy since, and the refused send leaves that copy. Each send waits on a gate of its
-/// own, so that the second cannot go on while the first is let go: the copy that is read after the
-/// first send's answer is the one the first send left.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_refused_send_leaves_the_copy_of_the_upload_that_took_its_key() {
-    use testing::Point;
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let first_bytes = vec![5_u8; 16];
-    let second_bytes = vec![6_u8; 16];
-    let first_gate = desk.hold_after_copy_for_test();
-    let after = testing::hold_at(key, Point::AfterCopy);
-    let first = {
-        let sent = request(
-            &adopted,
-            &first_bytes,
-            Arc::new(Held::new(first_bytes.clone())),
-            key,
-        );
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    after.until_passed(1).await;
-    desk.forgotten(paired.device_id);
-    settled(&desk).await;
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "the cleanup removed the first send's copy"
-    );
-    // The first send already holds its gate; the second is given one of its own.
-    let second_gate = desk.hold_after_copy_for_test();
-    let second = {
-        let sent = request(
-            &adopted,
-            &second_bytes,
-            Arc::new(Held::new(second_bytes.clone())),
-            key,
-        );
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    after.until_passed(2).await;
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(second_bytes.clone()),
-        "the second send wrote its copy"
-    );
-    first_gate.add_permits(1);
-    let refused = tokio::time::timeout(WATCHDOG, first)
-        .await
-        .expect("the first send answers")
-        .expect("the task ran");
-    assert!(refused.is_err(), "the first send was refused");
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(second_bytes),
-        "the refused send left the second send's copy"
-    );
-    second_gate.add_permits(1);
-    tokio::time::timeout(WATCHDOG, second)
-        .await
-        .expect("the second send answers")
-        .expect("the task ran")
-        .expect("the second upload publishes");
-    adopted.stop().await;
+/// How the first of two sends under one key is held while a cleanup comes.
+#[derive(Clone, Copy, PartialEq)]
+enum FirstSend {
+    /// The copy is placed and the send waits before its start, which is then refused.
+    AfterCopy,
+    /// The copy is written beside its name and held there, and the send's start is then refused.
+    Staged,
+    /// The copy is written beside its name and held there, and its write then fails.
+    StagedFails,
 }
 
-/// KR-REQ-13.12 (FU5): a copy is placed only while its own upload holds the key. A cleanup that
-/// records no cancel ended the first send's upload while its copy was written beside the copy's
-/// name, a second send under the same key placed its copy since, and the first send's copy is not
-/// given the name over it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_copy_written_for_an_ended_upload_is_not_placed_over_the_copy_of_the_upload_that_took_its_key()
- {
-    use testing::Point;
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let first_bytes = vec![5_u8; 16];
-    let second_bytes = vec![6_u8; 16];
-    // The second upload's sender is held at its first line, so that its copy stays where it was
-    // placed.
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let staged = testing::hold_at(key, Point::CopyStaged);
-    let first = {
-        let sent = request(
-            &adopted,
-            &first_bytes,
-            Arc::new(Held::new(first_bytes.clone())),
-            key,
-        );
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    staged.until_passed(1).await;
-    desk.forgotten(paired.device_id);
-    settled(&desk).await;
-    // The second send's thread is let through its own hold at once.
-    testing::hold_at(key, Point::CopyStaged).release();
-    let second = {
-        let sent = request(
-            &adopted,
-            &second_bytes,
-            Arc::new(Held::new(second_bytes.clone())),
-            key,
-        );
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    sender.until_passed(1).await;
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(second_bytes.clone()),
-        "the second send placed its copy"
-    );
-    staged.release();
-    let refused = tokio::time::timeout(WATCHDOG, first)
-        .await
-        .expect("the first send answers")
-        .expect("the task ran");
-    assert!(refused.is_err(), "the first send was refused");
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(second_bytes),
-        "the first send's copy was not placed over the second send's"
-    );
-    assert_eq!(
-        staged_copies_in(&folder(&phone)),
-        0,
-        "the first send's copy, which was not placed, is not left beside the name"
-    );
-    sender.release();
-    tokio::time::timeout(WATCHDOG, second)
-        .await
-        .expect("the second send answers")
-        .expect("the task ran")
-        .expect("the second upload publishes");
-    adopted.stop().await;
-}
-
-/// KR-REQ-13.12 (FU6): a send whose copy cannot be written leaves the copy and the place of the
-/// upload that took its key. A cleanup that records no cancel ended the first send's upload while
-/// its copy was written, a second send under the same key is admitted and has placed its copy, and
-/// the write of the first send's copy then fails.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_send_whose_copy_fails_leaves_the_copy_and_the_place_of_the_upload_that_took_its_key()
- {
+/// A cleanup that comes while the first send's copy is on its way holds the key until the send's
+/// task is over: no second send is admitted under the key meanwhile, the cleanup's work begins after
+/// the first send ended, and a send under the key after the cleanup has a pair of its own.
+async fn a_cleanup_holds_the_key_of_a_send_whose_copy_is_on_its_way(first_send: FirstSend) {
     use testing::{Fault, Point};
 
     let adopted = Adopted::start(1).await;
     let (phone, _control) = phone_for(&adopted).await;
     let desk = desk_of(&phone.companion);
     let paired = paired_of(&phone.companion).await;
+    let root = folder(&phone);
     let key = kr_ipc::new_uuid();
-    let first_bytes = vec![5_u8; 16];
-    let second_bytes = vec![6_u8; 16];
-    let staged = testing::hold_at(key, Point::CopyStaged);
+    let (first_bytes, second_bytes, third_bytes) = (vec![5_u8; 16], vec![6_u8; 16], vec![7_u8; 16]);
+    let gate = desk.hold_after_copy_for_test();
     let after = testing::hold_at(key, Point::AfterCopy);
+    let staged = testing::hold_at(key, Point::CopyStaged);
+    if first_send == FirstSend::AfterCopy {
+        staged.release();
+    } else {
+        gate.add_permits(2);
+    }
+    let waiting = testing::hold_at(key, Point::PlacingWaited);
+    let stopped = testing::hold_at(key, Point::Stopped);
+    let _fails =
+        (first_send == FirstSend::StagedFails).then(|| testing::arm(key, Fault::CopyFails));
     let first = {
         let sent = request(
             &adopted,
@@ -4373,55 +4247,115 @@ async fn kr_req_13_12_a_send_whose_copy_fails_leaves_the_copy_and_the_place_of_t
         let (desk, paired) = (Arc::clone(&desk), paired.clone());
         tokio::spawn(async move { desk.send(paired, sent).await })
     };
-    staged.until_passed(1).await;
+    if first_send == FirstSend::AfterCopy {
+        passed(&after, 1).await;
+    } else {
+        passed(&staged, 1).await;
+    }
     desk.forgotten(paired.device_id);
-    settled(&desk).await;
-    // The second send's thread is let through its own hold at once, and the send waits after its
-    // copy, admitted and not started.
-    testing::hold_at(key, Point::CopyStaged).release();
-    let second_gate = desk.hold_after_copy_for_test();
-    let second = {
-        let sent = request(
-            &adopted,
-            &second_bytes,
-            Arc::new(Held::new(second_bytes.clone())),
-            key,
-        );
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    after.until_passed(1).await;
+    passed(&waiting, 1).await;
     assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(second_bytes.clone()),
-        "the second send placed its copy"
+        stopped.passed(),
+        0,
+        "the cleanup's work does not begin while the first send's copy is on its way"
     );
-    let _fails = testing::arm(key, Fault::CopyFails);
-    staged.release();
-    let failed = tokio::time::timeout(WATCHDOG, first)
+    let second = request(
+        &adopted,
+        &second_bytes,
+        Arc::new(Held::new(second_bytes.clone())),
+        key,
+    );
+    let refused = within(
+        "the answer to a second send under a key that a cleanup holds",
+        desk.send(paired.clone(), second),
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "no second send is admitted under the key while the cleanup holds it"
+    );
+    let placed = (first_send == FirstSend::AfterCopy).then_some(first_bytes.clone());
+    assert_eq!(
+        testing::read_copy(&root, key),
+        placed,
+        "the refused second send removed and wrote no file"
+    );
+    if first_send == FirstSend::AfterCopy {
+        // One permit for the first send, and one for the send that comes after the cleanup.
+        gate.add_permits(2);
+    } else {
+        staged.release();
+    }
+    let ended = within("the first send's answer", first)
         .await
-        .expect("the first send answers")
         .expect("the task ran");
-    assert!(
-        failed.is_err(),
-        "the first send's copy could not be written"
+    assert!(ended.is_err(), "the first send is refused");
+    passed(&stopped, 1).await;
+    // The cleanup's work began after the first send's task was over, and it has removed nothing.
+    desk.sends_idle().await;
+    assert_eq!(
+        testing::read_copy(&root, key),
+        (first_send != FirstSend::StagedFails).then_some(first_bytes),
+        "the first send's own end left what the cleanup keeps"
     );
     assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(second_bytes),
-        "the first send left the second send's copy"
+        staged_copies_in(&root),
+        0,
+        "no copy is left beside the name"
     );
+    stopped.release();
+    settled(&desk).await;
+    assert_eq!(copies_in(&root), 0, "the cleanup removed the copy");
+    assert_eq!(entries_in(&root), 0, "and the entry");
     assert!(
-        desk.generation_for_test(key).is_some(),
-        "the first send left the second upload its place"
+        desk.generation_for_test(key).is_none(),
+        "and ended the upload"
     );
-    second_gate.add_permits(1);
-    tokio::time::timeout(WATCHDOG, second)
-        .await
-        .expect("the second send answers")
-        .expect("the task ran")
-        .expect("the second upload publishes");
+    let third = request(
+        &adopted,
+        &third_bytes,
+        Arc::new(Held::new(third_bytes.clone())),
+        key,
+    );
+    within(
+        "the upload of a send under the freed key to publish",
+        desk.send(paired, third),
+    )
+    .await
+    .expect("a send under the key after the cleanup publishes");
     adopted.stop().await;
+}
+
+/// KR-REQ-13.12 (FU1): a send that the start section refuses removes no file of another upload. A
+/// cleanup that comes while the first send waits after its copy holds the key until that send's task
+/// is over, so no second upload takes the key and no file of one upload is read as the other's: the
+/// second send is refused, the first send's start is refused when it goes on, the cleanup then
+/// removes the pair, and a send after the cleanup publishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_refused_send_leaves_the_copy_of_the_upload_that_took_its_key() {
+    a_cleanup_holds_the_key_of_a_send_whose_copy_is_on_its_way(FirstSend::AfterCopy).await;
+}
+
+/// KR-REQ-13.12 (FU5): a copy is placed only while its own upload holds the key. A cleanup that comes
+/// while the first send's copy is written beside the copy's name waits for that send's task, so the
+/// copy is placed before the cleanup's work and no second upload can take the key meanwhile: the
+/// second send is refused, the copy is the first send's until the cleanup removes it, and a send
+/// after the cleanup publishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_copy_written_for_an_ended_upload_is_not_placed_over_the_copy_of_the_upload_that_took_its_key()
+ {
+    a_cleanup_holds_the_key_of_a_send_whose_copy_is_on_its_way(FirstSend::Staged).await;
+}
+
+/// KR-REQ-13.12 (FU6): a send whose copy cannot be written leaves no file of another upload and takes
+/// no place of one. A cleanup that comes while the first send's copy is written holds the key until
+/// that send's task is over, so no second upload is admitted under it: the second send is refused,
+/// the write of the first send's copy fails, the cleanup removes what is left, and a send after the
+/// cleanup publishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_send_whose_copy_fails_leaves_the_copy_and_the_place_of_the_upload_that_took_its_key()
+ {
+    a_cleanup_holds_the_key_of_a_send_whose_copy_is_on_its_way(FirstSend::StagedFails).await;
 }
 
 /// KR-REQ-13.12 (FU8): a send whose copy cannot be written, while its own upload still holds the key,
@@ -4515,12 +4449,10 @@ async fn kr_req_13_12_a_panic_after_the_upload_started_leaves_its_copy() {
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU10): a send whose copy is placed, and whose directory flush then fails, leaves no
-/// copy when a cleanup stopped its upload before it started. The cleanup stops the admitted upload,
-/// which has no sender, and removes its files; the send places its copy under the key the upload
-/// still holds; the flush fails and the send ends its admission before the cleanup ends the upload.
-/// The upload never started, so the copy is the send's own to remove, and the cleanup then ends the
-/// upload.
+/// KR-REQ-13.12 (FU10): a send whose copy is placed, and whose directory flush then fails, leaves the
+/// pair it made to the cleanup that holds its upload. The cleanup waits for the send's task and
+/// removes the files after it, so the send's own end removes nothing; the cleanup then removes the
+/// copy the send placed and ends the upload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_send_whose_copy_flush_fails_after_a_cleanup_stopped_its_upload_leaves_no_copy()
  {
@@ -4533,6 +4465,7 @@ async fn kr_req_13_12_a_send_whose_copy_flush_fails_after_a_cleanup_stopped_its_
     let key = kr_ipc::new_uuid();
     let bytes = vec![5_u8; 16];
     let staged = testing::hold_at(key, Point::CopyStaged);
+    let waiting = testing::hold_at(key, Point::PlacingWaited);
     let removed = testing::hold_at(key, Point::ForgetRemoved);
     let flush = testing::arm(key, Fault::CopyFlushFails);
     let send = {
@@ -4540,43 +4473,43 @@ async fn kr_req_13_12_a_send_whose_copy_flush_fails_after_a_cleanup_stopped_its_
         let (desk, paired) = (Arc::clone(&desk), paired.clone());
         tokio::spawn(async move { desk.send(paired, sent).await })
     };
-    staged.until_passed(1).await;
-    // The cleanup has stopped the upload and removed its files, and has not ended it.
+    passed(&staged, 1).await;
     desk.forgotten(paired.device_id);
-    removed.until_passed(1).await;
+    passed(&waiting, 1).await;
     assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "the cleanup removed the files before the send placed its copy"
+        removed.passed(),
+        0,
+        "the cleanup removes no file while the copy is on its way"
     );
     staged.release();
-    let answered = tokio::time::timeout(WATCHDOG, send)
+    let answered = within("the send's answer", send)
         .await
-        .expect("the send answers")
         .expect("the task ran");
     assert!(
         answered.is_err(),
         "the flush of the copy's directory failed"
     );
+    passed(&removed, 1).await;
+    assert_eq!(
+        testing::read_copy(&folder(&phone), key),
+        None,
+        "the cleanup removed the copy the send placed"
+    );
     assert_eq!(
         desk.phase_for_test(key),
         Some("stopping"),
-        "the send left the upload held, stopped, for the cleanup that ends it"
+        "the cleanup holds the upload until it ends it"
     );
     drop(flush);
     removed.release();
     settled(&desk).await;
     desk.sends_idle().await;
     assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "the send left the copy it placed for an upload that never started"
-    );
-    assert_eq!(
         staged_copies_in(&folder(&phone)),
         0,
         "no copy is left beside the name"
     );
+    assert_eq!(entries_in(&folder(&phone)), 0, "no entry is left");
     assert!(
         desk.generation_for_test(key).is_none(),
         "the cleanup ended the upload"
@@ -4584,85 +4517,18 @@ async fn kr_req_13_12_a_send_whose_copy_flush_fails_after_a_cleanup_stopped_its_
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU11): a cleanup whose work panicked before it ended a never-started upload does
-/// not start that upload once the send has removed its copy. The cleanup stops the admitted upload
-/// and its work panics; the send places its copy and its flush fails, so the send ends its admission
-/// and removes the copy while the cleanup still holds the upload `Stopping`. The cleanup's
-/// resolution then ends the upload: a start would send from memory and write a journal entry that
-/// names a copy that is gone, which a later process cannot resume.
+/// KR-REQ-13.12 (FU11): a cleanup whose work panicked does not start an upload whose copy is not
+/// there. The cleanup waits for the send's task, so the send's own end, a failed directory flush,
+/// removes nothing; the cleanup's work begins after it, panics, and its resolution starts no sender
+/// for an upload with no copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_copy_was_removed() {
-    use testing::{Awaited, Fault, Point};
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let staged = testing::hold_at(key, Point::CopyStaged);
-    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let _flush = testing::arm(key, Fault::CopyFlushFails);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    staged.until_passed(1).await;
-    // The cleanup has stopped the upload, its work has panicked before it ended it, and its
-    // resolution has not run.
-    desk.forgotten(paired.device_id);
-    tail.until_arrived(1).await;
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("stopping"),
-        "the cleanup holds the upload"
-    );
-    staged.release();
-    let answered = tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    assert!(
-        answered.is_err(),
-        "the flush of the copy's directory failed"
-    );
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "the send removed the copy it placed"
-    );
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("stopping"),
-        "the send left the upload to the cleanup that holds it"
-    );
-    tail.release();
-    settled(&desk).await;
-    desk.sends_idle().await;
-    assert_ne!(
-        desk.phase_for_test(key),
-        Some("sending"),
-        "no start took an upload whose copy was removed"
-    );
-    assert!(
-        desk.generation_for_test(key).is_none(),
-        "the cleanup's resolution ended the upload"
-    );
-    assert_eq!(sender.passed(), 0, "no sender reached its first line");
-    assert_eq!(
-        entries_in(&folder(&phone)),
-        0,
-        "no journal entry names the copy that was removed"
-    );
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "no copy is left for the upload"
-    );
-    adopted.stop().await;
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: false,
+        fault: Some(testing::Fault::CopyFlushFails),
+        other_account: false,
+    })
+    .await;
 }
 
 /// `paired` as account `mark` on the connection numbered `after` links above its own.
@@ -4676,77 +4542,29 @@ fn on_account(paired: &Paired, mark: u8, after: u64) -> Paired {
     }
 }
 
-/// KR-REQ-13.12 (FU12): a cleanup whose work panicked ends an upload whose copy the send removed,
-/// also when no connection of the upload's account is there to start it on. The newest connection
-/// the desk knows belongs to another account, so the resolution has nothing to start; it ends the
-/// upload at once and does not leave it paused for a later reach.
+/// KR-REQ-13.12 (FU12): a cleanup whose work panicked resolves an upload whose send failed also when
+/// no connection of the upload's account is there to start it on. The newest connection the desk knows
+/// belongs to another account; the cleanup waits for the send's task and then resolves, and no sender
+/// starts for an upload with no copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_cleanup_ends_an_upload_whose_copy_was_removed_when_it_has_no_connection() {
-    use testing::{Awaited, Fault, Point};
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let first = on_account(&paired, 1, 0);
-    let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let staged = testing::hold_at(key, Point::CopyStaged);
-    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let _flush = testing::arm(key, Fault::CopyFlushFails);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
-        let (desk, first) = (Arc::clone(&desk), first.clone());
-        tokio::spawn(async move { desk.send(first, sent).await })
-    };
-    staged.until_passed(1).await;
-    // Another account's connection is the newest the desk knows for the host.
-    desk.host_reached(on_account(&paired, 2, 1));
-    settled(&desk).await;
-    desk.forgotten(paired.device_id);
-    tail.until_arrived(1).await;
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("stopping"),
-        "the cleanup holds the upload"
-    );
-    staged.release();
-    let answered = tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    assert!(
-        answered.is_err(),
-        "the flush of the copy's directory failed"
-    );
-    tail.release();
-    settled(&desk).await;
-    desk.sends_idle().await;
-    assert!(
-        desk.generation_for_test(key).is_none(),
-        "the cleanup's resolution ended the upload that has no copy and no connection"
-    );
-    assert_eq!(sender.passed(), 0, "no sender reached its first line");
-    assert_eq!(
-        entries_in(&folder(&phone)),
-        0,
-        "no journal entry names the copy that was removed"
-    );
-    adopted.stop().await;
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: false,
+        fault: Some(testing::Fault::CopyFlushFails),
+        other_account: true,
+    })
+    .await;
 }
 
-/// KR-REQ-13.12 (FU14): a reach that read a paused upload does not end it once a second cleanup
-/// holds it `Stopping`: the cleanup's resolution ends it, and until then its key is not free. A
-/// reach lists the upload paused and waits before its start; a second cleanup stops the upload
-/// and waits before its work; the send's copy flush fails, so the upload carries the mark that its
-/// copy was removed. The reach's start then finds the upload `Stopping` and leaves it with the
-/// cleanup that holds it, so that a new send under the key is refused and no copy of it is
-/// removed by the cleanup's `forget` afterwards.
+/// KR-REQ-13.12 (FU13b): a reach that read a paused upload does not end it once a second cleanup
+/// holds it. The upload is paused because its connection ended and the newest connection the desk
+/// knows belongs to another account. A reach of the upload's account lists it paused and waits
+/// before it starts it; a cleanup stops the upload and waits before its work. The reach then leaves
+/// the upload to the cleanup, no send is admitted under the key meanwhile, and the cleanup removes
+/// what the key holds and ends the upload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_stale_reach_does_not_end_a_marked_upload_that_a_second_cleanup_holds() {
-    use testing::{Fault, Point};
+async fn kr_req_13_12_a_stale_reach_does_not_end_an_upload_that_a_cleanup_holds() {
+    use testing::Point;
 
     let adopted = Adopted::start(1).await;
     let (phone, _control) = phone_for(&adopted).await;
@@ -4754,56 +4572,46 @@ async fn kr_req_13_12_a_stale_reach_does_not_end_a_marked_upload_that_a_second_c
     let paired = paired_of(&phone.companion).await;
     let first = on_account(&paired, 1, 0);
     let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let staged = testing::hold_at(key, Point::CopyStaged);
-    let claiming = testing::hold_at(key, Point::Claiming);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let _flush = testing::arm(key, Fault::CopyFlushFails);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+    let bytes = pattern(5);
+    let (content, gate, release) = gated(&bytes);
+    let sending = {
+        let sent = request(&adopted, &bytes, content, key);
         let (desk, first) = (Arc::clone(&desk), first.clone());
         tokio::spawn(async move { desk.send(first, sent).await })
     };
-    staged.until_passed(1).await;
+    gate.reached().await;
+    // The newest connection the desk knows belongs to another account, and the upload's own ends:
+    // the upload is paused with nothing to start it on.
     desk.host_reached(on_account(&paired, 2, 1));
     settled(&desk).await;
-    // The first cleanup stopped the upload and its work panicked: with no connection of the
-    // upload's account to start it on, the resolution paused it.
-    desk.forgotten(paired.device_id);
-    settled(&desk).await;
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("paused"),
-        "the first cleanup left the upload paused before its copy was placed"
-    );
+    first.session.transport().close();
+    gate.release();
+    drop(release);
+    until("the upload is paused", || {
+        desk.phase_for_test(key) == Some("paused")
+    })
+    .await;
+    let claiming = testing::hold_at(key, Point::Claiming);
+    let sender = testing::hold_at(key, Point::SenderStarting);
     // A reach of the upload's account lists it paused and waits before it starts it.
     let reach = {
         let (desk, again) = (Arc::clone(&desk), on_account(&paired, 1, 2));
         tokio::task::spawn_blocking(move || desk.host_reached(again))
     };
-    claiming.until_passed(1).await;
-    // A second cleanup stops the upload and waits before its work.
+    passed(&claiming, 1).await;
+    // A cleanup stops the upload and waits before its work.
     let stopped = testing::hold_at(key, Point::Stopped);
     desk.forgotten(paired.device_id);
-    stopped.until_passed(1).await;
+    passed(&stopped, 1).await;
     assert_eq!(
         desk.phase_for_test(key),
         Some("stopping"),
-        "the second cleanup holds the upload"
-    );
-    // The copy is placed, its flush fails, and the send removes it: the upload carries the mark.
-    staged.release();
-    let answered = tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    assert!(
-        answered.is_err(),
-        "the flush of the copy's directory failed"
+        "the cleanup holds the upload"
     );
     claiming.release();
-    reach.await.expect("the reach ran");
+    within("the reach's end", reach)
+        .await
+        .expect("the reach ran");
     assert_eq!(
         desk.phase_for_test(key),
         Some("stopping"),
@@ -4811,10 +4619,12 @@ async fn kr_req_13_12_a_stale_reach_does_not_end_a_marked_upload_that_a_second_c
     );
     let again = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
     assert!(
-        tokio::time::timeout(WATCHDOG, desk.send(first, again))
-            .await
-            .expect("the send answers")
-            .is_err(),
+        within(
+            "the answer to a send under a key that a cleanup holds",
+            desk.send(first, again)
+        )
+        .await
+        .is_err(),
         "the key is not free while the cleanup holds the upload"
     );
     stopped.release();
@@ -4822,230 +4632,71 @@ async fn kr_req_13_12_a_stale_reach_does_not_end_a_marked_upload_that_a_second_c
     desk.sends_idle().await;
     assert!(
         desk.generation_for_test(key).is_none(),
-        "the second cleanup ended the upload"
+        "the cleanup ended the upload"
     );
     assert_eq!(sender.passed(), 0, "no sender reached its first line");
     assert_eq!(
         entries_in(&folder(&phone)),
         0,
-        "no journal entry names the copy that was removed"
+        "the cleanup removed the entry"
     );
-    adopted.stop().await;
-}
-
-/// KR-REQ-13.12 (FU13): a never-started upload that a cleanup left paused, before its copy was
-/// placed, is not started by a later reach once the send has removed that copy. The newest
-/// connection the desk knows belongs to another account when the cleanup resolves, so the upload
-/// is paused and not started; the send then places its copy and its flush fails. The reach of the
-/// upload's own account finds it paused and ends it instead of sending it from memory.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_reach_does_not_start_a_paused_upload_whose_copy_was_removed() {
-    use testing::{Fault, Point};
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let first = on_account(&paired, 1, 0);
-    let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let staged = testing::hold_at(key, Point::CopyStaged);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let _flush = testing::arm(key, Fault::CopyFlushFails);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
-        let (desk, first) = (Arc::clone(&desk), first.clone());
-        tokio::spawn(async move { desk.send(first, sent).await })
-    };
-    staged.until_passed(1).await;
-    desk.host_reached(on_account(&paired, 2, 1));
-    settled(&desk).await;
-    // The cleanup stopped the upload and its work panicked: with no connection of the upload's
-    // account to start it on, the resolution paused it.
-    desk.forgotten(paired.device_id);
-    settled(&desk).await;
     assert_eq!(
-        desk.phase_for_test(key),
-        Some("paused"),
-        "the cleanup left the upload paused before its copy was placed"
+        copies_in(&folder(&phone)),
+        0,
+        "the cleanup removed the copy"
     );
-    staged.release();
-    let answered = tokio::time::timeout(WATCHDOG, send)
+    let ended = within("the first send's answer", sending)
         .await
-        .expect("the send answers")
         .expect("the task ran");
     assert!(
-        answered.is_err(),
-        "the flush of the copy's directory failed"
-    );
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "the send removed the copy it placed"
-    );
-    desk.host_reached(on_account(&paired, 1, 2));
-    settled(&desk).await;
-    desk.sends_idle().await;
-    assert_ne!(
-        desk.phase_for_test(key),
-        Some("sending"),
-        "no start took an upload whose copy was removed"
-    );
-    assert!(
-        desk.generation_for_test(key).is_none(),
-        "the reach ended the upload that has no copy"
-    );
-    assert_eq!(sender.passed(), 0, "no sender reached its first line");
-    assert_eq!(
-        entries_in(&folder(&phone)),
-        0,
-        "no journal entry names the copy that was removed"
+        ended.is_err(),
+        "the first send is not answered with a handle"
     );
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU15): a cleanup whose work panicked does not start a never-started upload whose
-/// copy a refused start removed. The send has placed its copy and waits before its start; the
-/// cleanup stops the upload and its work panics, so the upload is held `Stopping`; the send's start
-/// is refused for that and the send removes its copy. The cleanup's resolution then ends the upload:
-/// a start would send from memory and write a journal entry that names a copy that is gone, which a
-/// later process cannot resume.
+/// KR-REQ-13.12 (FU13): an upload whose copy was never placed is ended and a reach starts nothing for
+/// it. A cleanup waits for the send's copy; the copy's write fails, so neither copy nor entry exists
+/// when the work begins; the work panics. The newest connection the desk knows belongs to another
+/// account, so the resolution has nothing to start the upload on, and it ends the upload that has no
+/// copy instead of leaving it paused. A reach of the upload's own account then finds no upload and
+/// starts no sender.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_reach_starts_nothing_for_an_upload_whose_copy_was_never_placed() {
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: false,
+        fault: Some(testing::Fault::CopyFails),
+        other_account: true,
+    })
+    .await;
+}
+
+/// KR-REQ-13.12 (FU11b): a cleanup whose work panicked does not start an upload whose send was refused.
+/// The send's start is refused once the copy is placed, the cleanup's work begins only after that,
+/// and its resolution starts no sender for an upload with no copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_refused_send_removed_the_copy()
  {
-    use testing::{Awaited, Fault, Point};
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let gate = desk.hold_after_copy_for_test();
-    let after = testing::hold_at(key, Point::AfterCopy);
-    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    after.until_passed(1).await;
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(bytes.clone()),
-        "the send placed its copy"
-    );
-    // The cleanup has stopped the upload, its work has panicked before it ended it, and its
-    // resolution has not run.
-    desk.forgotten(paired.device_id);
-    tail.until_arrived(1).await;
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("stopping"),
-        "the cleanup holds the upload"
-    );
-    gate.add_permits(1);
-    let answered = tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    assert!(answered.is_err(), "the start of the send was refused");
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "the refused send removed the copy it placed"
-    );
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("stopping"),
-        "the send left the upload to the cleanup that holds it"
-    );
-    tail.release();
-    settled(&desk).await;
-    desk.sends_idle().await;
-    assert_ne!(
-        desk.phase_for_test(key),
-        Some("sending"),
-        "no start took an upload whose copy was removed"
-    );
-    assert!(
-        desk.generation_for_test(key).is_none(),
-        "the cleanup's resolution ended the upload"
-    );
-    assert_eq!(sender.passed(), 0, "no sender reached its first line");
-    assert_eq!(
-        entries_in(&folder(&phone)),
-        0,
-        "no journal entry names the copy that was removed"
-    );
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "no copy is left for the upload"
-    );
-    adopted.stop().await;
-}
-
-/// KR-REQ-13.12 (FU16): a send whose start is refused because a cleanup's resolution has started
-/// its upload meanwhile leaves the copy that a later process resumes that upload from. The
-/// cleanup's work panicked, its resolution started the upload while the send waited before its own
-/// start, and the sender is held at its first line, before its first journal entry names the copy.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_refused_send_leaves_the_copy_of_an_upload_that_a_cleanup_started() {
-    use testing::{Awaited, Fault, Point};
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let gate = desk.hold_after_copy_for_test();
-    let after = testing::hold_at(key, Point::AfterCopy);
-    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    after.until_passed(1).await;
-    desk.forgotten(paired.device_id);
-    tail.until_arrived(1).await;
-    tail.release();
-    sender.until_passed(1).await;
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("sending"),
-        "the cleanup's resolution started the upload"
-    );
-    gate.add_permits(1);
-    // The send's own start is refused, and the desk's task of the send ends; the send waits for the
-    // outcome of the upload that the desk sends.
-    desk.sends_idle().await;
-    let left = testing::read_copy(&folder(&phone), key);
-    sender.release();
-    assert_eq!(
-        left,
-        Some(bytes),
-        "the refused send left the copy of the upload that is sending"
-    );
-    tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran")
-        .expect("the upload that the cleanup started published");
-    until("the upload ends after its sender ran", || {
-        desk.generation_for_test(key).is_none()
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: false,
+        fault: None,
+        other_account: false,
     })
     .await;
-    settled(&desk).await;
-    desk.sends_idle().await;
-    adopted.stop().await;
+}
+
+/// KR-REQ-13.12 (FU16): a send whose start is refused while a cleanup holds its upload leaves what
+/// the cleanup keeps. The cleanup waits for the send, which waits after its copy, and starts no
+/// sender while the copy is on its way; after the send's refusal its work begins, and its resolution
+/// starts no sender for an upload with no copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_refused_send_leaves_the_copy_of_an_upload_that_a_cleanup_started() {
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: true,
+        fault: None,
+        other_account: false,
+    })
+    .await;
 }
 
 /// KR-REQ-13.12 (FU17): a send whose start is refused because the person cancelled its key while the
@@ -5178,64 +4829,18 @@ async fn kr_req_13_12_a_restarts_sweep_leaves_the_copy_of_a_key_whose_entry_came
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU19): a cleanup's resolution does not start an upload whose send is still writing
-/// its copy, so that no journal entry names a copy that never came. The cleanup stops the upload
-/// while its copy is staged, and its work panics; its resolution runs before the copy is placed. The
-/// copy's write then fails, and the send ends its admission. No sender starts, and no entry is
-/// written for a copy that does not exist.
+/// KR-REQ-13.12 (FU19): a cleanup's resolution does not start an upload whose send is still
+/// writing its copy, so that no journal entry names a copy that never came. The cleanup waits for the
+/// send's task; the copy's write fails, so neither copy nor entry exists when the work begins; the
+/// work panics and no sender starts for the upload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_resolution_does_not_start_an_upload_whose_copy_is_not_placed_yet() {
-    use testing::{Awaited, Fault, Point};
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let staged = testing::hold_at(key, Point::CopyStaged);
-    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
-    let decided = testing::hold_at(key, Point::DecisionDone);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let _fails = testing::arm(key, Fault::CopyFails);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    staged.until_passed(1).await;
-    // The cleanup has stopped the upload and its work has panicked; its resolution runs while the
-    // copy is still being written.
-    desk.forgotten(paired.device_id);
-    tail.until_arrived(1).await;
-    tail.release();
-    decided.until_passed(1).await;
-    staged.release();
-    let answered = tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    sender.release();
-    settled(&desk).await;
-    desk.sends_idle().await;
-    assert!(answered.is_err(), "the write of the copy failed");
-    assert_eq!(
-        entries_in(&folder(&phone)),
-        0,
-        "no journal entry names the copy that never came"
-    );
-    assert_eq!(
-        sender.passed(),
-        0,
-        "no sender started for an upload with no copy"
-    );
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "no copy is left for the upload"
-    );
-    adopted.stop().await;
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: false,
+        fault: Some(testing::Fault::CopyFails),
+        other_account: false,
+    })
+    .await;
 }
 
 /// KR-REQ-13.12 (FU20): a sender that a stop took over removes no file of the upload. The host
@@ -5294,58 +4899,18 @@ async fn kr_req_13_12_a_stopped_sender_removes_no_file_of_the_upload_a_cleanup_h
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU21): a send whose own start finds the upload started already by a cleanup's
-/// resolution answers the upload's outcome, not a cancel. The cleanup's work panicked, its resolution
-/// started the upload while the send waited before its own start, and the sender is held at its first
-/// line. The send waits while the desk sends, and answers the handle once the upload publishes.
+/// KR-REQ-13.12 (FU21): a send whose upload a cleanup holds is answered after the cleanup's join, not
+/// before: the send waits after its copy, the cleanup waits for it and starts nothing meanwhile, and
+/// the send is refused when it goes on. The newest connection belongs to another account, so the
+/// resolution that follows has nothing to start the upload on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_send_whose_upload_a_cleanup_started_answers_the_uploads_outcome() {
-    use testing::{Awaited, Fault, Point};
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let bytes = vec![5_u8; 16];
-    let gate = desk.hold_after_copy_for_test();
-    let after = testing::hold_at(key, Point::AfterCopy);
-    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
-    let sender = testing::hold_at(key, Point::SenderStarting);
-    let _panics = testing::arm(key, Fault::PanicInWork);
-    let send = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    after.until_passed(1).await;
-    desk.forgotten(paired.device_id);
-    tail.until_arrived(1).await;
-    tail.release();
-    sender.until_passed(1).await;
-    assert_eq!(
-        desk.phase_for_test(key),
-        Some("sending"),
-        "the cleanup's resolution started the upload"
-    );
-    // The send's own start is refused, and the desk's task of the send ends.
-    gate.add_permits(1);
-    desk.sends_idle().await;
-    // A send that answers a cancel answers within a moment of the refusal.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let finished = send.is_finished();
-    sender.release();
-    let answered = tokio::time::timeout(WATCHDOG, send)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    assert!(
-        !finished,
-        "the send waits for the upload that the desk sends"
-    );
-    answered.expect("the upload that the cleanup started published");
-    settled(&desk).await;
-    adopted.stop().await;
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: true,
+        fault: None,
+        other_account: true,
+    })
+    .await;
 }
 
 /// KR-REQ-13.12 (FU7): a panic in the desk's task of a send leaves no upload admitted with no
@@ -5396,68 +4961,17 @@ async fn kr_req_13_12_a_panic_in_the_task_of_a_send_leaves_no_admitted_upload() 
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU1b): a send that the start section refuses, under a key that no upload holds but
-/// whose entry is kept, leaves the copy: the entry names it, and it is not the refused send's. A
-/// cleanup that records no cancel ended the send's upload, and a record of another upload was kept
-/// under the key since. The record is written into the folder, as a restart's finding is.
+/// KR-REQ-13.12 (FU1b): a send whose task panics after its copy is placed leaves the pair that the
+/// cleanup holding its upload keeps: the cleanup waits for the task, the entry and the copy stand
+/// until its work begins, and no sender starts for an upload with no copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_refused_send_leaves_the_copy_a_kept_entry_names() {
-    use testing::Point;
-
-    let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
-    let desk = desk_of(&phone.companion);
-    let paired = paired_of(&phone.companion).await;
-    let key = kr_ipc::new_uuid();
-    let sent_bytes = vec![5_u8; 16];
-    let kept_bytes = vec![6_u8; 32];
-    let gate = desk.hold_after_copy_for_test();
-    let after = testing::hold_at(key, Point::AfterCopy);
-    let sending = {
-        let sent = request(
-            &adopted,
-            &sent_bytes,
-            Arc::new(Held::new(sent_bytes.clone())),
-            key,
-        );
-        let (desk, paired) = (Arc::clone(&desk), paired.clone());
-        tokio::spawn(async move { desk.send(paired, sent).await })
-    };
-    after.until_passed(1).await;
-    desk.forgotten(paired.device_id);
-    settled(&desk).await;
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        None,
-        "the cleanup removed the send's copy"
-    );
-    testing::keep(
-        &folder(&phone),
-        key,
-        paired.environment_id,
-        paired.device_id,
-        None,
-        net_support::on_the_host(&adopted.host),
-        Some(kr_protocol::ids::TransferId::new(kr_ipc::new_uuid())),
-        testing::Got::Begun,
-        32,
-        Held::new(kept_bytes.clone()).digest(),
-        testing::Where::Copy,
-    );
-    testing::keep_copy(&folder(&phone), key, &kept_bytes);
-    gate.add_permits(1);
-    let refused = tokio::time::timeout(WATCHDOG, sending)
-        .await
-        .expect("the send answers")
-        .expect("the task ran");
-    assert!(refused.is_err(), "the send was refused");
-    assert_eq!(
-        testing::read_copy(&folder(&phone), key),
-        Some(kept_bytes),
-        "the refused send left the copy the kept entry names"
-    );
-    assert_eq!(entries_in(&folder(&phone)), 1, "and the entry");
-    adopted.stop().await;
+    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+        after_copy: false,
+        fault: Some(testing::Fault::PanicInSend),
+        other_account: false,
+    })
+    .await;
 }
 
 /// KR-REQ-13.12 (FU3): an upload belongs to the desk from its admission. A send whose caller is
@@ -6539,10 +6053,12 @@ async fn kr_req_13_12_a_cancel_by_another_account_before_the_entry_is_kept_marks
         first_line.passed() >= 1
     })
     .await;
+    // The entry of a send that keeps a copy is written before the copy is named, so it is there
+    // when the sender starts; the sender has not yet written its own first line to it.
     assert_eq!(
         entries_in(&folder(&phone)),
-        0,
-        "the sender has kept no entry yet"
+        1,
+        "the entry was written before the copy was named"
     );
 
     let cancelling = {
@@ -6558,7 +6074,9 @@ async fn kr_req_13_12_a_cancel_by_another_account_before_the_entry_is_kept_marks
         !desk.is_cancelled(key),
         "a cancel by another account marks nothing"
     );
-    let answer = cancelling.await.expect("the task ran");
+    let answer = within("the cancel's answer", cancelling)
+        .await
+        .expect("the task ran");
     assert_eq!(
         answer.err().map(|error| error.message),
         Some(companion_tauri::open_transfers::NO_OPEN_UPLOAD.to_owned()),
@@ -7334,10 +6852,26 @@ async fn kr_req_13_12_a_cancel_while_the_copy_is_written_stops_the_upload_from_s
     })
     .await
     .expect("the copy is written");
-    desk.cancel(paired.who(), Some(paired), key)
-        .await
-        .expect("the cancel is answered");
+    // The cancel waits for the task that places the copy, which the case holds after the copy: it
+    // finds no sender to stop and does not answer before the task is over.
+    let waiting = testing::hold_at(key, testing::Point::PlacingWaited);
+    let cancel = {
+        let (desk, paired) = (Arc::clone(&desk), paired.clone());
+        tokio::spawn(async move { desk.cancel(paired.who(), Some(paired), key).await })
+    };
+    passed(&waiting, 1).await;
+    assert!(
+        !cancel.is_finished(),
+        "the cancel does not answer while the task that places the copy is held"
+    );
     gate.add_permits(1);
+    within(
+        "the cancel's answer once the copy's task is released",
+        cancel,
+    )
+    .await
+    .expect("the task ran")
+    .expect("the cancel is answered");
 
     let told = tokio::time::timeout(WATCHDOG, sending)
         .await
@@ -7458,10 +6992,12 @@ async fn kr_req_13_12_a_cancel_before_the_key_is_registered_refuses_the_send_and
         let (desk, paired) = (Arc::clone(&desk), paired.clone());
         tokio::spawn(async move { desk.send(paired, sent).await })
     };
-    let answer = desk
-        .cancel(paired.who(), Some(paired), key)
-        .await
-        .expect("a cancel of a key nothing holds is answered");
+    let answer = within(
+        "the answer to a cancel of a key that nothing holds",
+        desk.cancel(paired.who(), Some(paired), key),
+    )
+    .await
+    .expect("a cancel of a key nothing holds is answered");
     assert_eq!(answer.state, "forgotten");
     gate.add_permits(1);
 
@@ -8476,6 +8012,14 @@ async fn settled(desk: &Desk) {
         .expect("the desk's own tasks end");
 }
 
+/// Waits for `wait`, for at most the watchdog. A wait that never ends fails the case with a message
+/// that names `what` it waited for, so that no case stands.
+async fn within<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(WATCHDOG, wait)
+        .await
+        .unwrap_or_else(|_| panic!("waited {WATCHDOG:?} for {what}"))
+}
+
 /// Account 2's upload is refused for the count, the freeing stops the first of account 1's two
 /// uploads and is held there, and the wanting upload is cancelled to its answer. Then the freeing is
 /// let go and the desk is left to settle.
@@ -9174,5 +8718,498 @@ async fn kr_req_13_12_the_status_is_refused_after_the_last_local_record_ends() {
             "no record holds the transfer after the draft was {ending}"
         );
     }
+    adopted.stop().await;
+}
+
+/// Waits, within the watchdog, until `count` threads have come to the hold.
+async fn passed(hold: &testing::Hold, count: usize) {
+    tokio::time::timeout(WATCHDOG, hold.until_passed(count))
+        .await
+        .expect("the operation comes to the place the case holds");
+}
+
+/// An entry that asked for its reservation and never got an identifier, with its copy, left in the
+/// folder before a reach. `held` names the pairing in force as its owner, or an identity that no
+/// record of the host names.
+async fn reach_over_an_entry_with_no_identifier(held: bool) {
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let paired = paired_of(&phone.companion).await;
+    let desk = desk_of(&phone.companion);
+    let root = folder(&phone);
+    let key = kr_ipc::new_uuid();
+    let (environment_id, device_id) = if held {
+        (paired.environment_id, paired.device_id)
+    } else {
+        (
+            kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid()),
+            kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
+        )
+    };
+    testing::keep(
+        &root,
+        key,
+        environment_id,
+        device_id,
+        None,
+        net_support::on_the_host(&adopted.host),
+        None,
+        testing::Got::Beginning,
+        10,
+        Held::new(vec![0; 10]).digest(),
+        testing::Where::Copy,
+    );
+    testing::keep_copy(&root, key, &[0; 10]);
+    tokio::time::timeout(WATCHDOG, desk.restart(paired))
+        .await
+        .expect("the reach ends");
+    assert_eq!(
+        testing::read_copy(&root, key),
+        Some(vec![0; 10]),
+        "the copy of an upload that never got an identifier stays"
+    );
+    assert_eq!(entries_in(&root), 1, "its entry stays");
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12 (F6): the copy of an upload whose reservation was asked for and never answered stays
+/// at a reach when no record of the host names its identity: the bytes may be the only copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_reach_keeps_the_copy_of_an_entry_that_never_got_an_identifier_when_no_record_names_its_identity()
+ {
+    reach_over_an_entry_with_no_identifier(false).await;
+}
+
+/// KR-REQ-13.12 (F6): the same for an entry of the pairing in force, which the page offers to cancel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_reach_keeps_the_copy_of_an_entry_that_never_got_an_identifier_when_its_identity_is_held()
+ {
+    reach_over_an_entry_with_no_identifier(true).await;
+}
+
+/// KR-REQ-13.12 (F6): a published upload's copy is still spare: the host holds the bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_reach_still_removes_the_copy_of_a_published_entry() {
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let paired = paired_of(&phone.companion).await;
+    let desk = desk_of(&phone.companion);
+    let root = folder(&phone);
+    let (published, bytes) = published_with_a_lost_answer(&adopted, &phone).await;
+    tokio::time::timeout(WATCHDOG, desk.restart(paired.clone()))
+        .await
+        .expect("the first reach ends");
+    testing::keep_copy(&root, published, &bytes);
+    assert_eq!(copies_in(&root), 1, "the stray copy is there");
+    tokio::time::timeout(WATCHDOG, desk.restart(paired))
+        .await
+        .expect("the second reach ends");
+    assert_eq!(copies_in(&root), 0, "a published upload keeps no copy");
+    adopted.stop().await;
+}
+
+/// What a case sets up before a cleanup's work panics.
+#[derive(Clone, Copy)]
+struct PanickingCleanup {
+    /// The copy is placed and the send waits before its start; otherwise the copy is written beside
+    /// its name and held there.
+    after_copy: bool,
+    /// The fault of the send's own end. With none the send's start is refused, because the cleanup
+    /// holds the upload stopped.
+    fault: Option<testing::Fault>,
+    /// The newest connection the desk knows belongs to another account of the host, so that the
+    /// cleanup's resolution has no connection to start the upload on.
+    other_account: bool,
+}
+
+/// A cleanup whose work will panic comes while a send's copy is on its way. The cleanup waits for the
+/// send's task and does not begin its work, decide or start a sender until the task is over; the
+/// send's own end removes nothing; and when the work has panicked and the cleanup's resolution has
+/// run, no sender has started for an upload whose copy does not exist.
+async fn a_cleanup_whose_work_panics_waits_for_the_send(setup: PanickingCleanup) {
+    use testing::{Awaited, Fault, Point};
+
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let desk = desk_of(&phone.companion);
+    let paired = paired_of(&phone.companion).await;
+    let root = folder(&phone);
+    let sender_of = if setup.other_account {
+        on_account(&paired, 1, 0)
+    } else {
+        paired.clone()
+    };
+    let key = kr_ipc::new_uuid();
+    let bytes = vec![5_u8; 16];
+    let gate = desk.hold_after_copy_for_test();
+    let after = testing::hold_at(key, Point::AfterCopy);
+    let staged = testing::hold_at(key, Point::CopyStaged);
+    if setup.after_copy {
+        staged.release();
+    } else {
+        gate.add_permits(1);
+    }
+    let waiting = testing::hold_at(key, Point::PlacingWaited);
+    let stopped = testing::hold_at(key, Point::Stopped);
+    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
+    let sender = testing::hold_at(key, Point::SenderStarting);
+    let _panics = testing::arm(key, Fault::PanicInWork);
+    let _fault = setup.fault.map(|fault| testing::arm(key, fault));
+    let send = {
+        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let (desk, sender_of) = (Arc::clone(&desk), sender_of.clone());
+        tokio::spawn(async move { desk.send(sender_of, sent).await })
+    };
+    if setup.after_copy {
+        passed(&after, 1).await;
+    } else {
+        passed(&staged, 1).await;
+    }
+    if setup.other_account {
+        // Another account's connection is the newest the desk knows for the host.
+        desk.host_reached(on_account(&paired, 2, 1));
+        settled(&desk).await;
+    }
+    desk.forgotten(paired.device_id);
+    passed(&waiting, 1).await;
+    assert_eq!(
+        desk.phase_for_test(key),
+        Some("stopping"),
+        "the cleanup holds the upload while it waits for the copy"
+    );
+    assert_eq!(
+        stopped.passed(),
+        0,
+        "the cleanup's work does not begin while the copy is on its way"
+    );
+    assert_eq!(
+        sender.passed(),
+        0,
+        "no sender starts while the copy is on its way"
+    );
+    if setup.after_copy {
+        gate.add_permits(1);
+    } else {
+        staged.release();
+    }
+    let ended = within("the send's answer", send)
+        .await
+        .expect("the task ran");
+    assert!(
+        ended.is_err(),
+        "the send of a stopped upload is not answered with a handle"
+    );
+    passed(&stopped, 1).await;
+    // The cleanup's work begins after the send's task is over, and nothing is removed yet.
+    desk.sends_idle().await;
+    let placed = !matches!(setup.fault, Some(Fault::CopyFails));
+    assert_eq!(
+        testing::read_copy(&root, key).is_some(),
+        placed,
+        "the send's own end left what the cleanup keeps"
+    );
+    assert_eq!(
+        entries_in(&root),
+        usize::from(placed),
+        "the entry of an admitted upload exists once its copy is placed"
+    );
+    stopped.release();
+    // The work panics before the decision.
+    arrived(&tail, 1).await;
+    tail.release();
+    settled(&desk).await;
+    let phase = desk.phase_for_test(key);
+    assert_ne!(
+        phase,
+        Some("stopping"),
+        "the cleanup's resolution ended its stop"
+    );
+    if !placed {
+        // The send's own end removed nothing and set no mark, because the cleanup kept the pair.
+        // Nothing else ends an upload whose copy was never placed: the resolution reads the folder.
+        assert_eq!(
+            phase, None,
+            "an upload whose copy was never placed stays held after the resolution"
+        );
+        // A reach of the upload's account afterwards finds nothing to start.
+        desk.host_reached(Paired {
+            link: sender_of.link + 2,
+            ..sender_of.clone()
+        });
+        settled(&desk).await;
+        assert_eq!(sender.passed(), 0, "a reach started a sender with no copy");
+        assert_eq!(copies_in(&root), 0, "no copy is there");
+        assert_eq!(entries_in(&root), 0, "no entry is there");
+    }
+    if phase == Some("sending") {
+        passed(&sender, 1).await;
+        assert!(
+            testing::read_copy(&root, key).is_some(),
+            "the resolution started a sender for an upload whose copy does not exist"
+        );
+    }
+    sender.release();
+    settled(&desk).await;
+    desk.sends_idle().await;
+    adopted.stop().await;
+}
+
+/// What ends a send of an admitted upload by its own fault, with its copy placed or not.
+#[derive(Clone, Copy)]
+enum SendEnd {
+    /// The start is refused because a cleanup holds the upload stopped.
+    Refused,
+    /// The directory flush after the copy's rename fails: the copy is placed and the write fails.
+    Flush,
+    /// The task of the send panics after the copy is placed.
+    Panic,
+}
+
+/// A forget stops an admitted upload whose copy is on its way, and the send then ends by `end`. The
+/// forget has marked the upload kept before it waits for the copy, so the send's own end removes
+/// neither the entry nor the copy: both stand when the forget's work begins, and the work removes
+/// them.
+async fn a_forget_at_the_sends_own_end(end: SendEnd) {
+    use testing::{Fault, Point};
+
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let desk = desk_of(&phone.companion);
+    let paired = paired_of(&phone.companion).await;
+    let root = folder(&phone);
+    let key = kr_ipc::new_uuid();
+    let bytes = vec![5_u8; 16];
+    let staged = testing::hold_at(key, Point::CopyStaged);
+    let waiting = testing::hold_at(key, Point::PlacingWaited);
+    let stopped = testing::hold_at(key, Point::Stopped);
+    let _fault = match end {
+        SendEnd::Refused => None,
+        SendEnd::Flush => Some(testing::arm(key, Fault::CopyFlushFails)),
+        SendEnd::Panic => Some(testing::arm(key, Fault::PanicInSend)),
+    };
+    let send = {
+        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let (desk, paired) = (Arc::clone(&desk), paired.clone());
+        tokio::spawn(async move { desk.send(paired, sent).await })
+    };
+    passed(&staged, 1).await;
+    desk.forgotten(paired.device_id);
+    passed(&waiting, 1).await;
+    staged.release();
+    passed(&stopped, 1).await;
+    assert_eq!(
+        testing::read_copy(&root, key),
+        Some(bytes),
+        "the send's own end left the copy the forget kept"
+    );
+    assert_eq!(entries_in(&root), 1, "and its entry");
+    stopped.release();
+    settled(&desk).await;
+    let answered = tokio::time::timeout(WATCHDOG, send)
+        .await
+        .expect("the send answers")
+        .expect("the task ran");
+    assert!(answered.is_err(), "the stopped send is refused");
+    assert_eq!(copies_in(&root), 0, "the forget's work removed the copy");
+    assert_eq!(entries_in(&root), 0, "and the entry");
+    assert!(
+        desk.generation_for_test(key).is_none(),
+        "and ended the upload"
+    );
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12 (F7): a send whose start is refused by the cleanup that holds its upload stopped
+/// removes nothing of the pair the cleanup keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_start_is_refused() {
+    a_forget_at_the_sends_own_end(SendEnd::Refused).await;
+}
+
+/// KR-REQ-13.12 (F7): the same when the write of the copy fails after the rename.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_copy_write_fails() {
+    a_forget_at_the_sends_own_end(SendEnd::Flush).await;
+}
+
+/// KR-REQ-13.12 (F7): the same when the send's task panics.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_task_panics() {
+    a_forget_at_the_sends_own_end(SendEnd::Panic).await;
+}
+
+/// KR-REQ-13.12 (F7): the entry of an admitted upload is on disk before its copy is given its name,
+/// so a crash between the two leaves an entry and no copy, never a copy and no entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_the_entry_of_an_admitted_upload_is_written_before_its_copy_is_named() {
+    use testing::Point;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let desk = desk_of(&phone.companion);
+    let paired = paired_of(&phone.companion).await;
+    let root = folder(&phone);
+    let key = kr_ipc::new_uuid();
+    let bytes = vec![5_u8; 16];
+    let before = testing::hold_at(key, Point::BeforePlace);
+    let sender = testing::hold_at(key, Point::SenderStarting);
+    let send = {
+        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let (desk, paired) = (Arc::clone(&desk), paired.clone());
+        tokio::spawn(async move { desk.send(paired, sent).await })
+    };
+    passed(&before, 1).await;
+    assert_eq!(entries_in(&root), 1, "the entry is on disk");
+    assert_eq!(
+        testing::read_copy(&root, key),
+        None,
+        "the copy has no name yet"
+    );
+    assert_eq!(staged_copies_in(&root), 1, "the copy waits beside its name");
+    before.release();
+    passed(&sender, 1).await;
+    assert_eq!(
+        testing::read_copy(&root, key),
+        Some(bytes),
+        "the copy is placed"
+    );
+    sender.release();
+    tokio::time::timeout(WATCHDOG, send)
+        .await
+        .expect("the send answers")
+        .expect("the task ran")
+        .expect("the upload publishes");
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12 (F7): a forget waits for the copy of an admitted upload before it removes any file:
+/// the copy is placed, and the work then removes the entry and the copy, so none is placed after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_forget_waits_for_the_copy_of_an_admitted_upload_before_it_removes_its_files()
+ {
+    use testing::Point;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let desk = desk_of(&phone.companion);
+    let paired = paired_of(&phone.companion).await;
+    let root = folder(&phone);
+    let key = kr_ipc::new_uuid();
+    let bytes = vec![5_u8; 16];
+    let staged = testing::hold_at(key, Point::CopyStaged);
+    let waiting = testing::hold_at(key, Point::PlacingWaited);
+    let stopped = testing::hold_at(key, Point::Stopped);
+    let send = {
+        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let (desk, paired) = (Arc::clone(&desk), paired.clone());
+        tokio::spawn(async move { desk.send(paired, sent).await })
+    };
+    passed(&staged, 1).await;
+    desk.forgotten(paired.device_id);
+    passed(&waiting, 1).await;
+    assert_eq!(
+        stopped.passed(),
+        0,
+        "the forget's work does not begin while the copy is on its way"
+    );
+    staged.release();
+    passed(&stopped, 1).await;
+    assert_eq!(
+        testing::read_copy(&root, key),
+        Some(bytes),
+        "the copy was placed before the work began"
+    );
+    stopped.release();
+    settled(&desk).await;
+    let answered = tokio::time::timeout(WATCHDOG, send)
+        .await
+        .expect("the send answers")
+        .expect("the task ran");
+    assert!(answered.is_err(), "the stopped send is refused");
+    assert_eq!(copies_in(&root), 0, "no copy is left");
+    assert_eq!(entries_in(&root), 0, "no entry is left");
+    assert_eq!(staged_copies_in(&root), 0, "no staged copy is left");
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12 (F7): a cancel that comes while the copy is on its way joins it the same way, so the
+/// cancel's removal comes after the placement and no pair is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_cancel_while_the_copy_is_on_its_way_leaves_no_pair() {
+    use testing::Point;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let desk = desk_of(&phone.companion);
+    let paired = paired_of(&phone.companion).await;
+    let root = folder(&phone);
+    let key = kr_ipc::new_uuid();
+    let bytes = vec![5_u8; 16];
+    let staged = testing::hold_at(key, Point::CopyStaged);
+    let waiting = testing::hold_at(key, Point::PlacingWaited);
+    let stopped = testing::hold_at(key, Point::Stopped);
+    let send = {
+        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let (desk, paired) = (Arc::clone(&desk), paired.clone());
+        tokio::spawn(async move { desk.send(paired, sent).await })
+    };
+    passed(&staged, 1).await;
+    let cancel = {
+        let (desk, paired) = (Arc::clone(&desk), paired.clone());
+        tokio::spawn(async move { desk.cancel(paired.who(), Some(paired), key).await })
+    };
+    passed(&waiting, 1).await;
+    assert_eq!(
+        stopped.passed(),
+        0,
+        "the cancel's work does not begin while the copy is on its way"
+    );
+    staged.release();
+    passed(&stopped, 1).await;
+    stopped.release();
+    tokio::time::timeout(WATCHDOG, cancel)
+        .await
+        .expect("the cancel answers")
+        .expect("the task ran")
+        .expect("the cancel is done");
+    settled(&desk).await;
+    let answered = tokio::time::timeout(WATCHDOG, send)
+        .await
+        .expect("the send answers")
+        .expect("the task ran");
+    assert!(answered.is_err(), "the cancelled send is refused");
+    assert_eq!(copies_in(&root), 0, "no copy is left");
+    assert_eq!(entries_in(&root), 0, "no entry is left");
+    assert_eq!(staged_copies_in(&root), 0, "no staged copy is left");
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12 (F7): a send whose copy fails to be named, with no cleanup involved, removes its own
+/// entry and its own copy, and its upload leaves the desk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_failed_copy_write_removes_the_sends_own_entry_and_copy() {
+    use testing::Fault;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let desk = desk_of(&phone.companion);
+    let paired = paired_of(&phone.companion).await;
+    let root = folder(&phone);
+    let key = kr_ipc::new_uuid();
+    let bytes = vec![5_u8; 16];
+    let _flush = testing::arm(key, Fault::CopyFlushFails);
+    let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+    let answered = tokio::time::timeout(WATCHDOG, desk.send(paired, sent))
+        .await
+        .expect("the send answers");
+    assert!(answered.is_err(), "the copy's write failed");
+    desk.sends_idle().await;
+    assert_eq!(copies_in(&root), 0, "the send's own copy is removed");
+    assert_eq!(entries_in(&root), 0, "and its own entry");
+    assert_eq!(staged_copies_in(&root), 0, "no staged copy is left");
+    assert!(
+        desk.generation_for_test(key).is_none(),
+        "the upload left the desk"
+    );
     adopted.stop().await;
 }

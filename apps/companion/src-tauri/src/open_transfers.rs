@@ -173,7 +173,7 @@ struct Found {
     left: usize,
     /// Copies that no entry file names, of any layout.
     orphans: Vec<Uuid>,
-    /// Copies of entries that are over or cannot be resumed: published, or never given an identifier.
+    /// Copies of entries that are over: published, so the host holds their bytes.
     spent: Vec<Uuid>,
     /// Files a process that stopped was writing.
     staged: Vec<PathBuf>,
@@ -226,6 +226,8 @@ impl Store {
                 return Err(error);
             }
         };
+        #[cfg(feature = "testing")]
+        testing::pause(key, testing::Point::BeforePlace);
         let placed = crate::drafts::place(&staged, &to).map_err(|fault| fault.error);
         #[cfg(feature = "testing")]
         let placed = placed.and_then(|()| testing::copy_flush(key));
@@ -444,6 +446,14 @@ struct Live {
     progress: watch::Sender<Progress>,
     outcome: watch::Sender<Option<Outcome>>,
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// The desk's task that keeps the copy of this upload's content and starts it, stored in the
+    /// admission's own section of the gate, so that no gate section sees a held upload without it.
+    /// A barrier takes it with the sender's handle, awaits it after the sender and never aborts it.
+    placing: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// A forget or a replaced pairing took the upload: set under the gate before the sender is
+    /// stopped, never cleared, kept in memory only. The send's own end then removes neither the
+    /// entry nor the copy, which the barrier's work settles.
+    kept: AtomicBool,
     phase: Mutex<Phase>,
     /// The reservation was kept as asked for: whatever the answer, a new plan may not ask again.
     beginning_kept: AtomicBool,
@@ -509,6 +519,8 @@ impl Live {
             progress: watch::channel(Progress::default()).0,
             outcome: watch::channel(None).0,
             task: Mutex::new(None),
+            placing: Mutex::new(None),
+            kept: AtomicBool::new(false),
             phase: Mutex::new(Phase::Admitted),
             beginning_kept: AtomicBool::new(beginning_kept),
             issued: Mutex::new(None),
@@ -690,10 +702,11 @@ pub struct Who {
 }
 
 impl UploadFile {
-    /// Whether the entry is over or cannot be resumed: published, or never given an identifier.
+    /// Whether the entry is over: published, so the host holds the bytes. An entry that asked for its
+    /// reservation and never got an identifier is not over, whichever identity it names: its copy
+    /// may be the only one the person has, and it stays with its entry.
     fn is_spent(&self) -> bool {
         self.reached == Reached::Published
-            || (self.reached == Reached::Beginning && self.transfer_id.is_none())
     }
 
     /// Whether the entry is this device's own on `paired`'s host, kept under the sign-in in force.
@@ -853,13 +866,16 @@ impl Work {
 }
 
 impl Work {
-    fn spawn(self: &Arc<Self>, task: impl std::future::Future<Output = ()> + Send + 'static) {
+    fn spawn(
+        self: &Arc<Self>,
+        task: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> tauri::async_runtime::JoinHandle<()> {
         self.running.fetch_add(1, Ordering::AcqRel);
         let counted = Counted(Arc::clone(self));
         tauri::async_runtime::spawn(async move {
             let _counted = counted;
             task.await;
-        });
+        })
     }
 }
 
@@ -957,18 +973,20 @@ impl Registry {
         Ok(())
     }
 
-    /// Removes the copy under `live`'s key when it is `live`'s: `live` is the upload held for the
-    /// key, or none is held and the key has no entry. A cleanup that records no cancel can end an
-    /// upload and let its key be used again, and the copy under the key is then the new upload's.
+    /// Removes the entry and the copy under `live`'s key when they are `live`'s: `live` is the upload
+    /// held for the key. Where none is held, what the key has is a pair that a forget kept or an
+    /// upload that took the key made, and it is not this send's to remove. A cleanup that records no
+    /// cancel can end an upload and let its key be used again, and the files under the key are then
+    /// the new upload's.
     /// Under the gate, so that a new upload cannot be admitted and write between the check and the
     /// removal. A removal that fails is not reported: the copy can stay.
-    fn remove_copy_of(&self, store: &Store, live: &Arc<Live>) {
-        let ours = match self.held.get(&live.key) {
-            Some(held) => Arc::ptr_eq(held, live),
-            None => store.entry(live.key).is_none(),
-        };
+    fn remove_files_of(&self, store: &Store, live: &Arc<Live>) {
+        let ours = self
+            .held
+            .get(&live.key)
+            .is_some_and(|held| Arc::ptr_eq(held, live));
         if ours {
-            let _ = store.remove_copy(live.key);
+            let _ = store.remove(live.key);
         }
     }
 
@@ -981,13 +999,20 @@ impl Registry {
     /// phase and the task it makes leaves the upload held with no sender, and nothing here ends
     /// that. An upload that no start moved has its copy, if it had one, removed in any phase, and
     /// leaves the desk here only while it is `Admitted`. A cleanup that stopped it holds it
-    /// `Stopping` until the cleanup ends it, and a copy this send placed after the cleanup removed
-    /// the files goes. An upload that stays held then carries `copy_gone`: its send failed before
+    /// `Stopping` until the cleanup ends it, and the cleanup waits for the task that places the copy,
+    /// so no copy is placed after it removed the files. A cleanup that keeps the pair of a forgotten
+    /// or replaced pairing sets `kept` first, and this send then removes nothing. An upload that
+    /// stays held after its send failed carries `copy_gone`: its send failed before
     /// any start, and no start takes it. The mark does not say that no content remains (a
     /// `Keeping::Path` upload keeps its file, and a removal that failed leaves the copy). Unless a
     /// cancel is owed, the cleanup's resolution ends it, and so does the next start of a paused
     /// upload on a connection of its account and of the pairing in force.
     fn drop_admitted(&mut self, store: &Store, live: &Arc<Live>) {
+        // A forget or a replaced pairing took the upload: what the send placed is the barrier's to
+        // settle, and the send's own end removes nothing.
+        if live.kept.load(Ordering::Acquire) {
+            return;
+        }
         let ours = self
             .held
             .get(&live.key)
@@ -995,7 +1020,7 @@ impl Registry {
         if ours && live.started.load(Ordering::Acquire) {
             return;
         }
-        self.remove_copy_of(store, live);
+        self.remove_files_of(store, live);
         if ours {
             if *locked(&live.phase) == Phase::Admitted {
                 self.held.remove(&live.key);
@@ -1044,6 +1069,12 @@ struct Turn {
     key: Uuid,
     _held: tokio::sync::OwnedMutexGuard<()>,
 }
+
+/// The sender's handle and the handle of the task that places the copy, taken by a stop.
+type StoppedTasks = (
+    Option<tauri::async_runtime::JoinHandle<()>>,
+    Option<tauri::async_runtime::JoinHandle<()>>,
+);
 
 /// What a barrier does under the key's turn, once the sender is over.
 enum Job {
@@ -1200,15 +1231,18 @@ impl Drop for Stopped<'_> {
 /// **Locks, in order.** `registry` (the gate); inside it only `Live.task`, `Live.phase`,
 /// `Live.generation`, the immutable `Live.owner` and `Live.key`, and the atomic `Live.published`;
 /// then `sessions`, `verdicts` and `root`. No helper takes the gate again when its caller holds it:
-/// it is handed the guard. `Live.file` is never taken under the gate and the gate is never taken
-/// inside `Live::change`, so the gate reads `owner` and `published`, not the entry. The gate is
+/// it is handed the guard. `Live.file` is taken under the gate only by the write of a send's entry
+/// in `keep_and_start` and by the read of an upload's source in `lacks_its_copy`, and the gate is
+/// never taken inside `Live::change`, so the gate reads `owner` and `published`, not the entry.
+/// `Live.placing` is taken under the gate with `Live.task`, and
+/// `Live.kept` is set under it. The gate is
 /// held across no `.await` and across no write of an entry; it covers a read of the folder, which
 /// admission needs to be one step with the count, a barrier's read of the key's entry when it holds
 /// no upload for the key, which its decision needs to be one step with the stop, and the removal of
 /// the orphaned copies that
 /// `restart` makes (each a flush), which is what stops `restart` from removing the copy a send has
 /// just made, and the removal of the copy of a send whose start was refused or whose copy failed
-/// (`Registry::remove_copy_of`), which is what stops it from removing the copy of an upload that
+/// (`Registry::remove_files_of`), which is what stops it from removing the copy of an upload that
 /// took its key. It also covers the rename that gives a send's copy its name, with the check of the
 /// key's owner before it, and the flush of the directory that makes the name durable after it
 /// (`Store::write_copy`): on Windows that rename is tried again while a scanner holds the file, for
@@ -1391,11 +1425,15 @@ impl Desk {
     /// the sender ends and pauses nothing if it is still running. The upload is not cancelled: a
     /// restart of a stored upload still resumes it. Until its owner has ended it or set it paused
     /// again the upload is `Stopping`, and no start is accepted for it.
-    fn stop(registry: &Registry, key: Uuid) -> Option<tauri::async_runtime::JoinHandle<()>> {
-        let live = registry.held.get(&key)?;
+    ///
+    /// It answers the sender's handle and the handle of the task that places the upload's copy.
+    fn stop(registry: &Registry, key: Uuid) -> StoppedTasks {
+        let Some(live) = registry.held.get(&key) else {
+            return (None, None);
+        };
         live.generation.fetch_add(1, Ordering::AcqRel);
         *locked(&live.phase) = Phase::Stopping;
-        locked(&live.task).take()
+        (locked(&live.task).take(), locked(&live.placing).take())
     }
 
     /// Whether the person cancelled the upload `key` in this process: the commands look before they
@@ -1465,14 +1503,18 @@ impl Desk {
             .entry((paired.environment_id, paired.device_id))
             .or_default()
             .observe(Connection::of(&paired));
-        locked(&self.registry).admit(&store, &live, &paired.who())?;
         // From its admission the upload is the desk's: its copy and its start are a task of the
         // desk's own, so that a caller that is dropped meanwhile leaves the upload started and not
         // admitted with no sender. The caller waits for the task's answer.
         let (told, answer) = tokio::sync::oneshot::channel();
         {
-            let (desk, live) = (Arc::clone(self), Arc::clone(&live));
-            self.sends.spawn(async move {
+            // The admission and the task's handle are one section of the gate, so that a barrier
+            // that sees the held upload finds the handle with it.
+            let mut registry = locked(&self.registry);
+            registry.admit(&store, &live, &paired.who())?;
+            let (desk, own) = (Arc::clone(self), Arc::clone(&live));
+            let placing = self.sends.spawn(async move {
+                let live = own;
                 // A panic ends the send before it is decided: the upload is not left admitted with no
                 // sender, and the caller is answered.
                 let answered =
@@ -1485,6 +1527,7 @@ impl Desk {
                         });
                 let _ = told.send(answered);
             });
+            *locked(&live.placing) = Some(placing);
         }
         answer
             .await
@@ -1519,7 +1562,14 @@ impl Desk {
                         .held
                         .get(&key)
                         .is_some_and(|held| Arc::ptr_eq(held, &own));
-                    Ok(holds.then_some(registry))
+                    if !holds {
+                        return Ok(None);
+                    }
+                    // The entry is written before the copy is given its name, as the sender's own
+                    // first write would: a crash between the two leaves an entry and no copy, never
+                    // a copy with no entry.
+                    own.change(&copied, |file| file.reached = Reached::Beginning)?;
+                    Ok(Some(registry))
                 })
             })
             .await
@@ -1561,13 +1611,22 @@ impl Desk {
                 .entry((paired.environment_id, paired.device_id))
                 .or_default()
                 .observe(Connection::of(paired));
+            let held = registry
+                .held
+                .get(&key)
+                .is_some_and(|held| Arc::ptr_eq(held, live));
             let started = self.start_under(&mut registry, live, Connection::of(paired), false);
-            // A refused send ends its admission like one that failed before its start: a cleanup may
-            // have ended this upload and let the key be used again, and then the copy is another
-            // upload's and stays. An upload that a start moved to `Sending` meanwhile keeps its
-            // copy, and one that a cleanup still holds loses it and is never started.
+            // A refused send ends its admission like one that failed before its start. A start that
+            // refuses an upload of an obsolete pairing ends the upload itself, in this section, and
+            // the pair under the key is then this send's own: it is removed here. Otherwise an
+            // upload that a start moved to `Sending` meanwhile keeps its copy, and one that a
+            // cleanup still holds is never started.
             if !started {
-                registry.drop_admitted(store, live);
+                if held && !registry.held.contains_key(&key) && !live.kept.load(Ordering::Acquire) {
+                    let _ = store.remove(key);
+                } else {
+                    registry.drop_admitted(store, live);
+                }
             }
             // An upload that another start moved to `Sending` first, a cleanup's resolution, is the
             // desk's to send and publish, and this send answers its outcome.
@@ -2426,7 +2485,7 @@ impl Desk {
         let turn = self.turn(key).await;
         #[cfg(feature = "testing")]
         testing::gate(key, testing::Awaited::BeforeOwed).await;
-        let (held, handle) = {
+        let (held, sender, placing) = {
             let registry = locked(&self.registry);
             let held = registry.held.get(&key).cloned();
             if !job.owed(self, key, held.as_ref()) {
@@ -2441,13 +2500,29 @@ impl Desk {
             {
                 return Answered::Skipped;
             }
-            (held, Self::stop(&registry, key))
+            // A forget or a replaced pairing keeps the pair of an upload that is held. The mark is
+            // set after the wait for the key's turn and before the sender and the placing task are
+            // joined, so the send's own end, which may come at once, removes nothing.
+            if matches!(job, Job::Forget { .. } | Job::Supersede { .. })
+                && let Some(live) = &held
+            {
+                live.kept.store(true, Ordering::Release);
+            }
+            let (sender, placing) = Self::stop(&registry, key);
+            (held, sender, placing)
         };
-        if let Some(handle) = handle {
+        if let Some(handle) = sender {
             handle.abort();
             #[cfg(feature = "testing")]
             testing::note(key, testing::Point::CancelWaiting);
             let _ = handle.await;
+        }
+        // The task that places the copy is awaited and never aborted, with the key's turn held and
+        // no gate held: its work is the local copy's own, and it takes no turn.
+        if let Some(placing) = placing {
+            #[cfg(feature = "testing")]
+            testing::note(key, testing::Point::PlacingWaited);
+            let _ = placing.await;
         }
         #[cfg(feature = "testing")]
         testing::pause(key, testing::Point::Stopped);
@@ -2786,7 +2861,10 @@ impl Desk {
     ///
     /// An upload that carries `copy_gone` (its send failed before any start, so no start takes it)
     /// and whose cancel is not owed is ended, neither started nor paused; the mark does not say that
-    /// no content remains. One whose cancel is owed takes the path below.
+    /// no content remains. So is an upload that a barrier resolves and whose copy is not there
+    /// ([`Self::lacks_its_copy`]): a cleanup that kept the pair made the send's own end remove
+    /// nothing and set no mark, and the folder is what says the copy never came. One whose cancel is
+    /// owed takes the path below.
     ///
     /// An upload that nothing owes is started on the newest connection of its account when that is
     /// newer than every connection `used` names. An upload whose cancel is owed, or one that a reach
@@ -2823,10 +2901,14 @@ impl Desk {
         let seen = live.reached.load(Ordering::Acquire);
         let owed =
             registry.cancelled.contains(&live.key) || live.cancel_asked.load(Ordering::Acquire);
-        // An upload that carries `copy_gone` is never started, because its send failed before any
-        // start: with no cancel owed it ends here, and is neither paused for a later start nor
-        // started. With a cancel owed it takes the path below.
-        if live.copy_gone.load(Ordering::Acquire) && !owed {
+        // An upload that carries `copy_gone`, or that a barrier resolves and whose copy is not
+        // there, is never started, because its send failed before any start: with no cancel owed
+        // it ends here, and is neither paused for a later start nor started. With a cancel owed it
+        // takes the path below.
+        if (live.copy_gone.load(Ordering::Acquire)
+            || (generation.is_none() && self.lacks_its_copy(live)))
+            && !owed
+        {
             Self::end_under(&mut registry, live, Outcome::Cancelled);
             return;
         }
@@ -2855,6 +2937,26 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// Whether `live` keeps its content in a copy that is not there. It is read from the folder, under
+    /// the gate, as the sender's own end reads and removes files there (`end_removing_as`,
+    /// `Registry::drop_admitted`), and not from `copy_gone`, which a send that a cleanup kept the pair
+    /// of does not set. The caller is a barrier that holds the key's turn, and the task that places
+    /// the copy is over: a copy that was not placed by now does not come.
+    fn lacks_its_copy(&self, live: &Arc<Live>) -> bool {
+        if live.file().source != Source::Copy {
+            return false;
+        }
+        if live.copy_pending.load(Ordering::Acquire) {
+            return true;
+        }
+        let Ok(store) = self.store() else {
+            return false;
+        };
+        [COPY_EXTENSION, UPLOAD_EXTENSION]
+            .iter()
+            .any(|extension| matches!(store.path(live.key, extension).try_exists(), Ok(false)))
     }
 
     /// Gives the upload `live` to a fresh decision: a task of the desk's own that takes the key's
@@ -3078,14 +3180,37 @@ impl Desk {
     /// Resolves once none of the tasks the desk started for itself is running, so that a suite reads
     /// what they left only when they are over. A send's own task, which keeps the copy of the
     /// content and starts the upload, is not among them: it is counted by [`Desk::sends_idle`], so
-    /// that a case can hold a send before its start and wait for the rest of the desk's work.
+    /// that a case can hold a send before its start and wait for the rest of the desk's work. It
+    /// waits for at most [`testing::WAIT_BOUND`].
+    ///
+    /// # Panics
+    ///
+    /// When a task of the desk still runs at the end of the bound.
     pub async fn idle(&self) {
-        self.work.idle().await;
+        let waited = tokio::time::timeout(testing::WAIT_BOUND, self.work.idle()).await;
+        assert!(
+            waited.is_ok(),
+            "a task that the desk started for itself still ran {:?} after the case began to wait \
+             for the desk's tasks to end: it waits for something that no case released",
+            testing::WAIT_BOUND
+        );
     }
 
-    /// Resolves once no send is between its admission and its start or its refusal.
+    /// Resolves once no send is between its admission and its start or its refusal. It waits for at
+    /// most [`testing::WAIT_BOUND`].
+    ///
+    /// # Panics
+    ///
+    /// When a send is still between its admission and its start or its refusal at the end of the
+    /// bound.
     pub async fn sends_idle(&self) {
-        self.sends.idle().await;
+        let waited = tokio::time::timeout(testing::WAIT_BOUND, self.sends.idle()).await;
+        assert!(
+            waited.is_ok(),
+            "a send was still between its admission and its start or its refusal {:?} after the \
+             case began to wait for the sends to end: it waits for something that no case released",
+            testing::WAIT_BOUND
+        );
     }
 
     /// Holds every send at the top of `send`, before it is admitted, until the returned gate is
@@ -3238,6 +3363,13 @@ pub mod testing {
         /// A send has written the copy of its content beside the copy's name and has not placed it
         /// there. Held, the blocking thread that writes it goes no further until released.
         CopyStaged,
+        /// A send has written the entry of its upload and holds the gate, and has not yet given its
+        /// copy its name. Held, the blocking thread that places the copy goes no further until
+        /// released.
+        BeforePlace,
+        /// A barrier waits for the task that places the copy of the upload it stopped. Noted, never
+        /// held.
+        PlacingWaited,
         /// A barrier has removed the files of a key it forgets and has not yet ended the upload held
         /// for it. Held, the barrier goes no further until released.
         ForgetRemoved,
@@ -3278,9 +3410,15 @@ pub mod testing {
         BeforeSender,
     }
 
+    /// The longest that a case waits at a hold or a gate, or for the desk's tasks to end, before the
+    /// wait fails with a message that names what it waited for. A case whose schedule can no longer
+    /// reach the event it waits for ends this way instead of standing.
+    pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
     /// The operations that came to an [`Awaited`] place, and whether they may go on.
     #[derive(Default)]
     pub struct Gate {
+        label: String,
         arrived: AtomicUsize,
         open: AtomicBool,
         changed: tokio::sync::Notify,
@@ -3299,10 +3437,23 @@ pub mod testing {
             }
         }
 
-        /// Waits until `count` operations have come to the place.
+        /// Waits until `count` operations have come to the place, for at most [`WAIT_BOUND`].
+        ///
+        /// # Panics
+        ///
+        /// When fewer than `count` operations came within the bound.
         pub async fn until_arrived(&self, count: usize) {
-            self.wait_until(|| self.arrived.load(Ordering::Acquire) >= count)
-                .await;
+            let waited = tokio::time::timeout(
+                WAIT_BOUND,
+                self.wait_until(|| self.arrived.load(Ordering::Acquire) >= count),
+            )
+            .await;
+            assert!(
+                waited.is_ok(),
+                "waited {WAIT_BOUND:?} for {count} operation(s) to come to {}, and {} came",
+                self.label,
+                self.arrived.load(Ordering::Acquire)
+            );
         }
 
         /// Lets every operation at the place go on, and every one that comes later.
@@ -3319,7 +3470,10 @@ pub mod testing {
     /// Holds every operation that comes to `point` for the upload `key`, without blocking its
     /// thread, until the gate is released.
     pub fn hold_awaited(key: Uuid, point: Awaited) -> Arc<Gate> {
-        let gate = Arc::new(Gate::default());
+        let gate = Arc::new(Gate {
+            label: format!("the place {point:?} of the upload {key}"),
+            ..Gate::default()
+        });
         GATES
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -3462,6 +3616,7 @@ pub mod testing {
     /// The threads that came to a [`Point`], and whether they may go on.
     #[derive(Default)]
     pub struct Hold {
+        label: String,
         state: Mutex<(usize, bool)>,
         changed: Condvar,
     }
@@ -3503,11 +3658,24 @@ pub mod testing {
             self.state.lock().unwrap_or_else(PoisonError::into_inner).0
         }
 
-        /// Waits until `count` threads have come to the point.
+        /// Waits until `count` threads have come to the point, for at most [`WAIT_BOUND`].
+        ///
+        /// # Panics
+        ///
+        /// When fewer than `count` threads came within the bound.
         pub async fn until_passed(&self, count: usize) {
-            while self.passed() < count {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
+            let waited = tokio::time::timeout(WAIT_BOUND, async {
+                while self.passed() < count {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            assert!(
+                waited.is_ok(),
+                "waited {WAIT_BOUND:?} for {count} thread(s) to come to {}, and {} came",
+                self.label,
+                self.passed()
+            );
         }
 
         /// Lets every thread at the point go on, and every one that comes later.
@@ -3524,7 +3692,10 @@ pub mod testing {
     /// Stops every thread that comes to `point` for the upload `key` until the hold is released, and
     /// counts it.
     pub fn hold_at(key: Uuid, point: Point) -> Arc<Hold> {
-        let hold = Arc::new(Hold::default());
+        let hold = Arc::new(Hold {
+            label: format!("the point {point:?} of the upload {key}"),
+            ..Hold::default()
+        });
         HOLDS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
