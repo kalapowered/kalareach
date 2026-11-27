@@ -1423,7 +1423,7 @@ pub const TABLE: &[Group] = &[
     // draft-revisions
     Group {
         class: Class::Pending(
-            "a draft's revision, which a device echoes to bind an update or an attachment: it counts every change the draft takes, among them the attachment binding that the worker's claim and its outcome both do, so a counted change exists that the owner is not shown (the guard that shows another principal's draft as gone is draft_of in the transfer service, held by the case another_principals_draft_and_a_gone_draft_are_refused_alike_and_the_draft_stands); whether it can be kept as it is, and where the copy that goes to the plugin broker leads, is not read",
+            "a draft's revision, which a device echoes to bind an update or an attachment: it counts every change the draft takes, among them the attachment binding that the worker's claim and its outcome both do, so a counted change exists that the owner is not shown (draft_of in the transfer service refuses another principal's call in the same words as for a draft that was never made, and the case another_principals_draft_and_a_gone_draft_are_refused_alike_and_the_draft_stands holds that refusal and that it leaves the draft's revision as it was, not that the revision counts only changes its reader is shown); whether it can be kept as it is, and where the copy that goes to the plugin broker leads, is not read",
         ),
         owner: Some(Owner::WorkerNumbering),
         fields: &[
@@ -1464,7 +1464,7 @@ pub const TABLE: &[Group] = &[
     // attention-gap
     Group {
         class: Class::Kept {
-            reason: "the first and last position of a range of the attention change log that went missing: it is shown only to a caller whose history reaches every moment, and such a caller may read every position of the environment, so the numbers count nothing it may not see; the attention tests hold the guard in the case a_viewer_with_a_bound_is_shown_no_range_that_went_missing",
+            reason: "where a range of one source's records or of the attention change log that the host can no longer read begins, and the first position present again after it (not the last position that is missing, and none when nothing after the range can be read): a gap is shown only to a caller whose history reaches every moment, and such a caller may read every position of the environment, so the numbers count nothing it may not see; the case a_viewer_with_a_bound_is_shown_no_range_that_went_missing holds this for the omitted ranges of visit.changed, and attention.read applies the same rule through the viewer's sees_gap, which that case does not exercise",
             readers: "attention.read and the omitted range of visit.changed, both of which need a history that reaches every moment; no text names a number",
             unread_holders: &[],
         },
@@ -1508,7 +1508,7 @@ pub const TABLE: &[Group] = &[
     // description-provenance
     Group {
         class: Class::Kept {
-            reason: "the context revision and the first and last event cursor of one session's description, counted by the worker of that session from 0: they count nothing outside the session, and they reach a caller only when its history reaches the whole session, and generated text only through the session's own description or the voice description, which dates generated text at the session's creation; the controller's history_reaches_the_session holds the guard for the whole session, and its describe tests hold it in the case generated_text_reaches_only_a_caller_whose_history_covers_the_whole_session",
+            reason: "the context revision and the first and last event cursor of one session's description: the daemon's description service counts the revision for that session from 0 in its context tracker, and the worker supplies the cursors with the session's events, so neither counts anything outside the session; they reach a caller only when its history reaches the whole session, and generated text only through the session's own description or the voice description, which dates generated text at the session's creation; the controller's history_reaches_the_session carries the guard for the whole session, and the case generated_text_reaches_only_a_caller_whose_history_covers_the_whole_session holds that guard's boundary and the access to generated text, not every provenance field and not the voice description",
             readers: "session.describe for a caller whose history reaches the session, and the voice description, admitted on the session's creation date",
             unread_holders: &[],
         },
@@ -1534,7 +1534,7 @@ pub const TABLE: &[Group] = &[
     // question-revisions
     Group {
         class: Class::Kept {
-            reason: "a question's revision: it is written once when the question is created and once more when it is answered or cancelled, so it is 1 or 2 and the question's state shows which; it counts only that question's own changes and the reader is shown every one",
+            reason: "a question's revision: it is written once when the question is created and once more when it is answered, cancelled or expired, so it is 1 or 2 and the question's state shows which; it counts only that question's own changes and the reader is shown every one",
             readers: "question.read, question.answer and question.cancel, the question preview, and the text of the refusal that names the revision",
             unread_holders: &[],
         },
