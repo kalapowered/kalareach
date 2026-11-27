@@ -1112,4 +1112,55 @@ mod tests {
         );
         assert!(!replay.history_gap, "a filter is not an eviction");
     }
+
+    /// A filter by the moment an entry was observed that tells of every entry it refuses, as the
+    /// trait's default does.
+    struct RefusesBefore(u64);
+
+    impl HistoryFilter for RefusesBefore {
+        fn admits(&self, _cursor: StreamCursor, entry: &AgentSnapshotEntry) -> bool {
+            entry.observed_at.get() >= self.0
+        }
+    }
+
+    /// A filter that tells of what it refuses counts the refused entries that a page examined, on
+    /// that page: the entries before and between the kept ones are counted on the page that cut
+    /// at the next kept entry, and the one after them on the page that carries it, never twice.
+    #[test]
+    fn a_page_counts_the_refused_entries_it_examined_and_no_other_page_counts_them_again() {
+        let large = "x".repeat(MAX_ENTRY_TEXT_BYTES);
+        let whole = |log: &SemanticLog, from: Option<StreamCursor>| {
+            log.replay(
+                from,
+                &RefusesBefore(2_000),
+                100_000,
+                SnapshotCarried::NOTHING,
+            )
+            .expect("every entry fits a part of its own")
+        };
+        let mut log = SemanticLog::new(lane());
+        said(&mut log, large.clone(), 1_000);
+        said(&mut log, large.clone(), 2_500);
+        said(&mut log, large.clone(), 1_500);
+        said(&mut log, large, 3_000);
+        said(&mut log, "said before, last", 1_200);
+
+        let first = whole(&log, None);
+        assert_eq!(first.entries.len(), 1);
+        assert_eq!(first.entries[0].node.get(), 2);
+        assert!(first.continuation.is_some());
+        assert_eq!(
+            first.withheld, 2,
+            "the entries before and between the kept ones, examined on this page"
+        );
+
+        let next = whole(&log, Some(StreamCursor::new(3)));
+        assert_eq!(next.entries.len(), 1);
+        assert_eq!(next.entries[0].node.get(), 4);
+        assert!(next.continuation.is_none());
+        assert_eq!(
+            next.withheld, 1,
+            "the entry after the kept one, examined on this page and not on the first"
+        );
+    }
 }

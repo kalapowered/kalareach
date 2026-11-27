@@ -418,7 +418,7 @@ async fn a_history_that_fits_one_frame_answers_whole_with_no_continuation() {
 /// to, larger together than the frame, is withheld and spends nothing, and what was said since is
 /// answered in one part with no continuation. What the bound withheld is not counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_narrowed_part_counts_what_it_withheld_and_spends_nothing_on_it() {
+async fn a_narrowed_part_spends_nothing_on_what_it_withheld_and_counts_none_of_it() {
     let host = host().await;
     let before = |label: &str| format!("before the grant, {label}: {}", "x".repeat(6 * 1024));
     let (first, between, last) = (before("first"), before("between"), before("last"));

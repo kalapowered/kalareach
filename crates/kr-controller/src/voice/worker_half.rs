@@ -259,7 +259,7 @@ mod tests {
     /// the moment itself is kept out with it. The run is not in `unavailable`: a caller is told of
     /// it only as far as its history reaches.
     #[test]
-    fn what_was_produced_at_or_before_a_privacy_change_is_kept_out_and_counted_as_that() {
+    fn what_was_produced_at_or_before_a_privacy_change_is_kept_out_and_recorded_by_moment() {
         let kept = held().after(published(100, CutoffSource::PrivacyChange));
         assert_eq!(kept.messages, vec![ContextItem::new("m2", 101)]);
         assert!(kept.decisions.is_empty());
@@ -276,7 +276,7 @@ mod tests {
     /// What was produced before a start that is not a privacy change is kept out and recorded with
     /// the reason that names the start, and an item at the moment itself is kept out as well.
     #[test]
-    fn what_was_produced_before_a_restart_is_kept_out_and_counted_as_that() {
+    fn what_was_produced_before_a_restart_is_kept_out_and_recorded_by_moment() {
         let kept = held().after(published(100, CutoffSource::Restart));
         assert_eq!(kept.messages, vec![ContextItem::new("m2", 101)]);
         assert!(kept.decisions.is_empty());
