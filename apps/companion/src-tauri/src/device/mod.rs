@@ -158,6 +158,57 @@ impl Held {
     }
 }
 
+/// The attempt on this computer: the task that runs it, and how many stops are ending one.
+#[derive(Default)]
+struct Running {
+    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// The stops that have taken hold of the attempt and have not yet cleared what it stored. A
+    /// start is refused until none is left, because an attempt admitted before then would lose its
+    /// file and its state to the stop. A count, not a flag, because two stops can overlap.
+    stopping: usize,
+}
+
+impl Running {
+    /// Whether an attempt runs, or a stop is still ending one.
+    fn is_busy(&self) -> bool {
+        self.stopping > 0
+            || self
+                .task
+                .as_ref()
+                .is_some_and(|task| !task.inner().is_finished())
+    }
+}
+
+/// One stop in flight. It is counted in the record from its first step to its end. When it is
+/// dropped while it still waits, it hands the aborted task back to the record, so that a start
+/// still finds that attempt running and a later stop still waits for it.
+struct Stopping<'a> {
+    running: &'a Mutex<Running>,
+    task: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+impl<'a> Stopping<'a> {
+    fn begin(running: &'a Mutex<Running>) -> Self {
+        let mut record = lock(running);
+        record.stopping += 1;
+        let task = record.task.take();
+        drop(record);
+        Self { running, task }
+    }
+}
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        let mut record = lock(self.running);
+        record.stopping -= 1;
+        if let Some(task) = self.task.take()
+            && !task.inner().is_finished()
+        {
+            record.task = Some(task);
+        }
+    }
+}
+
 /// This computer as a device that pairs with hosts.
 pub struct Device {
     identity: DeviceIdentity,
@@ -171,7 +222,7 @@ pub struct Device {
     /// intake read can end the moment that intake is void.
     intake_number: watch::Sender<u64>,
     sources: Mutex<Sources>,
-    running: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    running: Mutex<Running>,
     progress: watch::Sender<AttemptState>,
     contact: Mutex<BTreeMap<DeviceId, Contact>>,
     /// The host this application's commands go to, remembered across runs in `use_file`.
@@ -378,7 +429,7 @@ impl Device {
             intake: Mutex::new(Intaking::default()),
             intake_number: watch::channel(0).0,
             sources: Mutex::new(Sources::default()),
-            running: Mutex::new(None),
+            running: Mutex::new(Running::default()),
             progress: watch::channel(AttemptState::Idle).0,
             contact: Mutex::new(BTreeMap::new()),
             in_use: Mutex::new(in_use),
@@ -805,26 +856,31 @@ impl Device {
 
     /// Ends the attempt on this computer, drops a held invitation, and returns the screen to its
     /// start. A host keeps its side of an attempt until it expires or its owner declines it.
+    ///
+    /// A start, and a change of the service, are refused from the first step of a stop to its end,
+    /// as they are while the attempt runs: until then the attempt has not ended, and one admitted
+    /// in that time would lose to the stop's last steps what it stored and its state.
     pub async fn stop(&self) {
         // An intake still waiting must hold nothing once this has ended what is held.
         self.void_intakes();
-        let running = lock(&self.running).take();
-        if let Some(running) = running {
-            running.abort();
+        // What is held now is what the stop is ending. An invitation that a newer intake holds
+        // while the stop waits is that intake's own.
+        *lock(&self.held) = None;
+        let mut stopping = Stopping::begin(&self.running);
+        if let Some(task) = stopping.task.as_mut() {
+            task.abort();
             // Once the task has ended nothing more of the attempt is written, so the record of
             // it can go.
-            let _ = running.await;
+            let _ = task.await;
         }
         let _ = self.pairing.hosts.clear_attempt();
-        *lock(&self.held) = None;
         self.progress.send_replace(AttemptState::Idle);
+        drop(stopping);
         (self.changed)();
     }
 
     fn attempt_running(&self) -> bool {
-        lock(&self.running)
-            .as_ref()
-            .is_some_and(|running| !running.inner().is_finished())
+        lock(&self.running).is_busy()
     }
 
     /// What a person is shown of the held invitation, dropping it once it is too old.
@@ -836,17 +892,14 @@ impl Device {
         held.as_ref().map(|held| held.invitation.summary())
     }
 
-    /// Runs one attempt, unless another is running.
-    fn run<F, Running>(self: &Arc<Self>, attempt: F) -> Result<()>
+    /// Runs one attempt, unless another is running or a stop is still ending one.
+    fn run<F, Attempt>(self: &Arc<Self>, attempt: F) -> Result<()>
     where
-        F: FnOnce(Arc<Pairing>, watch::Sender<AttemptState>) -> Running + Send + 'static,
-        Running: Future<Output = ()> + Send + 'static,
+        F: FnOnce(Arc<Pairing>, watch::Sender<AttemptState>) -> Attempt + Send + 'static,
+        Attempt: Future<Output = ()> + Send + 'static,
     {
         let mut running = lock(&self.running);
-        if running
-            .as_ref()
-            .is_some_and(|running| !running.inner().is_finished())
-        {
+        if running.is_busy() {
             return Err(CommandError::refused("an attempt is already running"));
         }
         // What an intake still waiting would hold is no longer wanted: an attempt has begun, and an
@@ -856,7 +909,7 @@ impl Device {
         let pairing = Arc::clone(&self.pairing);
         let progress = self.progress.clone();
         let device = Arc::downgrade(self);
-        *running = Some(tauri::async_runtime::spawn(async move {
+        running.task = Some(tauri::async_runtime::spawn(async move {
             attempt(pairing, progress).await;
             if let Some(device) = device.upgrade() {
                 (device.changed)();
