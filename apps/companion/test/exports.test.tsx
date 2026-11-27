@@ -89,7 +89,9 @@ describe("a session's exports (KR-REQ-25.25)", () => {
   it("archives each entry of the agent's history at the session's size, and declares what it withheld", async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    // This device's filter withholds the second entry.
+    // This device's filter withholds the second entry, and the worker, of an earlier release,
+    // tells how many.
+    controls.records.answerAsAnEarlierWorker(SESSION_MAIN)
     controls.records.withholdEntry(SESSION_MAIN, 2)
     open(port, { view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' })
     await screen.findByTestId('open-settings')

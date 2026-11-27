@@ -125,6 +125,11 @@ interface ScriptedAgent {
   withheld: number
   /** Entries the filter withholds wherever they are in the history, by their number. */
   withheldNodes: Set<string>
+  /**
+   * Whether the worker is of an earlier release, which tells how many entries a history bound
+   * withheld. A worker of this release withholds the same entries and tells no count of them.
+   */
+  countsWhatABoundWithheld: boolean
   /** The last entry the host let go, or nought while it has kept them all. */
   forgotten: number
   turns: number
@@ -510,6 +515,7 @@ export class ScriptedRecords {
       })),
       withheld: 0,
       withheldNodes: new Set(),
+      countsWhatABoundWithheld: false,
       forgotten: 0,
       turns: 9
     }
@@ -710,6 +716,7 @@ export class ScriptedRecords {
           entries: [],
           withheld: 0,
           withheldNodes: new Set(),
+          countsWhatABoundWithheld: false,
           forgotten: 0,
           turns: 0
         }
@@ -841,7 +848,10 @@ export class ScriptedRecords {
     const shown = after.filter((entry) => !withheld.has(entry.node))
     const part = shown.slice(0, SNAPSHOT_PART_ENTRIES)
     const next = shown[SNAPSHOT_PART_ENTRIES]
-    // Each part counts what it withheld in the range it covers, which ends where the next begins.
+    // A worker of an earlier release counts what it withheld, part by part, in the range each part
+    // covers, which ends where the next begins. A worker of this release tells no count of what a
+    // history bound withheld, and a device that reads snapshots holds `session.view`, so the
+    // filter's every refusal is one that is not counted.
     const end = next === undefined ? Number.POSITIVE_INFINITY : Number(next.node)
     const counted = after.filter((entry) => withheld.has(entry.node) && Number(entry.node) < end)
     return {
@@ -858,7 +868,7 @@ export class ScriptedRecords {
               bytes: '0'
             },
       history_gap: read.from_node !== null && from < first,
-      withheld_entries: String(counted.length)
+      withheld_entries: String(agent.countsWhatABoundWithheld ? counted.length : 0)
     }
   }
 
@@ -1554,6 +1564,14 @@ export class ScriptedRecords {
   endTurn(sessionId: string): void {
     const agent = this.#agentOf(sessionId)
     agent.binding = { ...agent.binding, turn_id: null }
+  }
+
+  /**
+   * Makes a session's worker answer as one of an earlier release does: it tells how many entries
+   * the history bound withheld. A mixed set of workers is the only way a client meets a count.
+   */
+  answerAsAnEarlierWorker(sessionId: string): void {
+    this.#agentOf(sessionId).countsWhatABoundWithheld = true
   }
 
   /** Makes this device's history filter withhold the oldest `count` of a session's entries. */

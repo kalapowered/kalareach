@@ -178,11 +178,29 @@ describe("the scripted host and the agent's methods", () => {
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
   })
 
-  it('continues a long history in parts, and counts only what each part withheld', async () => {
+  it('continues a long history in parts, and tells no count of what the bound withheld', async () => {
     const { port, controls } = fakeHost()
     for (let index = 0; index < 50; index += 1) {
       controls.records.appendEntry(SESSION_MAIN, 'message', `entry ${index}`)
     }
+    controls.records.withhold(SESSION_MAIN, 2)
+    const first = await port.agentSnapshot({ subject: main, from_node: null })
+    expect(first.entries).toHaveLength(40)
+    expect(first.withheld_entries).toBe('0')
+    const from = first.continuation?.from_node ?? null
+    expect(from).toBe('43')
+    const rest = await port.agentSnapshot({ subject: main, from_node: from })
+    expect(rest.entries).toHaveLength(13)
+    expect(rest.continuation).toBeNull()
+    expect(rest.withheld_entries).toBe('0')
+  })
+
+  it('counts only what each part withheld when the worker is of an earlier release', async () => {
+    const { port, controls } = fakeHost()
+    for (let index = 0; index < 50; index += 1) {
+      controls.records.appendEntry(SESSION_MAIN, 'message', `entry ${index}`)
+    }
+    controls.records.answerAsAnEarlierWorker(SESSION_MAIN)
     controls.records.withhold(SESSION_MAIN, 2)
     const first = await port.agentSnapshot({ subject: main, from_node: null })
     expect(first.entries).toHaveLength(40)

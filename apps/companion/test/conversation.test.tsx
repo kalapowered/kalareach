@@ -309,8 +309,9 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
 })
 
 describe('what the conversation says it does not show (KR-REQ-13.15, 25.25)', () => {
-  it('counts what the host withheld once, however often it reads', async () => {
+  it('counts what a worker of an earlier release withheld once, however often it reads', async () => {
     const { port, controls } = fakeHost()
+    controls.records.answerAsAnEarlierWorker(SESSION_MAIN)
     controls.records.withhold(SESSION_MAIN, 2)
     openConversation(port)
 
@@ -333,8 +334,9 @@ describe('what the conversation says it does not show (KR-REQ-13.15, 25.25)', ()
     )
   })
 
-  it('counts an entry withheld after a shown one once, however often it reads', async () => {
+  it('counts an entry an earlier worker withheld after a shown one once, however often it reads', async () => {
     const { port, controls } = fakeHost()
+    controls.records.answerAsAnEarlierWorker(SESSION_MAIN)
     // The filter withholds the newest entry, and keeps doing so as the history grows past it.
     controls.records.withholdEntry(SESSION_MAIN, 5)
     openConversation(port)
