@@ -2184,3 +2184,291 @@ fn a_document_naming_both_voice_providers_is_refused_at_load_and_an_older_releas
         );
     }
 }
+
+/// A release that reads level 9 and predates the updates section: it takes the section for a member
+/// of a newer release.
+const BEFORE_UPDATES: Release = Release {
+    level: 9,
+    levelled: &[
+        Levelled {
+            member: "authority",
+            level: 2,
+        },
+        Levelled {
+            member: "mailbox",
+            level: 3,
+        },
+        Levelled {
+            member: "relay",
+            level: 4,
+        },
+        Levelled {
+            member: "automation",
+            level: 5,
+        },
+        Levelled {
+            member: "shell",
+            level: 6,
+        },
+        Levelled {
+            member: "push",
+            level: 7,
+        },
+        Levelled {
+            member: "acp",
+            level: 8,
+        },
+        Levelled {
+            member: "own_voice",
+            level: 9,
+        },
+        Levelled {
+            member: "updates",
+            level: 10,
+        },
+    ],
+};
+
+/// The address of an update channel, as an owner writes it.
+const SOURCE: &str = "https://updates.builder.example/host";
+
+/// A document that chooses automatic updates from `SOURCE`, as this build writes it.
+fn with_an_update_policy() -> ConfigurationDocument {
+    use crate::hostinfo::configuration::UpdatePolicy;
+
+    let mut document = ConfigurationDocument::empty();
+    document.updates.policy = Nullable::some(UpdatePolicy::Automatic);
+    document.updates.source = Nullable::some(SOURCE.to_owned());
+    document.ceilings.session_limit = Nullable::some(4);
+    document
+}
+
+/// The updates section is a section of level 10, and a writer stamps the highest level among the
+/// sections the document holds. A document that chooses neither member is written without the
+/// section and below level 10.
+#[test]
+fn a_document_that_chooses_no_update_policy_is_stamped_below_the_sections_level() {
+    let mut push_only = ConfigurationDocument::empty();
+    push_only.push.gateways = Nullable::some(vec!["https://push.builder.example".to_owned()]);
+    let written = contents_in(&push_only, &THIS_RELEASE);
+    assert_eq!(json(&written)["level"], 7, "{written}");
+    assert!(json(&written).get("updates").is_none(), "{written}");
+
+    let mut both = push_only;
+    both.updates = with_an_update_policy().updates;
+    let written = contents_in(&both, &THIS_RELEASE);
+    assert_eq!(json(&written)["level"], 10, "{written}");
+    assert_eq!(
+        json(&written)["updates"]["policy"],
+        "automatic",
+        "{written}"
+    );
+    assert_eq!(json(&written)["updates"]["source"], SOURCE, "{written}");
+    assert_eq!(
+        json(&written)["push"]["gateways"][0],
+        "https://push.builder.example",
+        "{written}"
+    );
+}
+
+/// A release that reads level 9 takes the updates section for a section of a newer release: it
+/// applies every member it knows, leaves the section out, counts and names it, does not fail
+/// closed, and does not edit the document. Such a release has no update policy, so it changes
+/// release only when a person runs the update command.
+#[test]
+fn a_release_at_level_9_ignores_the_updates_section_and_applies_the_rest() {
+    let mut document = with_an_update_policy();
+    document.push.gateways = Nullable::some(vec!["https://push.builder.example".to_owned()]);
+    let written = contents_in(&document, &THIS_RELEASE);
+    assert_eq!(json(&written)["level"], 10, "{written}");
+
+    let loaded = load_in(Some(written.as_bytes()), &BEFORE_UPDATES);
+    assert_eq!(
+        loaded.status.state,
+        DocumentState::Loaded,
+        "{:?}",
+        loaded.status
+    );
+    assert!(!loaded.fails_closed());
+    assert_eq!(
+        loaded.newer,
+        Some(Newer {
+            declared: 10,
+            count: 1,
+            names: vec!["updates".to_owned()]
+        })
+    );
+    let used = loaded.document.as_ref().expect("the document is used");
+    assert_eq!(used.ceilings.session_limit.0, Some(4));
+    assert_eq!(
+        used.push.gateways(),
+        ["https://push.builder.example"],
+        "level 9 is still read"
+    );
+    assert_eq!(used.updates.policy(), None, "the section is left out");
+    assert_eq!(used.updates.source(), None, "the section is left out");
+    assert!(matches!(
+        edit_in(&loaded, &Change::SessionLimit(Some(2)), &BEFORE_UPDATES),
+        Err(EditRefused::NotOurs(_))
+    ));
+}
+
+/// The positive control of omission, and the round trip of an active value: a document that
+/// chooses no update policy is read and edited by a release at level 9 as it was before the
+/// section existed; once a policy is chosen the next write is at level 10 and keeps every other
+/// member, and the choice survives the file, the typed document and the registry's copy.
+#[test]
+fn an_update_policy_survives_the_file_and_the_registrys_copy() {
+    use crate::hostinfo::configuration::UpdatePolicy;
+
+    let mut earlier = ConfigurationDocument::empty();
+    earlier.push.gateways = Nullable::some(vec!["https://push.builder.example".to_owned()]);
+    earlier.ceilings.session_limit = Nullable::some(4);
+    let before = contents_in(&earlier, &THIS_RELEASE);
+    let read = load_in(Some(before.as_bytes()), &BEFORE_UPDATES);
+    assert_eq!(read.status.state, DocumentState::Loaded);
+    assert!(
+        read.newer.is_none(),
+        "a document at the level is read strictly"
+    );
+
+    let mut document = load_in(Some(before.as_bytes()), &THIS_RELEASE)
+        .document
+        .expect("used");
+    document.updates = with_an_update_policy().updates;
+    let written = contents_in(&document, &THIS_RELEASE);
+    assert_eq!(json(&written)["level"], 10, "{written}");
+    assert_eq!(json(&written)["ceilings"]["session_limit"], 4, "{written}");
+
+    let read = load_in(Some(written.as_bytes()), &THIS_RELEASE);
+    assert_eq!(
+        read.status.state,
+        DocumentState::Loaded,
+        "{:?}",
+        read.status
+    );
+    let typed = read.document.expect("used");
+    assert_eq!(typed.updates.policy(), Some(UpdatePolicy::Automatic));
+    assert_eq!(typed.updates.source(), Some(SOURCE));
+    assert_eq!(typed.level, 10);
+    let copy = contents_in(&typed, &THIS_RELEASE);
+    assert_eq!(
+        load_in(Some(copy.as_bytes()), &THIS_RELEASE)
+            .document
+            .as_ref(),
+        Some(&typed)
+    );
+    assert_eq!(
+        copy, written,
+        "the copy is the file's reading written again"
+    );
+
+    // Manual is a word of the section too, and the section is as strict as any other.
+    let manual = r#"{"version": 4, "level": 10, "updates": {"policy": "manual"}}"#;
+    let loaded = load_in(Some(manual.as_bytes()), &THIS_RELEASE);
+    assert_eq!(loaded.status.state, DocumentState::Loaded, "{manual}");
+    assert_eq!(
+        loaded.document.expect("used").updates.policy(),
+        Some(UpdatePolicy::Manual)
+    );
+    for stray in [
+        r#"{"version": 4, "level": 10, "updates": {"policy": "manual", "interval": 1}}"#,
+        r#"{"version": 4, "level": 10, "updates": {"policy": "sometimes"}}"#,
+        r#"{"version": 4, "level": 10, "updates": {"source": 3}}"#,
+    ] {
+        assert_eq!(
+            load_in(Some(stray.as_bytes()), &THIS_RELEASE).status.state,
+            DocumentState::Invalid,
+            "{stray}"
+        );
+    }
+}
+
+/// The updates section holds only what a host can fetch from: an `https` address, or an `http`
+/// address on a loopback host, in the spelling a service address has everywhere else, with no user
+/// information, query or fragment. A policy of automatic names a source. Each refusal names
+/// `updates.source` or `updates.policy`, and a document that holds the section but states a level
+/// below 10 is refused by name as well.
+#[test]
+fn the_updates_section_is_refused_by_name_when_its_source_is_not_a_channel_address() {
+    use crate::hostinfo::configuration::UpdatePolicy;
+
+    let long = format!("https://{}.example/host", "a".repeat(250));
+    let refused: Vec<(&str, &str)> = vec![
+        ("no scheme", "updates.builder.example/host"),
+        (
+            "plain http off loopback",
+            "http://updates.builder.example/host",
+        ),
+        (
+            "user information",
+            "https://user@updates.builder.example/host",
+        ),
+        ("a query", "https://updates.builder.example/host?channel=1"),
+        ("a fragment", "https://updates.builder.example/host#top"),
+        ("upper case", "https://UPDATES.builder.example/host"),
+        (
+            "the default port spelled out",
+            "https://updates.builder.example:443/host",
+        ),
+        ("a dot segment", "https://updates.builder.example/../host"),
+        ("too long", long.as_str()),
+        ("empty", ""),
+    ];
+    for (why, source) in refused {
+        let mut document = ConfigurationDocument::empty();
+        document.updates.source = Nullable::some(source.to_owned());
+        document.level = 10;
+        let text = serde_json::to_string(&document).expect("serialises");
+        let loaded = load_in(Some(text.as_bytes()), &THIS_RELEASE);
+        assert_eq!(
+            loaded.status.state,
+            DocumentState::Invalid,
+            "{why}: {source}"
+        );
+        let said = loaded.status.detail.to_string();
+        assert!(said.contains("updates.source"), "{why}: {said}");
+    }
+
+    // The control: the loopback form and a source with no path are read.
+    for accepted in [
+        r#"{"version": 4, "level": 10, "updates": {"source": "http://127.0.0.1:8790/host"}}"#,
+        r#"{"version": 4, "level": 10, "updates": {"source": "https://updates.builder.example"}}"#,
+        r#"{"version": 4, "level": 10, "updates": {"policy": "automatic", "source": "https://updates.builder.example/host/"}}"#,
+    ] {
+        assert_eq!(
+            load_in(Some(accepted.as_bytes()), &THIS_RELEASE)
+                .status
+                .state,
+            DocumentState::Loaded,
+            "{accepted}"
+        );
+    }
+
+    // Automatic with nothing to read from is refused, by the policy's name; manual needs none.
+    let mut automatic = ConfigurationDocument::empty();
+    automatic.updates.policy = Nullable::some(UpdatePolicy::Automatic);
+    automatic.level = 10;
+    let text = serde_json::to_string(&automatic).expect("serialises");
+    let loaded = load_in(Some(text.as_bytes()), &THIS_RELEASE);
+    assert_eq!(loaded.status.state, DocumentState::Invalid);
+    assert!(
+        loaded.status.detail.to_string().contains("updates.policy"),
+        "{:?}",
+        loaded.status
+    );
+
+    // A level below the section's is refused by name.
+    for low in [
+        r#"{"version": 4, "level": 9, "updates": {"policy": "manual"}}"#,
+        r#"{"version": 4, "updates": {"source": "https://updates.builder.example/host"}}"#,
+    ] {
+        let loaded = load_in(Some(low.as_bytes()), &THIS_RELEASE);
+        assert_eq!(loaded.status.state, DocumentState::Invalid, "{low}");
+        assert!(
+            loaded.status.detail.to_string().contains("updates"),
+            "{low}: {:?}",
+            loaded.status
+        );
+    }
+}

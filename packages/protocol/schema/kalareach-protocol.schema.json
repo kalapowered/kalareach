@@ -9965,6 +9965,10 @@
           },
           "description": "The managed storage service this host uploads its backups to.\n\nRead when the daemon starts, so a change applies at the next start. No environment\nvariable reaches it."
         },
+        "updates": {
+          "$ref": "#/$defs/UpdatesSelection",
+          "description": "How this host changes release: the owner's update policy and the update channel it\nreads.\n\nA section of level 10: written when either member is not null, and ignored, with a\ncount, by a release that reads level 9. A release that does not know it has no update\npolicy, so a host rolled back to one changes release only when a person runs\n`kr host update`, and its command that reads the channel does not exist. Read by\n`kr host update` when it runs, from the document as it then stands. No profile,\nrequest or environment variable can set it."
+        },
         "version": {
           "default": 5,
           "description": "The schema version this document is written against.",
@@ -41713,6 +41717,52 @@
           "type": "string"
         }
       ]
+    },
+    "UpdatePolicy": {
+      "description": "Whether this host may install an update without a person naming the release.",
+      "oneOf": [
+        {
+          "const": "automatic",
+          "description": "This host installs the newest signed release its update channel names, within the\nlimits of an automatic update.",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "This host changes release only when a person runs `kr host update`.",
+          "type": "string"
+        }
+      ]
+    },
+    "UpdatesSelection": {
+      "additionalProperties": false,
+      "description": "How this host changes release, and where an update channel is read from.\n\nAn absent policy is `manual`: this host changes release only when a person runs\n`kr host update`. `automatic` lets `kr host update --automatic` install, without a person\nnaming an archive, the newest release that the update channel's signed metadata names for\nthis system, and only inside what the host's update channel root signs: a new channel root,\nor a release that drops a protocol major this host accepts, is never installed that way.\nThe source is where that metadata and its releases are read from; a policy of `automatic`\nneeds one.\n\nThe section arrived with level 10. A release that reads level 9 does not know it: it applies\nthe rest of the document, counts the section among the members it ignores, and does not\nedit the document. Such a release has no policy, so a host rolled back to one changes\nrelease only when a person runs the update command with a release archive, until it is\nbrought forward again.",
+      "properties": {
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdatePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether this host may install an update by itself. Null or absent is `manual`."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The address of the update channel: an `https` address, or an `http` address on a\nloopback host, with no user information, query or fragment. Its `metadata/` and\n`targets/` folders hold the channel's signed metadata and its releases."
+        }
+      },
+      "type": "object"
     },
     "UploadBeginParams": {
       "additionalProperties": false,

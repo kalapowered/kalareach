@@ -1267,6 +1267,10 @@ export type ShellMode = 'managed' | 'native_compat'
  */
 export type ControllerStartup = 'standalone' | 'service'
 /**
+ * Whether this host may install an update without a person naming the release.
+ */
+export type UpdatePolicy = 'automatic' | 'manual'
+/**
  * The host's answer to a client proof.
  */
 export type ConnectReply =
@@ -13707,6 +13711,7 @@ export interface ConfigurationDocument {
   shell?: ShellSelection
   startup?: StartupSelection
   storage?: StorageSelection
+  updates?: UpdatesSelection
   /**
    * The schema version this document is written against.
    */
@@ -14267,6 +14272,29 @@ export interface StorageSelection {
    * spelled as a gateway origin is, with no path and no trailing slash.
    */
   origin?: string | null
+}
+/**
+ * How this host changes release: the owner's update policy and the update channel it
+ * reads.
+ *
+ * A section of level 10: written when either member is not null, and ignored, with a
+ * count, by a release that reads level 9. A release that does not know it has no update
+ * policy, so a host rolled back to one changes release only when a person runs
+ * `kr host update`, and its command that reads the channel does not exist. Read by
+ * `kr host update` when it runs, from the document as it then stands. No profile,
+ * request or environment variable can set it.
+ */
+export interface UpdatesSelection {
+  /**
+   * Whether this host may install an update by itself. Null or absent is `manual`.
+   */
+  policy?: UpdatePolicy | null
+  /**
+   * The address of the update channel: an `https` address, or an `http` address on a
+   * loopback host, with no user information, query or fragment. Its `metadata/` and
+   * `targets/` folders hold the channel's signed metadata and its releases.
+   */
+  source?: string | null
 }
 /**
  * The managed voice broker this host starts its paired devices' calls at.

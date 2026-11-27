@@ -188,7 +188,7 @@
       "kept": [
         "ConfigurationDocument"
       ],
-      "level": 9,
+      "level": 10,
       "near_miss": 2,
       "members": [
         {
@@ -230,6 +230,11 @@
           "member": "own_voice",
           "level": 9,
           "digest": "c11cc4d1a03256ef61728c777d2fa0936baa4e94af325825cc506c8ffb904b4d"
+        },
+        {
+          "member": "updates",
+          "level": 10,
+          "digest": "636b52ecfba59feb2a5a9fe53b5099dcbe537507678380fc68144d062bbecde2"
         }
       ]
     },

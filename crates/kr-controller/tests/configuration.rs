@@ -3691,11 +3691,11 @@ fn record_unreachable_worker(
     reservation.session_id
 }
 
-/// A document of level 10, one above this build: a setting this build knows, a ceiling, and two sections of a newer
+/// A document of level 11, one above this build: a setting this build knows, a ceiling, and two sections of a newer
 /// release, one whose name looks like a credential.
 const AT_A_HIGHER_LEVEL: &[u8] = br#"{
   "version": 3,
-  "level": 10,
+  "level": 11,
   "revision": 5,
   "preferences": { "sleep_inhibition": "battery_too" },
   "ceilings": { "session_limit": 4 },
@@ -3766,7 +3766,7 @@ async fn a_document_at_a_higher_level_applies_its_known_members_and_reports_the_
     assert_eq!(check.status, kr_protocol::hostinfo::DoctorStatus::Warning);
     let said = check.detail();
     let level = kr_protocol::hostinfo::configuration::LEVEL;
-    assert_eq!(level + 1, 10, "the document is one level above this build");
+    assert_eq!(level + 1, 11, "the document is one level above this build");
     assert!(
         said.contains(&format!("level {}", level + 1))
             && said.contains(&format!("reads level {level}"))

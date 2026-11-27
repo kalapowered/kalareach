@@ -561,6 +561,7 @@ fn the_views_observe_builds_hold_the_names_the_reader_compares() {
             ("push", Some(7)),
             ("relay", Some(4)),
             ("shell", Some(6)),
+            ("updates", Some(10)),
         ],
         "the sections that arrived with a level are the production table's"
     );

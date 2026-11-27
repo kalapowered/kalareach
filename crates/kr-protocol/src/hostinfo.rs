@@ -2245,6 +2245,17 @@ pub mod configuration {
         /// section when it starts its voice service, so a change applies at the next start.
         #[serde(default, skip_serializing_if = "levels::is_unused")]
         pub own_voice: OwnVoiceSelection,
+        /// How this host changes release: the owner's update policy and the update channel it
+        /// reads.
+        ///
+        /// A section of level 10: written when either member is not null, and ignored, with a
+        /// count, by a release that reads level 9. A release that does not know it has no update
+        /// policy, so a host rolled back to one changes release only when a person runs
+        /// `kr host update`, and its command that reads the channel does not exist. Read by
+        /// `kr host update` when it runs, from the document as it then stands. No profile,
+        /// request or environment variable can set it.
+        #[serde(default, skip_serializing_if = "levels::is_unused")]
+        pub updates: UpdatesSelection,
         /// How this environment's control daemon is started when a command finds none running.
         ///
         /// Read by `kr new` when it finds no daemon to ask, so a change applies at the next start.
@@ -2306,6 +2317,7 @@ pub mod configuration {
                 push: PushSelection::default(),
                 acp: AcpSelection::default(),
                 own_voice: OwnVoiceSelection::default(),
+                updates: UpdatesSelection::default(),
                 startup: StartupSelection::default(),
                 descriptions: DescriptionsSelection::default(),
                 agents: BTreeMap::new(),
@@ -3180,6 +3192,94 @@ pub mod configuration {
         #[must_use]
         pub fn packages(&self) -> &[String] {
             self.packages.as_ref().map_or(&[], Vec::as_slice)
+        }
+    }
+
+    /// The longest address of an update channel, in bytes.
+    pub const MAX_UPDATE_SOURCE_LEN: usize = MAX_HINT_LEN;
+
+    /// How this host changes release, and where an update channel is read from.
+    ///
+    /// An absent policy is `manual`: this host changes release only when a person runs
+    /// `kr host update`. `automatic` lets `kr host update --automatic` install, without a person
+    /// naming an archive, the newest release that the update channel's signed metadata names for
+    /// this system, and only inside what the host's update channel root signs: a new channel root,
+    /// or a release that drops a protocol major this host accepts, is never installed that way.
+    /// The source is where that metadata and its releases are read from; a policy of `automatic`
+    /// needs one.
+    ///
+    /// The section arrived with level 10. A release that reads level 9 does not know it: it applies
+    /// the rest of the document, counts the section among the members it ignores, and does not
+    /// edit the document. Such a release has no policy, so a host rolled back to one changes
+    /// release only when a person runs the update command with a release archive, until it is
+    /// brought forward again.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields, default)]
+    pub struct UpdatesSelection {
+        /// Whether this host may install an update by itself. Null or absent is `manual`.
+        pub policy: Nullable<UpdatePolicy>,
+        /// The address of the update channel: an `https` address, or an `http` address on a
+        /// loopback host, with no user information, query or fragment. Its `metadata/` and
+        /// `targets/` folders hold the channel's signed metadata and its releases.
+        pub source: Nullable<String>,
+    }
+
+    impl Default for UpdatesSelection {
+        /// Nothing chosen, which is what an absent section reads as.
+        fn default() -> Self {
+            Self {
+                policy: Nullable::null(),
+                source: Nullable::null(),
+            }
+        }
+    }
+
+    impl UpdatesSelection {
+        /// The owner's policy, when this document chooses one.
+        #[must_use]
+        pub fn policy(&self) -> Option<UpdatePolicy> {
+            self.policy.0
+        }
+
+        /// The update channel's address, when this document names one.
+        #[must_use]
+        pub fn source(&self) -> Option<&str> {
+            self.source.as_ref().map(String::as_str)
+        }
+    }
+
+    /// Whether this host may install an update without a person naming the release.
+    #[derive(
+        Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+    )]
+    #[serde(rename_all = "snake_case")]
+    pub enum UpdatePolicy {
+        /// This host installs the newest signed release its update channel names, within the
+        /// limits of an automatic update.
+        Automatic,
+        /// This host changes release only when a person runs `kr host update`.
+        Manual,
+    }
+
+    impl UpdatePolicy {
+        /// Every policy, in declaration order.
+        pub const ALL: [Self; 2] = [Self::Automatic, Self::Manual];
+
+        /// Returns the stable wire string.
+        #[must_use]
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Automatic => "automatic",
+                Self::Manual => "manual",
+            }
+        }
+
+        /// Reads a wire string.
+        #[must_use]
+        pub fn from_wire(value: &str) -> Option<Self> {
+            Self::ALL
+                .into_iter()
+                .find(|policy| policy.as_str() == value)
         }
     }
 
@@ -4260,6 +4360,7 @@ pub mod configuration {
                     .stated("voice: name either broker_origin or own_voice.provider, not both."),
             );
         }
+        problems.extend(updates_problems(&document.updates));
         if problems.is_empty() {
             Ok(())
         } else {
@@ -4349,6 +4450,37 @@ pub mod configuration {
                         .stated(" more than once"),
                 );
             }
+        }
+        problems
+    }
+
+    /// Returns what is wrong with the updates section.
+    ///
+    /// The source is an address a host can fetch from: the spelling a service address has
+    /// everywhere else, and either `https` or `http` on a loopback host. A policy of `automatic`
+    /// needs a source to read.
+    fn updates_problems(updates: &UpdatesSelection) -> Vec<Sentence> {
+        let mut problems = Vec::new();
+        match updates.source() {
+            Some(source) if !is_update_source(source) => problems.push(
+                Sentence::new()
+                    .stated("updates.source (")
+                    .withheld(super::export::ContentClass::Location, source)
+                    .stated(
+                        ") is not an https address, or an http address on a loopback host, with \
+                         a lower-case host or a canonical address, no port its scheme implies, \
+                         no user information, a path of letters, digits and - . _ ~ / only, and \
+                         at most 253 characters",
+                    ),
+            ),
+            Some(_) => {}
+            None if updates.policy() == Some(UpdatePolicy::Automatic) => {
+                problems.push(Sentence::new().stated(
+                    "updates.policy is automatic and updates.source names no update channel to \
+                     read",
+                ))
+            }
+            None => {}
         }
         problems
     }
@@ -5869,6 +6001,17 @@ pub mod configuration {
             && !path
                 .split('/')
                 .any(|segment| segment == "." || segment == "..")
+    }
+
+    /// Whether `value` is the address of an update channel: a service URL that is `https`, or
+    /// `http` on a loopback host, the one place plain HTTP is admitted.
+    fn is_update_source(value: &str) -> bool {
+        let Some((_, path, _)) = service_address(value) else {
+            return false;
+        };
+        value.len() <= MAX_UPDATE_SOURCE_LEN
+            && is_service_url(value)
+            && crate::service::GatewayOrigin::new(&value[..value.len() - path.len()]).is_ok()
     }
 
     /// Whether `value` is a DNS origin: a dotted domain name with no scheme, port or path.
