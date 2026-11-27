@@ -1,4 +1,10 @@
-//! The facts that hold inside the containment tool, and the stop that follows when one does not.
+//! The facts that hold in a contained run, and the stop that follows when one does not.
+//!
+//! The containment tool is not in the repository at this head. It starts a program as the first
+//! process of a new process namespace under `bwrap`, puts a read-only file `/contained-id` in the
+//! run that names it, and passes the hash of that file in the variable `KR_CONTAINED_HASH`. This
+//! file holds the facts that such a run has and the stop for a program that finds one missing; the
+//! cases here decide each fact by values and send no signal.
 //!
 //! A program that sends a real signal checks these first. Each fact is a condition on the first
 //! process of the program's namespace and on the numbers of the program's own process. The check
@@ -6,7 +12,7 @@
 //! reading, [`Inputs::read`], takes the program's own numbers from the door's reader of them and
 //! holds no read of a group or session of its own.
 //!
-//! A program outside the tool stops with exit 78 and one line on the error stream, written
+//! A program for which a fact does not hold stops with exit 78 and one line on the error stream, written
 //! directly: the print macros of a case are captured by the test library, and the exit that
 //! follows would drop what they captured.
 
@@ -17,7 +23,7 @@ use kr_ipc::signal::testing::Own;
 /// Which process of the program checks: the case's own process, or the helper it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// The program itself, run by the tool: it leads its group and its session.
+    /// The program itself, run by the containment tool: it leads its group and its session.
     Test,
     /// A helper the program starts: it leads a group inside the program's session.
     Helper,
@@ -28,9 +34,9 @@ pub enum Role {
 pub enum Fact {
     /// This is not Linux.
     Platform,
-    /// The first process is not the tool's.
+    /// The first process is not the containment tool's.
     Pid1Name,
-    /// The tool's identity file is missing, not on a read-only mount, or not this run's.
+    /// The identity file of the run is missing, not on a read-only mount, or not this run's.
     ContainedId,
     /// The first process's group and session do not both read 1.
     Pid1Groups,
@@ -67,7 +73,7 @@ const FACTS: [Fact; 7] = [
     Fact::HelperNumbers,
 ];
 
-/// The tool's identity file, as it was read.
+/// The identity file of the run, as it was read.
 #[derive(Clone, Debug)]
 pub struct ContainedId {
     /// Whether the file is on a read-only mount.
@@ -83,9 +89,9 @@ pub struct Inputs {
     pub linux: bool,
     /// The name of the first process, when it could be read.
     pub pid_1_name: Option<String>,
-    /// The tool's identity file, when it exists.
+    /// The identity file of the run, when it exists.
     pub contained_id: Option<ContainedId>,
-    /// The hash the tool passed in, when it did.
+    /// The hash that the run was given, when it was given one.
     pub expected_hash: Option<String>,
     /// The group and the session of the first process, when they could be read.
     pub pid_1_groups: Option<(i64, i64)>,
@@ -99,7 +105,7 @@ pub struct Inputs {
     pub parent: u32,
 }
 
-/// Whether the identity file is on a read-only mount and names the hash the tool passed in.
+/// Whether the identity file is on a read-only mount and names the hash that the run was given.
 fn contained_id_holds(inputs: &Inputs) -> bool {
     let (Some(id), Some(expected)) = (&inputs.contained_id, &inputs.expected_hash) else {
         return false;
@@ -112,7 +118,8 @@ fn contained_id_holds(inputs: &Inputs) -> bool {
             .any(|line| line.strip_prefix("policy-sha256=") == Some(expected.as_str()))
 }
 
-/// The first fact that does not hold for `role`, in the order of the tool's list, or none.
+/// The first fact that does not hold for `role`, in the order that this function checks them, or
+/// none.
 pub fn facts_of(inputs: &Inputs, role: Role) -> Result<(), Fact> {
     if !inputs.linux {
         return Err(Fact::Platform);
@@ -199,7 +206,7 @@ impl Inputs {
 /// The line a stopped program writes for `fact`.
 fn stop_line(fact: Fact) -> String {
     format!(
-        "signal_door_real: stopped, not inside the containment tool: {}\n",
+        "signal_door: stopped, a containment fact does not hold: {}\n",
         fact.name()
     )
 }

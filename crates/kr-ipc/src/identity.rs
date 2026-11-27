@@ -126,14 +126,21 @@ pub fn process_start_identity(pid: u32) -> Result<ProcessStartIdentity> {
 
 /// What choosing a process by its number came to.
 ///
-/// This is a report of two moments, the two readings of the identity, and no evidence that the
-/// process still runs when the report is read: the process can end and its number can pass to
-/// another process at any time after it. A caller that acts on the number must hold the process.
+/// This is a report made at the time of the choice, and no evidence that the process still runs
+/// when the report is read: the process can end and its number can pass to another process at any
+/// time after it. A caller that acts on the number must hold the process.
+///
+/// Outside Windows the report rests on two readings of the identity, one before the read and one
+/// after it, and the process is chosen only when both are one identity. On Windows the process is
+/// held open through a handle across the read: the identity is read once through that handle, the
+/// handle says whether the process has ended, and no second reading of the identity is made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Chosen<T> {
-    /// A process held this identity at both readings, and `read` read this about it between them.
-    /// On Linux the identity is read from the process's entry, which stays until the process is
-    /// collected, so a process that ended and was not collected can be reported here.
+    /// A process held this identity at the choice, and `read` read this about it: outside Windows
+    /// the identity was the same at the readings before and after the read, and on Windows the
+    /// process was held open through the read. On Linux the identity is read from the process's
+    /// entry, which stays until the process is collected, so a process that ended and was not
+    /// collected can be reported here.
     Chosen {
         /// The identity the process held when it was chosen.
         identity: ProcessStartIdentity,

@@ -232,7 +232,9 @@ impl Drop for Reaped {
 
 /// Reads two real processes: a child the case made is chosen, with the identity that is read for
 /// it, then the case ends that child through its own handle, and a number no process holds any
-/// more is gone. It sends no signal by a number.
+/// more is gone. The only end of a process here is the child handle's own end of its child (the
+/// standard library signals the child by its number when it has no handle of another kind); the
+/// child is the case's own and not yet collected, and no number is given to the signal door.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn q8_a_running_child_is_chosen_and_a_number_no_process_holds_is_gone() {

@@ -650,9 +650,10 @@ fn d24_a_negative_target_is_refused_first_by_both_forms() {
 }
 
 /// The largest number the door can be given is `i32::MAX`, and it passes: the send is called once
-/// with that number. An unsigned number above `i32::MAX` that a caller turned into a signed one
-/// with a cast is negative, and both doors refuse it as too low. A caller converts with
-/// `i32::try_from` instead, and does not call the door for a number that has no form.
+/// with that number. An unsigned 32-bit number above `i32::MAX` that a caller turned into a signed
+/// one with a cast is negative, and both doors refuse it as too low; a wider number can become any
+/// number under a cast, a valid target too. A caller converts with `i32::try_from` instead, and
+/// does not call the door for a number that has no form.
 #[test]
 fn d25_the_largest_number_the_door_takes_passes_and_the_cast_of_a_larger_one_is_refused() {
     text_guard();
@@ -1245,8 +1246,8 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
     );
 }
 
-/// What a role that has every fact reads, in the tool: the first process is the tool, and the
-/// first process's group and session read 1.
+/// What a role that has every fact reads in a contained run: the first process is the containment
+/// tool's, and the first process's group and session read 1.
 fn present(role: Role) -> Inputs {
     let (group, session, process, parent) = match role {
         Role::Test => (7, 7, 7, 1),
@@ -1399,7 +1400,7 @@ fn d21_a_helper_that_stops_is_met_as_a_stop_and_any_other_failure_as_a_failure()
     ];
     for (fact, name) in names {
         assert_eq!(fact.name(), name);
-        let line = format!("signal_door_real: stopped, not inside the containment tool: {name}\n");
+        let line = format!("signal_door: stopped, a containment fact does not hold: {name}\n");
         assert_eq!(meet_helper(78, &line), Met::Stop(fact));
         assert!(matches!(meet_helper(78, ""), Met::Failed(_)));
         assert!(matches!(
@@ -1434,7 +1435,7 @@ fn d22_the_child_that_meets_a_wrong_identity_stops() {
 }
 
 #[test]
-fn d22_a_program_outside_the_tool_stops_with_the_stop_line_and_exit_78() {
+fn d22_a_program_for_which_a_fact_does_not_hold_stops_with_the_stop_line_and_exit_78() {
     text_guard();
     let output = Command::new(std::env::current_exe().expect("this program"))
         .args(["--ignored", "--exact", D22_CHILD])
@@ -1446,8 +1447,8 @@ fn d22_a_program_outside_the_tool_stops_with_the_stop_line_and_exit_78() {
         .output()
         .expect("runs this program again");
     assert_eq!(output.status.code(), Some(78));
-    // The first fact that fails here: not Linux, then a first process that is not the tool, then
-    // the tool's identity, which no run outside the tool has.
+    // The first fact that fails here: not Linux, then a first process that is not the containment
+    // tool's, then the identity file that the tool puts in a run, which an ordinary run lacks.
     let first = std::fs::read_to_string("/proc/1/comm").ok();
     let fact = if !cfg!(target_os = "linux") {
         "platform"
@@ -1458,6 +1459,6 @@ fn d22_a_program_outside_the_tool_stops_with_the_stop_line_and_exit_78() {
     };
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        format!("signal_door_real: stopped, not inside the containment tool: {fact}\n")
+        format!("signal_door: stopped, a containment fact does not hold: {fact}\n")
     );
 }

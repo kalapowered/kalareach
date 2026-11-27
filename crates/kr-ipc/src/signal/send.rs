@@ -1,5 +1,5 @@
-//! The two raw sends of the product: a signal to one process group, and a signal to one process,
-//! each by a number that the checks of the door have already passed.
+//! The two raw sends of this crate's door: a signal to one process group, and a signal to one
+//! process, each by a number that the checks of the door have already passed.
 //!
 //! The wrappers hand the door a closure that makes the call. Nothing else in the product code of
 //! this crate sends a signal by a number: a caller reaches these only through [`to_group`] and
