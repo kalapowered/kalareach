@@ -72,10 +72,23 @@ pub enum Class {
     Version(VersionForm),
     /// A number that is kept as it is, with why that holds and who can read it.
     Kept {
-        /// Why no session date reaches the number.
+        /// Why no session date reaches the number. It says which proof holds and names the places
+        /// that write and read the number where the proof rests on them. The proofs are: the number
+        /// counts only its own object's changes and its reader may see each one; it is environment
+        /// state that no session date reaches, with the named limit where it is one; no device
+        /// reads it, which [`Class::Kept::unread_holders`] holds for the types and the reason
+        /// holds for the other ways a number leaves the host (the text of a refusal, a copy into
+        /// another field, a log line, a terminal session's output, an export or an archive); or
+        /// only a caller whose history reaches every moment, or the whole session, is shown it and
+        /// it counts nothing outside what that caller reaches.
         reason: &'static str,
         /// Who can read it, from the method table and the places that use the type.
         readers: &'static str,
+        /// The types that directly hold the rows of this group that no device reads. The case that
+        /// holds the table to the roots of the schema proves that no root a device may read
+        /// reaches them, by a reference of any depth: every root of the schema is one a device
+        /// may read unless [`ALLOWED_ROOTS`] names it with its reason. It proves the types only.
+        unread_holders: &'static [&'static str],
     },
     /// A number whose class is not known yet, with what is not known.
     Pending(&'static str),
@@ -111,6 +124,37 @@ pub struct Site {
     /// What the place does.
     pub note: &'static str,
 }
+
+/// The roots of the schema that a device may not read, each with who reads it and why no device
+/// does. Every other root of the schema is one a device may read, so a type named in
+/// [`Class::Kept::unread_holders`] has to be reached by none of them. A root here that reaches no
+/// such type fails the case that holds the table to the roots.
+pub const ALLOWED_ROOTS: &[(&str, &str)] = &[
+    (
+        "action_observation",
+        "the late observation the worker writes to its own journal: only that journal reads it, and no method result or notification holds it",
+    ),
+    (
+        "bridge_frame",
+        "the frame on a bridge's standard input and output, which carries the daemon's control frames between the daemon and the helper it starts: the daemon and that helper read it, and a device does not read a helper's standard streams",
+    ),
+    (
+        "control_frame",
+        "the frames of an authorised control stream: the daemon and a worker read the variants that hold the description facts and the local-access statements on their own connections, and the proxy relays only responses and notifications to a device",
+    ),
+    (
+        "description_facts",
+        "the worker's description facts: the daemon reads them on its descriptions connection to the worker, which the worker checks, and no device is sent them",
+    ),
+    (
+        "description_facts_page",
+        "the worker's answer to the daemon's request for description facts: the daemon reads it on that connection and no device is sent it",
+    ),
+    (
+        "description_facts_request",
+        "the daemon's request for description facts: the worker reads it on the daemon's descriptions connection and no device sends or reads it",
+    ),
+];
 
 /// The pattern the schema gives every counter, which is how a numbered type is found.
 pub const COUNTER_PATTERN: &str = "^(0|[1-9][0-9]*)$";
@@ -620,6 +664,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the revision of an installation's capability evidence: it follows the installation's own generation, which no session date reaches",
             readers: "local callers and paired devices through the plugin capability reads, which the method table marks history_filter not_applicable",
+            unread_holders: &[],
         },
         owner: None,
         fields: &["PluginCapabilityEvidence.revision"],
@@ -766,6 +811,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the calling actor's own acknowledgement revision after its own change: it counts what that actor acknowledged, and nobody else's acknowledgements",
             readers: "the actor that made the acknowledgement, in the answer to it",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -870,6 +916,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a request identifier, unique for the lifetime of one connection: the sender picks it and the host gives it back to that sender, so it counts nothing the host recorded",
             readers: "the connection that sent the request, and the worker the host forwarded it to",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -895,6 +942,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "fixed at 1 in protocol version 1 (the type's own text): every session holds the same value, so it counts nothing",
             readers: "every reader of a session, which sees 1",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -915,6 +963,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a workflow's revision or budget generation: the installer chooses the revision and the grant reaches it, and a rearm advances the generation; no session date reaches either",
             readers: "local callers, paired devices and workflows through the workflow methods (history_filter grant_lower_bound for the reads that return runs and alerts)",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -952,6 +1001,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the version of a method's schema, which a request names, a receipt echoes and the method table lists: it is fixed by the build that wrote the request and this build implements version 1 only, so it counts nothing the host recorded",
             readers: "every caller of the methods, the owner and a paired device, and the method table",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -979,6 +1029,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a revision, epoch or sequence of the owner's own keys, organisation policy, pairing, synchronised collections, relay, push sender or backup (the type's own text names who advances it): it is recorded outside every session, so no session date reaches it",
             readers: "the owner and the services; paired devices and an unpaired peer in the pairing, share, preview-key and organisation answers addressed to them",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1052,6 +1103,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the host's own authority revision, which only the host issues (the type's own text): it counts changes of grants and policy, none of which is an entry of a session's history",
             readers: "local callers, paired devices and an unpaired peer through the grant, device and organisation reads (history_filter not_applicable), and the worker in its authority frames",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1082,6 +1134,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a count of the host's own boots, clock changes, controller starts, connector tables or catalogue resolutions: none is recorded in a session, so no session date reaches it",
             readers: "local callers, paired devices through the host selection and host info answers, and the worker",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1116,6 +1169,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a position, size or count inside one payload the caller asked for (a chunk, a byte range, a duration, a number of kept generations): it is not a position in a sequence the host recorded",
             readers: "the caller that asked for the payload",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1136,6 +1190,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the version or level of a stored format, of a capability's contract, of the handshake or of a package, fixed by the code that wrote it: it counts nothing the host recorded",
             readers: "whoever reads the archive, the recovery kit, the configuration, the capability record, the handshake or a package record: the owner, every peer, and a paired device for the configuration and capability answers",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1160,6 +1215,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the revision of a record of the host's own configuration (the applied configuration, the machine group, the saved launch commands), which the owner advances when it changes the record: no session records it",
             readers: "local callers and paired devices through the configuration reads (history_filter not_applicable)",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1180,6 +1236,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the generation of the desktop's login session, which the platform reports: environment state that no session date reaches",
             readers: "local callers, paired devices and workflows through the desktop and capability reads",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1194,6 +1251,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the environment's privacy generation (the field's own text): turning privacy mode on and turning it off each advance it, so it counts those two acts and no entry of a session",
             readers: "local callers and paired devices through the privacy state, and the worker and the daemon in the frames that compare it",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1219,6 +1277,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a position in the worker's own order of its statements about a session (the daemon applies a statement only when it comes after the last one it applied): the daemon answers a device from its own change log and never with this number",
             readers: "the worker and the daemon",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1404,6 +1463,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the first and last position of a range of the attention change log that went missing: it is shown only to a caller whose history reaches every moment, and such a caller may read every position of the environment, so the numbers count nothing it may not see",
             readers: "attention.read and the omitted range of visit.changed, both of which need a history that reaches every moment; no text names a number",
+            unread_holders: &[],
         },
         owner: None,
         fields: &["AttentionGap.from_sequence", "AttentionGap.to_sequence"],
@@ -1414,6 +1474,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the subject revision and the source position of a late observation that the worker writes to its journal: no protocol type holds the record, the journal's list of observations has no reader outside tests, and the binding revision the record copies keeps its own row",
             readers: "the worker's journal only; no method and no notification carries the record",
+            unread_holders: &["ActionObservation"],
         },
         owner: None,
         fields: &[
@@ -1427,6 +1488,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "counters of the worker's description facts, between the worker and the daemon: the daemon reads the revision once and asks for the facts after it, the frames that hold them travel only on the daemon's descriptions connection, which the worker checks and refuses without naming a number, and the event cursor drives duplicate drop and order and reaches a device only inside a description's provenance, under that row's rule",
             readers: "the daemon's description link; no device reads these rows from the host",
+            unread_holders: &["DescriptionFacts", "DescriptionFactsRequest"],
         },
         owner: None,
         fields: &[
@@ -1441,6 +1503,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the context revision and the first and last event cursor of one session's description, counted by the worker of that session from 0: they count nothing outside the session, and they reach a caller only when its history reaches the whole session, and generated text only through the session's own description or the voice description, which dates generated text at the session's creation",
             readers: "session.describe for a caller whose history reaches the session, and the voice description, admitted on the session's creation date",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1455,6 +1518,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the revision of a signed description profile, chosen by the profile's author: it counts the author's releases and no activity of the host, so no session date reaches it",
             readers: "the provenance of a description, and the change summary's model text (the profile's id and revision), which a caller of visit.changed with a history bound may be shown",
+            unread_holders: &[],
         },
         owner: None,
         fields: &["DescriptionProvenance.profile_revision"],
@@ -1465,6 +1529,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a question's revision: it is written once when the question is created and once more when it is answered or cancelled, so it is 1 or 2 and the question's state shows which; it counts only that question's own changes and the reader is shown every one",
             readers: "question.read, question.answer and question.cancel, the question preview, and the text of the refusal that names the revision",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1482,6 +1547,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a session's alias, allocated in increasing order per environment and used even when the creation fails, so it counts the sessions the environment created: a reader can learn from the gaps how many sessions the environment allocated, and that is the named limit of this row",
             readers: "every reader of a session summary, a share offer or a held share: grant.held, the command line, voice and exports; an archive import fences an endpoint by it",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1496,6 +1562,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the same number as the session's display number, written by the daemon into the descriptor and the launch spec of that session's worker: it adds nothing beyond the limit of the display number, even where the launch spec reaches a text such as the worker's endpoint name",
             readers: "the daemon and the one worker of that session: the launch frame, the worker's own check and the endpoint's name",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1509,6 +1576,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a local-access statement's position within the generation that sent it, written by the daemon and kept by the worker as the highest it has applied: the frames that hold it are accepted only on the daemon's authority connection, and the refusal texts name no number",
             readers: "the daemon and the worker over the authority connection; no device",
+            unread_holders: &["LocalAccess", "LocalAccessAck"],
         },
         owner: None,
         fields: &["LocalAccess.sequence", "LocalAccessAck.sequence"],
@@ -1519,6 +1587,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a colour component, a palette index or a key code that the terminal standard or the console defines, or the repeat count of one key record that the device itself sent: none counts what the host did",
             readers: "paired devices and local callers through the terminal output and the input methods",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1540,6 +1609,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a limit, a budget, a span or a size that the owner or the service configures or that a caller asks for: it bounds what may happen and counts nothing that did",
             readers: "local callers and paired devices through the configuration, enrolment, description and voice methods",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1573,6 +1643,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the index of one frame among the frames of one message, or how many there are, numbered from one by the sender of that message: it is the same for every reader and counts no event",
             readers: "the peers of the plugin admissions exchange",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1589,6 +1660,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the client's own number for a launch, which the host and the worker echo and never allocate: a reader is shown back what it sent",
             readers: "the client that sent it, through the input lane",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1603,6 +1675,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "a count the host makes for one answer from the context it selected for it: it counts that selection and no history before a reader's bound",
             readers: "local callers and paired devices through the voice methods",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1616,6 +1689,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "how many of one version's changed paths its list left out: a count of paths in one stored record, not of events in a history",
             readers: "local callers and paired devices through the change-set reads",
+            unread_holders: &[],
         },
         owner: None,
         fields: &["ChangeSetVersionRecord.omitted_changes"],
@@ -1626,6 +1700,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "how many retained revocation records still await acknowledgement from every enrolled host, whatever their age: it has no date and no relation to any history, and no result type embeds the struct that holds it today",
             readers: "the host's own checks of the authority feed; no method result carries it",
+            unread_holders: &[],
         },
         owner: None,
         fields: &["AuthorityFeedStatus.unacknowledged_records"],
@@ -1635,6 +1710,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "how many names of one revision's fence evidence the daemon already has, which the notice carries as the start of the next page: a position in a list between the daemon and a worker, not an event of a history",
             readers: "the daemon and the worker; no paired device reads it",
+            unread_holders: &[],
         },
         owner: None,
         fields: &["AuthorityRevisionNotice.evidence_from"],
@@ -1644,6 +1720,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "how many failed confirmations an invitation still allows: it counts attempts against one invitation before any pairing, not events of a history, and no history bound applies before enrolment",
             readers: "the owner through the pairing views, and the candidate that was refused",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1657,6 +1734,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "how many times one condition occurred since it was first seen, counting the occurrences that de-duplication suppressed: an item whose condition was first seen before a reader's bound is not shown to that reader, so the count of an item it is shown never includes an occurrence before its history",
             readers: "local callers and paired devices through the attention reads",
+            unread_holders: &[],
         },
         owner: None,
         fields: &["AttentionItem.occurrences"],
@@ -1674,6 +1752,7 @@ pub const TABLE: &[Group] = &[
         class: Class::Kept {
             reason: "the frames of an input window: a device's own window counts client frames at a fixed limit that the host states, and the window the worker gives a lane and the credit it gives back count queue entries of one lease epoch, two for each frame, at most the lane's fixed window: none counts typing before a reader's attach",
             readers: "the controller and the worker on the lane, and a paired device for its own fixed window",
+            unread_holders: &[],
         },
         owner: None,
         fields: &[
@@ -1872,9 +1951,62 @@ fn collect(
     }
 }
 
+/// The definitions each root of the schema reaches: the root's own and every one that a definition
+/// it reaches refers to, to the end of the references. What a root's message holds is in this set.
+pub fn roots_reach(schema: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let none = Map::new();
+    let definitions = schema
+        .get("$defs")
+        .and_then(Value::as_object)
+        .unwrap_or(&none);
+    let roots = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or(&none);
+    roots
+        .iter()
+        .map(|(root, node)| {
+            let mut reached = BTreeSet::new();
+            let mut pending = references(node);
+            while let Some(name) = pending.pop_first() {
+                if !reached.insert(name.clone()) {
+                    continue;
+                }
+                if let Some(definition) = definitions.get(&name) {
+                    pending.extend(references(definition));
+                }
+            }
+            (root.clone(), reached)
+        })
+        .collect()
+}
+
+/// The names of the definitions a node refers to directly, at any depth inside the node.
+fn references(node: &Value) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Object(map) => {
+                if let Some(name) = map
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|target| target.strip_prefix("#/$defs/"))
+                {
+                    found.insert(name.to_owned());
+                }
+                stack.extend(map.values());
+            }
+            Value::Array(items) => stack.extend(items),
+            _ => {}
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
     use super::*;
@@ -1886,7 +2018,12 @@ mod tests {
     fn site_problem(site: &Site) -> Option<&'static str> {
         match (site.class, site.owner) {
             (Class::Kept { .. }, Some(_)) => Some("a kept number has no owner"),
-            (Class::Kept { reason, readers }, None) if reason.is_empty() || readers.is_empty() => {
+            (
+                Class::Kept {
+                    reason, readers, ..
+                },
+                None,
+            ) if reason.is_empty() || readers.is_empty() => {
                 Some("a kept number names its reason and its readers")
             }
             (Class::Kept { .. }, None) => None,
@@ -2028,7 +2165,9 @@ mod tests {
     fn every_row_says_what_it_is() {
         for group in TABLE {
             match group.class {
-                Class::Kept { reason, readers } => {
+                Class::Kept {
+                    reason, readers, ..
+                } => {
                     assert!(group.owner.is_none(), "a kept number has no owner");
                     assert!(
                         !reason.is_empty() && !readers.is_empty(),
@@ -2083,6 +2222,100 @@ mod tests {
                     group.fields
                 );
             }
+        }
+    }
+
+    /// KR-REQ-10.49: a root reaches the definitions its message refers to however many references
+    /// lie between them: the worker's launch spec holds the admission header, which holds the frame
+    /// id, so a number of the frame id is reached from the launch spec's root.
+    #[test]
+    fn references_are_followed_to_the_end() {
+        let schema = protocol_schema();
+        let reach = roots_reach(&schema);
+        let roots = schema["properties"].as_object().expect("the roots");
+        assert_eq!(
+            reach.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            roots.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            "every root of the schema is taken, and no other name"
+        );
+        let launch = &reach["worker_launch_spec"];
+        for definition in ["WorkerLaunchSpec", "AdmissionsHeader", "FrameId"] {
+            assert!(launch.contains(definition), "{definition}");
+        }
+        assert!(
+            !launch.contains("ActionObservation"),
+            "a root does not reach what it does not refer to"
+        );
+    }
+
+    /// The reaches of the roots outside [`ALLOWED_ROOTS`] that hold one of the types.
+    fn roots_outside_the_allowed_ones(
+        reach: &BTreeMap<String, BTreeSet<String>>,
+        holders: &[&str],
+    ) -> Vec<String> {
+        let allowed: BTreeSet<&str> = ALLOWED_ROOTS.iter().map(|(root, _)| *root).collect();
+        reach
+            .iter()
+            .filter(|(root, _)| !allowed.contains(root.as_str()))
+            .flat_map(|(root, definitions)| {
+                holders
+                    .iter()
+                    .filter(|holder| definitions.contains(**holder))
+                    .map(move |holder| format!("{root} reaches {holder}"))
+            })
+            .collect()
+    }
+
+    /// KR-REQ-10.49: the types that a group names as held by no device's reading are reached by no
+    /// root of the schema outside the allowed roots, however many references lie between, and the
+    /// allowed list holds only roots that reach such a type, each with its reason.
+    #[test]
+    fn a_number_no_device_reads_is_reached_by_no_root_outside_the_allowed_ones() {
+        let reach = roots_reach(&protocol_schema());
+        let mut unread = BTreeSet::new();
+        for group in TABLE {
+            let Class::Kept { unread_holders, .. } = group.class else {
+                continue;
+            };
+            for holder in unread_holders {
+                assert!(
+                    group
+                        .fields
+                        .iter()
+                        .any(|field| field.split('.').next() == Some(*holder)),
+                    "{holder} holds no row of its group"
+                );
+                assert!(
+                    reach
+                        .values()
+                        .any(|definitions| definitions.contains(*holder)),
+                    "{holder} is not in the schema"
+                );
+                unread.insert(*holder);
+            }
+        }
+        let holders: Vec<&str> = unread.into_iter().collect();
+        assert!(!holders.is_empty(), "no group names a type no device reads");
+        assert_eq!(
+            roots_outside_the_allowed_ones(&reach, &holders),
+            Vec::<String>::new()
+        );
+        for (root, reason) in ALLOWED_ROOTS {
+            assert!(
+                reach.contains_key(*root),
+                "{root} is not a root of the schema"
+            );
+            assert!(!reason.is_empty(), "{root} gives no reason");
+            assert!(
+                holders.iter().any(|holder| reach[*root].contains(*holder)),
+                "{root} is allowed and reaches no such type"
+            );
+        }
+        for holder in ["WorkerDescriptor", "WorkerLaunchSpec", "FrameId"] {
+            assert!(
+                !roots_outside_the_allowed_ones(&reach, &[holder]).is_empty(),
+                "{holder} is reached by a root that a device may read, so it cannot be named as held by no device's reading"
+            );
         }
     }
 
@@ -2211,7 +2444,11 @@ mod tests {
             owner,
             note: "a case's own site",
         };
-        let kept = |reason, readers| Class::Kept { reason, readers };
+        let kept = |reason, readers| Class::Kept {
+            reason,
+            readers,
+            unread_holders: &[],
+        };
         assert_eq!(
             site_problem(&site(kept("a reason", "a reader"), None)),
             None,
