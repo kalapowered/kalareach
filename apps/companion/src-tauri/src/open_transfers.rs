@@ -160,6 +160,8 @@ struct UploadFile {
 #[derive(Clone, Debug)]
 struct Store {
     root: PathBuf,
+    /// How many removals of a file of this folder failed, shared with the desk that made the store.
+    failures: Arc<AtomicU64>,
 }
 
 /// What a read of the folder found.
@@ -235,15 +237,40 @@ impl Store {
         std::fs::read(self.path(key, COPY_EXTENSION))
     }
 
-    /// Removes the copy of `key`, proving the removal durable.
-    fn remove_copy(&self, key: Uuid) -> std::io::Result<()> {
-        crate::drafts::remove_durably(&self.path(key, COPY_EXTENSION))
+    /// Counts a removal that failed and says so in one line. The file stays until a later reach or
+    /// the person's own removal takes it.
+    fn counted(&self, removed: std::io::Result<()>) -> std::io::Result<()> {
+        if let Err(error) = &removed {
+            let failed = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
+            tracing::warn!(
+                failed,
+                "this device could not remove a file it keeps for an upload: {error}"
+            );
+        }
+        removed
     }
 
-    /// Removes the entry of `key` and its copy.
+    /// Removes the copy of `key`, proving the removal durable.
+    fn remove_copy(&self, key: Uuid) -> std::io::Result<()> {
+        self.counted(crate::drafts::remove_durably(
+            &self.path(key, COPY_EXTENSION),
+        ))
+    }
+
+    /// Removes a file that a stopped process was writing.
+    fn remove_staged(&self, path: &Path) -> std::io::Result<()> {
+        self.counted(crate::drafts::remove_durably(path))
+    }
+
+    /// Removes the copy of `key` and then its entry, for an upload that is over for good: a copy
+    /// that goes first leaves no bytes behind an entry that cannot be removed, and an entry that
+    /// cannot be removed does not keep the copy. Both are tried; the first error is returned.
     fn remove(&self, key: Uuid) -> std::io::Result<()> {
-        crate::drafts::remove_durably(&self.path(key, UPLOAD_EXTENSION))?;
-        self.remove_copy(key)
+        let copy = self.remove_copy(key);
+        let entry = self.counted(crate::drafts::remove_durably(
+            &self.path(key, UPLOAD_EXTENSION),
+        ));
+        copy.and(entry)
     }
 
     /// The entry of `key`, when there is one of this layout.
@@ -1205,6 +1232,9 @@ pub struct Desk {
     /// How many times a freeing of other accounts' places freed something, so that an upload whose
     /// begin was refused while another upload's freeing ran knows a place may be free.
     places_freed: AtomicU64,
+    /// How many removals of an entry, a copy or a staged file failed since the desk was made. A
+    /// removal that fails leaves the file for a later reach, and is counted where it happens.
+    removal_failures: Arc<AtomicU64>,
     /// The newest connection of each host's device, with its account, so that an upload whose
     /// connection ended while a newer one of the same account was coming up goes on at once.
     sessions: Mutex<HashMap<(EnvironmentId, DeviceId), Connections>>,
@@ -1295,10 +1325,20 @@ impl Desk {
         *locked(&self.root) = Some(root);
     }
 
+    /// How many removals of an upload's files failed since the desk was made, so that what stays on
+    /// the device after an upload is over is counted and not silently dropped.
+    #[must_use]
+    pub fn removal_failures(&self) -> u64 {
+        self.removal_failures.load(Ordering::Acquire)
+    }
+
     fn store(&self) -> Result<Store> {
         locked(&self.root)
             .clone()
-            .map(|root| Store { root })
+            .map(|root| Store {
+                root,
+                failures: Arc::clone(&self.removal_failures),
+            })
             .ok_or_else(|| {
                 CommandError::unavailable("this application has no place to keep an upload")
             })
@@ -2004,7 +2044,7 @@ impl Desk {
             }
         }
         for staged in &found.staged {
-            let _ = crate::drafts::remove_durably(staged);
+            let _ = store.remove_staged(staged);
         }
         let mut mine = Vec::new();
         for file in found.entries {
@@ -3631,6 +3671,7 @@ pub mod testing {
         };
         Store {
             root: root.to_path_buf(),
+            failures: Arc::default(),
         }
         .write(&file)
         .expect("the entry is kept");
@@ -3644,6 +3685,7 @@ pub mod testing {
     pub fn keep_copy(root: &Path, key: Uuid, bytes: &[u8]) {
         Store {
             root: root.to_path_buf(),
+            failures: Arc::default(),
         }
         .write_copy(key, bytes, || Ok(Some(())))
         .expect("the copy is kept");
@@ -3654,6 +3696,7 @@ pub mod testing {
     pub fn read_copy(root: &Path, key: Uuid) -> Option<Vec<u8>> {
         Store {
             root: root.to_path_buf(),
+            failures: Arc::default(),
         }
         .read_copy(key)
         .ok()
@@ -3702,6 +3745,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let store = Store {
             root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
         };
         let desk = Arc::new(Desk::default());
         desk.keep_at(store.root.clone());
@@ -3972,6 +4016,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let store = Store {
             root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
         };
         let environment_id = EnvironmentId::new(kr_ipc::new_uuid());
         let who = Who {
@@ -4034,6 +4079,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let store = Store {
             root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
         };
         let desk = Arc::new(Desk::default());
         desk.keep_at(store.root.clone());
@@ -4377,6 +4423,101 @@ mod tests {
         assert!(
             went_on.is_ok(),
             "the thread at the hold goes on once the hold is released"
+        );
+    }
+
+    /// Makes the name of the entry or of the copy of `key` a directory with a file in it, so that
+    /// removing it as a file fails.
+    fn make_unremovable(store: &Store, key: Uuid, extension: &str) -> PathBuf {
+        let path = store.path(key, extension);
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir(&path).expect("a directory in the place of the file");
+        std::fs::write(path.join("inner"), b"x").expect("a file in the directory");
+        path
+    }
+
+    /// KR-REQ-13.12 (F1): an upload that is over loses its copy before its entry, so an entry that
+    /// cannot be removed does not keep the copy: the copy is gone, the entry and the error stay.
+    #[test]
+    fn kr_req_13_12_a_copy_is_removed_first_when_an_upload_is_over_and_its_entry_cannot_be_removed()
+    {
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
+        };
+        let key = kr_ipc::new_uuid();
+        store
+            .write(&file(key, None, Reached::Begun))
+            .expect("the entry");
+        store
+            .write_copy(key, b"mine", || Ok(Some(())))
+            .expect("the copy");
+        let entry = make_unremovable(&store, key, UPLOAD_EXTENSION);
+
+        let error = store.remove(key);
+
+        assert!(error.is_err(), "the entry's removal failure is returned");
+        assert!(
+            !store.path(key, COPY_EXTENSION).exists(),
+            "the copy is gone though its entry cannot be removed"
+        );
+        assert!(entry.is_dir(), "the entry stays");
+    }
+
+    /// KR-REQ-13.12 (F1): an entry that goes and a copy that cannot be removed: the entry is gone,
+    /// the copy stays for the orphan pass, and the copy's error is returned.
+    #[test]
+    fn kr_req_13_12_an_entry_removed_and_a_copy_that_cannot_be_removed_leaves_an_orphan_and_an_error()
+     {
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
+        };
+        let key = kr_ipc::new_uuid();
+        store
+            .write(&file(key, None, Reached::Begun))
+            .expect("the entry");
+        let copy = make_unremovable(&store, key, COPY_EXTENSION);
+
+        let error = store.remove(key);
+
+        assert!(error.is_err(), "the copy's removal failure is returned");
+        assert!(
+            !store.path(key, UPLOAD_EXTENSION).exists(),
+            "the entry goes though its copy cannot be removed"
+        );
+        assert!(copy.is_dir(), "the copy stays");
+    }
+
+    /// KR-REQ-13.12 (F2): a removal that fails is counted on the desk, and the forget that met it
+    /// still ends the upload and still removes the file that can go.
+    #[cfg(feature = "testing")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kr_req_13_12_a_removal_count_is_reported_and_the_forget_still_answers() {
+        let (_dir, desk, live, store) =
+            held(Some(TransferId::new(kr_ipc::new_uuid())), Reached::Begun);
+        make_unremovable(&store, live.key, UPLOAD_EXTENSION);
+        assert_eq!(desk.removal_failures(), 0, "nothing failed yet");
+
+        desk.forgotten(live.owner.device_id);
+        tokio::time::timeout(std::time::Duration::from_secs(30), desk.idle())
+            .await
+            .expect("the forget answers");
+
+        assert_eq!(
+            desk.removal_failures(),
+            1,
+            "the entry's failed removal is counted, once"
+        );
+        assert!(
+            !store.path(live.key, COPY_EXTENSION).exists(),
+            "the copy is removed"
+        );
+        assert!(
+            !locked(&desk.registry).held.contains_key(&live.key),
+            "the forget ended the upload"
         );
     }
 }
