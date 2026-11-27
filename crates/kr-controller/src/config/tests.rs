@@ -2611,9 +2611,21 @@ fn limit_words(
     from_document: bool,
     workers: ceilings::LimitWorkers,
 ) -> Option<String> {
+    limit_words_narrowed(key, held, from_document, LimitsNarrowed::of(held), workers)
+}
+
+/// The same, for limits that were lower at some time since the daemon started, as `narrowed` says.
+fn limit_words_narrowed(
+    key: &str,
+    held: AcceptedLimits,
+    from_document: bool,
+    narrowed: LimitsNarrowed,
+    workers: ceilings::LimitWorkers,
+) -> Option<String> {
     let enforced = EnforcedLimits {
         value: held,
         from_document,
+        narrowed,
     };
     let checked = ceilings::limits(&ConfigurationCeilings::default(), false);
     ceilings::enforced_limits(checked, enforced, workers)
@@ -2650,6 +2662,7 @@ fn a_rows_words_are_composed_from_the_parts_that_apply_in_one_order() {
             let workers = ceilings::LimitWorkers {
                 unsupported,
                 unconfirmed: not_confirmed,
+                ..ceilings::LimitWorkers::default()
             };
             let mut counted = Vec::new();
             if unsupported > 0 {
@@ -2698,6 +2711,7 @@ fn the_frame_rows_words_about_earlier_sessions_carry_the_paired_device_clause() 
     let two = ceilings::LimitWorkers {
         unsupported: 2,
         unconfirmed: 0,
+        ..ceilings::LimitWorkers::default()
     };
     assert_eq!(
         limit_words(frame, held, false, two).as_deref(),
@@ -2712,6 +2726,7 @@ fn the_frame_rows_words_about_earlier_sessions_carry_the_paired_device_clause() 
     let one = ceilings::LimitWorkers {
         unsupported: 1,
         unconfirmed: 1,
+        ..ceilings::LimitWorkers::default()
     };
     assert_eq!(
         limit_words(frame, AcceptedLimits::default(), true, one).as_deref(),
@@ -2757,6 +2772,7 @@ fn the_mutation_row_has_its_own_closing_words_and_the_attachment_row_has_none() 
     let workers = ceilings::LimitWorkers {
         unsupported: 2,
         unconfirmed: 3,
+        ..ceilings::LimitWorkers::default()
     };
     assert_eq!(limit_words(count, held, false, workers), None);
 }
@@ -2789,10 +2805,12 @@ fn a_refused_limit_keeps_the_number_last_accepted_and_its_refusal_comes_first() 
         EnforcedLimits {
             value: decided,
             from_document: true,
+            narrowed: LimitsNarrowed::of(decided),
         },
         ceilings::LimitWorkers {
             unsupported: 0,
             unconfirmed: 1,
+            ..ceilings::LimitWorkers::default()
         },
     );
     let input = report.input_frame_bytes;
@@ -2806,8 +2824,292 @@ fn a_refused_limit_keeps_the_number_last_accepted_and_its_refusal_comes_first() 
     assert!(
         words.contains(
             "; 1 running session has not yet confirmed this value, so its endpoint may still hold \
-             an earlier one; connections already open keep"
+             an earlier one; this host is still enforcing the number it last accepted, because \
+             this document did not decide it; connections already open keep"
         ),
+        "a limit the reading refused is not one it decided: {words}"
+    );
+}
+
+/// KR-REQ-09.22: a refused limit whose number in force is the compiled maximum has its refusal and
+/// nothing about a number still enforced, as every row at its maximum has none.
+#[test]
+fn a_refused_limit_held_at_its_maximum_says_nothing_of_a_number_still_enforced() {
+    let by_hand = ConfigurationCeilings {
+        limits: Some(ConfiguredLimits {
+            send_queue_bytes: Nullable::some(5),
+            ..ConfiguredLimits::default()
+        }),
+        ..ConfigurationCeilings::default()
+    };
+    let checked = ceilings::limits(&by_hand, false);
+    let held = AcceptedLimits::decided(&checked, AcceptedLimits::default());
+    let report = ceilings::enforced_limits(
+        checked,
+        EnforcedLimits {
+            value: held,
+            from_document: true,
+            narrowed: LimitsNarrowed::of(held),
+        },
+        ceilings::LimitWorkers::default(),
+    );
+    let words = report
+        .send_queue_bytes
+        .narrowed_by
+        .expect("the refusal")
+        .render();
+    assert!(
+        words.starts_with("limits.send_queue_bytes is 5 bytes; the lowest this host accepts"),
         "{words}"
     );
+    assert!(!words.contains("still enforcing"), "{words}");
+}
+
+/// KR-REQ-09.22: a limit that was lower at some time since the daemon started keeps the words about
+/// connections that are already open when it is at its maximum again, each limit by itself; one
+/// that was never lower has none; the sessions' words come before them.
+#[test]
+fn a_limit_that_was_lower_keeps_the_words_about_open_connections_at_its_maximum() {
+    let open = "connections already open keep the frame size, input size and send queue they \
+                negotiated until they reconnect";
+    let mutations = "a running session applies a lower value to each change it begins to admit \
+                     after it confirms the value; one change already in admission can complete \
+                     under the earlier value; a client or a paired device that is already \
+                     connected holds itself to the value it was told, so a higher value reaches it \
+                     up to that value at once and beyond it only when it reconnects";
+    let maximum = AcceptedLimits::default();
+    let was_lower = LimitsNarrowed {
+        input_frame_bytes: true,
+        outstanding_mutations: true,
+        ..LimitsNarrowed::default()
+    };
+    let none = ceilings::LimitWorkers::default();
+    let words = |key: &str, narrowed: LimitsNarrowed, workers| {
+        limit_words_narrowed(key, maximum, true, narrowed, workers)
+    };
+
+    assert_eq!(
+        words("limits.input_frame_bytes", was_lower, none).as_deref(),
+        Some(open)
+    );
+    assert_eq!(
+        words("limits.outstanding_mutations", was_lower, none).as_deref(),
+        Some(mutations),
+        "the mutation limit has its own closing words"
+    );
+    for never_lower in ["limits.control_frame_bytes", "limits.send_queue_bytes"] {
+        assert_eq!(words(never_lower, was_lower, none), None, "{never_lower}");
+    }
+    assert_eq!(
+        words("limits.input_frame_bytes", LimitsNarrowed::default(), none),
+        None,
+        "a daemon that never held a lower number has nothing to say"
+    );
+    let two_unconfirmed = ceilings::LimitWorkers {
+        unconfirmed: 2,
+        ..none
+    };
+    assert_eq!(
+        words("limits.input_frame_bytes", was_lower, two_unconfirmed).as_deref(),
+        Some(
+            format!(
+                "2 running sessions have not yet confirmed this value, so their endpoints may \
+                 still hold an earlier one; {open}"
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        limit_words_narrowed("limits.input_frame_bytes", maximum, false, was_lower, none)
+            .as_deref(),
+        Some(open),
+        "a number at its maximum is not a number still enforced"
+    );
+}
+
+/// KR-REQ-09.22: a count of the running sessions that could not be taken is said to be unknown on
+/// the four rows that carry words, and is not read as none; it replaces the two counts, and the
+/// number still enforced and the open connections' words follow it.
+#[test]
+fn workers_that_could_not_be_counted_are_said_to_be_unknown() {
+    let unknown = "the number of running sessions that hold an earlier maximum or have not yet \
+                   confirmed this value could not be read, so any running session may still hold \
+                   an earlier one; run `kr doctor` again";
+    let maximum = AcceptedLimits::default();
+    for key in [
+        "limits.control_frame_bytes",
+        "limits.input_frame_bytes",
+        "limits.outstanding_mutations",
+        "limits.send_queue_bytes",
+    ] {
+        assert_eq!(
+            limit_words(key, maximum, true, ceilings::LimitWorkers::unread()).as_deref(),
+            Some(unknown),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        limit_words(
+            "limits.attachments_per_host",
+            maximum,
+            true,
+            ceilings::LimitWorkers::unread()
+        ),
+        None
+    );
+    let narrowed = AcceptedLimits {
+        input_frame_bytes: 4_096,
+        ..maximum
+    };
+    let counted_too = ceilings::LimitWorkers {
+        unsupported: 2,
+        unconfirmed: 3,
+        unread: true,
+    };
+    assert_eq!(
+        limit_words("limits.input_frame_bytes", narrowed, false, counted_too).as_deref(),
+        Some(
+            format!(
+                "{unknown}; this host is still enforcing the number it last accepted, because \
+                 this document did not decide it; connections already open keep the frame size, \
+                 input size and send queue they negotiated until they reconnect"
+            )
+            .as_str()
+        ),
+        "no count is told beside one that could not be taken"
+    );
+}
+
+/// A document whose `ceilings.limits` holds `limits`, as a person writing the file leaves it.
+fn document_with_limits(limits: ConfiguredLimits) -> ConfigurationDocument {
+    ConfigurationDocument {
+        ceilings: ConfigurationCeilings {
+            limits: Some(limits),
+            ..ConfigurationCeilings::default()
+        },
+        ..ConfigurationDocument::empty()
+    }
+}
+
+/// KR-REQ-09.22: the document this host keeps as accepted holds the number in force for each limit
+/// the reading refused, whatever the reason, and is the document as written everywhere else.
+#[test]
+fn the_accepted_copy_holds_the_number_in_force_for_each_limit_the_reading_refused() {
+    let held = AcceptedLimits {
+        input_frame_bytes: 4_096,
+        outstanding_mutations: 3,
+        ..AcceptedLimits::default()
+    };
+    let by_hand = document_with_limits(ConfiguredLimits {
+        control_frame_bytes: Nullable::some(300_000),
+        input_frame_bytes: Nullable::some(100),
+        outstanding_mutations: Nullable::some(9),
+        attachments_per_host: Nullable::some(4),
+        send_queue_bytes: Nullable::null(),
+    });
+    let kept = held_in(&by_hand, held);
+    let limits = kept.ceilings.limits.expect("the members stay");
+    assert_eq!(
+        limits.control_frame_bytes,
+        Nullable::some(300_000),
+        "a number inside its range is kept as written"
+    );
+    assert_eq!(
+        limits.input_frame_bytes,
+        Nullable::some(4_096),
+        "a number below its range is the number in force"
+    );
+    assert_eq!(
+        limits.outstanding_mutations,
+        Nullable::some(3),
+        "and one above it"
+    );
+    assert_eq!(
+        limits.attachments_per_host,
+        Nullable::some(held.attachments_per_host),
+        "and the count that is refused whatever its value"
+    );
+    assert_eq!(
+        limits.send_queue_bytes,
+        Nullable::null(),
+        "a member written as null is not refused"
+    );
+    let mut as_written = held_in(&by_hand, held);
+    as_written.ceilings.limits = by_hand.ceilings.limits;
+    assert_eq!(as_written, by_hand, "nothing but the limits is touched");
+    let no_limits = ConfigurationDocument::empty();
+    assert_eq!(held_in(&no_limits, held), no_limits);
+}
+
+/// KR-REQ-09.22: a document that differs from the accepted copy only in a limit the reading refuses
+/// is not new, so a refused number left in the file does not make it new at each start.
+#[test]
+fn a_refused_number_alone_does_not_make_a_document_unaccepted() {
+    let held = AcceptedLimits {
+        input_frame_bytes: 4_096,
+        ..AcceptedLimits::default()
+    };
+    let accepted = document_with_limits(ConfiguredLimits {
+        input_frame_bytes: Nullable::some(4_096),
+        ..ConfiguredLimits::default()
+    });
+    let on_disk = document_with_limits(ConfiguredLimits {
+        input_frame_bytes: Nullable::some(100),
+        ..ConfiguredLimits::default()
+    });
+    assert!(!unaccepted(Some(&accepted), Some(&on_disk), held));
+}
+
+/// KR-REQ-09.22: any other difference, beside a refused number or without one, leaves the document
+/// unaccepted: another ceiling, a limit the reading accepts, the document's own revision, a
+/// document the copy lacks and a copy the file lacks.
+#[test]
+fn a_real_change_beside_a_refused_number_leaves_a_document_unaccepted() {
+    let held = AcceptedLimits {
+        input_frame_bytes: 4_096,
+        ..AcceptedLimits::default()
+    };
+    let accepted = document_with_limits(ConfiguredLimits {
+        input_frame_bytes: Nullable::some(4_096),
+        ..ConfiguredLimits::default()
+    });
+    let refused = ConfiguredLimits {
+        input_frame_bytes: Nullable::some(100),
+        ..ConfiguredLimits::default()
+    };
+
+    let mut other_ceiling = document_with_limits(refused);
+    other_ceiling.ceilings.session_limit = Nullable::some(9);
+    assert!(
+        unaccepted(Some(&accepted), Some(&other_ceiling), held),
+        "another ceiling"
+    );
+
+    let accepted_limit = document_with_limits(ConfiguredLimits {
+        control_frame_bytes: Nullable::some(300_000),
+        ..refused
+    });
+    assert!(
+        unaccepted(Some(&accepted), Some(&accepted_limit), held),
+        "a limit the reading accepts"
+    );
+
+    let mut revised = document_with_limits(refused);
+    revised.revision = 7;
+    assert!(
+        unaccepted(Some(&accepted), Some(&revised), held),
+        "the revision"
+    );
+
+    let other_number = document_with_limits(ConfiguredLimits {
+        input_frame_bytes: Nullable::some(8_192),
+        ..ConfiguredLimits::default()
+    });
+    assert!(
+        unaccepted(Some(&accepted), Some(&other_number), held),
+        "an accepted number other than the one in force"
+    );
+    assert!(unaccepted(None, Some(&accepted), held), "no copy");
+    assert!(unaccepted(Some(&accepted), None, held), "no file");
+    assert!(!unaccepted(None, None, held), "nothing on either side");
 }

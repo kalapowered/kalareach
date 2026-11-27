@@ -21,7 +21,8 @@ use kr_protocol::admission::RevocationPolicy;
 use kr_protocol::desktop::{CapabilityInvalidation, SleepInhibitionSetting};
 use kr_protocol::envelope::ParamsValue;
 use kr_protocol::hostinfo::configuration::{
-    Change, ConfigurationDocument, DocumentState, SecretReference, ValueEffect, ValueSource,
+    Change, ConfigurationCeilings, ConfigurationDocument, ConfiguredLimits, DocumentState,
+    SecretReference, ValueEffect, ValueSource,
 };
 use kr_protocol::hostinfo::{HostDoctorResult, HostInfoResult};
 use kr_protocol::method::Method;
@@ -1527,6 +1528,300 @@ async fn accepted_enrolment_budgets_survive_a_restart_over_a_document_that_decid
         );
     }
     host.stop().await;
+}
+
+/// How the configuration file stands when the daemon that accepted a limit starts again.
+#[derive(Clone, Copy, Debug)]
+enum FileAtRestart {
+    /// The file the owner wrote by hand, with its refused number, is still there.
+    StillHoldsTheRefusedNumber,
+    /// The file is gone.
+    Gone,
+    /// The file is larger than the bound a read takes, so no platform reads it.
+    CannotBeRead,
+}
+
+/// The owner accepts `input_frame_bytes` 4096, then writes 100 by hand, which the host refuses; the
+/// daemon stops, the file is put in the state `file` names, and a daemon starts again. Returns the
+/// number the new daemon holds and the value its row prints.
+async fn restart_after_a_refused_number(file: FileAtRestart) -> (u64, String) {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    let controller = start_controller(&environment, environment_id).await;
+    controller
+        .apply_configuration(&Change::Limits(Some(ConfiguredLimits {
+            input_frame_bytes: Nullable::some(4_096),
+            ..ConfiguredLimits::default()
+        })))
+        .await
+        .expect("a limit inside its range");
+    assert_eq!(
+        controller.limits_in_force().accepted.input_frame_bytes,
+        4_096,
+        "the owner's number is in force"
+    );
+
+    // By hand, below the floor: the host refuses it and keeps the number last accepted.
+    write_document(
+        &environment,
+        &ConfigurationDocument {
+            ceilings: ConfigurationCeilings {
+                limits: Some(ConfiguredLimits {
+                    input_frame_bytes: Nullable::some(100),
+                    ..ConfiguredLimits::default()
+                }),
+                ..ConfigurationCeilings::default()
+            },
+            ..ConfigurationDocument::empty()
+        },
+    );
+    accept(&controller).await;
+    assert_eq!(
+        controller.limits_in_force().accepted.input_frame_bytes,
+        4_096,
+        "the refused number changes nothing while the daemon runs"
+    );
+    drop(controller);
+
+    match file {
+        FileAtRestart::StillHoldsTheRefusedNumber => {}
+        FileAtRestart::Gone => {
+            std::fs::remove_file(kr_worker::config::document_path(&environment))
+                .expect("the file goes");
+        }
+        FileAtRestart::CannotBeRead => {
+            let bound = usize::try_from(kr_protocol::hostinfo::configuration::MAX_LEN)
+                .expect("a bound that fits");
+            write_document_bytes(&environment, &vec![b' '; bound + 1]);
+        }
+    }
+    let controller = start_controller(&environment, environment_id).await;
+    let held = controller.limits_in_force().accepted.input_frame_bytes;
+    let row = controller
+        .effective_configuration()
+        .await
+        .ceilings
+        .into_iter()
+        .find(|ceiling| ceiling.key == "limits.input_frame_bytes")
+        .expect("the limit's row");
+    drop(controller);
+    (held, row.value.as_str().to_owned())
+}
+
+/// KR-REQ-09.22: a limit this host accepted stays in force across a restart after the owner wrote
+/// a number the host refused, while the file still holds that number. The copy this host keeps of
+/// what it accepted holds the number in force where the document held a refused one, so the next
+/// start never reads the refused number against the compiled maximum.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_limit_accepted_before_a_refused_number_stands_across_a_restart() {
+    let (held, printed) =
+        restart_after_a_refused_number(FileAtRestart::StillHoldsTheRefusedNumber).await;
+    assert_eq!(held, 4_096, "not the compiled maximum");
+    assert_eq!(printed, "4096", "and the row prints it");
+}
+
+/// KR-REQ-09.22: the same, when the file is gone at the restart: a document nobody can read decides
+/// nothing, so the number in the copy is the one in force.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_limit_accepted_before_a_refused_number_stands_when_the_file_is_gone_at_a_restart() {
+    let (held, printed) = restart_after_a_refused_number(FileAtRestart::Gone).await;
+    assert_eq!(held, 4_096, "not the compiled maximum");
+    assert_eq!(printed, "4096", "and the row prints it");
+}
+
+/// KR-REQ-09.22: the same, when the file cannot be read at the restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_limit_accepted_before_a_refused_number_stands_when_the_file_is_unreadable_at_a_restart()
+{
+    let (held, printed) = restart_after_a_refused_number(FileAtRestart::CannotBeRead).await;
+    assert_eq!(held, 4_096, "not the compiled maximum");
+    assert_eq!(printed, "4096", "and the row prints it");
+}
+
+/// The revision of the document this environment's registry records as accepted.
+fn accepted_revision(environment: &kr_ipc::paths::EnvironmentPaths) -> u64 {
+    kr_controller::registry::Registry::open(
+        environment.registry_database(),
+        environment.environment_id(),
+    )
+    .expect("the registry this environment keeps its accepted document in")
+    .accepted_configuration()
+    .expect("the accepted record")
+    .revision
+}
+
+/// Records `revision` as the accepted one, a number no document of the test has, so that an
+/// acceptance, which records the revision of the document it accepted, shows by replacing it.
+fn mark_the_accepted_revision(environment: &kr_ipc::paths::EnvironmentPaths, revision: u64) {
+    rusqlite::Connection::open(environment.registry_database())
+        .expect("the registry's file")
+        .execute(
+            "UPDATE environment SET accepted_revision = ?1",
+            [i64::try_from(revision).expect("a revision that fits")],
+        )
+        .expect("the record");
+}
+
+/// A daemon that accepted `input_frame_bytes` 4096, then accepted the same file with only that
+/// number changed by hand to 100, which it refuses, and stopped. Marks the accepted revision as 99.
+async fn stopped_after_a_refused_number(
+    environment: &kr_ipc::paths::EnvironmentPaths,
+    environment_id: kr_protocol::ids::EnvironmentId,
+) {
+    let controller = start_controller(environment, environment_id).await;
+    controller
+        .apply_configuration(&Change::Limits(Some(ConfiguredLimits {
+            input_frame_bytes: Nullable::some(4_096),
+            ..ConfiguredLimits::default()
+        })))
+        .await
+        .expect("a limit inside its range");
+    let document = kr_worker::config::document_path(environment);
+    let mut edited: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&document).expect("the document this host wrote"))
+            .expect("valid JSON");
+    edited["ceilings"]["limits"]["input_frame_bytes"] = serde_json::json!(100);
+    write_document_bytes(
+        environment,
+        serde_json::to_string(&edited).expect("JSON").as_bytes(),
+    );
+    accept(&controller).await;
+    assert_eq!(
+        controller.limits_in_force().accepted.input_frame_bytes,
+        4_096
+    );
+    drop(controller);
+    mark_the_accepted_revision(environment, 99);
+}
+
+/// KR-REQ-09.22: a file that differs from the copy this host accepted only in a number it refuses
+/// has been acted on, so a start does not put it through acceptance again: the accepted revision a
+/// no-one-has-seen number stands in for is still there after the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_number_alone_does_not_put_the_file_through_acceptance_at_a_start() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    stopped_after_a_refused_number(&environment, environment_id).await;
+
+    let controller = start_controller(&environment, environment_id).await;
+    assert_eq!(
+        accepted_revision(&environment),
+        99,
+        "no acceptance ran: the file and the copy differ only in a refused number"
+    );
+    assert_eq!(
+        controller.limits_in_force().accepted.input_frame_bytes,
+        4_096
+    );
+    drop(controller);
+}
+
+/// KR-REQ-09.22: a real change beside a refused number is still put through acceptance at a start,
+/// as a change with no refused number beside it is: the accepted revision becomes the file's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_real_change_beside_a_refused_number_is_accepted_at_a_start() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    stopped_after_a_refused_number(&environment, environment_id).await;
+
+    // While no daemon runs, the owner changes another ceiling in the same file.
+    let mut document = ConfigurationDocument::empty();
+    document.revision = 7;
+    document.ceilings.session_limit = Nullable::some(9);
+    document.ceilings.limits = Some(ConfiguredLimits {
+        input_frame_bytes: Nullable::some(100),
+        ..ConfiguredLimits::default()
+    });
+    write_document(&environment, &document);
+
+    let controller = start_controller(&environment, environment_id).await;
+    assert_eq!(
+        accepted_revision(&environment),
+        7,
+        "the file is not the copy, so the start accepted it"
+    );
+    assert_eq!(
+        controller.limits_in_force().accepted.input_frame_bytes,
+        4_096
+    );
+    drop(controller);
+}
+
+/// The words of the row for the limit `key`, when it has any.
+async fn limit_words(controller: &kr_controller::service::Controller, key: &str) -> Option<String> {
+    controller
+        .effective_configuration()
+        .await
+        .ceilings
+        .into_iter()
+        .find(|ceiling| ceiling.key == key)
+        .and_then(|ceiling| ceiling.narrowed_by.0)
+        .map(|said| said.as_str().to_owned())
+}
+
+/// KR-REQ-09.22: the words about connections that are already open stay on a row whose limit was
+/// lower and is at its maximum again, until the daemon restarts, which ends every connection; a
+/// daemon that never held a lower number never prints them. The host does not know its
+/// connections' history, so the words can stand with no connection that was made under the lower
+/// number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_words_about_open_connections_stay_after_a_limit_is_raised_until_a_restart() {
+    const INPUT: &str = "limits.input_frame_bytes";
+    const MUTATIONS: &str = "limits.outstanding_mutations";
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    let controller = start_controller(&environment, environment_id).await;
+    assert_eq!(limit_words(&controller, INPUT).await, None, "never lower");
+    assert_eq!(limit_words(&controller, MUTATIONS).await, None);
+
+    controller
+        .apply_configuration(&Change::Limits(Some(ConfiguredLimits {
+            input_frame_bytes: Nullable::some(4_096),
+            outstanding_mutations: Nullable::some(4),
+            ..ConfiguredLimits::default()
+        })))
+        .await
+        .expect("limits inside their ranges");
+    let lower = limit_words(&controller, INPUT).await.expect("words");
+    assert!(lower.contains("connections already open keep"), "{lower}");
+
+    // Back to the maximum by leaving the limits out: the numbers are the compiled ones again.
+    controller
+        .apply_configuration(&Change::Limits(None))
+        .await
+        .expect("the owner leaves the limits out");
+    assert_eq!(
+        controller.limits_in_force().accepted.input_frame_bytes,
+        65_536
+    );
+    let input = limit_words(&controller, INPUT).await.expect("words stay");
+    assert!(input.contains("connections already open keep"), "{input}");
+    let mutations = limit_words(&controller, MUTATIONS)
+        .await
+        .expect("words stay");
+    assert!(
+        mutations.contains("holds itself to the value it was told"),
+        "{mutations}"
+    );
+    assert_eq!(
+        limit_words(&controller, "limits.control_frame_bytes").await,
+        None,
+        "a limit that was never lower has none"
+    );
+    drop(controller);
+
+    let controller = start_controller(&environment, environment_id).await;
+    assert_eq!(
+        limit_words(&controller, INPUT).await,
+        None,
+        "a restart ends them"
+    );
+    assert_eq!(limit_words(&controller, MUTATIONS).await, None);
+    drop(controller);
 }
 
 /// The disable policy the admissions this host hands its workers carry, and the one the catalogue

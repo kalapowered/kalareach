@@ -397,6 +397,20 @@ pub struct LimitWorkers {
     pub unsupported: u64,
     /// Workers that have not yet confirmed the value in force.
     pub unconfirmed: u64,
+    /// True when the registry could not be read, so neither count above says anything: a count
+    /// that could not be taken is not zero.
+    pub unread: bool,
+}
+
+impl LimitWorkers {
+    /// The state of a count that could not be taken.
+    #[must_use]
+    pub fn unread() -> Self {
+        Self {
+            unread: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// The limits a report describes: the numbers this host holds in place of the ones a document
@@ -415,24 +429,25 @@ pub fn enforced_limits(
     workers: LimitWorkers,
 ) -> LimitCeilings {
     let held = enforced.value;
+    let narrowed = enforced.narrowed;
     let rows = [
         (
             &mut intersected.control_frame_bytes,
             held.control_frame_bytes,
             MAX_CONTROL_FRAME_LEN as u64,
-            Some(Words::Frame),
+            Some((Words::Frame, narrowed.control_frame_bytes)),
         ),
         (
             &mut intersected.input_frame_bytes,
             held.input_frame_bytes,
             MAX_INPUT_FRAME_LEN as u64,
-            Some(Words::Input),
+            Some((Words::Input, narrowed.input_frame_bytes)),
         ),
         (
             &mut intersected.outstanding_mutations,
             held.outstanding_mutations,
             MAX_OUTSTANDING_MUTATIONS as u64,
-            Some(Words::Mutations),
+            Some((Words::Mutations, narrowed.outstanding_mutations)),
         ),
         (
             &mut intersected.attachments_per_host,
@@ -444,13 +459,24 @@ pub fn enforced_limits(
             &mut intersected.send_queue_bytes,
             held.send_queue_bytes,
             MAX_SEND_QUEUE_BYTES as u64,
-            Some(Words::Queue),
+            Some((Words::Queue, narrowed.send_queue_bytes)),
         ),
     ];
     for (limit, value, maximum, words) in rows {
         limit.value = value;
-        let after = words
-            .and_then(|words| row_words(words, value, maximum, enforced.from_document, workers));
+        let refused = limit.refused;
+        let after = words.and_then(|(words, narrowed)| {
+            row_words(
+                words,
+                &Standing {
+                    value,
+                    maximum,
+                    decided: enforced.from_document && !refused,
+                    narrowed,
+                },
+                workers,
+            )
+        });
         limit.narrowed_by = match (limit.narrowed_by.take(), after) {
             (Some(refusal), Some(after)) => Some(refusal.stated("; ").sentence(&after)),
             (refusal, after) => refusal.or(after),
@@ -468,31 +494,45 @@ enum Words {
     Queue,
 }
 
+/// What a row's words depend on besides the running sessions: its number in force and compiled
+/// maximum, whether this reading decided it, and whether a lower number has been in force since the
+/// daemon started.
+struct Standing {
+    value: u64,
+    maximum: u64,
+    decided: bool,
+    narrowed: bool,
+}
+
 /// The words of one row, composed in one order: the running sessions that hold an earlier maximum,
 /// those that have not confirmed this value, the number this host is still enforcing, and what
 /// connections that are already open keep. The row has words when its value is below the compiled
 /// maximum or when a running session is owed one of them.
-fn row_words(
-    words: Words,
-    value: u64,
-    maximum: u64,
-    from_document: bool,
-    workers: LimitWorkers,
-) -> Option<Sentence> {
+fn row_words(words: Words, standing: &Standing, workers: LimitWorkers) -> Option<Sentence> {
+    let Standing {
+        value,
+        maximum,
+        decided,
+        narrowed,
+    } = *standing;
     let mut parts = Vec::new();
-    if workers.unsupported > 0 {
-        parts.push(earlier_release(
-            workers.unsupported,
-            matches!(words, Words::Frame),
-        ));
-    }
-    if workers.unconfirmed > 0 {
-        parts.push(not_confirmed(workers.unconfirmed));
-    }
-    if value != maximum {
-        if !from_document {
-            parts.push(still_enforcing());
+    if workers.unread {
+        parts.push(count_unread());
+    } else {
+        if workers.unsupported > 0 {
+            parts.push(earlier_release(
+                workers.unsupported,
+                matches!(words, Words::Frame),
+            ));
         }
+        if workers.unconfirmed > 0 {
+            parts.push(not_confirmed(workers.unconfirmed));
+        }
+    }
+    if value != maximum && !decided {
+        parts.push(still_enforcing());
+    }
+    if narrowed {
         parts.push(open_connections(words));
     }
     parts
@@ -523,6 +563,16 @@ fn earlier_release(count: u64, frame: bool) -> Sentence {
         } else {
             " bytes cannot open them"
         })
+}
+
+/// What a row says when the running sessions could not be counted: neither count is told, and a
+/// person can read the report again.
+fn count_unread() -> Sentence {
+    Sentence::new().stated(
+        "the number of running sessions that hold an earlier maximum or have not yet confirmed \
+         this value could not be read, so any running session may still hold an earlier one; run \
+         `kr doctor` again",
+    )
 }
 
 /// What a row says of running sessions that have not confirmed its value.

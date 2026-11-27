@@ -33,7 +33,7 @@ use kr_protocol::hostinfo::configuration::{self, Change, EditRefused, Edited, Va
 use kr_protocol::hostinfo::export::{Declared, Sentence};
 use kr_protocol::hostinfo::{DoctorCheck, DoctorStatus, EffectiveConfiguration, EffectiveValue};
 use kr_protocol::identity::WorkerProfile;
-use kr_protocol::scalars::U64;
+use kr_protocol::scalars::{Nullable, U64};
 use kr_worker::config::{Resolver, effective_value};
 
 use crate::error::{ControllerError, Result};
@@ -247,6 +247,118 @@ impl AcceptedLimits {
     }
 }
 
+/// The document as this host keeps it once it has accepted it: the document the reading loaded,
+/// with the number in force written over each limit the reading refused.
+///
+/// A refused number is never kept. The copy of the accepted document is where a start finds the
+/// limits this host accepted, and the copy has no other record of the number last accepted, so a
+/// refused number kept in it would be read at the next start against the compiled maximum and
+/// would widen what this host had accepted. A limit the reading accepted, or the document leaves
+/// out, is kept as written.
+#[must_use]
+pub fn held_in(
+    document: &configuration::ConfigurationDocument,
+    held: AcceptedLimits,
+) -> configuration::ConfigurationDocument {
+    let mut kept = document.clone();
+    let checked = ceilings::limits(&document.ceilings, ceilings::HOST_WIDE_COUNT_BUILT);
+    if let Some(written) = kept.ceilings.limits.as_mut() {
+        let keep = |member: &mut Nullable<u64>, limit: &ceilings::Ceiling<u64>, number: u64| {
+            if limit.refused {
+                *member = Nullable::some(number);
+            }
+        };
+        keep(
+            &mut written.control_frame_bytes,
+            &checked.control_frame_bytes,
+            held.control_frame_bytes,
+        );
+        keep(
+            &mut written.input_frame_bytes,
+            &checked.input_frame_bytes,
+            held.input_frame_bytes,
+        );
+        keep(
+            &mut written.outstanding_mutations,
+            &checked.outstanding_mutations,
+            held.outstanding_mutations,
+        );
+        keep(
+            &mut written.attachments_per_host,
+            &checked.attachments_per_host,
+            held.attachments_per_host,
+        );
+        keep(
+            &mut written.send_queue_bytes,
+            &checked.send_queue_bytes,
+            held.send_queue_bytes,
+        );
+    }
+    kept
+}
+
+/// Whether the document on disk is one this host has not acted on, given the copy it accepted and
+/// the limits it holds.
+///
+/// A document is the same as the copy when it differs from it only in a limit the reading refuses:
+/// that limit is held at the number in force, as the copy holds it, so a refused number left in
+/// the file does not make the file new at every start. Any other difference, a change to an
+/// accepted limit included, makes it new.
+#[must_use]
+pub fn unaccepted(
+    accepted: Option<&configuration::ConfigurationDocument>,
+    on_disk: Option<&configuration::ConfigurationDocument>,
+    held: AcceptedLimits,
+) -> bool {
+    accepted != on_disk.map(|document| held_in(document, held)).as_ref()
+}
+
+/// For each limit that carries words, whether a number below its compiled maximum has been in
+/// force at any time since this daemon started.
+///
+/// A connection that was made under a lower number keeps it until it reconnects, and this host does
+/// not know the history of its connections, so a limit that was lower and is at its maximum again
+/// still owes the words about connections that are already open. The flags are held in memory and
+/// never stored: a restart ends every connection, so none that was made under a lower number
+/// outlives it, and a daemon that starts at the maximum has nothing to say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimitsNarrowed {
+    /// The control frame.
+    pub control_frame_bytes: bool,
+    /// The input frame.
+    pub input_frame_bytes: bool,
+    /// The changes in flight.
+    pub outstanding_mutations: bool,
+    /// The send queue.
+    pub send_queue_bytes: bool,
+}
+
+impl LimitsNarrowed {
+    /// The limits that are below their compiled maximum in `held`.
+    #[must_use]
+    pub fn of(held: AcceptedLimits) -> Self {
+        let maxima = AcceptedLimits::default();
+        Self {
+            control_frame_bytes: held.control_frame_bytes < maxima.control_frame_bytes,
+            input_frame_bytes: held.input_frame_bytes < maxima.input_frame_bytes,
+            outstanding_mutations: held.outstanding_mutations < maxima.outstanding_mutations,
+            send_queue_bytes: held.send_queue_bytes < maxima.send_queue_bytes,
+        }
+    }
+
+    /// These flags, and those of the limits that are below their maximum in `held`.
+    #[must_use]
+    pub fn with(self, held: AcceptedLimits) -> Self {
+        let now = Self::of(held);
+        Self {
+            control_frame_bytes: self.control_frame_bytes || now.control_frame_bytes,
+            input_frame_bytes: self.input_frame_bytes || now.input_frame_bytes,
+            outstanding_mutations: self.outstanding_mutations || now.outstanding_mutations,
+            send_queue_bytes: self.send_queue_bytes || now.send_queue_bytes,
+        }
+    }
+}
+
 /// The limits this host last accepted, and the order they were accepted in.
 ///
 /// The document's revision cannot order them, because a document edited by hand keeps its
@@ -258,6 +370,8 @@ pub struct HeldLimits {
     pub sequence: u64,
     /// The numbers in force.
     pub accepted: AcceptedLimits,
+    /// The limits that were below their maximum at any time since this daemon started.
+    pub narrowed: LimitsNarrowed,
 }
 
 /// The owner's five limits in force, and where they came from.
@@ -271,6 +385,8 @@ pub struct EnforcedLimits {
     pub value: AcceptedLimits,
     /// True when the document this report describes decided them.
     pub from_document: bool,
+    /// The limits that were below their maximum at any time since this daemon started.
+    pub narrowed: LimitsNarrowed,
 }
 
 /// The rights ceiling a paired device's request is decided against, and where it came from.
@@ -363,6 +479,7 @@ impl Accepted {
             |value| EnforcedLimits {
                 value,
                 from_document: true,
+                narrowed: LimitsNarrowed::of(value),
             },
         );
         let budgets = catalogue::budgets_in_force(&resolver).map_or(
@@ -1110,8 +1227,9 @@ pub fn effective(
     let (process_memory_source, process_memory_origin) =
         described(chosen.process_memory_bytes.is_present());
     let (reserve_source, reserve_origin) = described(chosen.reserve_bytes.is_present());
-    // The owner's five limits, each the owner's where the document wrote one, and the number in
-    // force is the compiled maximum where it wrote none or wrote one that is refused.
+    // The owner's five limits, each the owner's where the document wrote one. The number in force is
+    // the compiled maximum where it wrote none, and the number last accepted where it wrote one
+    // that is refused.
     let owner_limits = ceilings::enforced_limits(
         ceilings::limits(&ceilings, ceilings::HOST_WIDE_COUNT_BUILT),
         accepted.limits,

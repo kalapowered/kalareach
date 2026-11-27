@@ -77,6 +77,38 @@ async fn every_worker_the_host_walks_is_counted_as_not_having_confirmed_a_limit(
     silent.serving.abort();
 }
 
+/// KR-REQ-09.22: a registry that cannot be read gives a count that says it is unknown, on the four
+/// rows that carry words, and not a count of none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registry_that_cannot_be_read_leaves_the_count_unknown_and_not_none() {
+    let silent = world::fake_worker(None).await;
+    let controller = &silent.controller;
+    rusqlite::Connection::open(controller.paths.registry_database())
+        .expect("opens the registry's file")
+        .execute_batch("DROP TABLE reservations")
+        .expect("the registry's table goes");
+
+    let report = controller.effective_configuration().await;
+    for key in [
+        "limits.control_frame_bytes",
+        "limits.input_frame_bytes",
+        "limits.outstanding_mutations",
+        "limits.send_queue_bytes",
+    ] {
+        assert_eq!(
+            words(&report, key).as_deref(),
+            Some(
+                "the number of running sessions that hold an earlier maximum or have not yet \
+                 confirmed this value could not be read, so any running session may still hold an \
+                 earlier one; run `kr doctor` again"
+            ),
+            "{key}"
+        );
+    }
+    assert_eq!(words(&report, "limits.attachments_per_host"), None);
+    silent.serving.abort();
+}
+
 /// KR-REQ-09.22: the sequence of the limits in force advances by one exactly when an acceptance
 /// changes a number: an edit moves it, a reading that changes nothing does not, a limit written by
 /// hand outside its range keeps the number last accepted, and a document nobody can read leaves

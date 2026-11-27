@@ -66,10 +66,10 @@ impl Controller {
     ) -> kr_protocol::hostinfo::EffectiveConfiguration {
         let workers = {
             let registry = self.registry.lock().await;
-            // A registry that cannot be read leaves the count out of the words; the daemon has
-            // larger troubles then and the report says them elsewhere.
+            // A registry that cannot be read gives a count that says so: no read is not a count of
+            // none, and the rows must not read as if every worker held the value.
             self.workers_lacking_the_limits_in(&registry)
-                .unwrap_or_default()
+                .unwrap_or_else(|_| crate::config::ceilings::LimitWorkers::unread())
         };
         crate::config::effective(
             accepted,
@@ -99,11 +99,13 @@ impl Controller {
             *held = crate::config::HeldLimits {
                 sequence: held.sequence.saturating_add(1),
                 accepted: decided,
+                narrowed: held.narrowed.with(decided),
             };
         }
         crate::config::EnforcedLimits {
             value: held.accepted,
             from_document: decided.is_some(),
+            narrowed: held.narrowed,
         }
     }
 
@@ -151,6 +153,7 @@ impl Controller {
         Ok(crate::config::ceilings::LimitWorkers {
             unsupported: 0,
             unconfirmed: sessions.len() as u64,
+            unread: false,
         })
     }
 
@@ -477,7 +480,13 @@ impl Controller {
             // was accepted; the fence debt is not here, because a value this process holds cannot
             // outlive it and only a worker answering settles one.
             state.revision = resolver.revision();
-            state.document = resolver.loaded().document.clone();
+            // As this host keeps it: a limit the reading refused holds the number in force, so
+            // that the next start finds what was last accepted and not the refused number.
+            state.document = resolver
+                .loaded()
+                .document
+                .as_ref()
+                .map(|document| crate::config::held_in(document, limits.value));
             // And durably, because the next daemon has to be able to tell a document this host
             // acted on from one it never reached. It is the same record in the registry row that
             // holds the fence debt, written in the opposite order: the debt before the effects,

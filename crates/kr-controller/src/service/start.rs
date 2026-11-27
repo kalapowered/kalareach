@@ -395,6 +395,22 @@ impl Controller {
                     state.as_str(),
                 ),
             })?;
+        // The limits it accepted, held as five numbers. A copy holds the number in force for a limit
+        // its document had refused, so the numbers come out as this host last accepted them; a
+        // limit the copy lacks is the compiled maximum, and one it holds outside its range, which
+        // no copy this build wrote does, is read as the compiled maximum too.
+        let accepted_limits = accepted_document.as_ref().map_or_else(
+            crate::config::AcceptedLimits::default,
+            |document| {
+                crate::config::AcceptedLimits::decided(
+                    &crate::config::ceilings::limits(
+                        &document.ceilings,
+                        crate::config::ceilings::HOST_WIDE_COUNT_BUILT,
+                    ),
+                    crate::config::AcceptedLimits::default(),
+                )
+            },
+        );
         // Before the generation moves and before anything is recovered, adopted or accepted: on
         // Windows an environment's work stays in one login session, so a daemon that is not in the
         // session its earlier work still runs in does not take that work over.
@@ -422,7 +438,11 @@ impl Controller {
         // durable record is the only thing that says which document this environment accepted:
         // anything else is an edit this host has not seen yet, and it goes through acceptance
         // below rather than being taken for a fact.
-        let unaccepted = accepted_document != startup_configuration.loaded().document;
+        let unaccepted = crate::config::unaccepted(
+            accepted_document.as_ref(),
+            startup_configuration.loaded().document.as_ref(),
+            accepted_limits,
+        );
         // The document whose effects are in force, which is the one the record holds and not the
         // one on disk. What an edit owes is the difference between the two, so a daemon that seeded
         // itself from the file would derive nothing from a ceiling somebody removed while it was
@@ -448,20 +468,6 @@ impl Controller {
         let accepted_description_budgets = accepted_document
             .as_ref()
             .and_then(|document| document.ceilings.description_budgets);
-        // And the limits it accepted, held as five numbers: a limit the copy lacks, or holds
-        // outside its range, is the compiled maximum, which is what this host last accepted.
-        let accepted_limits = accepted_document.as_ref().map_or_else(
-            crate::config::AcceptedLimits::default,
-            |document| {
-                crate::config::AcceptedLimits::decided(
-                    &crate::config::ceilings::limits(
-                        &document.ceilings,
-                        crate::config::ceilings::HOST_WIDE_COUNT_BUILT,
-                    ),
-                    crate::config::AcceptedLimits::default(),
-                )
-            },
-        );
         // The gateways a credential may name, from the document this environment accepted. That is
         // the list the registry's record states, which a release that does not read the section
         // drops: so it only decides what may be used until the document on disk is read, and never
@@ -495,10 +501,12 @@ impl Controller {
                 .unwrap_or_default();
         // The sequence of the limits starts at 1 at each start: a later daemon has a higher
         // generation, so a restarted sequence never orders below an older daemon's.
+        let started_with = crate::config::limits_in_force(&startup_configuration, accepted_limits)
+            .unwrap_or(accepted_limits);
         let held_limits = crate::config::HeldLimits {
             sequence: 1,
-            accepted: crate::config::limits_in_force(&startup_configuration, accepted_limits)
-                .unwrap_or(accepted_limits),
+            accepted: started_with,
+            narrowed: crate::config::LimitsNarrowed::of(started_with),
         };
         // The network and the voice broker come from this same reading, and from nothing a
         // process inherited: section 26 keeps a provider origin out of reach of an environment
