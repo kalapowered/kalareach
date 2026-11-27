@@ -8149,8 +8149,11 @@ async fn a_device_whose_history_has_a_bound_is_told_no_host_number_of_a_version_
     {
         // The host's next version of this change set takes the number 424241, as a store that
         // had recorded that many would number it.
-        let store = rusqlite::Connection::open(recorded.host.change_set_store())
-            .expect("the change-set store opens");
+        let store = rusqlite::Connection::open(
+            kr_changeset::ChangeSetService::root_of(&recorded.host.environment_paths())
+                .join(kr_changeset::store::STORE_FILE_NAME),
+        )
+        .expect("the change-set store opens");
         store
             .busy_timeout(std::time::Duration::from_secs(10))
             .expect("the store waits for the writer that holds it");
