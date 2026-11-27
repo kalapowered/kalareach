@@ -49,7 +49,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 generation_path="snapshots/development"
 bundled_packages=(
     "kalareach/claude-code@0.5.0"
-    "kalareach/codex@0.2.1"
+    "kalareach/codex@0.4.0"
     "kalareach/example-declarative@0.1.0"
     "kalareach/gemini-cli@0.5.0"
     "kalareach/kimi-cli@0.1.1"
