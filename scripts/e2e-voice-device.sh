@@ -994,6 +994,13 @@ run_android() {
             missing_platforms+=("android: emulator did not boot")
             return 3
         fi
+        # A setting that an earlier run changed on the device and did not put back is put back first.
+        local left
+        if ! left="$(kr_android_restore_leftover "$adb_path" "$android_serial" "$avd")"; then
+            fail "$left"
+            return 1
+        fi
+        [ -z "$left" ] || say "$left"
     fi
 
     local model release sdkver

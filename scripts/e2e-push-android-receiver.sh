@@ -106,6 +106,9 @@ if [ "$reported" != "$avd" ]; then
     exit 3
 fi
 emulator_checked=1
+# A setting that an earlier run changed on the device and did not put back is put back first.
+left="$(kr_android_restore_leftover "$adb" "$serial" "$avd")" || { say "$left"; exit 2; }
+[ -z "$left" ] || say "$left"
 
 "$adb" -s "$serial" uninstall "$app_id" >/dev/null 2>&1
 "$adb" -s "$serial" install -r "$apk" >/dev/null || { say "the application did not install"; exit 2; }
