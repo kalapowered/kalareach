@@ -9,9 +9,24 @@
 //!
 //! The check is lexical. It splits a source into words, punctuation and literals, drops comments
 //! and whitespace, and keeps the contents of a literal only for the checks that read inside a
-//! string. It refuses the forms named in this file, and a form that it cannot read where it
-//! looks for one. It does not see a name that is built from parts, a computed `include!`, a call
-//! made through a pointer or a macro that a dependency defines: a text that holds one passes.
+//! string. A raw identifier (`r#name`) is read as the word `name`. It refuses the forms named in
+//! this file, and a form that it cannot read where it looks for one.
+//!
+//! The limits, in one list. A text that holds one of these passes the check, so the proof that the
+//! program sends nothing is this check, the recorder closures and a person's read of the three
+//! files, and not the check alone:
+//!
+//! - a name built from parts at run time (a program's own `.concat()` of two literals);
+//! - a computed `include!`, a call through a function pointer, a macro that a dependency defines
+//!   or a derive that a dependency defines (the check allows `derive` at every depth, and finds a
+//!   macro outside a function by the depth of braces, not by the function it stands in);
+//! - a command word that the shell itself assembles inside a string: a quote, a backslash or a
+//!   glob inside the word (`k''ill`, `k\ill`, `/bin/ki?l`), or a variable;
+//! - an escape inside a character literal;
+//! - a module or item of the text that is itself named `libc` or `signal`, which then stands for
+//!   the library's;
+//! - a kernel path that no listed word names: a trace request that sends a stop (`ptrace`), and an
+//!   owner of a descriptor that is later sent an input signal (`fcntl` with `F_SETOWN`).
 
 use std::sync::OnceLock;
 
@@ -26,7 +41,7 @@ pub const RECORDER_FILES: [&str; 3] = [
 
 /// Whole identifiers that send a signal by a number, by a handle or to the caller, or name a send
 /// of the platform, and the held send of the identity module.
-const SEND_WORDS: [&str; 10] = [
+pub const SEND_WORDS: [&str; 10] = [
     "kill_process_group",
     "kill_current_process_group",
     "kill_process",
@@ -40,7 +55,7 @@ const SEND_WORDS: [&str; 10] = [
 ];
 
 /// The system call numbers of a signal send.
-const SYS_WORDS: [&str; 6] = [
+pub const SYS_WORDS: [&str; 6] = [
     "SYS_kill",
     "SYS_tkill",
     "SYS_tgkill",
@@ -50,21 +65,21 @@ const SYS_WORDS: [&str; 6] = [
 ];
 
 /// The reads of a group or session that only the readers of the caller's numbers may make.
-const READ_WORDS: [&str; 4] = ["getpgid", "getsid", "getpgrp", "tcgetsid"];
+pub const READ_WORDS: [&str; 4] = ["getpgid", "getsid", "getpgrp", "tcgetsid"];
 
 /// Words of a form that can make a call this check does not read: a foreign declaration, and
 /// inline assembly.
-const FORM_WORDS: [&str; 3] = ["extern", "asm", "global_asm"];
+pub const FORM_WORDS: [&str; 3] = ["extern", "asm", "global_asm"];
 
 /// The characters that end a word inside a string literal: whitespace, the shell's separators and
 /// the quotes, so that a quoted command word is read as the word it is.
-const LITERAL_SEPARATORS: &str = ";&|()'\"`";
+pub const LITERAL_SEPARATORS: &str = ";&|()'\"`";
 
 /// The attribute names that run code before a test is entered.
-const START_UP_ATTRIBUTES: [&str; 4] = ["link_section", "ctor", "dtor", "used"];
+pub const START_UP_ATTRIBUTES: [&str; 4] = ["link_section", "ctor", "dtor", "used"];
 
 /// The attributes a file of the recorder program may use.
-const ALLOWED_ATTRIBUTES: [&str; 7] =
+pub const ALLOWED_ATTRIBUTES: [&str; 7] =
     ["test", "ignore", "cfg", "allow", "expect", "derive", "path"];
 
 /// The send word that the C library and the signal modules of other crates share. It is made from
@@ -93,20 +108,27 @@ fn command_words() -> Vec<String> {
 enum Kind {
     Word(String),
     Punct(char),
-    /// A literal, with its contents, and whether a string that is not raw holds a `\x` or `\u`
-    /// escape, which can make a word that the text does not show.
-    Literal(String, bool),
+    /// A literal, with its contents, and what a string that is not raw hides in them, if it hides
+    /// a word that the text does not show: a `\x` or `\u` escape, or a backslash at the end of a line.
+    Literal(String, Option<&'static str>),
 }
 
-/// Whether the contents of a string literal, as written, hold a `\x` or `\u` escape.
-fn has_numeric_escape(contents: &str) -> bool {
+/// What the contents of a string literal, as written, can hide: a `\x` or `\u` escape makes a
+/// character that the text does not show, and a backslash at the end of a line joins the line with
+/// the next, so that a word can be split across the two.
+fn hidden_in(contents: &str) -> Option<&'static str> {
     let mut chars = contents.chars();
     while let Some(c) = chars.next() {
-        if c == '\\' && matches!(chars.next(), Some('x' | 'u')) {
-            return true;
+        if c != '\\' {
+            continue;
+        }
+        match chars.next() {
+            Some('x' | 'u') => return Some("a numeric escape in a string"),
+            Some('\n' | '\r') => return Some("a line join in a string"),
+            _ => {}
         }
     }
-    false
+    None
 }
 
 struct Token {
@@ -165,9 +187,9 @@ fn lex(text: &str) -> Vec<Token> {
             let contents: String = chars[begun..at.saturating_sub(1).max(begun)]
                 .iter()
                 .collect();
-            let escaped = has_numeric_escape(&contents);
+            let hidden = hidden_in(&contents);
             tokens.push(Token {
-                kind: Kind::Literal(contents, escaped),
+                kind: Kind::Literal(contents, hidden),
                 line: started,
             });
         } else if c == '\'' {
@@ -178,13 +200,13 @@ fn lex(text: &str) -> Vec<Token> {
                 }
                 at += 1;
                 tokens.push(Token {
-                    kind: Kind::Literal(String::new(), false),
+                    kind: Kind::Literal(String::new(), None),
                     line,
                 });
             } else if chars.get(at + 2) == Some(&'\'') {
                 at += 3;
                 tokens.push(Token {
-                    kind: Kind::Literal(String::new(), false),
+                    kind: Kind::Literal(String::new(), None),
                     line,
                 });
             } else {
@@ -208,8 +230,24 @@ fn lex(text: &str) -> Vec<Token> {
                     .iter()
                     .collect();
                 tokens.push(Token {
-                    kind: Kind::Literal(contents, false),
+                    kind: Kind::Literal(contents, None),
                     line: started,
+                });
+            } else if word == "r"
+                && hashes == 1
+                && chars
+                    .get(at + 1)
+                    .is_some_and(|next| next.is_alphabetic() || *next == '_')
+            {
+                // A raw identifier is the word that follows its `r#`.
+                at += 1;
+                let named = at;
+                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                    at += 1;
+                }
+                tokens.push(Token {
+                    kind: Kind::Word(chars[named..at].iter().collect()),
+                    line,
                 });
             } else {
                 tokens.push(Token {
@@ -363,41 +401,47 @@ fn rule_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
             refuse(found, file, tokens, at, format!("{name}::{plain}"));
         }
         if name == "use" {
-            // A path may begin with `::`. Every `use` is read to its `;`: the plain send word may
-            // not be brought in by name from any path, and a `use` of the C library may not alias
-            // anything in it or bring in all of it.
-            let mut first = at + 1;
-            if punct(tokens, first) == Some(':') && punct(tokens, first + 1) == Some(':') {
-                first += 2;
-            }
-            let from_libc = word(tokens, first) == Some("libc");
+            // Every `use` is read to its `;`: the plain send word may not be brought in by name
+            // from any path, no name may be brought in under another name (`as _` brings a trait
+            // in and names nothing), and no module may be brought in whole by a glob.
             let mut next = at + 1;
             while next < tokens.len() && punct(tokens, next) != Some(';') {
                 if word(tokens, next) == Some(plain.as_str()) {
                     refuse(found, file, tokens, next, format!("use with {plain}"));
                 }
-                if from_libc && word(tokens, next) == Some("as") {
-                    refuse(found, file, tokens, next, "use libc with as".to_owned());
+                if word(tokens, next) == Some("as") && word(tokens, next + 1) != Some("_") {
+                    refuse(found, file, tokens, next, "use with as".to_owned());
                 }
-                if from_libc && punct(tokens, next) == Some('*') {
-                    refuse(found, file, tokens, next, "use libc with *".to_owned());
+                if punct(tokens, next) == Some('*') {
+                    refuse(found, file, tokens, next, "use with *".to_owned());
                 }
                 next += 1;
             }
         }
         if name == "syscall" && punct(tokens, at + 1) == Some('(') {
-            // The first argument is one path and a comma: the name of a system call that is not
-            // a send, in the form `libc::SYS_<name>` or `SYS_<name>`.
-            let mut first = at + 2;
-            if word(tokens, first) == Some("libc") && punct(tokens, first + 1) == Some(':') {
-                first += 3;
-            }
-            let plain_form = word(tokens, first).is_some_and(|argument| {
-                argument.starts_with("SYS_") && !SYS_WORDS.contains(&argument)
-            }) && punct(tokens, first + 1) == Some(',');
+            // The first argument is the path `libc::SYS_<name>` of a system call that is not a
+            // send, and a comma. A bare name or an expression could be a constant of the text's
+            // own.
+            let plain_form = word(tokens, at + 2) == Some("libc")
+                && punct(tokens, at + 3) == Some(':')
+                && punct(tokens, at + 4) == Some(':')
+                && word(tokens, at + 5).is_some_and(|argument| {
+                    argument.starts_with("SYS_") && !SYS_WORDS.contains(&argument)
+                })
+                && punct(tokens, at + 6) == Some(',');
             if !plain_form {
                 refuse(found, file, tokens, at, "syscall".to_owned());
             }
+        }
+        if name == plain
+            && punct(tokens, at + 1) == Some('(')
+            && at > 0
+            && punct(tokens, at - 1) == Some('.')
+        {
+            refuse(found, file, tokens, at, format!("a method named {plain}"));
+        }
+        if name == "concat" && punct(tokens, at + 1) == Some('!') {
+            refuse(found, file, tokens, at, "concat!".to_owned());
         }
     }
 }
@@ -433,15 +477,9 @@ fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
         match &tokens[at].kind {
             Kind::Punct('{') => depth += 1,
             Kind::Punct('}') => depth = depth.saturating_sub(1),
-            Kind::Literal(text, escaped) => {
-                if *escaped {
-                    refuse(
-                        found,
-                        file,
-                        tokens,
-                        at,
-                        "a numeric escape in a string".to_owned(),
-                    );
+            Kind::Literal(text, hidden) => {
+                if let Some(what) = hidden {
+                    refuse(found, file, tokens, at, (*what).to_owned());
                 }
                 let named = text
                     .split(|c: char| c.is_whitespace() || LITERAL_SEPARATORS.contains(c))

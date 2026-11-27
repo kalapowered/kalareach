@@ -998,14 +998,51 @@ fn refused_in(text: &str) -> Vec<String> {
     signal_text::refused_words(&[(files[0], text), (files[1], ""), (files[2], "")])
 }
 
+/// The words of each list that the check refuses, as this program holds them. The check's own lists
+/// are compared with these, so that a word taken out of a list, or put in without a sample, fails
+/// the case that follows.
+const SEND_LIST: [&str; 10] = [
+    "kill_process_group",
+    "kill_current_process_group",
+    "kill_process",
+    "killpg",
+    "sigqueue",
+    "tgkill",
+    "pidfd_send_signal",
+    "raise",
+    "pthread_kill",
+    "stop_process",
+];
+const SYS_LIST: [&str; 6] = [
+    "SYS_kill",
+    "SYS_tkill",
+    "SYS_tgkill",
+    "SYS_rt_sigqueueinfo",
+    "SYS_rt_tgsigqueueinfo",
+    "SYS_pidfd_send_signal",
+];
+const READ_LIST: [&str; 4] = ["getpgid", "getsid", "getpgrp", "tcgetsid"];
+const FORM_LIST: [&str; 3] = ["extern", "asm", "global_asm"];
+const START_UP_LIST: [&str; 4] = ["link_section", "ctor", "dtor", "used"];
+const ALLOWED_LIST: [&str; 7] = ["test", "ignore", "cfg", "allow", "expect", "derive", "path"];
+const SEPARATOR_LIST: &str = ";&|()'\"`";
+
 /// Each form the text check refuses is shown on a sample text that holds it, and a sample that
 /// holds none is passed, so that a check that refused nothing, or everything, fails here. Every
-/// word that names a send, a command or an escape is made from parts in this program, so that its
-/// own text passes the check it tests. The forms the check does not see (a name built from parts,
-/// a computed `include!`, a call through a pointer, a macro a dependency defines) have no sample.
+/// word that names a send, a read, a form or a start-up attribute, each separator and each allowed
+/// attribute has a sample of its own. Every word that names a command or an escape is made from
+/// parts in this program, so that its own text passes the check it tests. The forms the check does
+/// not see are named in the check's header and have no sample.
 #[test]
 fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
     text_guard();
+    assert_eq!(signal_text::SEND_WORDS, SEND_LIST);
+    assert_eq!(signal_text::SYS_WORDS, SYS_LIST);
+    assert_eq!(signal_text::READ_WORDS, READ_LIST);
+    assert_eq!(signal_text::FORM_WORDS, FORM_LIST);
+    assert_eq!(signal_text::START_UP_ATTRIBUTES, START_UP_LIST);
+    assert_eq!(signal_text::ALLOWED_ATTRIBUTES, ALLOWED_LIST);
+    assert_eq!(signal_text::LITERAL_SEPARATORS, SEPARATOR_LIST);
     let plain = ["k", "ill"].concat();
     let hex = ["\\", "x41"].concat();
     let unicode = ["\\", "u{41}"].concat();
@@ -1021,23 +1058,20 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
     .map(|parts| parts.concat())
     .collect();
     let mut red = Vec::new();
-    for word in [
-        "tgkill",
-        "sigqueue",
-        "pidfd_send_signal",
-        "raise",
-        "pthread_kill",
-        "stop_process",
-        "SYS_tgkill",
-        "SYS_pidfd_send_signal",
-        "getsid",
-        "extern",
-        "asm",
-        "global_asm",
-        "to_group",
-        "to_process",
-    ] {
+    for word in SEND_LIST
+        .iter()
+        .chain(&SYS_LIST)
+        .chain(&READ_LIST)
+        .chain(&FORM_LIST)
+        .chain(&["to_group", "to_process"])
+    {
         red.push(sample(&format!("fn a() {{ {word}(1); }}"), word));
+    }
+    for attribute in START_UP_LIST {
+        red.push(sample(
+            &format!("#[{attribute}] fn a() {{}}"),
+            &format!("a start-up attribute: {attribute}"),
+        ));
     }
     for command in &commands {
         red.push(sample(
@@ -1046,20 +1080,50 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         ));
     }
     let in_a_string = format!("a command word in a string: {plain}");
+    for separator in SEPARATOR_LIST.chars() {
+        let escaped = if separator == '"' { "\\\"" } else { "" };
+        let separator = if separator == '"' {
+            String::new()
+        } else {
+            separator.to_string()
+        };
+        red.push(sample(
+            &format!("fn a() {{ let s = \"x{escaped}{separator}{plain}\"; }}"),
+            &in_a_string,
+        ));
+    }
     red.extend([
         sample(
             &format!("fn a() {{ libc::{plain}(1, 9); }}"),
             &format!("libc::{plain}"),
         ),
         sample(
+            &format!("fn a() {{ libc::r#{plain}(4001, 9); }}"),
+            &format!("libc::{plain}"),
+        ),
+        sample("fn a() { r#tgkill(1, 2, 3); }", "tgkill"),
+        sample(
             &format!("fn a() {{ signal::{plain}(1, 9); }}"),
             &format!("signal::{plain}"),
         ),
-        sample("use libc::{self as c};", "use libc with as"),
-        sample("use libc as c;", "use libc with as"),
-        sample("use libc::*;", "use libc with *"),
+        sample(
+            &format!("fn a(child: Child) {{ child.{plain}(); }}"),
+            &format!("a method named {plain}"),
+        ),
+        sample("fn a() { let s = concat!(\"a\", \"b\"); }", "concat!"),
+        sample("use libc::{self as c};", "use with as"),
+        sample("use libc as c;", "use with as"),
+        sample("use {libc as c};", "use with as"),
+        sample("use ::{libc as c};", "use with as"),
+        sample("use std::io::Write as Other;", "use with as"),
+        sample("use libc::*;", "use with *"),
+        sample("use std::*;", "use with *"),
         sample(
             &format!("use ::libc::{{{plain}}};"),
+            &format!("use with {plain}"),
+        ),
+        sample(
+            &format!("use libc::r#{plain};"),
             &format!("use with {plain}"),
         ),
         sample(
@@ -1067,6 +1131,9 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
             &format!("use with {plain}"),
         ),
         sample("fn a() { syscall(1, 2); }", "syscall"),
+        sample("fn a() { syscall(SYS_getpid, 0); }", "syscall"),
+        sample("fn a() { syscall(SYS_SEND, 0); }", "syscall"),
+        sample("fn a() { syscall(libc::SYS_getpid + 1, 0); }", "syscall"),
         sample("fn a() { signal::send::x(); }", "signal"),
         sample("fn a() { super::send::x(); }", "super"),
         sample(
@@ -1085,9 +1152,20 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
             &format!("fn a() {{ let s = \"{unicode}\"; }}"),
             "a numeric escape in a string",
         ),
+        sample(
+            "fn a() { let s = \"ab\\\ncd\"; }",
+            "a line join in a string",
+        ),
+        sample(
+            "fn a() { let s = \"ab\\\r\ncd\"; }",
+            "a line join in a string",
+        ),
+        sample(
+            &format!("fn a() {{ Command::new(\"{}\\\n{}\"); }}", "ki", "ll"),
+            "a line join in a string",
+        ),
         sample("vec![1];", "a macro outside every function: vec!"),
         sample("macro_rules! m { () => {} }", "macro_rules!"),
-        sample("#[ctor] fn a() {}", "a start-up attribute: ctor"),
         sample(
             "#[cfg_attr(a, test)] fn a() {}",
             "an attribute the check does not know: cfg_attr",
@@ -1120,13 +1198,25 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
             "`{text}` is refused as `{wanted}`, not as {words:?}"
         );
     }
-    let green = [
+    let mut green = vec![
         "fn a() -> u32 { 1 }".to_owned(),
         "use std::cell::Cell; use libc::c_long; fn a() { let _ = 1; }".to_owned(),
-        "fn a() { syscall(SYS_getpid, 0); }".to_owned(),
+        "use std::io::Write as _;".to_owned(),
+        "fn a() { syscall(libc::SYS_getpid, 0); }".to_owned(),
         "fn a() { let s = \"the 'owner' installs the plugin\"; }".to_owned(),
         format!("fn a() {{ let s = r\"{hex}\"; }}"),
+        "fn a() { let s = r\"ab\\\ncd\"; }".to_owned(),
+        "fn a() { let s = [\"a\", \"b\"].concat(); }".to_owned(),
     ];
+    for attribute in ALLOWED_LIST {
+        green.push(match attribute {
+            "cfg" => "#[cfg(unix)] fn a() {}".to_owned(),
+            "derive" => "#[derive(Debug)] struct A;".to_owned(),
+            "allow" | "expect" => format!("#[{attribute}(dead_code)] fn a() {{}}"),
+            "path" => "#[path = \"support/signal_text.rs\"] mod x;".to_owned(),
+            other => format!("#[{other}] fn a() {{}}"),
+        });
+    }
     for text in &green {
         assert_eq!(refused_in(text), Vec::<String>::new(), "`{text}`");
     }

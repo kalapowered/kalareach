@@ -1,7 +1,8 @@
 //! Rust source read as words, for the programs that scan the product's text.
 //!
 //! The reading is lexical. Comments are dropped, the contents of a literal are dropped (a literal
-//! stays as one token), and a word is a run of letters, digits and underscores. Each token knows
+//! stays as one token), and a word is a run of letters, digits and underscores; a raw identifier
+//! (`r#name`) is the word `name`. Each token knows
 //! the line it stands on, and each word knows the function it stands in.
 
 use std::path::Path;
@@ -160,10 +161,28 @@ pub fn tokens(text: &str) -> Vec<Token> {
             while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
                 at += 1;
             }
-            found.push(Token {
-                kind: Kind::Word(chars[start..at].iter().collect()),
-                line,
-            });
+            let word: String = chars[start..at].iter().collect();
+            let raw_name = word == "r"
+                && chars.get(at) == Some(&'#')
+                && chars
+                    .get(at + 1)
+                    .is_some_and(|next| next.is_alphabetic() || *next == '_');
+            if raw_name {
+                at += 1;
+                let named = at;
+                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                    at += 1;
+                }
+                found.push(Token {
+                    kind: Kind::Word(chars[named..at].iter().collect()),
+                    line,
+                });
+            } else {
+                found.push(Token {
+                    kind: Kind::Word(word),
+                    line,
+                });
+            }
         } else {
             found.push(Token {
                 kind: Kind::Punct(c),

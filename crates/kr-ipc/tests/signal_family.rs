@@ -319,6 +319,17 @@ fn each_refusal_of_the_scan_is_shown_on_a_sample() {
         ),
         "no such call is pinned",
     );
+    // A raw identifier is read as its plain name.
+    for raw in [
+        "fn again() { libc::r#kill(pid, 9) }",
+        "fn again() { r#kill_process(pid, signal) }",
+        "fn again() { unsafe { libc::syscall(libc::r#SYS_tgkill, n, n, 9) } }",
+    ] {
+        refused(
+            sample(SEND, LEADER, &[("other.rs", raw)]),
+            "no such call is pinned",
+        );
+    }
     refused(
         sample(
             SEND,
