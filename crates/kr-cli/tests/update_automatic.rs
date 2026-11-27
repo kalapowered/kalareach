@@ -1012,3 +1012,224 @@ fn what_an_earlier_read_of_the_channel_left_is_removed() {
     assert!(!left.exists(), "the directory an earlier read left is gone");
     assert_staging_is_empty(&host);
 }
+
+/// A proxy that asks for a login, which an update outside the control daemon cannot give, is said
+/// to be the reason: the request went to the proxy and never to the channel, and nothing is
+/// admitted or left.
+#[test]
+fn a_proxy_that_asks_for_a_login_is_named_as_the_reason() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    let proxy = AskingProxy::start();
+    choose_channel_through(&host, &server.address(), &proxy.address());
+    let (output, _) = from_channel(&host, &[]);
+    let said = words(&output);
+    assert!(said.contains("asks for a login"), "{said}");
+    assert!(!output.status.success());
+    assert!(
+        proxy
+            .requests()
+            .iter()
+            .any(|line| line.contains("/channel/metadata/")),
+        "the request went to the proxy: {:?}",
+        proxy.requests()
+    );
+    assert!(
+        server.requests().is_empty(),
+        "nothing reached the channel itself: {:?}",
+        server.requests()
+    );
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+}
+
+/// A release that the disk has no room for is refused before any of it is read.
+#[test]
+fn a_release_the_disk_has_no_room_for_is_refused_before_it_is_read() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    let (output, _) = host.kr_json_with(
+        &[("KR_UPDATE_FREE_BYTES", std::ffi::OsStr::new("1000"))],
+        &["host", "update", "--json"],
+    );
+    let said = words(&output);
+    assert!(
+        said.contains("has 1000 bytes free") && said.contains("staging the release needs"),
+        "{said}"
+    );
+    assert!(!output.status.success());
+    assert!(!server.asked_for_a_release(), "no release was asked for");
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+}
+
+/// A release that arrives a little at a time, so that the channel is never silent, is given up on
+/// when it has taken longer than the total a release may take.
+#[test]
+fn a_release_that_takes_longer_than_the_total_allowed_is_given_up_on() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    server.serve(Serving::Trickle);
+    let (output, _) = host.kr_json_with(
+        &[("KR_UPDATE_CHANNEL_ARCHIVE_MS", std::ffi::OsStr::new("1000"))],
+        &["host", "update", "--json"],
+    );
+    let said = words(&output);
+    assert!(said.contains("did not arrive in time"), "{said}");
+    assert!(!output.status.success());
+    assert!(server.asked_for_a_release(), "the release was being read");
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+}
+
+/// A check over the channel reads the release and checks it, and changes nothing of the host: the
+/// update that follows it installs the release.
+#[test]
+fn a_check_over_the_channel_reads_the_release_and_installs_nothing() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&first(), &two]);
+    let (output, said) = from_channel(&host, &["--check"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["checked_only"], true, "{said}");
+    assert_eq!(said["target"], two.name().as_str(), "{said}");
+    assert!(
+        server.asked_for_a_release(),
+        "the release was read to be checked"
+    );
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+
+    let (output, said) = from_channel(&host, &[]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["checked_only"], false, "{said}");
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone())
+    );
+}
+
+/// An update an earlier run left part way, before its switch, is settled first, with no network:
+/// the channel is out of reach, the update says so, and the daemon the earlier update stopped is
+/// started again from the release still current all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_left_part_way_is_settled_while_the_channel_is_out_of_reach() {
+    let host = Host::bare();
+    let one = first();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.install(&one);
+    host.put(&two);
+    // What a run that stopped while it handed the daemon over leaves: nothing running, `current`
+    // still on the source, and the update recorded as handing over.
+    host.write_record(&serde_json::json!({
+        "format": EARLIER_RECORD_FORMAT,
+        "update": {
+            "source": one.name().as_str(),
+            "target": two.name().as_str(),
+            "state": "handing_over",
+            "restarts": [host.restart()],
+        },
+    }));
+    let files = host.scratch("channel");
+    publish_channel(&files, &[&one, &two], 1, FAR);
+    let server = ChannelServer::start(&files);
+    choose_channel(&host, &server.address());
+    drop(server);
+
+    let (output, _) = from_channel(&host, &[]);
+    assert!(
+        words(&output).contains("could not be read"),
+        "{}",
+        words(&output)
+    );
+    assert!(!output.status.success());
+    let record = host.record();
+    assert!(
+        record["update"].is_null(),
+        "the earlier update settled: {record}"
+    );
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", one.name()),
+        "the daemon it stopped was started again from the release still current"
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(one.name().clone())
+    );
+    assert_staging_is_empty(&host);
+}
+
+/// An entry of a channel is a release for this host only when its file's name, the release it
+/// signs, its sequence and its platform agree, and are not the current release's: the entries that
+/// disagree are passed over whatever sequence they carry, and the one that agrees is taken.
+#[test]
+fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_host() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let platform = kr_cli::update::release::this_target();
+    let named_elsewhere = Signed {
+        file: format!("kalareach-{platform}-0.9.0+999999999999.tar.gz"),
+        release: "0.3.0+cccccccccccc".to_owned(),
+        sequence: 3,
+        platform: platform.to_owned(),
+        archive: &two,
+    };
+    let for_another_platform = Signed {
+        file: "kalareach-another-platform-0.4.0+dddddddddddd.tar.gz".to_owned(),
+        release: "0.4.0+dddddddddddd".to_owned(),
+        sequence: 4,
+        platform: "another-platform".to_owned(),
+        archive: &two,
+    };
+    let not_newer = Signed {
+        file: format!("kalareach-{platform}-0.5.0+eeeeeeeeeeee.tar.gz"),
+        release: "0.5.0+eeeeeeeeeeee".to_owned(),
+        sequence: 1,
+        platform: platform.to_owned(),
+        archive: &two,
+    };
+    let host = installed();
+    let files = host.scratch("channel");
+    publish_entries(
+        &files,
+        &[named_elsewhere, for_another_platform, not_newer],
+        1,
+        FAR,
+    );
+    let server = ChannelServer::start(&files);
+    choose_channel(&host, &server.address());
+
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["source"], said["target"], "nothing is offered: {said}");
+    assert!(!server.asked_for_a_release(), "no release was asked for");
+
+    // The entry that agrees is taken, though each of the others carries a higher sequence.
+    publish_entries(
+        &files,
+        &[
+            Signed::honest(&two),
+            Signed {
+                file: format!("kalareach-{platform}-0.9.0+999999999999.tar.gz"),
+                release: "0.3.0+cccccccccccc".to_owned(),
+                sequence: 3,
+                platform: platform.to_owned(),
+                archive: &two,
+            },
+        ],
+        2,
+        FAR,
+    );
+    let (output, said) = from_channel(&host, &[]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert_eq!(said["target"], two.name().as_str(), "{said}");
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone())
+    );
+    let asked = server.releases_asked_for();
+    assert_eq!(asked.len(), 1, "one release was read: {asked:?}");
+    assert!(
+        percent_decoded(&asked[0]).ends_with(&Signed::honest(&two).file),
+        "and it was the one that agrees: {asked:?}"
+    );
+}

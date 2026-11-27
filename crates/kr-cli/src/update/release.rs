@@ -855,6 +855,19 @@ pub(super) fn write_new(
     Ok((length, Digest256::from_bytes(digest)))
 }
 
+/// The free space a test says the disk has, so that a full disk is a condition of the test and not
+/// of the machine it runs on. A debug build reads it from `KR_UPDATE_FREE_BYTES`.
+#[cfg(debug_assertions)]
+fn free_bytes_in_a_test() -> Option<u64> {
+    std::env::var("KR_UPDATE_FREE_BYTES").ok()?.parse().ok()
+}
+
+/// A release build always reads the disk.
+#[cfg(not(debug_assertions))]
+const fn free_bytes_in_a_test() -> Option<u64> {
+    None
+}
+
 /// Refuses to write `length` more bytes where that would leave less than [`SPACE_MARGIN`] free.
 pub(super) fn ensure_space(directory: &Path, length: u64) -> Result<()> {
     #[cfg(unix)]
@@ -870,6 +883,7 @@ pub(super) fn ensure_space(directory: &Path, length: u64) -> Result<()> {
             Shown::io(&error)
         ))
     })?;
+    let free = free_bytes_in_a_test().unwrap_or(free);
     if free < length.saturating_add(SPACE_MARGIN) {
         return Err(CliError::Other(shown!(
             "the filesystem of {} has {} bytes free, and staging the release needs {} more and \

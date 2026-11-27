@@ -18,6 +18,9 @@ enum Serving {
     CutHalfway,
     /// Sends half of it and then sends nothing for as long as the connection lasts.
     StallHalfway,
+    /// Sends the first 64 kilobytes a kilobyte at a time, never silent for long, and then the
+    /// rest at once: a release that takes longer than a total allows, whatever the silence allows.
+    Trickle,
 }
 
 /// A server on loopback for the files of one channel, under `files`, at `/channel/`.
@@ -73,13 +76,22 @@ impl ChannelServer {
         *self.serving.lock().expect("a lock") = how;
     }
 
+    /// Every path the server was asked for.
+    fn requests(&self) -> Vec<String> {
+        self.asked.lock().expect("a lock").clone()
+    }
+
+    /// The paths of the releases it was asked for.
+    fn releases_asked_for(&self) -> Vec<String> {
+        self.requests()
+            .into_iter()
+            .filter(|path| path.contains("/targets/"))
+            .collect()
+    }
+
     /// Whether any release was asked for.
     fn asked_for_a_release(&self) -> bool {
-        self.asked
-            .lock()
-            .expect("a lock")
-            .iter()
-            .any(|path| path.contains("/targets/"))
+        !self.releases_asked_for().is_empty()
     }
 }
 
@@ -89,6 +101,65 @@ impl Drop for ChannelServer {
         // Wakes the accepting thread, which then ends and closes the port.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
         let _ = &self.files;
+    }
+}
+
+/// A proxy on loopback that answers every request that it asks for a login, as a proxy of a company
+/// does, and records the first line of each request.
+struct AskingProxy {
+    port: u16,
+    asked: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl AskingProxy {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        let port = listener.local_addr().expect("an address").port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen, stopped) = (Arc::clone(&asked), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut connection) = connection else {
+                    continue;
+                };
+                let seen = Arc::clone(&seen);
+                std::thread::spawn(move || {
+                    let Some(head) = request_head(&mut connection) else {
+                        return;
+                    };
+                    let line = head.lines().next().unwrap_or_default().to_owned();
+                    seen.lock().expect("a lock").push(line);
+                    let _ = connection.write_all(
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                          Proxy-Authenticate: Basic realm=\"proxy\"\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                });
+            }
+        });
+        Self { port, asked, stop }
+    }
+
+    /// The address a host names as its proxy.
+    fn address(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The first line of each request the proxy was sent.
+    fn requests(&self) -> Vec<String> {
+        self.asked.lock().expect("a lock").clone()
+    }
+}
+
+impl Drop for AskingProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
 }
 
@@ -116,17 +187,24 @@ fn percent_decoded(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// Answers one request for a file of the channel.
-fn answer(mut connection: TcpStream, files: &Path, asked: &Mutex<Vec<String>>, how: Serving) {
+/// Reads a request's head, up to its empty line; none when the connection ended before it.
+fn request_head(connection: &mut TcpStream) -> Option<String> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
         if connection.read(&mut byte).unwrap_or(0) == 0 {
-            return;
+            return None;
         }
         head.push(byte[0]);
     }
-    let head = String::from_utf8_lossy(&head).into_owned();
+    Some(String::from_utf8_lossy(&head).into_owned())
+}
+
+/// Answers one request for a file of the channel.
+fn answer(mut connection: TcpStream, files: &Path, asked: &Mutex<Vec<String>>, how: Serving) {
+    let Some(head) = request_head(&mut connection) else {
+        return;
+    };
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
     asked.lock().expect("a lock").push(path.clone());
     let decoded = percent_decoded(&path);
@@ -144,6 +222,18 @@ fn answer(mut connection: TcpStream, files: &Path, asked: &Mutex<Vec<String>>, h
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
+    if relative.starts_with("targets/") && how == Serving::Trickle {
+        let slow = body.len().min(64 * 1024);
+        for piece in body[..slow].chunks(1024) {
+            if connection.write_all(piece).is_err() {
+                return;
+            }
+            let _ = connection.flush();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = connection.write_all(&body[slow..]);
+        return;
+    }
     if relative.starts_with("targets/") && how != Serving::Whole {
         let _ = connection.write_all(&body[..body.len() / 2]);
         let _ = connection.flush();
@@ -180,26 +270,55 @@ impl tough::key_source::KeySource for MetadataKey {
     }
 }
 
+/// One entry of a channel as a test signs it: the file's name under `targets/`, the release, the
+/// sequence and the platform it states, and the release whose archive the file holds.
+struct Signed<'a> {
+    file: String,
+    release: String,
+    sequence: u64,
+    platform: String,
+    archive: &'a Assembled,
+}
+
+impl<'a> Signed<'a> {
+    /// The entry a channel publishes for `release`, whose name and words all agree.
+    fn honest(release: &'a Assembled) -> Self {
+        let platform = kr_cli::update::release::this_target();
+        Self {
+            file: format!("kalareach-{platform}-{}.tar.gz", release.name()),
+            release: release.name().to_string(),
+            sequence: release.manifest.sequence.get(),
+            platform: platform.to_owned(),
+            archive: release,
+        }
+    }
+}
+
 /// Publishes `releases` as a channel in `files`: their archives under `targets/`, and metadata at
 /// `version` that expires at `expires`, signed for the root every release of this suite carries.
 fn publish_channel(files: &Path, releases: &[&Assembled], version: u64, expires: &str) {
+    let entries: Vec<_> = releases.iter().map(|release| Signed::honest(release)).collect();
+    publish_entries(files, &entries, version, expires);
+}
+
+/// As [`publish_channel`], with each entry as it is given.
+fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &str) {
     let targets = files.join("targets");
     let metadata = files.join("metadata");
     std::fs::create_dir_all(&targets).expect("a folder");
     std::fs::create_dir_all(&metadata).expect("a folder");
     let root = files.join("root.json");
     std::fs::write(&root, the_root()).expect("a root");
-    let platform = kr_cli::update::release::this_target();
     let mut entries = Vec::new();
-    for release in releases {
-        let name = format!("kalareach-{platform}-{}.tar.gz", release.name());
-        let path = targets.join(&name);
-        release.archive(&path);
+    for entry in signed {
+        let path = targets.join(&entry.file);
+        entry.archive.archive(&path);
         entries.push((
-            name,
+            entry.file.clone(),
             path,
-            release.manifest.sequence.get(),
-            release.name().to_string(),
+            entry.sequence,
+            entry.release.clone(),
+            entry.platform.clone(),
         ));
     }
     let expires: jiff::Timestamp = expires.parse().expect("a time");
@@ -223,14 +342,14 @@ fn publish_channel(files: &Path, releases: &[&Assembled], version: u64, expires:
                             .snapshot_expires(expires)
                             .timestamp_version(version)
                             .timestamp_expires(expires);
-                        for (name, path, sequence, release) in &entries {
+                        for (name, path, sequence, release, platform) in &entries {
                             let mut target = tough::schema::Target::from_path(path)
                                 .await
                                 .expect("a target");
                             target.custom = HashMap::from([
                                 ("release".to_owned(), Value::from(release.as_str())),
                                 ("sequence".to_owned(), Value::from(*sequence)),
-                                ("target".to_owned(), Value::from(platform)),
+                                ("target".to_owned(), Value::from(platform.as_str())),
                             ]);
                             editor.add_target(name.as_str(), target).expect("added");
                         }
@@ -262,12 +381,24 @@ const FAR: &str = "2099-01-01T00:00:00Z";
 /// Names `source` as the update channel in the host's configuration document, as the command that
 /// chooses automatic updates leaves it.
 fn choose_channel(host: &Host, source: &str) {
+    write_the_channel(host, source, None);
+}
+
+/// As [`choose_channel`], with the document also naming `proxy` as the proxy this host goes through.
+fn choose_channel_through(host: &Host, source: &str, proxy: &str) {
+    write_the_channel(host, source, Some(proxy));
+}
+
+fn write_the_channel(host: &Host, source: &str, proxy: Option<&str>) {
     let path = host.tree.environment().state_dir().join("config.json");
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
-    let document = serde_json::json!({
+    let mut document = serde_json::json!({
         "level": 8,
         "updates": { "policy": "automatic", "source": source },
     });
+    if let Some(proxy) = proxy {
+        document["network"] = serde_json::json!({ "proxy_url": proxy });
+    }
     std::fs::write(&path, serde_json::to_vec(&document).expect("a document")).expect("written");
     #[cfg(unix)]
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
