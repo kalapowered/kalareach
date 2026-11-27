@@ -3,7 +3,8 @@
 use kr_protocol::desktop::CapabilityInvalidation;
 use kr_protocol::hostinfo::configuration::{
     Change, ConfigurationCeilings, ConfigurationDocument, ConfiguredEnrolmentBudgets,
-    DescriptionBudgets, DocumentState, EnrolmentBudgets, ValueEffect, ValueSource,
+    ConfiguredLimits, DescriptionBudgets, DocumentState, EnrolmentBudgets, ValueEffect,
+    ValueSource,
 };
 use kr_protocol::hostinfo::export::Sentence;
 use kr_protocol::scalars::Nullable;
@@ -2311,4 +2312,287 @@ fn an_http_relay_is_warned_about_only_while_a_login_is_held() {
         assert!(!check.detail().contains("latency probe"), "{check:?}");
         assert_eq!(check.status, DoctorStatus::Ok);
     }
+}
+
+/// One edit that sets only the limits the closure names.
+fn limits_change(set: impl FnOnce(&mut ConfiguredLimits)) -> Change {
+    let mut limits = ConfiguredLimits::default();
+    set(&mut limits);
+    Change::Limits(Some(limits))
+}
+
+/// The report's row for one limit.
+fn limit_row(report: &EffectiveConfiguration, key: &str) -> kr_protocol::hostinfo::CeilingValue {
+    report
+        .ceilings
+        .iter()
+        .find(|ceiling| ceiling.key == key)
+        .unwrap_or_else(|| panic!("the report has a {key} ceiling"))
+        .clone()
+}
+
+/// A document written by hand, as an editor would leave it.
+fn write_by_hand(environment: &kr_ipc::paths::EnvironmentPaths, limits: ConfiguredLimits) {
+    let document = ConfigurationDocument {
+        ceilings: ConfigurationCeilings {
+            limits: Some(limits),
+            ..ConfigurationCeilings::default()
+        },
+        ..ConfigurationDocument::empty()
+    };
+    kr_ipc::paths::write_owner_only_file(
+        &kr_worker::config::document_path(environment),
+        configuration::contents(&document).as_bytes(),
+    )
+    .expect("writes the document");
+}
+
+/// KR-REQ-09.22: each limit's floor and maximum are accepted; the value below the floor and the
+/// value above the maximum are refused before anything is written, with the words for that side
+/// of the range; clearing a limit returns its default.
+#[test]
+fn each_limit_is_refused_outside_its_range_and_accepted_at_its_ends() {
+    // (key, setter, floor, maximum, refusal below the floor, refusal above the maximum)
+    type Set = fn(&mut ConfiguredLimits, u64);
+    let cases: [(&str, Set, u64, u64, String, String); 4] = [
+        (
+            "limits.control_frame_bytes",
+            |limits, value| limits.control_frame_bytes = Nullable::some(value),
+            262_144,
+            1_048_576,
+            "limits.control_frame_bytes is 262143 bytes; the lowest this host accepts is 262144, \
+             so that a sealed recovery bundle and a request with 65536 bytes of input still fit"
+                .to_owned(),
+            "limits.control_frame_bytes is 1048577 bytes; the most the protocol carries is \
+             1048576, and this setting only narrows"
+                .to_owned(),
+        ),
+        (
+            "limits.input_frame_bytes",
+            |limits, value| limits.input_frame_bytes = Nullable::some(value),
+            1_024,
+            65_536,
+            "limits.input_frame_bytes is 1023 bytes; the lowest this host accepts is 1024, which \
+             holds a frame's envelope and a few keystrokes"
+                .to_owned(),
+            "limits.input_frame_bytes is 65537 bytes; the most the protocol carries is \
+             65536, and this setting only narrows"
+                .to_owned(),
+        ),
+        (
+            "limits.outstanding_mutations",
+            |limits, value| limits.outstanding_mutations = Nullable::some(value),
+            1,
+            8,
+            "limits.outstanding_mutations is 0; it must be from 1 to 8, so that a client can \
+             always send one change"
+                .to_owned(),
+            "limits.outstanding_mutations is 9; it must be from 1 to 8, so that a client can \
+             always send one change"
+                .to_owned(),
+        ),
+        (
+            "limits.send_queue_bytes",
+            |limits, value| limits.send_queue_bytes = Nullable::some(value),
+            2_101_248,
+            8_388_608,
+            "limits.send_queue_bytes is 2101247 bytes; the lowest this host accepts is 2101248, \
+             the room one attachment frame and the control reserve need"
+                .to_owned(),
+            "limits.send_queue_bytes is 8388609 bytes; the most the protocol carries is \
+             8388608, and this setting only narrows"
+                .to_owned(),
+        ),
+    ];
+    for (key, set, floor, maximum, below, above) in cases {
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = temp.environment();
+        let refuse = |value: u64| {
+            let refused = edit_once(&environment, &limits_change(|limits| set(limits, value)))
+                .expect_err("a value outside the range");
+            assert_eq!(
+                open(&environment).revision(),
+                0,
+                "a refused edit applies no revision"
+            );
+            format!("{refused}")
+        };
+        let said = refuse(floor - 1);
+        assert!(said.contains(&below), "{key}: {said}");
+        let said = refuse(maximum + 1);
+        assert!(said.contains(&above), "{key}: {said}");
+
+        for value in [floor, maximum] {
+            drop(
+                edit_once(&environment, &limits_change(|limits| set(limits, value)))
+                    .unwrap_or_else(|error| panic!("{key} at {value}: {error}")),
+            );
+            let report = reported(&environment);
+            let row = limit_row(&report, key);
+            assert_eq!(row.value.render(), value.to_string(), "{key}");
+            assert_eq!(row.source, ValueSource::HostConfiguration);
+            assert!(row.origin.is_present());
+            assert!(!row.refused);
+        }
+
+        drop(edit_once(&environment, &Change::Limits(None)).expect("clearing the limits"));
+        let row = limit_row(&reported(&environment), key);
+        assert_eq!(row.value.render(), maximum.to_string(), "{key}");
+        assert!(!row.configured.is_present());
+        assert_eq!(row.source, ValueSource::Default);
+    }
+}
+
+/// KR-REQ-09.22: the range of `limits.attachments_per_host` is tested apart from its temporary
+/// refusal: with the host-wide count built, 0 and 33 are refused with the range's words and 1 and
+/// 32 are accepted.
+#[test]
+fn the_attachment_count_range_is_checked_apart_from_its_temporary_refusal() {
+    let asking = |value: u64| ConfigurationCeilings {
+        limits: Some(ConfiguredLimits {
+            attachments_per_host: Nullable::some(value),
+            ..ConfiguredLimits::default()
+        }),
+        ..ConfigurationCeilings::default()
+    };
+    for value in [0, 33] {
+        let refused = ceilings::limits(&asking(value), true).attachments_per_host;
+        assert!(refused.refused);
+        assert_eq!(
+            refused.narrowed_by.expect("the words").render(),
+            format!("limits.attachments_per_host is {value}; it must be from 1 to 32")
+        );
+        assert_eq!(refused.value, 32, "never the value that was refused");
+    }
+    for value in [1, 32] {
+        let accepted = ceilings::limits(&asking(value), true).attachments_per_host;
+        assert!(!accepted.refused, "{value}");
+        assert_eq!(accepted.value, value);
+    }
+}
+
+/// KR-REQ-09.22: until the host counts attachments across its sessions, every value of
+/// `limits.attachments_per_host` is refused at the edit with the words that say it cannot be set.
+#[test]
+fn the_attachment_count_is_refused_at_the_edit_until_the_host_counts_them() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    for value in [0, 1, 16, 32, 33] {
+        let refused = edit_once(
+            &environment,
+            &limits_change(|limits| limits.attachments_per_host = Nullable::some(value)),
+        )
+        .expect_err("this release does not count attachments for the host");
+        assert!(
+            format!("{refused}").contains(
+                "limits.attachments_per_host cannot be set yet: this release limits attachments \
+                 for each session, not for the whole host"
+            ),
+            "{value}: {refused}"
+        );
+    }
+    assert_eq!(open(&environment).revision(), 0);
+}
+
+/// KR-REQ-09.22: with nothing chosen the five rows are the compiled maxima from the product; a
+/// document written by hand with a value outside a range, or with the attachment count, shows that
+/// row refused with its words and the compiled maximum in force, and the other rows as written.
+#[test]
+fn the_limit_rows_show_the_maxima_and_a_value_written_by_hand_refused() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let report = reported(&environment);
+    for (key, maximum) in [
+        ("limits.control_frame_bytes", 1_048_576_u64),
+        ("limits.input_frame_bytes", 65_536),
+        ("limits.outstanding_mutations", 8),
+        ("limits.attachments_per_host", 32),
+        ("limits.send_queue_bytes", 8_388_608),
+    ] {
+        let row = limit_row(&report, key);
+        assert_eq!(row.value.render(), maximum.to_string(), "{key}");
+        assert!(!row.configured.is_present(), "{key}");
+        assert_eq!(row.source, ValueSource::Default, "{key}");
+        assert_eq!(row.effect, ValueEffect::Immediately, "{key}");
+        assert!(!row.refused && !row.narrowed_by.is_present(), "{key}");
+    }
+
+    write_by_hand(
+        &environment,
+        ConfiguredLimits {
+            control_frame_bytes: Nullable::some(1_000),
+            input_frame_bytes: Nullable::some(4_096),
+            attachments_per_host: Nullable::some(16),
+            ..ConfiguredLimits::default()
+        },
+    );
+    let report = reported(&environment);
+    let frame = limit_row(&report, "limits.control_frame_bytes");
+    assert!(frame.refused);
+    assert_eq!(
+        frame
+            .configured
+            .as_ref()
+            .map(|asked| asked.clone().render()),
+        Some("1000".to_owned())
+    );
+    assert_eq!(frame.value.render(), "1048576", "never shown as in force");
+    assert!(
+        frame
+            .narrowed_by
+            .as_ref()
+            .expect("the words")
+            .clone()
+            .render()
+            .starts_with("limits.control_frame_bytes is 1000 bytes; the lowest this host accepts"),
+    );
+    let count = limit_row(&report, "limits.attachments_per_host");
+    assert!(count.refused);
+    assert_eq!(count.value.render(), "32");
+    assert!(
+        count
+            .narrowed_by
+            .as_ref()
+            .expect("the words")
+            .clone()
+            .render()
+            .starts_with("limits.attachments_per_host cannot be set yet"),
+    );
+    let input = limit_row(&report, "limits.input_frame_bytes");
+    assert!(!input.refused);
+    assert_eq!(input.value.render(), "4096");
+    assert_eq!(input.source, ValueSource::HostConfiguration);
+}
+
+/// KR-REQ-09.22: a limit the document already holds outside its range, written by hand, does not
+/// stop the owner changing another setting, as a description reserve below this machine's floor
+/// does not; an edit that changes the limit itself is refused.
+#[test]
+fn a_limit_held_outside_its_range_does_not_block_an_edit_of_another_setting() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    write_by_hand(
+        &environment,
+        ConfiguredLimits {
+            input_frame_bytes: Nullable::some(100),
+            ..ConfiguredLimits::default()
+        },
+    );
+    drop(
+        edit_once(
+            &environment,
+            &Change::SleepInhibition(SleepInhibitionSetting::MainsOnly),
+        )
+        .expect("another setting"),
+    );
+    assert_eq!(
+        sleep_inhibition(&environment),
+        SleepInhibitionSetting::MainsOnly
+    );
+    let refused = edit_once(
+        &environment,
+        &limits_change(|limits| limits.input_frame_bytes = Nullable::some(200)),
+    )
+    .expect_err("the limit itself is changed to another value outside its range");
+    assert!(format!("{refused}").contains("limits.input_frame_bytes is 200 bytes"));
 }

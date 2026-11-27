@@ -703,10 +703,7 @@ pub fn apply_standing(
     // rejects a more permissive value; a document that recorded one and was then quietly read back
     // narrower would be a rejection nobody was told about, and an owner who lowered a number and
     // then raised it past the limit would find the low number gone.
-    let held = loaded
-        .document
-        .as_ref()
-        .and_then(|document| document.ceilings.description_budgets);
+    let held = loaded.document.as_ref().map(|document| &document.ceilings);
     if let Some(problem) = refused_ceiling(&edited.document.ceilings, held, limits) {
         return Err(ControllerError::Configuration(problem.render()));
     }
@@ -720,13 +717,13 @@ pub fn apply_standing(
 
 /// Returns why a document's ceilings would not be applied as written, when one would not.
 ///
-/// `held` is what the document held for the description budgets before the edit. A description
-/// budget is refused only when the edit changes it: a reserve the owner wrote that this machine's
-/// memory has since made the lesser of the two stays in the document, and must not stop the owner
-/// editing anything else.
+/// `held` is what the document held before the edit. A description budget or a limit is refused
+/// only when the edit changes it: a reserve the owner wrote that this machine's memory has since
+/// made the lesser of the two stays in the document, and must not stop the owner editing anything
+/// else.
 fn refused_ceiling(
     ceilings: &kr_protocol::hostinfo::configuration::ConfigurationCeilings,
-    held: Option<configuration::DescriptionBudgets>,
+    held: Option<&kr_protocol::hostinfo::configuration::ConfigurationCeilings>,
     limits: HardLimits,
 ) -> Option<Sentence> {
     let sessions = ceilings::session_limit(ceilings, limits);
@@ -750,7 +747,9 @@ fn refused_ceiling(
         }));
     }
     let description = ceilings::description_budgets(ceilings, limits);
-    let before = held.unwrap_or_default();
+    let before = held
+        .and_then(|held| held.description_budgets)
+        .unwrap_or_default();
     let after = ceilings.description_budgets.unwrap_or_default();
     for (altered, budget) in [
         (
@@ -769,7 +768,11 @@ fn refused_ceiling(
             }));
         }
     }
-    None
+    ceilings::refused_limit(
+        held.and_then(|held| held.limits),
+        ceilings,
+        ceilings::HOST_WIDE_COUNT_BUILT,
+    )
 }
 
 /// Writes an edit whose base revision is still the one on disk.
@@ -1021,6 +1024,28 @@ pub fn effective(
     let (process_memory_source, process_memory_origin) =
         described(chosen.process_memory_bytes.is_present());
     let (reserve_source, reserve_origin) = described(chosen.reserve_bytes.is_present());
+    // The owner's five limits, each the owner's where the document wrote one, and the number in
+    // force is the compiled maximum where it wrote none or wrote one that is refused.
+    let owner_limits = ceilings::limits(&ceilings, ceilings::HOST_WIDE_COUNT_BUILT);
+    let limits_document = doc_path.clone();
+    let limit_row = |key: &str, limit: &ceilings::Ceiling<u64>| {
+        let (source, origin) = if limit.configured.is_some() {
+            (
+                configuration::ValueSource::HostConfiguration,
+                Some(limits_document.clone()),
+            )
+        } else {
+            (configuration::ValueSource::Default, None)
+        };
+        ceilings::report(
+            key,
+            limit,
+            source,
+            origin,
+            configuration::ValueEffect::Immediately,
+            |bytes| Sentence::new().number(*bytes),
+        )
+    };
     let policy_line = |policy: &Option<kr_protocol::admission::RevocationPolicy>| match policy {
         None => Sentence::new().stated("not known: the policy this host holds could not be read"),
         Some(kr_protocol::admission::RevocationPolicy::WarnOnly) => Sentence::new()
@@ -1177,6 +1202,26 @@ pub fn effective(
                 reserve_origin,
                 configuration::ValueEffect::Immediately,
                 |bytes| Sentence::new().number(*bytes),
+            ),
+            limit_row(
+                configuration::LIMITS_CONTROL_FRAME_KEY,
+                &owner_limits.control_frame_bytes,
+            ),
+            limit_row(
+                configuration::LIMITS_INPUT_FRAME_KEY,
+                &owner_limits.input_frame_bytes,
+            ),
+            limit_row(
+                configuration::LIMITS_OUTSTANDING_MUTATIONS_KEY,
+                &owner_limits.outstanding_mutations,
+            ),
+            limit_row(
+                configuration::LIMITS_ATTACHMENTS_PER_HOST_KEY,
+                &owner_limits.attachments_per_host,
+            ),
+            limit_row(
+                configuration::LIMITS_SEND_QUEUE_KEY,
+                &owner_limits.send_queue_bytes,
             ),
             kr_protocol::hostinfo::CeilingValue {
                 key: "grant_rights".to_owned(),

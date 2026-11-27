@@ -15,13 +15,20 @@ use kr_protocol::admission::RevocationPolicy;
 use kr_protocol::grant::Grant;
 use kr_protocol::hostinfo::CeilingValue;
 use kr_protocol::hostinfo::configuration::{
-    ConfigurationCeilings, DESCRIPTION_CEILING_RANGE, DESCRIPTION_PROCESS_MEMORY_CEILING_BYTES,
-    DESCRIPTION_RESERVE_FIXED_BYTES, DESCRIPTION_RESERVE_RANGE, EnrolmentBudgets,
+    ConfigurationCeilings, ConfiguredLimits, DESCRIPTION_CEILING_RANGE,
+    DESCRIPTION_PROCESS_MEMORY_CEILING_BYTES, DESCRIPTION_RESERVE_FIXED_BYTES,
+    DESCRIPTION_RESERVE_RANGE, EnrolmentBudgets, LIMITS_ATTACHMENTS_PER_HOST_KEY,
+    LIMITS_CONTROL_FRAME_KEY, LIMITS_INPUT_FRAME_KEY, LIMITS_OUTSTANDING_MUTATIONS_KEY,
+    LIMITS_SEND_QUEUE_KEY,
 };
 use kr_protocol::hostinfo::export::Sentence;
-use kr_protocol::limits::DEFAULT_MAX_SESSIONS_PER_ENVIRONMENT;
+use kr_protocol::limits::{
+    DEFAULT_MAX_SESSIONS_PER_ENVIRONMENT, MAX_CONCURRENT_ATTACHMENTS, MAX_CONTROL_FRAME_LEN,
+    MAX_INPUT_FRAME_LEN, MAX_OUTSTANDING_MUTATIONS, MAX_SEND_QUEUE_BYTES,
+};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{CanonicalSet, Nullable};
+use kr_transport::scheduler::{MIN_INPUT_FRAME_LEN, MIN_SEND_QUEUE_BYTES};
 
 use crate::grants::{AccessRequest, GrantRecord, HostPolicy, Permitted, Refusal, decide};
 
@@ -229,6 +236,226 @@ pub fn intersect_description_budgets(
         process_memory,
         reserve,
     }
+}
+
+/// Whether this host counts attachments across all its sessions. It does not yet, so
+/// `limits.attachments_per_host` is refused whatever its value: a number nothing enforces is no
+/// limit.
+pub const HOST_WIDE_COUNT_BUILT: bool = false;
+
+/// The least control frame this host accepts as a setting: twice the largest single payload a
+/// local client sends (65,536 bytes), so that a sealed recovery bundle written in one request and
+/// a request that carries a full input write both fit with their envelopes.
+pub const CONTROL_FRAME_FLOOR_BYTES: u64 = 262_144;
+
+/// The least input frame this host accepts as a setting: room for a frame's envelope and a few
+/// keystrokes.
+pub const INPUT_FRAME_FLOOR_BYTES: u64 = MIN_INPUT_FRAME_LEN as u64;
+
+/// The least send queue this host accepts as a setting: one attachment frame and the control
+/// reserve.
+pub const SEND_QUEUE_FLOOR_BYTES: u64 = MIN_SEND_QUEUE_BYTES as u64;
+
+/// The owner's five limits after each has been checked against its range.
+///
+/// A value in its range is in force as written. A value outside it is refused with the sentence
+/// that names the range, and what is in force is the compiled maximum, the value the host used
+/// before the limit existed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitCeilings {
+    /// The largest control frame this host reads, in bytes.
+    pub control_frame_bytes: Ceiling<u64>,
+    /// The largest input frame this host reads, in bytes.
+    pub input_frame_bytes: Ceiling<u64>,
+    /// The most changes one actor can have in flight in one session.
+    pub outstanding_mutations: Ceiling<u64>,
+    /// The most attachments this host carries across all its sessions.
+    pub attachments_per_host: Ceiling<u64>,
+    /// The most this host holds queued for one connection, in bytes.
+    pub send_queue_bytes: Ceiling<u64>,
+}
+
+impl LimitCeilings {
+    /// The five limits with their report keys, in the order the report lists them.
+    #[must_use]
+    pub fn keyed(&self) -> [(&'static str, &Ceiling<u64>); 5] {
+        [
+            (LIMITS_CONTROL_FRAME_KEY, &self.control_frame_bytes),
+            (LIMITS_INPUT_FRAME_KEY, &self.input_frame_bytes),
+            (
+                LIMITS_OUTSTANDING_MUTATIONS_KEY,
+                &self.outstanding_mutations,
+            ),
+            (LIMITS_ATTACHMENTS_PER_HOST_KEY, &self.attachments_per_host),
+            (LIMITS_SEND_QUEUE_KEY, &self.send_queue_bytes),
+        ]
+    }
+}
+
+/// Checks the owner's limits against their ranges.
+///
+/// `host_wide_count_built` says whether this host counts attachments across all its sessions;
+/// while it does not, `limits.attachments_per_host` is refused whatever its value.
+#[must_use]
+pub fn limits(ceilings: &ConfigurationCeilings, host_wide_count_built: bool) -> LimitCeilings {
+    let asked = ceilings.limits.unwrap_or_default();
+    LimitCeilings {
+        control_frame_bytes: ranged(
+            asked.control_frame_bytes.0,
+            MAX_CONTROL_FRAME_LEN as u64,
+            |value| {
+                if value < CONTROL_FRAME_FLOOR_BYTES {
+                    Some(
+                        bytes_sentence(LIMITS_CONTROL_FRAME_KEY, value)
+                            .stated("; the lowest this host accepts is ")
+                            .number(CONTROL_FRAME_FLOOR_BYTES)
+                            .stated(", so that a sealed recovery bundle and a request with ")
+                            .number(MAX_INPUT_FRAME_LEN as u64)
+                            .stated(" bytes of input still fit"),
+                    )
+                } else {
+                    above_the_maximum(LIMITS_CONTROL_FRAME_KEY, value, MAX_CONTROL_FRAME_LEN)
+                }
+            },
+        ),
+        input_frame_bytes: ranged(
+            asked.input_frame_bytes.0,
+            MAX_INPUT_FRAME_LEN as u64,
+            |value| {
+                if value < INPUT_FRAME_FLOOR_BYTES {
+                    Some(
+                        bytes_sentence(LIMITS_INPUT_FRAME_KEY, value)
+                            .stated("; the lowest this host accepts is ")
+                            .number(INPUT_FRAME_FLOOR_BYTES)
+                            .stated(", which holds a frame's envelope and a few keystrokes"),
+                    )
+                } else {
+                    above_the_maximum(LIMITS_INPUT_FRAME_KEY, value, MAX_INPUT_FRAME_LEN)
+                }
+            },
+        ),
+        outstanding_mutations: ranged(
+            asked.outstanding_mutations.0,
+            MAX_OUTSTANDING_MUTATIONS as u64,
+            |value| {
+                (!(1..=MAX_OUTSTANDING_MUTATIONS as u64).contains(&value)).then(|| {
+                    Sentence::new()
+                        .stated(LIMITS_OUTSTANDING_MUTATIONS_KEY)
+                        .stated(" is ")
+                        .number(value)
+                        .stated("; it must be from 1 to ")
+                        .number(MAX_OUTSTANDING_MUTATIONS as u64)
+                        .stated(", so that a client can always send one change")
+                })
+            },
+        ),
+        attachments_per_host: ranged(
+            asked.attachments_per_host.0,
+            MAX_CONCURRENT_ATTACHMENTS as u64,
+            |value| {
+                if !host_wide_count_built {
+                    Some(Sentence::new().stated(
+                        "limits.attachments_per_host cannot be set yet: this release limits \
+                         attachments for each session, not for the whole host",
+                    ))
+                } else {
+                    (!(1..=MAX_CONCURRENT_ATTACHMENTS as u64).contains(&value)).then(|| {
+                        Sentence::new()
+                            .stated(LIMITS_ATTACHMENTS_PER_HOST_KEY)
+                            .stated(" is ")
+                            .number(value)
+                            .stated("; it must be from 1 to ")
+                            .number(MAX_CONCURRENT_ATTACHMENTS as u64)
+                    })
+                }
+            },
+        ),
+        send_queue_bytes: ranged(
+            asked.send_queue_bytes.0,
+            MAX_SEND_QUEUE_BYTES as u64,
+            |value| {
+                if value < SEND_QUEUE_FLOOR_BYTES {
+                    Some(
+                        bytes_sentence(LIMITS_SEND_QUEUE_KEY, value)
+                            .stated("; the lowest this host accepts is ")
+                            .number(SEND_QUEUE_FLOOR_BYTES)
+                            .stated(", the room one attachment frame and the control reserve need"),
+                    )
+                } else {
+                    above_the_maximum(LIMITS_SEND_QUEUE_KEY, value, MAX_SEND_QUEUE_BYTES)
+                }
+            },
+        ),
+    }
+}
+
+/// The refusal of an edit that changes a limit to a value outside its range, or `None` when no
+/// limit the edit changes is outside it. A limit the document already held and the edit leaves as
+/// it is stays, so that an owner can still change another setting.
+#[must_use]
+pub fn refused_limit(
+    before: Option<ConfiguredLimits>,
+    ceilings: &ConfigurationCeilings,
+    host_wide_count_built: bool,
+) -> Option<Sentence> {
+    let before = before.unwrap_or_default();
+    let after = ceilings.limits.unwrap_or_default();
+    let changed = [
+        before.control_frame_bytes != after.control_frame_bytes,
+        before.input_frame_bytes != after.input_frame_bytes,
+        before.outstanding_mutations != after.outstanding_mutations,
+        before.attachments_per_host != after.attachments_per_host,
+        before.send_queue_bytes != after.send_queue_bytes,
+    ];
+    limits(ceilings, host_wide_count_built)
+        .keyed()
+        .into_iter()
+        .zip(changed)
+        .find_map(|((_, limit), changed)| {
+            if changed && limit.refused {
+                limit.narrowed_by.clone()
+            } else {
+                None
+            }
+        })
+}
+
+/// One limit's value in force: the owner's where `refusal` accepts it, the compiled maximum where
+/// there is none or it is refused.
+fn ranged(
+    asked: Option<u64>,
+    maximum: u64,
+    refusal: impl FnOnce(u64) -> Option<Sentence>,
+) -> Ceiling<u64> {
+    let refusal = asked.and_then(refusal);
+    Ceiling {
+        configured: asked,
+        value: match (asked, &refusal) {
+            (Some(asked), None) => asked,
+            _ => maximum,
+        },
+        narrowed_by: refusal.clone(),
+        refused: refusal.is_some(),
+    }
+}
+
+/// The start of a sentence about a byte limit: its key and the value the owner wrote.
+fn bytes_sentence(key: &'static str, value: u64) -> Sentence {
+    Sentence::new()
+        .stated(key)
+        .stated(" is ")
+        .number(value)
+        .stated(" bytes")
+}
+
+/// The refusal of a byte limit written above what the protocol carries.
+fn above_the_maximum(key: &'static str, value: u64, maximum: usize) -> Option<Sentence> {
+    (value > maximum as u64).then(|| {
+        bytes_sentence(key, value)
+            .stated("; the most the protocol carries is ")
+            .number(maximum as u64)
+            .stated(", and this setting only narrows")
+    })
 }
 
 /// Replaces what a ceiling *would be* with the number admission is enforcing.
