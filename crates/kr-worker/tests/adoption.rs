@@ -444,10 +444,11 @@ impl Setup {
     }
 
     /// Starts a shell as this process's own child in a group of its own, and the shell starts the
-    /// placed program as its own child in that group, as a session's root shell starts a command
-    /// that a line of the person's names. The program says in [`Setup::running`] that it runs.
+    /// placed program as its own child in a group of its own, as a session's root shell starts a
+    /// command that a line of the person's names. The program says in [`Setup::running`] that it
+    /// runs.
     fn start_wrapper(&self) -> Started {
-        let mut command = Command::new("/bin/sh");
+        let mut command = Command::new("/bin/bash");
         command
             .args(["-c", WRAPPER])
             .arg(&self.program)
@@ -515,16 +516,6 @@ impl Started {
         let _ = self.child.wait();
     }
 
-    /// What a session whose root shell is `root_shell` reads when this program leads the
-    /// terminal's foreground group.
-    fn foreground_of(&self, root_shell: ProcessStartIdentity) -> Foreground {
-        Foreground {
-            group: i32::try_from(self.child.id()).expect("a process identifier"),
-            root_shell,
-            answered: Vec::new(),
-        }
-    }
-
     /// Asks the shell [`WRAPPER`] runs to end, which ends the program it started, and waits for it.
     fn end_the_wrapper(mut self) {
         let _ = rustix::process::kill_process(
@@ -536,9 +527,11 @@ impl Started {
     }
 }
 
-/// The script of a shell that starts the program it is given as its own child and, asked to end,
-/// ends that child first: `$0` is the program, and `p` the child's number, held from `$!`.
-const WRAPPER: &str = "p=; trap '[ -z \"$p\" ] || kill \"$p\"; exit 0' TERM; \
+/// The script of a bash that starts the program it is given as its own child, in a group of its own
+/// as job control gives a command, and, asked to end, ends that child first: `$0` is the program,
+/// and `p` the child's number, held from `$!`. Bash is the shell on Linux and on macOS alike; the
+/// shell a system calls `sh` is not used, since dash has no job control without a terminal.
+const WRAPPER: &str = "set -m; p=; trap '[ -z \"$p\" ] || kill \"$p\"; exit 0' TERM; \
                        \"$0\" --exact the_stand_in_program --test-threads 1 & p=$!; wait";
 
 /// The two ends of one armed pause, as the adoptions hand them out.
@@ -2473,16 +2466,9 @@ async fn kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_end
     );
     assert_eq!(a_broker.capabilities(instance).usable().count(), 1);
 
-    // (2) B's root shell is a shell of its own, and its program is that shell's child.
+    // (2) B's root shell is a shell of its own, with job control as a terminal's shell has, and
+    // its program is that shell's child, leading a group of its own as a typed command does.
     let wrapper = b.start_wrapper();
-    let b_terminal = wrapper.foreground_of(wrapper.process.clone());
-    let told_b = b.adopt(&b_terminal);
-    assert_eq!(
-        told_b.len(),
-        1,
-        "session B adopts the program its root shell started: {told_b:?}"
-    );
-    let b_instance = told_b[0].application_instance_id;
     let mut said = None;
     until("the program of B's root shell says it runs", || {
         said = std::fs::read_to_string(b.running())
@@ -2490,8 +2476,27 @@ async fn kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_end
             .and_then(|text| text.trim().split_once(' ')?.0.parse::<u32>().ok());
         said.is_some()
     });
-    let b_program = kr_ipc::identity::process_start_identity(said.expect("its process"))
-        .expect("the program is identified");
+    let said = said.expect("its process");
+    let b_program =
+        kr_ipc::identity::process_start_identity(said).expect("the program is identified");
+    assert!(
+        kr_ipc::identity::processes_in_group(said).is_ok_and(|members| members == [said]),
+        "B's root shell gave its program a group of its own"
+    );
+    // The program's group must differ from the root shell's: `look` (src/broker/adoption.rs, lines
+    // 331 to 334) reads nothing while the root shell's own group has the terminal.
+    let b_terminal = Foreground {
+        group: i32::try_from(said).expect("a process identifier"),
+        root_shell: wrapper.process.clone(),
+        answered: Vec::new(),
+    };
+    let told_b = b.adopt(&b_terminal);
+    assert_eq!(
+        told_b.len(),
+        1,
+        "session B adopts the program its root shell started: {told_b:?}"
+    );
+    let b_instance = told_b[0].application_instance_id;
     assert_eq!(b.adoptions.adopted(&b_program), Some(b_instance));
     assert!(
         b.broker
