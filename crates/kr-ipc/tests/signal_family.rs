@@ -12,18 +12,20 @@
 //! that has become a name or another number, and a signal argument in the function of the
 //! questions each fail the case, and the samples at the end show each of them.
 //!
-//! The reading is lexical (`tests/support/source_scan.rs`): a call that is made through a
-//! `use ... as` name, a macro, a string built from parts or a function pointer is not seen. A
-//! call that a test build alone compiles in (a `#[cfg(test)]` item) is not product code and is not
-//! counted. A send through a handle (`pidfd_send_signal`) is not in the family: it is not a signal
-//! sent by a number.
+//! The reading is by tokens (`tests/support/source_scan.rs`): a call that is made through a
+//! `use ... as` name, a macro, a string built from parts or a function pointer is not seen. A call
+//! in an item that only a test build compiles (`#[cfg(test)]`) is read too, since a test that
+//! sends a signal is a send: it is not one of the five, and each such call is listed in
+//! `TEST_CALLS` by file, function, name and count, as test code. A send through a handle
+//! (`pidfd_send_signal`) is not in the family: it is not a signal sent by a number.
 
 #[path = "support/source_scan.rs"]
 mod source_scan;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use source_scan::{Kind, Token, closing, functions, product_tokens};
+use source_scan::{Kind, Token, closing, functions, in_test_items, tokens};
 
 /// The words that name a call which can send a signal to a number, when a `(` follows.
 const CALLS: [&str; 8] = [
@@ -62,6 +64,10 @@ const PINNED: [(&str, &str, &str, bool); 5] = [
     ("signal/leader.rs", "leads_live", "test_kill_process", false),
 ];
 
+/// The calls that stand in items only a test build compiles, as file under `src`, function, name
+/// and count. Each is test code: it sends no signal in a product program.
+const TEST_CALLS: [(&str, &str, &str, usize); 1] = [("testing.rs", "run_again", "kill_process", 1)];
+
 /// The file and function of the two questions.
 const QUESTIONS: (&str, &str) = ("signal/leader.rs", "leads_live");
 
@@ -73,6 +79,8 @@ struct Found {
     name: String,
     line: usize,
     last_argument: Vec<String>,
+    /// Whether the call stands in an item that only a test build compiles.
+    in_test: bool,
 }
 
 fn rendered(token: &Token) -> String {
@@ -108,9 +116,10 @@ fn arguments(tokens: &[Token], open: usize) -> Vec<Vec<String>> {
     found
 }
 
-/// The calls of the family in the product code of `text`, a file called `file`.
+/// The calls of the family in `text`, a file called `file`, the ones in test items marked.
 fn family_calls(file: &str, text: &str) -> Vec<Found> {
-    let tokens = product_tokens(file, text);
+    let tokens = tokens(file, text);
+    let in_tests = in_test_items(&tokens);
     let stands_in = functions(&tokens);
     let mut found = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
@@ -149,18 +158,22 @@ fn family_calls(file: &str, text: &str) -> Vec<Found> {
             name,
             line: token.line,
             last_argument,
+            in_test: in_tests[at],
         });
     }
     found
 }
 
-/// What is wrong with the product files `files` (a path under `src` and its text), as sentences;
-/// none when they hold exactly the pinned calls.
-fn problems(files: &[(String, String)]) -> Vec<String> {
+/// What is wrong with the files `files` (a path under `src` and its text), as sentences; none when
+/// they hold exactly the pinned calls in product code and exactly the calls of `listed` in test
+/// code.
+fn problems(files: &[(String, String)], listed: &[(&str, &str, &str, usize)]) -> Vec<String> {
     let found: Vec<Found> = files
         .iter()
         .flat_map(|(file, text)| family_calls(file, text))
         .collect();
+    let (in_tests, found): (Vec<Found>, Vec<Found>) =
+        found.into_iter().partition(|call| call.in_test);
     let mut wrong = Vec::new();
     for call in &found {
         let pinned = PINNED.iter().find(|(file, function, name, _)| {
@@ -192,12 +205,44 @@ fn problems(files: &[(String, String)]) -> Vec<String> {
             ));
         }
     }
+    // The calls in test code: each is listed with its count, and each listed one is there.
+    let mut counted: BTreeMap<(&str, &str, &str), (usize, usize)> = BTreeMap::new();
+    for call in &in_tests {
+        let key = (
+            call.file.as_str(),
+            call.function.as_str(),
+            call.name.as_str(),
+        );
+        counted.entry(key).or_insert((0, call.line)).0 += 1;
+    }
+    for (&(file, function, name), &(count, line)) in &counted {
+        match listed
+            .iter()
+            .find(|entry| (entry.0, entry.1, entry.2) == (file, function, name))
+        {
+            None => wrong.push(format!(
+                "{file} calls {name} in {function} at line {line} in test code: it is not listed"
+            )),
+            Some(entry) if entry.3 != count => wrong.push(format!(
+                "{file} calls {name} {count} times in {function} in test code, and the list says {}",
+                entry.3
+            )),
+            Some(_) => {}
+        }
+    }
+    for &(file, function, name, _) in listed {
+        if !counted.contains_key(&(file, function, name)) {
+            wrong.push(format!(
+                "{file} lists a call of {name} in {function} in test code, and there is none"
+            ));
+        }
+    }
     for (file, text) in files.iter().filter(|(file, _)| file == QUESTIONS.0) {
-        let tokens = product_tokens(file, text);
-        let Some(at) = tokens
-            .windows(2)
-            .position(|pair| pair[0].is_word("fn") && pair[1].is_word(QUESTIONS.1))
-        else {
+        let tokens = tokens(file, text);
+        let in_tests = in_test_items(&tokens);
+        let Some(at) = tokens.windows(2).enumerate().position(|(at, pair)| {
+            !in_tests[at] && pair[0].is_word("fn") && pair[1].is_word(QUESTIONS.1)
+        }) else {
             wrong.push(format!("{file} has no function {}", QUESTIONS.1));
             continue;
         };
@@ -233,7 +278,7 @@ fn product_files() -> Vec<(String, String)> {
 
 #[test]
 fn the_product_code_holds_exactly_the_five_calls_of_the_signal_family() {
-    let wrong = problems(&product_files());
+    let wrong = problems(&product_files(), &TEST_CALLS);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -256,6 +301,15 @@ fn held(pid: u32) -> Held { match rustix::process::test_kill_process(number) { O
 ";
 
 fn sample(send: &str, leader: &str, others: &[(&str, &str)]) -> Vec<String> {
+    listed_sample(send, leader, others, &[])
+}
+
+fn listed_sample(
+    send: &str,
+    leader: &str,
+    others: &[(&str, &str)],
+    listed: &[(&str, &str, &str, usize)],
+) -> Vec<String> {
     let mut files = vec![
         ("identity.rs".to_owned(), HELD.to_owned()),
         ("signal/send.rs".to_owned(), send.to_owned()),
@@ -266,7 +320,7 @@ fn sample(send: &str, leader: &str, others: &[(&str, &str)]) -> Vec<String> {
             .iter()
             .map(|(file, text)| ((*file).to_owned(), (*text).to_owned())),
     );
-    problems(&files)
+    problems(&files, listed)
 }
 
 /// The pinned text passes, and each change that the case exists to refuse is refused: a zero that
@@ -363,9 +417,51 @@ fn each_refusal_of_the_scan_is_shown_on_a_sample() {
         r#"
 // kill_process(pid, signal)
 fn text() -> &'static str { "kill_process(pid, signal)" }
-#[cfg(test)]
-mod tests { fn sends() { kill_process(pid, signal) } }
+#[cfg(not(test))]
+fn again() -> &'static str { "no call" }
 "#,
     )];
     assert_eq!(sample(SEND, LEADER, &quiet), Vec::<String>::new());
+    // A call in an item that only a test build compiles is read: it is refused unless the list
+    // names it with its count, and a name in the list that has no call is refused.
+    let tests = [(
+        "other.rs",
+        "#[cfg(test)]\nmod tests { fn sends() { kill_process(pid, signal); kill_process(a, b) } }",
+    )];
+    refused(
+        sample(SEND, LEADER, &tests),
+        "in test code: it is not listed",
+    );
+    let listed = [("other.rs", "sends", "kill_process", 2)];
+    assert_eq!(
+        listed_sample(SEND, LEADER, &tests, &listed),
+        Vec::<String>::new()
+    );
+    refused(
+        listed_sample(
+            SEND,
+            LEADER,
+            &tests,
+            &[("other.rs", "sends", "kill_process", 1)],
+        ),
+        "2 times in sends in test code, and the list says 1",
+    );
+    refused(
+        listed_sample(SEND, LEADER, &[], &listed),
+        "lists a call of kill_process in sends in test code, and there is none",
+    );
+    // The pinned counts are of product code only: a pinned call in a test item does not count, and
+    // the same call in a test item and in a product item are two things.
+    refused(
+        listed_sample(
+            SEND,
+            LEADER,
+            &[(
+                "signal/send.rs",
+                "#[cfg(test)] fn real_process_send() { kill_process(pid, signal) }",
+            )],
+            &[],
+        ),
+        "in test code: it is not listed",
+    );
 }

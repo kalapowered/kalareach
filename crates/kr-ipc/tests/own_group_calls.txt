@@ -22,6 +22,11 @@
 #   terminal-only  sets the foreground group or the controlling terminal of a terminal; it changes
 #                  neither the group nor the session of any process.
 #
+# Items that only a test build compiles (after `#[cfg(test)]` or `#[cfg(all(test, ..))]`), and the
+# files that only such an item names, are read too: a test that changes its group or session
+# makes the same call. Each call in them has a test row, with its count and the reason `test code`.
+# A product row does not cover a call in test code, and a test row does not cover a product call.
+#
 # kind | name | classes a site of it may have | what the call does
 kind | setsid | own-at-start,child-only | Makes the calling process the leader of a new session and a new group.
 kind | setpgid | own-at-start,child-only | Moves a process into a group; with the caller's own number or 0 it changes the caller's group.
@@ -55,3 +60,14 @@ site | crates/kr-controller/src/supervision.rs | detached_command | process_grou
 site | crates/kr-project/src/git.rs | ask | process_group | 1 | child-only | Std sets the child's group in the child.
 site | crates/kr-project/src/boundary/unix.rs | start | process_group | 1 | child-only | Std sets the child's group in the child.
 site | crates/kr-project/src/boundary/unix.rs | start | pre_exec | 1 | child-only | A closure that moves the child into a directory and applies its rules; it runs in the forked child and calls no group or session function.
+#
+# test | file | function | name | count | test code
+test | crates/kr-controller/src/service/resources.rs | the_probe_leaves_a_session_leader_alive_and_without_a_controlling_terminal | setsid | 1 | test code
+test | crates/kr-project/src/boundary/linux.rs | a_descriptor_left_open_before_the_rules_is_not_one_the_child_inherits | pre_exec | 1 | test code
+test | crates/kr-project/src/git.rs | a_probe_cut_short_after_its_child_ended_has_its_group_ended_and_is_collected | process_group | 1 | test code
+test | crates/kr-worker/src/ownership.rs | an_observation_of_a_deep_tree_reads_each_scope_once | process_group | 1 | test code
+test | crates/kr-worker/src/ownership.rs | chain_tree_of | process_group | 1 | test code
+test | crates/kr-worker/src/ownership.rs | fan_tree | process_group | 1 | test code
+test | crates/kr-worker/src/ownership.rs | server_tree | process_group | 1 | test code
+test | crates/kr-worker/src/ownership.rs | strangers | process_group | 1 | test code
+test | crates/kr-worker/src/ownership.rs | the_walk_reads_nothing_below_a_process_already_read_as_having_left | process_group | 1 | test code

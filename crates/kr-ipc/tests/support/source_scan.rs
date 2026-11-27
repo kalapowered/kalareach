@@ -13,7 +13,8 @@
 //! The reading fails closed. A text that does not lex, a leading shebang line or dash line (the
 //! compiler skips them and the lexer does not), a group with no visible bracket and a literal that
 //! the syntax crate cannot decode into a known kind are each an error of [`read_tokens`], and
-//! [`tokens`] and [`product_tokens`] panic on it: no error is an empty list or a skipped file.
+//! [`tokens`] panics on it: no error is an empty list or a skipped file. [`in_test_items`] marks the
+//! tokens of the items that only a test build compiles; a scan reads them like the others.
 
 use std::path::Path;
 
@@ -215,28 +216,28 @@ fn only_in_test_builds(expression: &[Token]) -> bool {
     }
 }
 
-/// The tokens of `text`, the source of `file`, without the items that only a test build compiles: each item after an
-/// attribute `#[cfg(test)]` or `#[cfg(all(test, ..))]`, to its closing brace or its semicolon.
-pub fn product_tokens(file: &str, text: &str) -> Vec<Token> {
-    let all = tokens(file, text);
-    let mut kept = Vec::new();
+/// For each token of `all`, whether it stands in an item that only a test build compiles: the
+/// attribute `#[cfg(test)]` or `#[cfg(all(test, ..))]`, the attributes after it, and the item that
+/// follows, to its closing brace or its semicolon.
+pub fn in_test_items(all: &[Token]) -> Vec<bool> {
+    let mut marked = vec![false; all.len()];
     let mut at = 0;
     while at < all.len() {
         let opens = all[at].is_punct('#')
             && all.get(at + 1).is_some_and(|token| token.is_punct('['))
             && all.get(at + 2).is_some_and(|token| token.is_word("cfg"))
             && all.get(at + 3).is_some_and(|token| token.is_punct('('));
-        let expression_end = if opens { closing(&all, at + 3) } else { 0 };
+        let expression_end = if opens { closing(all, at + 3) } else { 0 };
         if !opens || !only_in_test_builds(&all[at + 4..expression_end]) {
-            kept.push(all[at].clone());
             at += 1;
             continue;
         }
+        let start = at;
         // The attribute ends at the `]` after the parenthesis.
         at = expression_end + 2;
         // More attributes may stand between this one and the item.
         while all.get(at).is_some_and(|token| token.is_punct('#')) {
-            at = closing(&all, at + 1) + 1;
+            at = closing(all, at + 1) + 1;
         }
         // The item ends at a semicolon, or at the brace that closes its body.
         while at < all.len() {
@@ -245,13 +246,15 @@ pub fn product_tokens(file: &str, text: &str) -> Vec<Token> {
                 break;
             }
             if all[at].is_punct('{') {
-                at = closing(&all, at) + 1;
+                at = closing(all, at) + 1;
                 break;
             }
             at += 1;
         }
+        let end = at.min(all.len());
+        marked[start..end].fill(true);
     }
-    kept
+    marked
 }
 
 /// For each token, the name of the function whose body it stands in, or none.

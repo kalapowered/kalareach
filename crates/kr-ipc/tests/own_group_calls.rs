@@ -12,8 +12,15 @@
 //! is read too; a path attribute that is not a plain literal, and one inside an inline module
 //! or a block, fail the case. The companion application's native crates are members too. A case
 //! compares what is read with a walk of the checkout that uses no help from Cargo.
-//! crates. Each call of the names below is found, and a call that has no row, or a row that has no
-//! call, fails the case until the roster says what the call is and when it runs.
+//!
+//! Items that only a test build compiles (after `#[cfg(test)]` or `#[cfg(all(test, ..))]`) are
+//! read like the rest: a test that changes its group or session makes the same call. The files
+//! that only such an item names (`#[cfg(test)] mod tests;`, a module that it declares by a path
+//! attribute) are read as test code. Each call in test code has a test row of its own in the
+//! roster, with its count and the reason `test code`; a product row does not cover it.
+//!
+//! Each call of the names below is found, and a call that has no row, or a row that has no call,
+//! fails the case until the roster says what the call is and when it runs.
 //!
 //! What this holds, and what it does not. It holds the set of sites, keyed by file, function and
 //! name, with a count, and the class of each. A call that can change the caller's own group or
@@ -32,10 +39,12 @@
 //! counts as in the child); a closure that is bound to a name before the `.pre_exec(` call and
 //! passed by that name (its calls run in the child, but count as outside, so the scan refuses them
 //! in the safe direction and the code is written with the closure in the call); a crate outside
-//! the workspace. It does not read a call that only a test build compiles in (an item
-//! after `#[cfg(test)]`), anything under a member's `tests`, `benches` or `examples`, nor the
-//! members under the repository's `tests` directory, the stand-ins and test programs, which are
-//! not linked with the door.
+//! the workspace. It does not read anything under a member's own `tests`, `benches` or `examples`
+//! directory unless a module declaration of a read file names it, nor the members under the
+//! repository's `tests` directory, the stand-ins and test programs, which are not linked with the
+//! door. A plain module declared inside a file that a `#[cfg(test)] mod x;` names is not
+//! followed, and the file is read as product code (the safe direction: a call in it needs a
+//! product row).
 
 #[path = "support/source_scan.rs"]
 mod source_scan;
@@ -44,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use source_scan::{Kind, Token, functions, product_tokens};
+use source_scan::{Kind, Token, functions, in_test_items, tokens};
 
 /// Names that make a call when a `(` follows and no `.` stands before them.
 const CALLS: [&str; 10] = [
@@ -83,17 +92,22 @@ type Site = (String, String, String);
 /// What the scan found at one site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Seen {
-    /// How many calls.
+    /// How many calls stand in product code.
     count: usize,
-    /// The line of the first.
+    /// How many calls stand in an item that only a test build compiles, or in a file that only a
+    /// test build reads.
+    in_tests: usize,
+    /// The line of the first call of either kind.
     line: usize,
     /// How many of the calls of a name in [`GROUP_CHANGERS`] stand outside the closure of every `.pre_exec(` call.
     outside: usize,
 }
 
-/// The sites of `text`, a file called `file`.
-fn sites_in(file: &str, text: &str) -> BTreeMap<Site, Seen> {
-    let tokens = product_tokens(file, text);
+/// The sites of `text`, a file called `file`; every call in it counts as test code when `test_file`
+/// says that only a test build reads the file.
+fn sites_in(file: &str, text: &str, test_file: bool) -> BTreeMap<Site, Seen> {
+    let tokens = tokens(file, text);
+    let in_tests = in_test_items(&tokens);
     let stands_in = functions(&tokens);
     // The token ranges between the parentheses of each `.pre_exec(` call whose argument is a
     // closure written there (`|..|`, `||`, `move |..|` or `move ||`): only the body of that closure
@@ -140,12 +154,17 @@ fn sites_in(file: &str, text: &str) -> BTreeMap<Site, Seen> {
                 .entry((file.to_owned(), function, word.to_owned()))
                 .or_insert(Seen {
                     count: 0,
+                    in_tests: 0,
                     line: token.line,
                     outside: 0,
                 });
-            seen.count += 1;
-            if GROUP_CHANGERS.contains(&word) && !in_a_child {
-                seen.outside += 1;
+            if test_file || in_tests[at] {
+                seen.in_tests += 1;
+            } else {
+                seen.count += 1;
+                if GROUP_CHANGERS.contains(&word) && !in_a_child {
+                    seen.outside += 1;
+                }
             }
         }
     }
@@ -344,22 +363,36 @@ fn reach_of(root: &Path) -> Result<Reach, String> {
     Ok(reach_from(&roots_from(&json, root, &canonicalised)?))
 }
 
-/// The files that the module declarations of `tokens`, the product tokens of `file`, name:
-/// each `#[path = ".."]` that stands on a `mod x;` (relative to the directory of `file`), and, for
-/// a file outside the directories read whole, each plain `mod x;` (`x.rs` or `x/mod.rs` in the
-/// directory of `file`: a build script and a file named by a path attribute own their directory).
-/// A path attribute that is not a plain `path = ".."`, one inside an inline module or a block, and
-/// a plain `mod x;` in such a place of an outside file are errors, since the file they name can not
-/// be told from the text.
-fn declared(file: &Path, outside: bool, tokens: &[Token]) -> Result<Vec<PathBuf>, String> {
+/// The files that the module declarations of `tokens`, the tokens of `file`, name, each with
+/// whether the declaration stands in an item that only a test build compiles: each
+/// `#[path = ".."]` that stands on a `mod x;` (relative to the directory of `file`), each plain
+/// `mod x;` of a file outside the directories read whole (`x.rs` or `x/mod.rs` in the directory of
+/// `file`: a build script and a file named by a path attribute own their directory), and each plain
+/// `mod x;` in an item that only a test build compiles, in any file (a root or a `mod.rs` file
+/// names it in its own directory, any other file in a directory of its own name first; an inline
+/// module adds its name to the directory). A path attribute that is not a plain `path = ".."` or
+/// stands inside an inline module or a block, and a followed plain module that stands inside a
+/// block or is not one file, are errors, since the file they name can not be told from the text.
+fn declared(file: &Path, outside: bool, tokens: &[Token]) -> Result<Vec<(PathBuf, bool)>, String> {
     let directory = file.parent().ok_or("a source file has no directory")?;
+    let stem = file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    let in_tests = in_test_items(tokens);
     let mut found = Vec::new();
-    let mut depth = 0_usize;
+    // The brackets open at the token: the name of the inline module that a brace opens, or none for
+    // any other brace.
+    let mut braces: Vec<Option<&str>> = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
         if token.is_punct('{') {
-            depth += 1;
+            let module = at
+                .checked_sub(2)
+                .filter(|&back| tokens[back].is_word("mod"))
+                .and_then(|_| tokens[at - 1].word());
+            braces.push(module);
         } else if token.is_punct('}') {
-            depth = depth.saturating_sub(1);
+            braces.pop();
         }
         let named = tokens.get(at + 1).and_then(Token::word);
         let item = token.is_word("mod")
@@ -370,27 +403,44 @@ fn declared(file: &Path, outside: bool, tokens: &[Token]) -> Result<Vec<PathBuf>
         }
         let place = format!("{}:{}", file.display(), token.line);
         let attribute = path_attribute(tokens, at).map_err(|error| format!("{place}: {error}"))?;
+        let follow = outside || in_tests[at];
         match attribute {
-            Some(relative) if depth > 0 => {
+            Some(relative) if !braces.is_empty() => {
                 return Err(format!(
                     "{place}: the path attribute {relative:?} stands inside a block or an inline module"
                 ));
             }
-            Some(relative) => found.push(directory.join(relative)),
-            None if outside && depth > 0 => {
-                return Err(format!(
-                    "{place}: a module is declared inside a block or an inline module of a file outside the directories read whole"
-                ));
-            }
-            None if outside => {
+            Some(relative) => found.push((directory.join(relative), in_tests[at])),
+            None if follow => {
                 let module = named.unwrap_or_default();
-                let candidates = [
-                    directory.join(format!("{module}.rs")),
-                    directory.join(module).join("mod.rs"),
-                ];
-                let mut existing = candidates.iter().filter(|candidate| candidate.is_file());
-                match (existing.next(), existing.next()) {
-                    (Some(only), None) => found.push(only.clone()),
+                let Some(nested) = braces.iter().copied().collect::<Option<Vec<&str>>>() else {
+                    return Err(format!(
+                        "{place}: a module that is followed is declared inside a block"
+                    ));
+                };
+                // A root, a `mod.rs` file and a file outside the directories read whole name their
+                // modules in their own directory; any other file names them in a directory of its
+                // own name, and in its own directory when that holds none.
+                let mut homes = vec![directory.to_path_buf()];
+                if !outside && !["mod", "lib", "main"].contains(&stem) {
+                    homes.insert(0, directory.join(stem));
+                }
+                let mut existing: Vec<PathBuf> = Vec::new();
+                for home in &mut homes {
+                    home.extend(&nested);
+                    existing = [
+                        home.join(format!("{module}.rs")),
+                        home.join(module).join("mod.rs"),
+                    ]
+                    .into_iter()
+                    .filter(|candidate| candidate.is_file())
+                    .collect();
+                    if !existing.is_empty() {
+                        break;
+                    }
+                }
+                match existing.as_slice() {
+                    [only] => found.push((only.clone(), in_tests[at])),
                     _ => return Err(format!("{place}: the module {module} is not one file")),
                 }
             }
@@ -453,43 +503,58 @@ fn opening(tokens: &[Token], close: usize) -> usize {
     0
 }
 
-/// Every file that the scan reads: each `.rs` file under the directories read whole, each build
-/// script, and each file outside them that a module declaration of one of these files names.
-fn product_files(reach: &Reach) -> Result<Vec<PathBuf>, String> {
+/// Every file that the scan reads, each with whether only a test build reads it: each `.rs` file
+/// under the directories read whole, each build script, and each file outside them that a module
+/// declaration of one of these files names. A file is read by a product build when no declaration
+/// names it, or when a declaration outside a test item, in a file that a product build reads,
+/// names it; every other file is read only by a test build.
+fn scanned_files(reach: &Reach) -> Result<Vec<(PathBuf, bool)>, String> {
     let inside = |file: &Path| {
         reach
             .directories
             .iter()
             .any(|directory| file.starts_with(directory))
     };
-    let mut files: Vec<PathBuf> = Vec::new();
+    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut pending: Vec<(PathBuf, bool)> = Vec::new();
     for directory in &reach.directories {
         for file in source_scan::rust_files(directory)? {
-            files.push(file.clone());
+            files.insert(file.clone());
             pending.push((file, false));
         }
     }
     for script in &reach.scripts {
-        if !files.contains(script) {
-            files.push(script.clone());
+        if files.insert(script.clone()) {
             pending.push((script.clone(), true));
         }
     }
+    // Each declaration: the file that makes it, the file it names, and whether it stands in an item
+    // that only a test build compiles.
+    let mut edges: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
     while let Some((file, outside)) = pending.pop() {
         let text = std::fs::read_to_string(&file)
             .map_err(|error| format!("{} does not read: {error}", file.display()))?;
-        let tokens = product_tokens(&file.to_string_lossy(), &text);
-        for named in declared(&file, outside, &tokens)? {
+        let read = tokens(&file.to_string_lossy(), &text);
+        for (named, in_a_test_item) in declared(&file, outside, &read)? {
             let named = canonicalised(&named)?;
-            if !inside(&named) && !files.contains(&named) {
-                files.push(named.clone());
+            edges.push((file.clone(), named.clone(), in_a_test_item));
+            if !inside(&named) && files.insert(named.clone()) {
                 pending.push((named, true));
             }
         }
     }
-    files.sort();
-    Ok(files)
+    let named: BTreeSet<PathBuf> = edges.iter().map(|(_, named, _)| named.clone()).collect();
+    let mut product: BTreeSet<PathBuf> = files.difference(&named).cloned().collect();
+    while edges.iter().any(|(from, to, in_a_test_item)| {
+        !in_a_test_item && product.contains(from) && product.insert(to.clone())
+    }) {}
+    Ok(files
+        .into_iter()
+        .map(|file| {
+            let only = !product.contains(&file);
+            (file, only)
+        })
+        .collect())
 }
 
 /// Every site in the product's source under `root`, a canonical path.
@@ -497,14 +562,14 @@ fn sites_of(root: &Path) -> BTreeMap<Site, Seen> {
     let root = &canonicalised(root).expect("the root resolves");
     let reach = reach_of(root).expect("the members are read");
     let mut found = BTreeMap::new();
-    for path in product_files(&reach).expect("the files are read") {
+    for (path, test_only) in scanned_files(&reach).expect("the files are read") {
         let file = path
             .strip_prefix(root)
             .expect("a file under the root")
             .to_string_lossy()
             .into_owned();
         let text = std::fs::read_to_string(&path).expect("a source file reads");
-        found.extend(sites_in(&file, &text));
+        found.extend(sites_in(&file, &text, test_only));
     }
     found
 }
@@ -516,6 +581,8 @@ struct Roster {
     kinds: BTreeMap<String, Vec<String>>,
     /// Site to its count and class.
     sites: BTreeMap<Site, (usize, String)>,
+    /// Site to the count of its calls that stand in test code.
+    tests: BTreeMap<Site, usize>,
 }
 
 /// Reads the roster `text`, or says what is wrong with a line.
@@ -558,7 +625,24 @@ fn read_roster(text: &str) -> Result<Roster, String> {
                     return Err(format!("{place}: {file} {function} {name} twice"));
                 }
             }
-            _ => return Err(format!("{place}: not a kind row or a site row with a note")),
+            ["test", file, function, name, count, "test code"] => {
+                let count: usize = count
+                    .parse()
+                    .map_err(|_| format!("{place}: `{count}` is no count"))?;
+                let key = (
+                    (*file).to_owned(),
+                    (*function).to_owned(),
+                    (*name).to_owned(),
+                );
+                if roster.tests.insert(key, count).is_some() {
+                    return Err(format!("{place}: {file} {function} {name} twice"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "{place}: not a kind row, a site row with a note or a test row with the reason `test code`"
+                ));
+            }
         }
     }
     Ok(roster)
@@ -589,10 +673,25 @@ fn problems(found: &BTreeMap<Site, Seen>, roster: &Roster) -> Vec<String> {
     for (site, seen) in found {
         let Seen {
             count,
+            in_tests,
             line,
             outside,
         } = *seen;
-        match roster.sites.get(site) {
+        if in_tests > 0 {
+            match roster.tests.get(site) {
+                None => wrong.push(format!(
+                    "{} line {line} calls {} in {} in test code: no test row",
+                    site.0, site.2, site.1
+                )),
+                Some(rostered) if *rostered != in_tests => wrong.push(format!(
+                    "{} calls {} {in_tests} times in {} in test code, and the test row says {rostered}",
+                    site.0, site.2, site.1
+                )),
+                Some(_) => {}
+            }
+        }
+        match roster.sites.get(site).filter(|_| count > 0) {
+            None if count == 0 => {}
             None => wrong.push(format!(
                 "{} line {line} calls {} in {}: no row",
                 site.0, site.2, site.1
@@ -626,10 +725,20 @@ fn problems(found: &BTreeMap<Site, Seen>, roster: &Roster) -> Vec<String> {
     for site in roster
         .sites
         .keys()
-        .filter(|site| !found.contains_key(*site))
+        .filter(|site| found.get(*site).is_none_or(|seen| seen.count == 0))
     {
         wrong.push(format!(
             "row {} {} {}: no such call",
+            site.0, site.1, site.2
+        ));
+    }
+    for site in roster
+        .tests
+        .keys()
+        .filter(|site| found.get(*site).is_none_or(|seen| seen.in_tests == 0))
+    {
+        wrong.push(format!(
+            "test row {} {} {}: no such call in test code",
             site.0, site.1, site.2
         ));
     }
@@ -750,11 +859,8 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
             "{script} is read: {scripts:?}"
         );
     }
-    let scanned: BTreeSet<String> = product_files(&reach)
-        .expect("the files are read")
-        .iter()
-        .map(relative)
-        .collect();
+    let files = scanned_files(&reach).expect("the files are read");
+    let scanned: BTreeSet<String> = files.iter().map(|(path, _)| relative(path)).collect();
     let walked: BTreeSet<String> = walked_sources(&root).iter().map(relative).collect();
     let missing: Vec<&String> = walked.difference(&scanned).collect();
     assert!(
@@ -762,18 +868,59 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
         "a walk of the checkout finds source that the scan does not read: {missing:?}"
     );
     // What the scan reads and the walk does not find: the files that a build script names outside
-    // its own directories, and the one that a test module of the product's source names.
+    // its own directories, and the ones that a test module of the product's source names.
     let reached: Vec<&String> = scanned.difference(&walked).collect();
     assert_eq!(
         reached,
         [
             "apps/companion/src-tauri/build_push_gateway.rs",
             "apps/companion/src-tauri/build_windows_runtime.rs",
+            "crates/kr-controller/tests/net_support/pooled_origin.rs",
             "crates/kr-controller/tests/voice_provider/mod.rs",
             "crates/kr-crypto/build/static_runtime.rs",
             "crates/kr-describe-model/build/guard.rs",
+            "crates/kr-plugin-catalogue/tests/support/mod.rs",
+            "crates/kr-transport/tests/support/tls.rs",
         ]
     );
+    // The files that only a test build reads: the four outside files that a test module names, and
+    // the modules that `#[cfg(test)] mod tests;` names (two shown, one of them the file that names
+    // an outside one). The roots, and the build modules that a build script names, are read by a
+    // product build.
+    let read_by = |name: &str| {
+        files
+            .iter()
+            .find(|(path, _)| relative(path) == name)
+            .map(|(_, only)| *only)
+    };
+    for name in [
+        "crates/kr-controller/src/net/dispatch/tests.rs",
+        "crates/kr-controller/tests/net_support/pooled_origin.rs",
+        "crates/kr-controller/tests/voice_provider/mod.rs",
+        "crates/kr-cli/src/doctor/content/tests.rs",
+        "crates/kr-plugin-catalogue/tests/support/mod.rs",
+        "crates/kr-transport/tests/support/tls.rs",
+    ] {
+        assert_eq!(
+            read_by(name),
+            Some(true),
+            "{name} is read by a test build only"
+        );
+    }
+    for name in [
+        "apps/companion/src-tauri/build_push_gateway.rs",
+        "apps/companion/src-tauri/build_windows_runtime.rs",
+        "crates/kr-crypto/build/static_runtime.rs",
+        "crates/kr-describe-model/build/guard.rs",
+        "crates/kr-ipc/src/lib.rs",
+        "crates/kr-worker/src/bin/kr-worker.rs",
+    ] {
+        assert_eq!(
+            read_by(name),
+            Some(false),
+            "{name} is read by a product build"
+        );
+    }
 }
 
 /// Each form of the metadata and of the module declarations that the scan reads is shown on a
@@ -862,9 +1009,8 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
     // The module declarations: a path attribute is followed, a plain module only in a file outside
     // the directories read whole, and a form that cannot be told is refused.
     let script = Path::new("/r/crates/a/build.rs");
-    let named =
-        |text: &str, outside: bool| declared(script, outside, &product_tokens("build.rs", text));
-    let guard = Ok(vec![PathBuf::from("/r/crates/a/build/guard.rs")]);
+    let named = |text: &str, outside: bool| declared(script, outside, &tokens("build.rs", text));
+    let guard = Ok(vec![(PathBuf::from("/r/crates/a/build/guard.rs"), false)]);
     assert_eq!(
         named("#[path = \"build/guard.rs\"] mod guard;", true),
         guard
@@ -889,8 +1035,8 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
             "#[cfg(test)] #[path = \"build/guard.rs\"] mod guard;",
             false
         ),
-        Ok(vec![]),
-        "an item that only a test build compiles is not read here"
+        Ok(vec![(PathBuf::from("/r/crates/a/build/guard.rs"), true)]),
+        "the file that an item of a test build names is read, and says that only a test build reads it"
     );
     assert_eq!(named("mod inside { fn a() {} }", false), Ok(vec![]));
     assert_eq!(named("mod plain;", false), Ok(vec![]));
@@ -909,24 +1055,63 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
         error("fn a() { #[path = \"x.rs\"] mod x; }", false)
             .contains("inside a block or an inline module")
     );
-    assert!(error("fn a() { mod x; }", true).contains("inside a block or an inline module"));
+    assert!(error("fn a() { mod x; }", true).contains("inside a block"));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let from_source = |text: &str| {
-        declared(
-            &source.join("lib.rs"),
-            true,
-            &product_tokens("lib.rs", text),
-        )
-    };
+    let from_source = |text: &str| declared(&source.join("lib.rs"), true, &tokens("lib.rs", text));
     assert_eq!(
         from_source("mod signal;"),
-        Ok(vec![source.join("signal/mod.rs")]),
+        Ok(vec![(source.join("signal/mod.rs"), false)]),
         "a plain module of a file outside the directories read whole is `x/mod.rs` or `x.rs`"
     );
     assert!(
         from_source("mod absent_module;")
             .expect_err("absent")
             .contains("is not one file")
+    );
+    // A plain module in an item that only a test build compiles is followed in a file inside the
+    // directories read whole too, and the file is named as read by a test build.
+    let in_source =
+        |name: &str, text: &str| declared(&source.join(name), false, &tokens(name, text));
+    assert_eq!(
+        in_source("lib.rs", "#[cfg(test)] mod signal;"),
+        Ok(vec![(source.join("signal/mod.rs"), true)])
+    );
+    assert_eq!(
+        in_source("lib.rs", "mod signal;"),
+        Ok(vec![]),
+        "a product module inside the directories is read by the walk"
+    );
+    assert_eq!(
+        in_source("signal/mod.rs", "#[cfg(test)] mod send;"),
+        Ok(vec![(source.join("signal/send.rs"), true)])
+    );
+    assert_eq!(
+        in_source("signal/send.rs", "#[cfg(test)] mod leader;"),
+        Ok(vec![(source.join("signal/leader.rs"), true)]),
+        "a file that is not a root names its modules in its own directory or in one of its own name"
+    );
+    assert!(
+        in_source("lib.rs", "#[cfg(test)] mod absent_module;")
+            .expect_err("absent")
+            .contains("is not one file")
+    );
+    assert_eq!(
+        in_source("lib.rs", "#[cfg(test)] mod signal { mod send; }"),
+        Ok(vec![(source.join("signal/send.rs"), true)]),
+        "an inline module adds its name to the directory of the modules it holds"
+    );
+    assert!(
+        in_source(
+            "lib.rs",
+            "#[cfg(test)] mod signal { mod inner { mod send; } }"
+        )
+        .expect_err("two levels")
+        .contains("is not one file")
+    );
+    assert!(
+        in_source("lib.rs", "#[cfg(test)] fn a() { mod signal; }")
+            .expect_err("block")
+            .contains("inside a block")
     );
 }
 
@@ -961,8 +1146,11 @@ mod tests { fn g() { setsid(); } }
 mod more { fn h() { setsid(); } }
 #[cfg(not(test))]
 fn k() { setpgid(0, 0); }
+fn z() { setsid(); }
+#[cfg(test)]
+fn z() { setsid(); }
 "#;
-    let sites = sites_in("x.rs", text);
+    let sites = sites_in("x.rs", text, false);
     let found: Vec<(String, String)> = sites
         .keys()
         .map(|(_, function, name)| (function.clone(), name.clone()))
@@ -974,6 +1162,8 @@ fn k() { setpgid(0, 0); }
         ("c", "fork"),
         ("e", "TIOCSCTTY"),
         ("e", "tcsetpgrp"),
+        ("g", "setsid"),
+        ("h", "setsid"),
         ("k", "setpgid"),
         ("n", "daemon"),
         ("n", "setpgrp"),
@@ -997,6 +1187,7 @@ fn k() { setpgid(0, 0); }
         ("v", "setsid"),
         ("w", "setsid"),
         ("x", "setsid"),
+        ("z", "setsid"),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -1044,6 +1235,30 @@ fn k() { setpgid(0, 0); }
         seen("v", "setsid").outside,
         1,
         "in a closure bound to a name before the call: refused in the safe direction"
+    );
+    // An item that only a test build compiles is read, and its calls are counted apart.
+    for function in ["g", "h"] {
+        let one = seen(function, "setsid");
+        assert_eq!((one.count, one.in_tests), (0, 1), "test code: {function}");
+    }
+    let one = seen("k", "setpgid");
+    assert_eq!(
+        (one.count, one.in_tests),
+        (1, 0),
+        "an item that no test build alone compiles"
+    );
+    let one = seen("z", "setsid");
+    assert_eq!(
+        (one.count, one.in_tests),
+        (1, 1),
+        "one call of each kind in one name"
+    );
+    let whole = sites_in("x.rs", "fn a() { setsid(); setsid(); }", true);
+    let one = whole[&("x.rs".to_owned(), "a".to_owned(), "setsid".to_owned())];
+    assert_eq!(
+        (one.count, one.in_tests, one.outside),
+        (0, 2, 0),
+        "every call of a file that only a test build reads is test code"
     );
 }
 
@@ -1208,7 +1423,7 @@ fn each_refusal_of_the_roster_is_shown_on_a_sample() {
         .map(|name| format!("kind | {name} | own-at-start,child-only,terminal-only | a note\n"))
         .collect();
     let with = |extra: &str| read_roster(&format!("{all_kinds}{extra}")).expect("well formed");
-    let found = sites_in("x.rs", "fn a() { setsid(); }");
+    let found = sites_in("x.rs", "fn a() { setsid(); }", false);
     let agree = with("site | x.rs | a | setsid | 1 | own-at-start | a note\n");
     assert!(problems(&found, &agree).is_empty());
     let none = with("");
@@ -1239,6 +1454,7 @@ fn each_refusal_of_the_roster_is_shown_on_a_sample() {
     let narrow = Roster {
         kinds: narrow.kinds,
         sites: with("site | x.rs | a | setsid | 1 | own-at-start | a note\n").sites,
+        ..Roster::default()
     };
     assert!(
         problems(&found, &narrow)
@@ -1255,11 +1471,46 @@ fn each_refusal_of_the_roster_is_shown_on_a_sample() {
     let inside = sites_in(
         "x.rs",
         "fn a(c: &mut Command) { c.pre_exec(|| { setsid(); Ok(()) }); }",
+        false,
     );
     let both = with(
         "site | x.rs | a | setsid | 1 | child-only | a note\nsite | x.rs | a | pre_exec | 1 | child-only | a note\n",
     );
     assert!(problems(&inside, &both).is_empty());
+    // A call in test code needs a test row of its own, with its count, and a product row does not
+    // cover it; a test row with no call in test code, and a product row with no call in product
+    // code, are refused.
+    let in_tests = sites_in("x.rs", "#[cfg(test)] fn a() { setsid(); setsid(); }", false);
+    let listed = with("test | x.rs | a | setsid | 2 | test code\n");
+    assert!(problems(&in_tests, &listed).is_empty());
+    assert!(
+        problems(&in_tests, &none)
+            .iter()
+            .any(|line| line.ends_with("in test code: no test row"))
+    );
+    let product_row = with("site | x.rs | a | setsid | 2 | own-at-start | a note\n");
+    let lines = problems(&in_tests, &product_row);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.ends_with("in test code: no test row"))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("row x.rs a setsid: no such call"))
+    );
+    let short = with("test | x.rs | a | setsid | 1 | test code\n");
+    assert!(
+        problems(&in_tests, &short)
+            .iter()
+            .any(|line| line.contains("in test code, and the test row says 1"))
+    );
+    assert!(
+        problems(&found, &with("test | x.rs | a | setsid | 1 | test code\nsite | x.rs | a | setsid | 1 | own-at-start | a note\n"))
+            .iter()
+            .any(|line| line.starts_with("test row x.rs a setsid: no such call in test code"))
+    );
     let missing = read_roster(&all_kinds.replace("kind | daemon", "kind | other")).expect("formed");
     let lines = problems(&BTreeMap::new(), &missing);
     assert!(
@@ -1279,10 +1530,22 @@ fn each_refusal_of_the_roster_is_shown_on_a_sample() {
         ),
         (
             "site | x.rs | a | setsid | 1 | own-at-start |",
-            "not a kind row or a site row with a note",
+            "not a kind row, a site row with a note or a test row",
         ),
         ("kind | setsid | nothing | a note", "is no class"),
-        ("something else", "not a kind row or a site row with a note"),
+        (
+            "something else",
+            "not a kind row, a site row with a note or a test row",
+        ),
+        (
+            "test | x.rs | a | setsid | 1 | some other reason",
+            "not a kind row, a site row with a note or a test row",
+        ),
+        ("test | x.rs | a | setsid | many | test code", "is no count"),
+        (
+            "test | x.rs | a | setsid | 1 | test code\ntest | x.rs | a | setsid | 1 | test code",
+            "x.rs a setsid twice",
+        ),
         (
             "kind | setsid | child-only | a note\nkind | setsid | child-only | a note",
             "setsid twice",
