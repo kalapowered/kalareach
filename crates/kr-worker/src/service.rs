@@ -12412,10 +12412,10 @@ impl WorkerService {
 
     /// Answers `agent.snapshot`, through the caller's own history filter.
     ///
-    /// Section 10's shared host-side filter decides each entry by the moment it was observed, and
-    /// the answer says how much was withheld, so a reader can tell a filtered answer from a
-    /// complete one either way. The local owner reads the whole retained history, exactly as a
-    /// local attachment is drawn the whole screen.
+    /// Section 10's shared host-side filter decides each entry by the moment it was observed. The
+    /// answer counts only what it withheld inside the history the caller reaches, never what lies
+    /// before its bound, as that number would say how much history there is. The local owner reads
+    /// the whole retained history, as a local attachment is drawn the whole screen.
     ///
     /// One part travels in one control frame, so a part is cut to what this connection said it
     /// can receive once the rest of the answer is in it, and a continuation says where the next
