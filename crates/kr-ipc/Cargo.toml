@@ -57,12 +57,14 @@ kr-flush = { workspace = true, features = ["testing"] }
 kr-ipc = { workspace = true, features = ["testing"] }
 # The descriptor's tests read a file written in a shape of a level of their own.
 kr-protocol = { workspace = true, features = ["testing"] }
+# The signal door's live case reads the number of a thread it starts.
+rustix = { workspace = true, features = ["thread"] }
 # The store's tests write the release manifests every process of a release reads at its start.
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 # The workspace forbids unsafe code, which a crate that asks the kernel directly cannot honour. This
-# crate denies it instead and allows it in exactly twenty modules, each of which says why:
+# crate denies it instead and allows it in exactly twenty-one modules, each of which says why:
 # `clock::windows` (the interrupt-time counter), `paths::windows` (owner-only access-control lists),
 # `paths::account` (the system's account database, which a directory-service account is only in),
 # `identity::process_times` (a process's creation time, whether it has exited, and ending it),
@@ -80,7 +82,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # counters), `conditions::macos` (the system's thermal pressure level), `memory_limit` (a job
 # object that limits a process's committed memory), `own_numbers` (the caller's own group and session
 # and its parent's group, which the safe wrappers make a process number from without checking the
-# answer) and `background::platform` (the I/O class of a
+# answer), `signal::leader` (whether a number leads its thread group, asked with the signal 0, which
+# no safe wrapper takes) and `background::platform` (the I/O class of a
 # thread or a process, a process's priority class, and the priority the kernel holds for a thread). Nothing else in this crate may relax the
 # rule.
 [lints.rust]

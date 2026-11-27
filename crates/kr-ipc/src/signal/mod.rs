@@ -18,6 +18,8 @@
 //! replaced, so that a case can decide each check by values.
 
 mod checks;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod leader;
 mod send;
 
 use std::fmt;
@@ -61,6 +63,8 @@ impl std::error::Error for SignalError {}
 /// that decide each check by values.
 #[cfg(feature = "testing")]
 pub mod testing {
-    pub use super::checks::{to_group_live, to_group_with, to_process_live, to_process_with};
+    pub use super::checks::{
+        Leads, to_group_live, to_group_with, to_process_live, to_process_with,
+    };
     pub use crate::own_numbers::{Own, Parent};
 }

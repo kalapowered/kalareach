@@ -1,14 +1,20 @@
 //! The checks of the door, in the order that decides: the first refusal that applies is the answer.
 //!
-//! A check compares the number the caller gave with the caller's own numbers, read by
-//! [`Own::read`] or given by a case, and refuses a number that names more than the one process the
-//! caller holds. Nothing here reads the kernel or sends a signal: the send is the closure the
-//! caller hands in, and it is called once, with the number that passed every check, and not at all
-//! when one refused.
+//! A check compares the number the caller gave with the caller's own numbers and refuses a number
+//! that names more than the one process the caller holds. The caller's own numbers come from a
+//! function that the caller hands in ([`Own::read`] for the live forms, a case's own numbers for
+//! the others), and that function is called only after the first check, which needs none: a number
+//! of 1 or less is refused before anything is read. The process door asks one question of the
+//! system last, whether the number leads its thread group ([`Leads`]), through a function that the
+//! caller hands in too. The send is the closure the caller hands in: it is called once, with the
+//! number that passed every check, and not at all when one refused.
 //!
 //! A number is compared only through [`ProcessSetReading::number`], never one reading with
 //! another. A group or session outside this process's namespace equals no number, and the checks
 //! go on; a reading that could not be taken refuses, with a reason of its own.
+//!
+//! The readings, the question about the thread group and the send are direct calls of one process
+//! in one namespace, made one after another. A refusal speaks of the moment of its reading.
 
 use rustix::io::Errno;
 use rustix::process::Signal;
@@ -18,6 +24,41 @@ use crate::own_numbers::{Own, Parent};
 use crate::refusal::{Reason, Refused, Target};
 
 use super::{Sent, SignalError};
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use super::leader::leads_live as leads_here;
+
+/// What the system says of a process number that the process door is about to send to: whether it
+/// leads its thread group.
+///
+/// On Linux and Android the number of a thread that leads nothing is accepted by a send, and the
+/// signal reaches the whole process of that thread. Elsewhere a process number names a process and
+/// nothing else, so the answer there is always [`Leads::Leader`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "android", feature = "testing")),
+    expect(
+        dead_code,
+        reason = "only the system's answer on Linux and Android, and a case's stand-in, make the \
+                  other answers"
+    )
+)]
+pub enum Leads {
+    /// The number leads its thread group: it is the number of a process.
+    Leader,
+    /// The number names a thread that does not lead its thread group.
+    Thread,
+    /// The number names no process and no thread at the time of the question.
+    NotInUse,
+    /// The system's answer could not be read.
+    Unreadable,
+}
+
+/// The answer on a system that has no thread numbers to send to.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const fn leads_here(_number: i32) -> Leads {
+    Leads::Leader
+}
 
 /// Whether `reading` is the number `candidate`. A reading that holds no number is no number.
 fn is(reading: ProcessSetReading, candidate: u32) -> bool {
@@ -30,10 +71,11 @@ const fn unreadable(reading: ProcessSetReading) -> bool {
 }
 
 /// The reason the group door refuses `group`, or none. The order is the order of the answers.
-fn group_reason(group: i32, own: &Own) -> Option<Reason> {
+fn group_reason(group: i32, own: impl FnOnce() -> Own) -> Option<Reason> {
     if group <= 1 {
         return Some(Reason::TooLow);
     }
+    let own = own();
     // The number is above 1 here, so the cast keeps it.
     let number = group.cast_unsigned();
     if unreadable(own.group()) {
@@ -60,11 +102,17 @@ fn group_reason(group: i32, own: &Own) -> Option<Reason> {
     }
 }
 
-/// The reason the process door refuses `process`, or none. The order is the order of the answers.
-fn process_reason(process: i32, own: &Own) -> Option<Reason> {
+/// The reason the process door refuses `process`, or none. The order is the order of the answers,
+/// and the question about the thread group is the last of them.
+fn process_reason(
+    process: i32,
+    own: impl FnOnce() -> Own,
+    leads: impl FnOnce(i32) -> Leads,
+) -> Option<Reason> {
     if process <= 1 {
         return Some(Reason::TooLow);
     }
+    let own = own();
     // The number is above 1 here, so the cast keeps it.
     let number = process.cast_unsigned();
     if own.process() == number {
@@ -87,10 +135,17 @@ fn process_reason(process: i32, own: &Own) -> Option<Reason> {
     }
     match *own.parent() {
         Parent::Is { group: reading, .. } if unreadable(reading) => {
-            Some(Reason::ParentGroupUnreadable)
+            return Some(Reason::ParentGroupUnreadable);
         }
-        Parent::Is { group: reading, .. } if is(reading, number) => Some(Reason::ParentGroupLeader),
-        Parent::None | Parent::Is { .. } => None,
+        Parent::Is { group: reading, .. } if is(reading, number) => {
+            return Some(Reason::ParentGroupLeader);
+        }
+        Parent::None | Parent::Is { .. } => {}
+    }
+    match leads(process) {
+        Leads::Leader | Leads::NotInUse => None,
+        Leads::Thread => Some(Reason::NotGroupLeader),
+        Leads::Unreadable => Some(Reason::GroupLeaderUnreadable),
     }
 }
 
@@ -108,7 +163,8 @@ fn delivered(
 }
 
 /// Sends `signal` to the process group `group` through `send`, unless a check refuses `group`
-/// against the numbers in `own`.
+/// against the numbers that `own` gives. `own` is called after the first check, and not at all for
+/// a number of 1 or less.
 ///
 /// # Errors
 ///
@@ -117,7 +173,7 @@ fn delivered(
 pub fn to_group_with(
     group: i32,
     signal: Signal,
-    own: &Own,
+    own: impl FnOnce() -> Own,
     send: impl FnOnce(i32, Signal) -> rustix::io::Result<()>,
 ) -> Result<Sent, SignalError> {
     match group_reason(group, own) {
@@ -131,7 +187,9 @@ pub fn to_group_with(
 }
 
 /// Sends `signal` to the process `process` through `send`, unless a check refuses `process`
-/// against the numbers in `own`.
+/// against the numbers that `own` gives and the answer of `leads`. `own` is called after the first
+/// check, and not at all for a number of 1 or less; `leads` is called last, only for a number that
+/// every other check passed.
 ///
 /// # Errors
 ///
@@ -140,10 +198,11 @@ pub fn to_group_with(
 pub fn to_process_with(
     process: i32,
     signal: Signal,
-    own: &Own,
+    own: impl FnOnce() -> Own,
+    leads: impl FnOnce(i32) -> Leads,
     send: impl FnOnce(i32, Signal) -> rustix::io::Result<()>,
 ) -> Result<Sent, SignalError> {
-    match process_reason(process, own) {
+    match process_reason(process, own, leads) {
         Some(reason) => Err(SignalError::Refused(Refused::new(
             Target::Process,
             i64::from(process),
@@ -163,10 +222,11 @@ pub fn to_group_live(
     signal: Signal,
     send: impl FnOnce(i32, Signal) -> rustix::io::Result<()>,
 ) -> Result<Sent, SignalError> {
-    to_group_with(group, signal, &Own::read(), send)
+    to_group_with(group, signal, Own::read, send)
 }
 
-/// As [`to_process_with`], with this process's own numbers read now.
+/// As [`to_process_with`], with this process's own numbers read now and the thread group asked of
+/// the system now.
 ///
 /// # Errors
 ///
@@ -176,5 +236,5 @@ pub fn to_process_live(
     signal: Signal,
     send: impl FnOnce(i32, Signal) -> rustix::io::Result<()>,
 ) -> Result<Sent, SignalError> {
-    to_process_with(process, signal, &Own::read(), send)
+    to_process_with(process, signal, Own::read, leads_here, send)
 }

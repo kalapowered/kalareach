@@ -57,6 +57,12 @@ pub enum Reason {
     /// The number is the number of the group of the parent of this process, and names one
     /// process.
     ParentGroupLeader,
+    /// The number is a thread that does not lead its thread group. On Linux and Android a send to
+    /// the number of such a thread reaches the whole process the thread belongs to, which can be
+    /// this process or one this process holds no handle of.
+    NotGroupLeader,
+    /// Whether the number leads its thread group could not be read.
+    GroupLeaderUnreadable,
 }
 
 /// A number that a check refused to signal.
@@ -119,6 +125,12 @@ const fn tail(target: Target, reason: Reason) -> Option<&'static str> {
         (Target::Process, Reason::ParentGroupLeader) => {
             "its number is the number of the group of the parent of this process"
         }
+        (Target::Process, Reason::NotGroupLeader) => {
+            "its number names a thread that does not lead its thread group"
+        }
+        (Target::Process, Reason::GroupLeaderUnreadable) => {
+            "whether its number leads its thread group could not be read"
+        }
         _ => return None,
     })
 }
@@ -141,9 +153,9 @@ impl fmt::Display for Refused {
 mod tests {
     use super::*;
 
-    /// Every pair that a check produces: the eight of the group door and the nine of the process
+    /// Every pair that a check produces: the eight of the group door and the eleven of the process
     /// door, with the sentence each displays for the number 4001.
-    const PRODUCED: [(Target, Reason, &str); 17] = [
+    const PRODUCED: [(Target, Reason, &str); 19] = [
         (
             Target::Group,
             Reason::TooLow,
@@ -236,9 +248,21 @@ mod tests {
             "refused to signal process 4001: the group of the parent of this process could not \
              be read",
         ),
+        (
+            Target::Process,
+            Reason::NotGroupLeader,
+            "refused to signal process 4001: its number names a thread that does not lead its \
+             thread group",
+        ),
+        (
+            Target::Process,
+            Reason::GroupLeaderUnreadable,
+            "refused to signal process 4001: whether its number leads its thread group could not \
+             be read",
+        ),
     ];
 
-    const REASONS: [Reason; 12] = [
+    const REASONS: [Reason; 14] = [
         Reason::TooLow,
         Reason::OwnGroupUnreadable,
         Reason::OwnGroup,
@@ -251,6 +275,8 @@ mod tests {
         Reason::ParentGroup,
         Reason::OwnGroupLeader,
         Reason::ParentGroupLeader,
+        Reason::NotGroupLeader,
+        Reason::GroupLeaderUnreadable,
     ];
 
     #[test]

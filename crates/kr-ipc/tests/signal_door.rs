@@ -8,11 +8,15 @@
 //! that the claim that nothing here can send holds for the whole program.
 #![cfg(unix)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::io::{BufRead, BufReader};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::process::Child;
 use std::process::{Command, Stdio};
 
 use kr_ipc::signal::testing::{
-    Own, to_group_live, to_group_with, to_process_live, to_process_with,
+    Leads, Own, to_group_live, to_group_with, to_process_live, to_process_with,
 };
 use kr_ipc::signal::{Reason, Sent, Signal, SignalError, Target};
 use rustix::io::Errno;
@@ -55,6 +59,8 @@ const PARENT_PROCESS: &str = "it is the parent of this process";
 const GROUP_NUMBER: &str = "its number is the number of the group this process runs in";
 const PARENT_GROUP_NUMBER: &str =
     "its number is the number of the group of the parent of this process";
+const NOT_GROUP_LEADER: &str = "its number names a thread that does not lead its thread group";
+const GROUP_LEADER_UNREADABLE: &str = "whether its number leads its thread group could not be read";
 
 type Calls = Vec<(i32, Signal)>;
 type Answer = Result<Sent, SignalError>;
@@ -73,10 +79,15 @@ fn group_with(
     outcome: rustix::io::Result<()>,
 ) -> (Answer, Calls) {
     let calls = RefCell::new(Vec::new());
-    let answer = to_group_with(number, signal, own, |sent, how| {
-        calls.borrow_mut().push((sent, how));
-        outcome
-    });
+    let answer = to_group_with(
+        number,
+        signal,
+        || *own,
+        |sent, how| {
+            calls.borrow_mut().push((sent, how));
+            outcome
+        },
+    );
     (answer, calls.into_inner())
 }
 
@@ -88,12 +99,35 @@ fn process_with(
     signal: Signal,
     outcome: rustix::io::Result<()>,
 ) -> (Answer, Calls) {
+    let (answer, calls, _) = process_leads(own, number, signal, outcome, Leads::Leader);
+    (answer, calls)
+}
+
+/// As [`process_with`], with the system's answer about the thread group given, and the numbers it
+/// was asked about returned beside the calls the send received.
+fn process_leads(
+    own: &Own,
+    number: i32,
+    signal: Signal,
+    outcome: rustix::io::Result<()>,
+    leads: Leads,
+) -> (Answer, Calls, Vec<i32>) {
     let calls = RefCell::new(Vec::new());
-    let answer = to_process_with(number, signal, own, |sent, how| {
-        calls.borrow_mut().push((sent, how));
-        outcome
-    });
-    (answer, calls.into_inner())
+    let asked = RefCell::new(Vec::new());
+    let answer = to_process_with(
+        number,
+        signal,
+        || *own,
+        |about| {
+            asked.borrow_mut().push(about);
+            leads
+        },
+        |sent, how| {
+            calls.borrow_mut().push((sent, how));
+            outcome
+        },
+    );
+    (answer, calls.into_inner(), asked.into_inner())
 }
 
 /// The group `number` is refused for `reason`, with this sentence, and nothing is sent.
@@ -477,6 +511,275 @@ fn d25_the_largest_number_the_door_takes_passes_and_a_larger_one_has_no_form() {
         group_refused(&own(), wrapped, Reason::TooLow, TOO_LOW);
         process_refused(&own(), wrapped, Reason::TooLow, TOO_LOW);
     }
+}
+
+/// The question about the thread group is the last check of the process door. A number that every
+/// other check passes is refused when the system says it names a thread that leads nothing, and
+/// when the answer could not be read; it is sent when the number leads its group, and when it
+/// names nothing (the send then says it is gone).
+#[test]
+fn d26_a_process_number_that_leads_no_thread_group_is_refused_last() {
+    text_guard();
+    for (leads, reason, tail) in [
+        (Leads::Thread, Reason::NotGroupLeader, NOT_GROUP_LEADER),
+        (
+            Leads::Unreadable,
+            Reason::GroupLeaderUnreadable,
+            GROUP_LEADER_UNREADABLE,
+        ),
+    ] {
+        let (answer, calls, asked) = process_leads(&own(), 4001, Signal::URG, Ok(()), leads);
+        let Err(SignalError::Refused(refused)) = &answer else {
+            panic!("{leads:?} was not refused: {answer:?}");
+        };
+        assert_eq!(refused.target(), Target::Process);
+        assert_eq!(refused.number(), 4001);
+        assert_eq!(refused.reason(), reason, "{leads:?}");
+        assert_eq!(
+            refused.to_string(),
+            format!("refused to signal process 4001: {tail}")
+        );
+        assert!(calls.is_empty(), "nothing was sent: {calls:?}");
+        assert_eq!(asked, [4001], "the system was asked about the number");
+    }
+    for leads in [Leads::Leader, Leads::NotInUse] {
+        let (answer, calls, asked) = process_leads(&own(), 4001, Signal::URG, Ok(()), leads);
+        assert_eq!(answer, Ok(Sent::Delivered), "{leads:?}");
+        assert_eq!(calls, [(4001, Signal::URG)], "{leads:?}");
+        assert_eq!(asked, [4001], "{leads:?}");
+    }
+    let (answer, calls, _) =
+        process_leads(&own(), 4001, Signal::URG, Err(Errno::SRCH), Leads::NotInUse);
+    assert_eq!(answer, Ok(Sent::Gone));
+    assert_eq!(calls, [(4001, Signal::URG)]);
+}
+
+/// Every other check decides before the question, and none of them asks it: the number is refused
+/// for the earlier reason whatever the system would say, and the system is not asked.
+#[test]
+fn d27_the_question_about_the_thread_group_is_asked_only_when_no_other_check_refused() {
+    text_guard();
+    let caller = own();
+    for (number, reason) in [
+        (1, Reason::TooLow),
+        (40, Reason::ItSelf),
+        (42, Reason::SessionLeader),
+        (17, Reason::Parent),
+        (41, Reason::OwnGroupLeader),
+        (18, Reason::ParentGroupLeader),
+    ] {
+        let (answer, calls, asked) =
+            process_leads(&caller, number, Signal::URG, Ok(()), Leads::Thread);
+        let Err(SignalError::Refused(refused)) = &answer else {
+            panic!("process {number} was not refused: {answer:?}");
+        };
+        assert_eq!(refused.reason(), reason, "process {number}");
+        assert!(calls.is_empty(), "nothing was sent: {calls:?}");
+        assert!(asked.is_empty(), "process {number}: the system was asked");
+    }
+    for (caller, reason) in [
+        (
+            Own::injected(40, 41, -1, Some((17, 18, 17))),
+            Reason::OwnSessionUnreadable,
+        ),
+        (
+            Own::injected(40, -1, 42, Some((17, 18, 17))),
+            Reason::OwnGroupUnreadable,
+        ),
+        (
+            Own::injected(40, 41, 42, Some((17, -1, 17))),
+            Reason::ParentGroupUnreadable,
+        ),
+    ] {
+        let (answer, calls, asked) =
+            process_leads(&caller, 4001, Signal::URG, Ok(()), Leads::Thread);
+        let Err(SignalError::Refused(refused)) = &answer else {
+            panic!("{reason:?} was not decided first: {answer:?}");
+        };
+        assert_eq!(refused.reason(), reason);
+        assert!(calls.is_empty() && asked.is_empty(), "{reason:?}");
+    }
+}
+
+/// A number of 1 or less is refused before the caller's own numbers are asked for, by the group
+/// door and the process door, and the system is not asked about it. A number above 1 asks for them
+/// once.
+#[test]
+fn d28_a_number_of_one_or_less_is_refused_before_anything_is_read() {
+    text_guard();
+    let reads = Cell::new(0_u32);
+    let asked = Cell::new(0_u32);
+    let read = || {
+        reads.set(reads.get() + 1);
+        own()
+    };
+    for number in [i32::MIN, -41, -1, 0, 1] {
+        let group = to_group_with(number, Signal::URG, read, |_, _| Ok(()));
+        let process = to_process_with(
+            number,
+            Signal::URG,
+            read,
+            |_| {
+                asked.set(asked.get() + 1);
+                Leads::Leader
+            },
+            |_, _| Ok(()),
+        );
+        for answer in [group, process] {
+            let Err(SignalError::Refused(refused)) = &answer else {
+                panic!("{number} was not refused: {answer:?}");
+            };
+            assert_eq!(refused.reason(), Reason::TooLow, "{number}");
+        }
+    }
+    assert_eq!(reads.get(), 0, "no read before a refusal of a low number");
+    assert_eq!(
+        asked.get(),
+        0,
+        "no question before a refusal of a low number"
+    );
+    let answer = to_group_with(4001, Signal::URG, read, |_, _| Ok(()));
+    assert_eq!(answer, Ok(Sent::Delivered));
+    assert_eq!(reads.get(), 1, "a number above 1 reads the numbers once");
+}
+
+/// A thread of this process, on Linux and Android: its number is accepted by a send and reaches
+/// the whole process, and the live door refuses it, as a thread that leads nothing, with the
+/// recorder empty.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn d29_the_number_of_a_thread_of_this_process_is_refused_by_the_live_form() {
+    text_guard();
+    let (told, heard) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        told.send(rustix::thread::gettid().as_raw_pid())
+            .expect("this case listens");
+        // The thread lives until the case has asked and drops the sender.
+        let _ = held.recv();
+    });
+    let number = heard.recv().expect("the thread says its number");
+    assert_ne!(
+        u32::try_from(number).expect("a thread number is above 0"),
+        std::process::id(),
+        "a thread that leads nothing has a number of its own"
+    );
+    let calls = RefCell::new(Vec::<(i32, Signal)>::new());
+    let answer = to_process_live(number, Signal::URG, |sent, how| {
+        calls.borrow_mut().push((sent, how));
+        Ok(())
+    });
+    drop(release);
+    thread.join().expect("the thread ends");
+    let Err(SignalError::Refused(refused)) = &answer else {
+        panic!("a thread of this process was not refused: {answer:?}");
+    };
+    assert_eq!(refused.reason(), Reason::NotGroupLeader);
+    assert_eq!(
+        refused.to_string(),
+        format!("refused to signal process {number}: {NOT_GROUP_LEADER}")
+    );
+    assert!(calls.borrow().is_empty(), "nothing was sent");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const D30_CHILD: &str = "d30_the_child_with_a_thread_of_its_own";
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const D30_MARK: &str = "d30-child";
+
+/// A child program of the case that d30 starts, kept with its own handle: when the case ends, the
+/// guard closes the child's standard input, which is what the child waits for, and collects it. No
+/// number of the child is ever signalled.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct Waited(Child);
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Drop for Waited {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+/// The child of d30: it starts a thread, says its own number and the thread's, and waits for its
+/// standard input to end. Run alone, it waits on the input that the run gives it, so an ordinary
+/// run does not reach it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+#[ignore = "runs only as the child that d30 starts, by its exact name"]
+fn d30_the_child_with_a_thread_of_its_own() {
+    text_guard();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        println!(
+            "{D30_MARK} {} {}",
+            std::process::id(),
+            rustix::thread::gettid().as_raw_pid()
+        );
+        let _ = held.recv();
+    });
+    let mut line = String::new();
+    while std::io::stdin()
+        .read_line(&mut line)
+        .expect("standard input is read")
+        > 0
+    {
+        line.clear();
+    }
+    drop(release);
+    thread.join().expect("the thread ends");
+}
+
+/// A thread of another process, on Linux and Android: the case starts this program again as a
+/// child that has a thread of its own, takes the thread's number from what the child says, and the
+/// live door refuses it with the recorder empty. The child's own number is never given to the
+/// door, and the child is collected through its handle.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn d30_the_number_of_a_thread_of_another_process_is_refused_by_the_live_form() {
+    text_guard();
+    let mut child = Waited(
+        Command::new(std::env::current_exe().expect("this program"))
+            .args(["--ignored", "--exact", D30_CHILD, "--nocapture"])
+            .env_remove("RUST_TEST_NOCAPTURE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("runs this program again"),
+    );
+    let output = child.0.stdout.take().expect("the output is piped");
+    let said = BufReader::new(output)
+        .lines()
+        .map(|line| line.expect("the child's output is read"))
+        .find(|line| line.starts_with(D30_MARK))
+        .expect("the child says its numbers");
+    let numbers: Vec<i32> = said
+        .split_whitespace()
+        .skip(1)
+        .map(|word| word.parse().expect("a number"))
+        .collect();
+    let [process, thread] = numbers[..] else {
+        panic!("the child's line holds two numbers: {said}");
+    };
+    assert_ne!(
+        process, thread,
+        "a thread that leads nothing has a number of its own"
+    );
+    let calls = RefCell::new(Vec::<(i32, Signal)>::new());
+    let answer = to_process_live(thread, Signal::URG, |sent, how| {
+        calls.borrow_mut().push((sent, how));
+        Ok(())
+    });
+    let Err(SignalError::Refused(refused)) = &answer else {
+        panic!("a thread of another process was not refused: {answer:?}");
+    };
+    assert_eq!(refused.reason(), Reason::NotGroupLeader);
+    assert_eq!(
+        refused.to_string(),
+        format!("refused to signal process {thread}: {NOT_GROUP_LEADER}")
+    );
+    assert!(calls.borrow().is_empty(), "nothing was sent");
 }
 
 /// What a role that has every fact reads, in the tool: the first process is the tool, and the
