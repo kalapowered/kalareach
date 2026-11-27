@@ -2088,6 +2088,15 @@ mod tests {
             "ReviewState.current_version",
         ]
         .into();
+        let review_rows: BTreeSet<&str> = rows()
+            .into_iter()
+            .filter(|(_, group)| matches!(group.class, Class::Version(VersionForm::Review)))
+            .map(|(field, _)| field)
+            .collect();
+        assert_eq!(
+            review_rows, reviews,
+            "the rows of the review form are the two named here"
+        );
         for field in &reviews {
             assert_eq!(
                 found.get(*field),
