@@ -21,6 +21,8 @@ path = "src/bin/kr-crypto-vectors.rs"
 testing = []
 
 [dependencies]
+# The armour of an OpenSSH signature and the key blob in a public key line are canonical base64.
+base64.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 keyring.workspace = true
@@ -51,7 +53,9 @@ workspace = true
 workspace = true
 
 [dev-dependencies]
-# This crate's own tests, with the seam of the start compiled in.
+# This crate's own tests, with the seam of the start compiled in. The cases also sign with the
+# software stand-in for a security key, which a plain `cargo test` has from here and which no build
+# that is not a test build has.
 kr-crypto = { path = ".", features = ["testing"] }
 tempfile.workspace = true
 

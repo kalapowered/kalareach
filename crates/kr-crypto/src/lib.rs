@@ -7,7 +7,7 @@
 //! | What | Where it comes from |
 //! | --- | --- |
 //! | `crypto_box_easy`, Ed25519, `secretstream`, the pairing AEAD, `crypto_kdf`, the CSPRNG | libsodium, through the pinned `libsodium-sys-stable` binding |
-//! | HKDF-SHA256, HMAC-SHA256, SHA-256 | the maintained RustCrypto crates |
+//! | HKDF-SHA256, HMAC-SHA256, SHA-256, SHA-512 | the maintained RustCrypto crates |
 //! | Canonical encoding and digests | `kr-cbor` |
 //! | Wire shapes | `kr-protocol` |
 //!
@@ -38,6 +38,7 @@
 //! | [`secret`] | Zeroising secret buffers |
 //! | [`keys`] | The four purpose-separated device keys and key identifiers |
 //! | [`sign`] | Ed25519 authorisation signatures over domain-separated transcripts |
+//! | [`security_key`] | OpenSSH security-key signatures over a transcript: the readers and the verifier |
 //! | [`sealed`] | `crypto_box_easy` between two paired devices |
 //! | [`aead`] | The XChaCha20-Poly1305 AEAD the pairing bundle exchange uses |
 //! | [`stream`] | `secretstream` in 1 MiB records, with the final record required |
@@ -107,6 +108,7 @@ pub mod numbering;
 pub mod relay;
 pub mod sealed;
 pub mod secret;
+pub mod security_key;
 pub mod sign;
 mod sodium;
 pub mod start;

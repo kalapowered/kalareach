@@ -6,6 +6,8 @@
 
 use kr_cbor::CborError;
 
+use crate::security_key::FormFault;
+
 /// The result of a cryptographic operation.
 pub type Result<T> = core::result::Result<T, CryptoError>;
 
@@ -110,6 +112,25 @@ pub enum CryptoError {
     BindingMismatch {
         /// Which binding failed.
         what: &'static str,
+    },
+
+    /// A security key or its signature is not in the form this build reads.
+    ///
+    /// The fault names the one boundary that was crossed, so a person can be told to paste the
+    /// signature again and a case can tell one refusal from another.
+    #[error("a security-key value is not in a form this build reads: {fault}")]
+    SecurityKeyForm {
+        /// The boundary that was crossed.
+        fault: FormFault,
+    },
+
+    /// A security key's authenticator flags are not user presence alone or with user verification.
+    #[error(
+        "the security key's flags {flags:#04x} are not user presence alone or with user verification"
+    )]
+    SecurityKeyFlags {
+        /// The flags byte the signature carried.
+        flags: u8,
     },
 
     /// A value could not be represented in KR-CBOR-1.
