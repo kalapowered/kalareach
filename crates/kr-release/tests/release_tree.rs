@@ -260,8 +260,9 @@ fn has_ended(program: rustix::process::Pid, step: &str) -> bool {
 }
 
 /// Ends the group a step's program leads, collects the program and waits for the output that is
-/// still open to close, each within `END_BOUND`. It returns what could not be done, and nothing
-/// when the group is gone.
+/// still open to close, each within `END_BOUND`. It returns how the program ended and what could
+/// not be done, which is nothing when the group is gone. It runs on every path, the clean end of
+/// the program too, so that nothing the step started outlives the step.
 ///
 /// The signal goes to that group alone. Its number is the identifier of the child this call
 /// holds, which names the group for as long as the child is not collected, and nothing has
@@ -270,11 +271,14 @@ fn end_group(
     child: &mut std::process::Child,
     group: rustix::process::Pid,
     streams: &mut [(Read, Option<Vec<u8>>)],
-) -> Vec<String> {
+) -> (Option<std::process::ExitStatus>, Vec<String>) {
     let mut left = Vec::new();
     match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
         // No process of the group is left to end.
         Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+        // macOS refuses a group that holds only processes that have ended.
+        #[cfg(target_os = "macos")]
+        Err(rustix::io::Errno::PERM) => {}
         Err(error) => {
             left.push(format!("its group could not be ended: {error}"));
             if let Err(error) = child.kill() {
@@ -283,9 +287,13 @@ fn end_group(
         }
     }
     let by = Instant::now() + END_BOUND;
+    let mut status = None;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(ended)) => {
+                status = Some(ended);
+                break;
+            }
             Ok(None) if Instant::now() < by => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 left.push(format!(
@@ -308,13 +316,15 @@ fn end_group(
             left.push(format!("its output did not close within {END_BOUND:?}"));
         }
     }
-    left
+    (status, left)
 }
 
 /// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. The
-/// program leads a process group of its own, so that what the step starts goes with it: a program
-/// still running at the bound, or an output that a descendant still holds after the program has
-/// ended, ends the group, and only then the failure comes back, naming the step.
+/// program leads a process group of its own, so that what the step starts goes with it. The group
+/// is ended on every path, the clean end of the program too, before this returns, so that nothing
+/// the step started outlives it; a program still running at the bound, or an output that a
+/// descendant still holds after the program has ended, fails the step, and the failure comes back
+/// naming it once the group is ended. This is the one bounded runner of this file.
 fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
     use std::os::unix::process::CommandExt as _;
     let mut child = command
@@ -372,8 +382,8 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     };
+    let (status, left) = end_group(&mut child, group, &mut streams);
     if let Some(failure) = failure {
-        let left = end_group(&mut child, group, &mut streams);
         if left.is_empty() {
             return Err(format!("{step}: {failure}; its group was ended"));
         }
@@ -382,9 +392,12 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
             left.join(", ")
         ));
     }
-    let status = child
-        .wait()
-        .unwrap_or_else(|error| panic!("{step}: the program could not be collected: {error}"));
+    let Some(status) = status.filter(|_| left.is_empty()) else {
+        return Err(format!(
+            "{step}: its group was not ended whole: {}",
+            left.join(", ")
+        ));
+    };
     let [(_, stdout), (_, stderr)] = streams;
     Ok(Output {
         status,
@@ -1585,6 +1598,81 @@ fn a_step_whose_descendant_keeps_its_output_open_is_ended_with_the_descendant() 
         write.map_err(|error| error.kind()),
         Err(std::io::ErrorKind::BrokenPipe),
         "the descendant of the failed step still runs"
+    );
+}
+
+/// A step whose script ends at 0 while a descendant that holds no output waits to write a file
+/// leaves nothing running once the step has returned: the descendant, which would write as soon as
+/// it is told to, writes nothing. This case ends processes, so it runs only in a process namespace
+/// of its own and elsewhere passes after a line that says it did not run.
+#[test]
+fn a_step_that_ends_cleanly_leaves_no_descendant_to_write_late() {
+    const CASE: &str = "a_step_that_ends_cleanly_leaves_no_descendant_to_write_late";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let directory = tempfile::tempdir().expect("a directory");
+    let go = directory.path().join("go");
+    let done = directory.path().join("done");
+    let late = directory.path().join("late");
+    for fifo in [&go, &done] {
+        assert!(
+            Command::new("mkfifo")
+                .arg(fifo)
+                .status()
+                .expect("mkfifo starts")
+                .success(),
+            "the fifo is made"
+        );
+    }
+    // The descendant holds the write end of `done`, waits for a byte on `go`, and then writes
+    // `late`. Reading `done` ends once no process holds that end: when the descendant has been
+    // ended, or has written the file.
+    let (sender, outcome) = mpsc::channel();
+    let (go_path, late_path, done_path) = (go.clone(), late.clone(), done.clone());
+    std::thread::spawn(move || {
+        let mut command = Command::new("bash");
+        command
+            .args([
+                "-c",
+                r#"( head -c 1 "$1" >/dev/null; echo late > "$2" ) 9>"$3" >/dev/null 2>&1 & exit 0"#,
+                "bash",
+            ])
+            .args([&go_path, &late_path, &done_path]);
+        let _ = sender.send(bounded_result(&mut command, STEP_BOUND, "the clean step").map(|_| ()));
+    });
+    let (opened_sender, opened) = mpsc::channel();
+    let (closed_sender, closed) = mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(mut reader) = std::fs::File::open(done) else {
+            return;
+        };
+        let _ = opened_sender.send(());
+        let _ = std::io::Read::read_to_end(&mut reader, &mut Vec::new());
+        let _ = closed_sender.send(());
+    });
+    opened
+        .recv_timeout(WATCHDOG)
+        .expect("the descendant started and holds the fifo");
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(run.is_ok(), "a step that ended at 0 was failed: {run:?}");
+    // Opened for reading and writing, the fifo takes the byte whether or not anything is left to
+    // read it.
+    let mut told = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&go)
+        .expect("the fifo opens");
+    told.write_all(b"x").expect("the byte is written");
+    let Ok(()) = closed.recv_timeout(WATCHDOG) else {
+        panic!("the descendant did not end");
+    };
+    assert!(
+        !late.exists(),
+        "a descendant of the step that ended at 0 was still running after the step returned"
     );
 }
 
