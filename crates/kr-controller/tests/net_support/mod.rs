@@ -1336,6 +1336,11 @@ impl Host {
         &self.endpoint
     }
 
+    /// The daemon's transfer journal, which a suite reads to see what the host holds of a device's uploads and drafts.
+    pub fn transfer_database(&self) -> PathBuf {
+        kr_transfer::StagingArea::store_path(&self.temp.environment())
+    }
+
     /// The daemon's attention store, for a suite that puts a fault in it.
     pub fn attention_database(&self) -> PathBuf {
         self.temp

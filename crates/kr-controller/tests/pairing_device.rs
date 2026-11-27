@@ -34,8 +34,9 @@
 //!
 //! With `KR_PAIRING_LEG=sessions` the host is the one the phone's sessions leg drives (`scripts/e2e-pairing-device.sh`):
 //! the first host holds two sessions (numbered 1 and 2) and the second holds one (numbered 1), each with an agent,
-//! and the second host pairs the phone as an owner device, so that the phone can read its session. Three more
-//! phases answer that leg's steps, each asked for by `want-<phase>.txt` and then `go-<phase>`, and each can be
+//! and the second host pairs the phone as an owner device, so that the phone can read its session. `files` starts the
+//! same hosts for the leg in which the phone picks a picture and a file in a session of the first host. Four more
+//! phases answer those legs' steps, each asked for by `want-<phase>.txt` and then `go-<phase>`, and each can be
 //! asked again. No other leg runs them.
 //!
 //! | Phase | What the script asks | The suite writes |
@@ -43,6 +44,7 @@
 //! | `listed` | `want-listed.txt` names a host (`1` or `2`) | `listed-<host>.txt`: the display numbers of the sessions that host lists to its own owner |
 //! | `received` | `want-received.txt` names a host and a session (`1:1`, `1:2`, `2:1`), or those and `line` | `received-<host>-<session>.txt`: how many prompts each of the three agents was sent, and the text the named one was last sent; with `line`, `screen-<host>-<session>.txt`: how many lines of each session's screen hold the typed line |
 //! | `chosen` | `want-chosen.txt` names a host | `chosen-<host>.txt`: how many connections of the phone each host is serving |
+//! | `uploaded` | `want-uploaded.txt` names the first host (`1`) | `uploaded-1.txt`: one line for each file the phone sent that host (`upload`: its name, size, the digest the host verified and the one the phone declared, media type, state and the session it was begun for) and one for each file the host's drafts of the phone hold (`draft`: the session the draft is for, the draft's state, the file's name and the binding's state), each read from the host's own transfer journal; the leg's script compares them with the file it made |
 //!
 //! `KR_HARNESS_PEER` is the name the phone reaches this machine by: `127.0.0.1` for a simulator,
 //! which shares the machine's network, and `10.0.2.2` for an emulator. `KR_HARNESS_SERVICE_PEER` is
@@ -784,6 +786,123 @@ impl Run {
         );
     }
 
+    /// What the first host's own transfer journal holds of the files the phone put on it, which the
+    /// script compares with the picture and the file it made: one `upload` line for each file the
+    /// phone sent (name, size, the digest the host verified and the one the phone declared, media
+    /// type, state, and the display number of the session it was begun for) and one `draft` line for
+    /// each file bound to a draft of the phone's (the draft's session and state, the file's name,
+    /// the binding's state). The journal is opened for reading beside the daemon that holds it, so
+    /// that nothing here changes what the host records.
+    async fn uploaded(&self) {
+        let which = self.wanted("uploaded");
+        assert_eq!(which, "1", "only the first host's journal is read");
+        let phone = self
+            .leg()
+            .phone_of_first
+            .lock()
+            .expect("the record")
+            .expect("the first host approved the phone before the files were asked about");
+        let actor = kr_transport::listener::device_principal(&phone).to_string();
+        let host = self.host().await;
+        let mut client = host.client().await;
+        let listed: SessionListResult = client
+            .request(
+                Method::SessionList,
+                &SessionListParams {
+                    environment_id: Nullable::null(),
+                    include_closed: false,
+                },
+            )
+            .await
+            .expect("the call reaches the host")
+            .expect("the list is answered")
+            .to_typed()
+            .expect("decodes");
+        // The journal stores a session as the 16 bytes of its identifier.
+        let number_of = |stored: Option<Vec<u8>>| {
+            stored
+                .and_then(|bytes| {
+                    listed
+                        .sessions
+                        .iter()
+                        .find(|session| {
+                            session.session_id.get().as_bytes().as_slice() == bytes.as_slice()
+                        })
+                        .map(|session| session.display_number.to_string())
+                })
+                .unwrap_or_else(|| "none".to_owned())
+        };
+        let hex = |bytes: &[u8]| {
+            use std::fmt::Write as _;
+            bytes.iter().fold(String::new(), |mut text, byte| {
+                let _ = write!(text, "{byte:02x}");
+                text
+            })
+        };
+        let journal = rusqlite::Connection::open_with_flags(
+            host.transfer_database(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("the host's transfer journal opens for reading");
+        let mut text = String::new();
+        let mut uploads = journal
+            .prepare(
+                "SELECT original_file_name, declared_byte_len, content_digest, declared_digest, \
+                 declared_media_type, state, session_id FROM uploads WHERE actor_id = ?1 \
+                 ORDER BY created_at_ms",
+            )
+            .expect("the uploads are read");
+        let rows = uploads
+            .query_map([&actor], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<Vec<u8>>>(6)?,
+                ))
+            })
+            .expect("the uploads are listed");
+        for row in rows {
+            let (name, bytes, verified, declared, media, state, session) = row.expect("a row");
+            text.push_str(&format!(
+                "upload name={name} bytes={bytes} verified={} declared={} media={media} state={state} session={}\n",
+                verified.as_deref().map_or_else(|| "none".to_owned(), &hex),
+                hex(&declared),
+                number_of(session),
+            ));
+        }
+        let mut drafts = journal
+            .prepare(
+                "SELECT drafts.session_id, drafts.state, uploads.original_file_name, \
+                 draft_attachments.state FROM drafts \
+                 JOIN draft_attachments ON draft_attachments.draft_id = drafts.draft_id \
+                 JOIN uploads ON uploads.transfer_id = draft_attachments.transfer_id \
+                 WHERE drafts.actor_id = ?1 ORDER BY draft_attachments.bound_at_ms",
+            )
+            .expect("the drafts are read");
+        let rows = drafts
+            .query_map([&actor], |row| {
+                Ok((
+                    row.get::<_, Option<Vec<u8>>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .expect("the drafts are listed");
+        for row in rows {
+            let (session, draft_state, name, binding) = row.expect("a row");
+            text.push_str(&format!(
+                "draft session={} state={draft_state} name={name} binding={binding}\n",
+                number_of(session),
+            ));
+        }
+        self.say("uploaded-1.txt", &text);
+    }
+
     /// What each agent of the leg was sent, once the one the script names has been sent something; or,
     /// for a typed line, how many lines of each session's screen hold it, once the program of the named
     /// session has written it back (the terminal echoes what is typed, and `cat` writes each line it
@@ -1339,7 +1458,7 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
     // attachment picker is on that screen. The worker is kept until the run ends.
     // In the sessions leg the host holds two, so that a phone has a list to choose from.
     let sessions_leg = match std::env::var("KR_PAIRING_LEG").as_deref() {
-        Ok("sessions") => true,
+        Ok("sessions" | "files") => true,
         Ok("") | Err(_) => false,
         Ok(other) => panic!("KR_PAIRING_LEG names no leg: {other}"),
     };
@@ -1416,9 +1535,14 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
             // The host being switched off and on is asked for more than once: those two phases take
             // their `go-` file away when they are done, and the script takes `done-` away before it
             // asks again.
-            let again = matches!(name, "down" | "up" | "listed" | "received" | "chosen");
+            let again = matches!(
+                name,
+                "down" | "up" | "listed" | "received" | "chosen" | "uploaded"
+            );
             // The phases of the sessions leg are waited for in that leg alone.
-            if matches!(name, "listed" | "received" | "chosen") && run.sessions.is_none() {
+            if matches!(name, "listed" | "received" | "chosen" | "uploaded")
+                && run.sessions.is_none()
+            {
                 return;
             }
             loop {
@@ -1444,6 +1568,7 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
                     "listed" => run.listed().await,
                     "received" => run.received().await,
                     "chosen" => run.chosen().await,
+                    "uploaded" => run.uploaded().await,
                     "bound" => run.bound().await,
                     _ => run.device().await,
                 }
@@ -1472,7 +1597,8 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
         phase("bound"),
         phase("listed"),
         phase("received"),
-        phase("chosen")
+        phase("chosen"),
+        phase("uploaded")
     );
     accepting.abort();
     run.second_host.stop().await;
