@@ -1362,6 +1362,62 @@ impl Run {
         panic!("the agent was not sent the draft before the wait ended or the run finished");
     }
 
+    /// Writes what the first host reads of the phone's connections into `host-connections.log`, for a
+    /// run that needs to say whether the phone's connection ended and came back: a line each time the
+    /// number of connections the host serves for the phone changes, and one every five seconds. Each
+    /// line has the time in milliseconds since the epoch, the number of connections, and for each when
+    /// the host last heard from it, in milliseconds on the host's clock after the first reading, so
+    /// that a connection the host still hears shows a number that grows. Nothing here sends or ends
+    /// anything. It stops when the script says the run is finished.
+    async fn watch_connections(&self, end: Instant) {
+        use std::io::Write as _;
+        let file = self.directory.join("host-connections.log");
+        let mut last = None;
+        let mut first_heard = None;
+        let mut next_line = Instant::now();
+        while self.waiting(end) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let Some(phone) = self
+                .sessions
+                .as_ref()
+                .and_then(|leg| *leg.phone_of_first.lock().expect("the record"))
+            else {
+                continue;
+            };
+            let (count, heard) = {
+                let held = self.host.read().await;
+                let Some(host) = held.as_ref() else {
+                    continue;
+                };
+                let record = host.record_of(phone);
+                (host.connections_of(&record), host.heard_from_of(&record))
+            };
+            if last == Some(count) && Instant::now() < next_line {
+                continue;
+            }
+            last = Some(count);
+            next_line = Instant::now() + Duration::from_secs(5);
+            let base = *first_heard.get_or_insert_with(|| heard.iter().copied().min().unwrap_or(0));
+            let heard: Vec<String> = heard
+                .iter()
+                .map(|stamp| (stamp.saturating_sub(base) / 1_000_000).to_string())
+                .collect();
+            if let Ok(mut log) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)
+            {
+                let _ = writeln!(
+                    log,
+                    "epoch_ms={} the first host serves {} connections of the phone; last heard (ms on the host's clock): [{}]",
+                    kr_ipc::now_ms().get(),
+                    count,
+                    heard.join(", ")
+                );
+            }
+        }
+    }
+
     /// A session an owner device gave to a second device is to be handed to a third: the host asks
     /// the phone, an owner device, to confirm the hand-over, and once it has the host sends it.
     async fn handover(&self) {
@@ -1648,7 +1704,8 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
         phase("listed"),
         phase("received"),
         phase("chosen"),
-        phase("uploaded")
+        phase("uploaded"),
+        run.watch_connections(end)
     );
     accepting.abort();
     run.second_host.stop().await;

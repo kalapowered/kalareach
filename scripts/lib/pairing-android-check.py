@@ -594,5 +594,123 @@ class LossAndReturn(unittest.TestCase):
         self.assertIn("the host's answer was held 8 s with no Applied and then released", said)
 
 
+class SampledPhone(ReconnectFakePhone):
+    """A fake phone that answers the commands of the phone's samples: its connectivity service (ReconnectFakePhone), the
+    application's uid, the route to the host, the interfaces' addresses and the UDP sockets of two applications.
+    `refuse` names a command's words that end with 1."""
+
+    SOCKETS = (
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n"
+        "  12: 1002000A:C350 0202000A:1F90 01 00000000:00000010 00:00000000 00000000 10213        0 1234 2 0000000000000000 0\n"
+        "  13: 0100000A:0044 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 5678 2 0000000000000000 0\n"
+    )
+
+    def __init__(self, clock: Clock, shots: Path, refuse: str = "", **how):
+        super().__init__(clock, shots, **how)
+        self.refuse = refuse
+
+    def run(self, *arguments, timeout=60):
+        command = " ".join(arguments)
+        done = lambda out=b"", code=0: subprocess.CompletedProcess(arguments, code, out, b"")
+        if self.refuse and self.refuse in command:
+            self.commands.append(command)
+            return done(b"", 1)
+        if command == f"shell pm list packages -U {pairing.APP}":
+            self.commands.append(command)
+            return done(f"package:{pairing.APP} uid:10213\n".encode())
+        if command.startswith("shell ip route get"):
+            self.commands.append(command)
+            return done(f"10.0.2.2 via 10.0.2.2 dev wlan0 src 10.0.2.16 {command.split(' ', 4)[-1] if 'uid' in command else ''}\n".encode())
+        if command == "shell ip -o -4 addr show":
+            self.commands.append(command)
+            return done(b"16: wlan0    inet 10.0.2.16/24 brd 10.0.2.255 scope global wlan0\n")
+        if command == "shell cat /proc/net/udp /proc/net/udp6":
+            self.commands.append(command)
+            return done(self.SOCKETS.encode())
+        return super().run(*arguments, timeout=timeout)
+
+
+class PageAndPhoneEvidence(unittest.TestCase):
+    """What a run that fails must say for itself: every change of what the page says about the host, with its time, and
+    the phone's readings at fixed seconds after the change of network."""
+
+    def watch(self, phone: ReconnectFakePhone, clock: Clock, seconds: float, samples=None) -> str:
+        printed = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+            stack.enter_context(contextlib.redirect_stdout(printed))
+            extra = () if samples is None else (samples,)
+            pairing.watch_screen(phone, clock.now, seconds, lambda nodes: False, "the change", *extra)
+        return printed.getvalue()
+
+    def test_socket_addresses_are_read_as_the_kernel_writes_them(self):
+        self.assertEqual(pairing.socket_address("1002000A:C350"), "10.0.2.16:50000")
+        self.assertEqual(pairing.socket_address("0000000000000000FFFF00001002000A:1F90"), "[10.0.2.16]:8080")
+
+    def test_a_change_of_the_banner_alone_is_a_line_of_its_own(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder:
+            phone = ReconnectFakePhone(clock, Path(folder))
+            # The banner of the change comes up three seconds in; nothing else on the screen changes.
+            phone.screen = lambda: [
+                {"label": label, "id": "", "class": "c", "box": [0, 0, 1, 1], "enabled": True, "focused": False}
+                for label in [pairing.HEADER_IN_CONTACT, pairing.LOST_CONTACT]
+                + (["The network changed", "1 draft kept. Nothing was sent again."] if clock.now >= 5003 else [])
+            ]
+            said = self.watch(phone, clock, 6)
+        lines = [each for each in said.splitlines() if "the page's words about the host" in each]
+        self.assertGreaterEqual(len(lines), 2, said)
+        self.assertNotIn("The network changed", lines[0])
+        self.assertIn("The network changed", lines[-1])
+        self.assertRegex(lines[0], r"PAIRING-NOTE \d\d:\d\d:\d\d epoch \d+\.\d{3} \(\d+ s after the change\)")
+
+    def test_the_samples_are_taken_once_each_at_their_seconds_and_name_the_applications_sockets(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder:
+            phone = SampledPhone(clock, Path(folder))
+            samples = pairing.PhoneSamples(phone, clock.now, "the change")
+            said = self.watch(phone, clock, 62, samples)
+        for mark in pairing.SAMPLE_MARKS:
+            self.assertEqual(said.count(f"sample at {mark} s)"), 4, f"{mark}: {said}")
+        self.assertIn("the application's UDP sockets (1): 10.0.2.16:50000 to 10.0.2.2:8080 queues 00000000:00000010", said)
+        self.assertNotIn("5678", said)
+        self.assertIn("route to 10.0.2.2: 10.0.2.2 via 10.0.2.2 dev wlan0 src 10.0.2.16", said)
+        self.assertIn("networks held: 102: WIFI CONNECTED", said)
+
+    def test_a_reading_the_phone_refuses_is_printed_as_failed_and_does_not_end_the_run(self):
+        for refused, shown in (
+            ("cat /proc/net/udp", "the application's UDP sockets could not be read: failed (1)"),
+            ("ip route get", "route to 10.0.2.2: failed (1)"),
+            ("dumpsys connectivity", "networks held: failed (1)"),
+        ):
+            clock = Clock()
+            with tempfile.TemporaryDirectory() as folder:
+                phone = SampledPhone(clock, Path(folder), refuse=refused)
+                samples = pairing.PhoneSamples(phone, clock.now, "the change")
+                said = self.watch(phone, clock, 3, samples)
+            self.assertIn(shown, said, refused)
+
+    def test_the_session_opened_again_is_watched_too(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder:
+            phone = ReconnectFakePhone(clock, Path(folder), bound_in_place_after=None, list_row_after=5, composer_after_tap=2, reopen_bind_after=3)
+            clock.on_sleep = lambda: None
+            printed = io.StringIO()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+                stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+                stack.enter_context(contextlib.redirect_stdout(printed))
+                phone.returned_at = clock.now
+                limit = pairing.Limit(180)
+                pairing.bind_again(phone, limit, pairing.stays_in_contact, "the change", "x")
+        said = printed.getvalue()
+        lines = [each for each in said.splitlines() if "the page's words about the host" in each]
+        self.assertGreaterEqual(len(lines), 2, said)
+        self.assertIn(f"the composer's line '{pairing.LOST_CONTACT}' is shown", lines[0])
+        self.assertIn(f"the composer's line '{pairing.LOST_CONTACT}' is not shown", lines[-1])
+        self.assertIn("bound after the session was reopened", said)
+
+
 if __name__ == "__main__":
     unittest.main()

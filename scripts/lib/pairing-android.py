@@ -54,6 +54,7 @@ Six commands:
 It uses the Python standard library alone.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -2017,6 +2018,9 @@ NETWORKS_GONE_WAIT = 30
 AIRPLANE_ALONE_WAIT = 10
 # How long the host's answer to the send is held, and the screen is read for "Applied" in that time.
 HELD_WATCH = 8
+# The seconds after a network change at which the phone is sampled, and the address the host is reached at.
+SAMPLE_MARKS = (2, 10, 20, 35, 60)
+HOST_ADDRESS = "10.0.2.2"
 
 
 class Limit:
@@ -2335,28 +2339,121 @@ def restore_network(phone: Phone) -> None:
 HEADER_IN_CONTACT = "In contact with this host"
 
 
-def watch_screen(phone: Phone, since: float, timeout: float, holds, what: str) -> bool:
+PAGE_WORDS = re.compile(r"contact|network changed|draft kept|reaching|offline", re.IGNORECASE)
+
+
+def page_words(nodes: list[dict]) -> list[str]:
+    """The words on the screen that speak of the host, the network and the kept draft, each once: the top line of the
+    session, the composer's line and the banner of the change."""
+    return sorted({each["label"] for each in nodes if PAGE_WORDS.search(each["label"])})
+
+
+def watch_screen(phone: Phone, since: float, timeout: float, holds, what: str, samples: "PhoneSamples | None" = None) -> bool:
     """Polls the screen until `holds` is true of it or `timeout` seconds have passed, and prints each change of what
-    the line at the top of the session, the composer's line about the host and Send show, with the time of day and
-    the seconds since `since` (the moment of `what`). Returns whether `holds` came true."""
+    the line at the top of the session, the composer's line about the host, Send and the page's other words about the
+    host, the network and the kept draft show, with the time of day, the time in seconds since the epoch and the
+    seconds since `since` (the moment of `what`). Takes the phone's samples when they are due (`samples`). Returns
+    whether `holds` came true."""
     end = time.monotonic() + timeout
     last = None
     while time.monotonic() < end:
+        if samples is not None:
+            samples.poll()
         nodes = phone.screen()
-        seen = (shows(nodes, HEADER_IN_CONTACT), shows(nodes, LOST_CONTACT), send_is_enabled(nodes))
+        words = page_words(nodes)
+        seen = (shows(nodes, HEADER_IN_CONTACT), shows(nodes, LOST_CONTACT), send_is_enabled(nodes), words)
         if seen != last:
             print(
-                f"PAIRING-NOTE {time.strftime('%H:%M:%S')} ({time.monotonic() - since:.0f} s after {what}): "
+                f"PAIRING-NOTE {time.strftime('%H:%M:%S')} epoch {time.time():.3f} ({time.monotonic() - since:.0f} s after {what}): "
                 f"the top line '{HEADER_IN_CONTACT}' is {'shown' if seen[0] else 'not shown'}, "
                 f"the composer's line '{LOST_CONTACT}' is {'shown' if seen[1] else 'not shown'}, "
-                f"Send is {'enabled' if seen[2] else 'disabled'}",
+                f"Send is {'enabled' if seen[2] else 'disabled'}; the page's words about the host: {words}",
                 flush=True,
             )
             last = seen
         if holds(nodes):
             return True
         time.sleep(0.4)
+    if samples is not None:
+        samples.poll()
     return False
+
+
+def socket_address(hexed: str) -> str:
+    """An address and port as `/proc/net/udp` and `/proc/net/udp6` write them (the address as little-endian words, the
+    port in hexadecimal), in the form a person reads."""
+    address, _, port = hexed.partition(":")
+    if len(address) == 8:
+        shown = ".".join(str(int(address[each : each + 2], 16)) for each in (6, 4, 2, 0))
+    else:
+        raw = b"".join(bytes.fromhex(address[each : each + 8])[::-1] for each in range(0, 32, 8))
+        parsed = ipaddress.IPv6Address(raw)
+        shown = f"[{parsed.ipv4_mapped or parsed.compressed}]"
+    return f"{shown}:{int(port, 16)}"
+
+
+class PhoneSamples:
+    """Reads the phone at fixed seconds after a change of its network (SAMPLE_MARKS, counted from `since`) and prints
+    each reading as notes: the networks the connectivity service holds and which is the default, which way the system
+    routes the host's address, the interfaces' addresses, and the UDP sockets the application holds, with their local
+    and remote addresses and their queues. A command that fails or does not answer is printed as failed: a sample is
+    evidence and never ends the run."""
+
+    def __init__(self, phone: Phone, since: float, what: str):
+        self.phone, self.since, self.what, self.taken, self.uid = phone, since, what, 0, ""
+
+    def poll(self) -> None:
+        """Takes each sample whose time has come."""
+        while self.taken < len(SAMPLE_MARKS) and time.monotonic() - self.since >= SAMPLE_MARKS[self.taken]:
+            self.take(SAMPLE_MARKS[self.taken])
+            self.taken += 1
+
+    def read(self, *command: str) -> str:
+        try:
+            answer = self.phone.run("shell", *command, timeout=20)
+        except subprocess.TimeoutExpired:
+            return "failed: it did not answer in 20 s"
+        said = answer.stdout.decode("utf-8", "replace").strip()
+        if answer.returncode != 0:
+            return f"failed ({answer.returncode}): {(said or answer.stderr.decode('utf-8', 'replace').strip())[:200]}"
+        return said
+
+    def application_uid(self) -> str:
+        if not self.uid:
+            found = re.search(rf"package:{re.escape(APP)} uid:(\d+)", self.read("pm", "list", "packages", "-U", APP))
+            self.uid = found.group(1) if found else ""
+        return self.uid
+
+    def take(self, mark: int) -> None:
+        stamp = f"{time.strftime('%H:%M:%S')} epoch {time.time():.3f} ({time.monotonic() - self.since:.0f} s after {self.what}, sample at {mark} s)"
+        connectivity = self.read("dumpsys", "connectivity")
+        default = re.search(r"Active default network: (\d+)", connectivity)
+        held: dict[str, str] = {}
+        for line in connectivity.splitlines():
+            found = re.search(r"NetworkAgentInfo\{network\{(\d+)\}.*?ni\{([A-Z]+)(?:\[[^\]]*\])? ([A-Z]+)", line)
+            if found:
+                held[found.group(1)] = f"{found.group(2)} {found.group(3)}{' validated' if 'IS_VALIDATED' in line else ''}"
+        networks = ", ".join(f"{number}: {state}" for number, state in sorted(held.items())) or (connectivity if connectivity.startswith("failed") else "none")
+        print(f"PAIRING-NOTE {stamp} phone sample: default network {default.group(1) if default else 'none'}; networks held: {networks}", flush=True)
+        uid = self.application_uid()
+        route = self.read("ip", "route", "get", HOST_ADDRESS).replace("\n", " ")[:240]
+        owned = self.read("ip", "route", "get", HOST_ADDRESS, "uid", uid).replace("\n", " ")[:240] if uid else "the application's uid is not known"
+        addresses = self.read("ip", "-o", "-4", "addr", "show").replace("\n", "; ")
+        print(f"PAIRING-NOTE {stamp} phone sample: route to {HOST_ADDRESS}: {route}; as the application (uid {uid or '?'}): {owned}", flush=True)
+        print(f"PAIRING-NOTE {stamp} phone sample: interface addresses: {addresses[:400]}", flush=True)
+        sockets = self.read("cat", "/proc/net/udp", "/proc/net/udp6")
+        if sockets.startswith("failed"):
+            print(f"PAIRING-NOTE {stamp} phone sample: the application's UDP sockets could not be read: {sockets}", flush=True)
+            return
+        mine = []
+        for line in sockets.splitlines():
+            fields = line.split()
+            if uid and len(fields) > 7 and fields[7] == uid and ":" in fields[1] and ":" in fields[2]:
+                try:
+                    mine.append(f"{socket_address(fields[1])} to {socket_address(fields[2])} queues {fields[4]}")
+                except ValueError:
+                    mine.append(f"a socket line that could not be read: {line.strip()[:80]}")
+        print(f"PAIRING-NOTE {stamp} phone sample: the application's UDP sockets ({len(mine)}): {'; '.join(mine[:12])}", flush=True)
 
 
 def stays_in_contact(nodes: list[dict]) -> bool:
@@ -2373,11 +2470,12 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     phone.run("shell", "svc", "wifi", "disable")
     mobile = wait_for_default_kind(phone, "MOBILE", "the phone to change to the cellular path", 60)
     limit = Limit(RECOVERY_LIMIT)
-    print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} the phone's default network changed from {wifi} (WIFI) to {mobile} (MOBILE) when its Wi-Fi radio was switched off", flush=True)
+    print(f"PAIRING-NOTE {time.strftime('%H:%M:%S')} epoch {time.time():.3f} the phone's default network changed from {wifi} (WIFI) to {mobile} (MOBILE) when its Wi-Fi radio was switched off", flush=True)
     what = "the change to the cellular path"
-    said = watch_screen(phone, limit.started, 20, lambda nodes: shows(nodes, LOST_CONTACT), what)
+    samples = PhoneSamples(phone, limit.started, what)
+    said = watch_screen(phone, limit.started, 20, lambda nodes: shows(nodes, LOST_CONTACT), what, samples)
     print(f"PAIRING-NOTE after the change to the cellular path the phone {'said' if said else 'did not say'} within 20 s that the host was out of contact", flush=True)
-    cellular = bind_again(phone, limit, stays_in_contact, what, "reconnect-on-cellular-not-bound")
+    cellular = bind_again(phone, limit, stays_in_contact, what, "reconnect-on-cellular-not-bound", samples)
     phone.shot("reconnect-on-cellular")
     leave_session(phone)
     open_a_session(phone, 2)
@@ -2402,22 +2500,24 @@ def reconnect_wifi_change(phone: Phone, directory: Path) -> str:
     return after
 
 
-def bind_again(phone: Phone, limit: Limit, bound, what: str, shot: str) -> str:
+def bind_again(phone: Phone, limit: Limit, bound, what: str, shot: str, samples: "PhoneSamples | None" = None) -> str:
     """Waits for the draft to be bound again after `what`, as a person would: it stands where it is for IN_PLACE_WAIT
     seconds, then the person leaves the session and opens it again. The whole is held to `limit`: each wait is cut to
-    what is left of it, and a success that came after it is refused. Returns how the draft was bound, in words for the
-    check's line."""
+    what is left of it, and a success that came after it is refused. Every change of what the page says is printed with
+    its time, in the session opened again as well, and the phone's samples are taken when they are due (`samples`).
+    Returns how the draft was bound, in words for the check's line."""
     after = f"after {what}"
     how = "in place"
     in_place = limit.cap(phone, f"the draft to be bound again {after}", IN_PLACE_WAIT)
-    if not watch_screen(phone, limit.started, in_place, bound, what):
+    if not watch_screen(phone, limit.started, in_place, bound, what, samples):
         phone.shot(shot)
         print(f"PAIRING-NOTE the draft was not bound again within {in_place:.0f} s where it stood {after}; the session was left and opened again", flush=True)
         leave_session(phone, limit.cap(phone, f"the session to be left {after}", 30))
         open_a_session_holding(phone, 1, DRAFT, limit, f" {after}")
         how = "after the session was reopened"
     wanted = f"the draft to be bound again {after}, within the {limit.seconds:.0f} s limit"
-    phone.wait_screen(bound, wanted, limit.cap(phone, wanted, limit.left()))
+    if not watch_screen(phone, limit.started, limit.cap(phone, wanted, limit.left()), bound, what, samples):
+        phone.give_up(f"timed out waiting for {wanted}")
     limit.refuse_late(phone, f"the draft was bound again {after}")
     print(f"PAIRING-NOTE the draft was bound {how} {limit.elapsed():.0f} s {after}", flush=True)
     return f"bound {how} {limit.elapsed():.0f} s {after} (limit {limit.seconds:.0f} s)"

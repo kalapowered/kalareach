@@ -286,6 +286,11 @@ finish() {
     [ -z "$plist_saved" ] || cp "$plist_saved" "$plist" 2>/dev/null
     [ -z "$xcconfig_saved" ] || rm -f "${xcconfig_saved:?}"
     [ -z "$plist_saved" ] || rm -f "${plist_saved:?}"
+    # What the host read of the phone's connections while the run lasted (the sessions legs' host writes it), kept
+    # with the run so that a failed run can say whether the phone's connection ended and came back.
+    if [ -f "$harness/host-connections.log" ]; then
+        cp "$harness/host-connections.log" "$artefacts/host-connections.log" 2>/dev/null
+    fi
     rm -rf "${harness:?}"
     keep_private
 }
