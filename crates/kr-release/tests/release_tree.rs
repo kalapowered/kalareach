@@ -8,6 +8,7 @@
 
 #![cfg(unix)]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -233,9 +234,9 @@ fn drain(mut pipe: impl std::io::Read + Send + 'static) -> mpsc::Receiver<Vec<u8
     receiver
 }
 
-/// Runs `command` to its end within `bound` and returns what it wrote. A program still running at
-/// the bound is ended through the handle this call holds, and the step fails naming it.
-fn bounded(command: &mut Command, bound: Duration, step: &str) -> Output {
+/// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. A
+/// program still running at the bound is ended through the handle this call holds.
+fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -252,20 +253,28 @@ fn bounded(command: &mut Command, bound: Duration, step: &str) -> Output {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("{step}: the program was still running after {bound:?}");
+            return Err(format!(
+                "{step}: the program was still running after {bound:?}"
+            ));
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     let collect = |receiver: &mpsc::Receiver<Vec<u8>>| {
         receiver
             .recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|_| panic!("{step}: the program's output did not end"))
+            .map_err(|_| format!("{step}: the program's output did not end"))
     };
-    Output {
+    Ok(Output {
         status,
-        stdout: collect(&stdout),
-        stderr: collect(&stderr),
-    }
+        stdout: collect(&stdout)?,
+        stderr: collect(&stderr)?,
+    })
+}
+
+/// [`bounded_result`] for a step that has nothing to do with its failure but to stop: the step
+/// fails, naming itself.
+fn bounded(command: &mut Command, bound: Duration, step: &str) -> Output {
+    bounded_result(command, bound, step).unwrap_or_else(|failure| panic!("{failure}"))
 }
 
 /// One call of `kr-release` under the bound.
@@ -1300,6 +1309,129 @@ fn the_signature_of_a_windows_tree_covers_the_capability_manifest() {
         why(&unsigned).contains("not signed by the number of keys the root names for the role"),
         "step d: {}",
         why(&unsigned)
+    );
+}
+
+/// How long a case waits for the thread that runs a step to answer. It matters only when the
+/// bounded runner does not return at all.
+const WATCHDOG: Duration = Duration::from_secs(60);
+
+/// How long the steps of the cases below may run before the runner ends them.
+const STEP_BOUND: Duration = Duration::from_secs(5);
+
+/// Whether this program runs in a process namespace of its own. The cases that end processes run
+/// only there, where a signal reaches nothing outside the namespace. The first namespace of a
+/// machine has the fixed name `pid:[4026531836]`; where `/proc` has no such link, the answer is no.
+fn contained() -> bool {
+    std::fs::read_link("/proc/self/ns/pid")
+        .is_ok_and(|namespace| namespace.to_str() != Some("pid:[4026531836]"))
+}
+
+/// The line that says a case did not run.
+fn skipped(case: &str) {
+    println!("SKIPPED outside the contained form: {case}");
+}
+
+/// A step started under the bounded runner, whose script leaves a descendant that holds the read
+/// end of a fifo, and the case's hold on the write end of that fifo.
+struct Step {
+    _directory: tempfile::TempDir,
+    held: std::fs::File,
+    outcome: mpsc::Receiver<Result<(), String>>,
+}
+
+/// Starts `script` as the step `name`. The script gets the path of the fifo as `$1` and opens it
+/// for reading in the descendant it starts, so the case holds the write end only once that
+/// descendant runs, and a write to it fails with a broken pipe once no descendant holds it.
+fn start_step(script: &'static str, name: &'static str) -> Step {
+    let directory = tempfile::tempdir().expect("a directory");
+    let fifo = directory.path().join("held");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo starts")
+            .success(),
+        "the fifo is made"
+    );
+    let (sender, outcome) = mpsc::channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        let mut command = Command::new("bash");
+        command.args(["-c", script, "bash"]).arg(&path);
+        let _ = sender.send(bounded_result(&mut command, STEP_BOUND, name).map(|_| ()));
+    });
+    let (opened, held) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = opened.send(std::fs::OpenOptions::new().write(true).open(fifo));
+    });
+    let held = held
+        .recv_timeout(WATCHDOG)
+        .expect("the descendant started and holds the fifo")
+        .expect("the fifo opens");
+    Step {
+        _directory: directory,
+        held,
+        outcome,
+    }
+}
+
+/// A step that waits on a descendant that never ends is failed at its bound, and the descendant
+/// goes with it: a write to the fifo it held then breaks. This case ends processes, so it runs
+/// only in a process namespace of its own and elsewhere passes after a line that says it did
+/// not run.
+#[test]
+fn a_step_stuck_on_a_descendant_is_ended_with_the_descendant() {
+    const CASE: &str = "a_step_stuck_on_a_descendant_is_ended_with_the_descendant";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let step = start_step(r#"sleep 1000000 9<"$1"; exit 0"#, "the stuck step");
+    let Ok(run) = step.outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    let Err(message) = run else {
+        panic!("a step that never ended by itself was reported as ended");
+    };
+    assert!(
+        message.contains("the stuck step") && message.contains("still running"),
+        "{message}"
+    );
+    let write = (&step.held).write_all(b"?");
+    assert_eq!(
+        write.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::BrokenPipe),
+        "the descendant of the failed step still runs"
+    );
+}
+
+/// A step whose script ends while a descendant still holds its output is failed, and the
+/// descendant goes with it. This case ends processes, so it runs only in a process namespace of
+/// its own and elsewhere passes after a line that says it did not run.
+#[test]
+fn a_step_whose_descendant_keeps_its_output_open_is_ended_with_the_descendant() {
+    const CASE: &str = "a_step_whose_descendant_keeps_its_output_open_is_ended_with_the_descendant";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let step = start_step(r#"sleep 1000000 9<"$1" & exit 0"#, "the lingering step");
+    let Ok(run) = step.outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    let Err(message) = run else {
+        panic!("a step whose descendant held its output was reported as ended");
+    };
+    assert!(
+        message.contains("the lingering step") && message.contains("output"),
+        "{message}"
+    );
+    let write = (&step.held).write_all(b"?");
+    assert_eq!(
+        write.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::BrokenPipe),
+        "the descendant of the failed step still runs"
     );
 }
 
