@@ -344,6 +344,12 @@ pub struct DatesSnapshot {
 /// after another writer's commit moved them, before it gives the call up.
 const ALLOCATION_ATTEMPTS: usize = 4;
 
+/// Reads one change set's counter.
+const PAIR_COUNTER_SQL: &str = "SELECT next_version FROM change_sets WHERE change_set_id = ?1";
+
+/// Counts one change set's retained versions.
+const PAIR_COUNT_SQL: &str = "SELECT COUNT(*) FROM versions WHERE change_set_id = ?1";
+
 /// The retained versions of one change set with their dates.
 ///
 /// Built from the rows in one snapshot, outside any authority hold, and kept in step with them by
@@ -381,6 +387,9 @@ struct StoreSeams {
     /// Runs after a change set's dates are current and before the transaction that stores the
     /// next version opens.
     between: Option<Box<dyn FnMut() + Send>>,
+    /// Runs between the two reads of a change set's counter and count that decide whether its
+    /// dates are current.
+    between_reads: Option<Box<dyn FnMut() + Send>>,
     /// What the dates have done.
     probe: Option<std::sync::Arc<DatesProbe>>,
 }
@@ -392,6 +401,7 @@ impl std::fmt::Debug for StoreSeams {
             .debug_struct("StoreSeams")
             .field("clock", &self.clock.is_some())
             .field("between", &self.between.is_some())
+            .field("between_reads", &self.between_reads.is_some())
             .field("probe", &self.probe.is_some())
             .finish()
     }
@@ -960,34 +970,67 @@ impl Store {
         Ok(())
     }
 
-    /// Reads one change set's counter and its count of retained versions.
+    /// Reads one change set's counter, or nothing when there is no such change set.
+    fn read_counter(connection: &Connection, key: &[u8]) -> Result<Option<u64>> {
+        connection
+            .query_row(PAIR_COUNTER_SQL, params![key], |row| row.get::<_, i64>(0))
+            .optional()
+            .map_err(ChangeSetError::store)?
+            .map(counter_of)
+            .transpose()
+    }
+
+    /// Reads how many versions one change set retains.
     ///
     /// The count is read from the primary key's own index, so no record or manifest is read.
+    fn read_retained(connection: &Connection, key: &[u8]) -> Result<u64> {
+        let retained: i64 = connection
+            .query_row(PAIR_COUNT_SQL, params![key], |row| row.get(0))
+            .map_err(ChangeSetError::store)?;
+        counter_of(retained)
+    }
+
+    /// Reads one change set's counter and its count of retained versions.
+    ///
+    /// The two reads see one moment only when the caller holds a transaction around them.
     /// Returns nothing when there is no such change set.
     fn read_pair(
         connection: &Connection,
         change_set_id: ChangeSetId,
     ) -> Result<Option<(u64, u64)>> {
         let key = uuid_bytes(change_set_id.get());
-        let Some(counter) = connection
-            .query_row(
-                "SELECT next_version FROM change_sets WHERE change_set_id = ?1",
-                params![key],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(ChangeSetError::store)?
-        else {
+        let Some(counter) = Self::read_counter(connection, &key)? else {
             return Ok(None);
         };
-        let retained: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM versions WHERE change_set_id = ?1",
-                params![key],
-                |row| row.get(0),
-            )
+        Ok(Some((counter, Self::read_retained(connection, &key)?)))
+    }
+
+    /// Reads one change set's counter and its count of retained versions in one read
+    /// transaction, so the two are what one moment held.
+    ///
+    /// Read one after the other on the bare connection, they could straddle another writer's
+    /// commits: a version deleted before the first read and another stored between the two leave a
+    /// counter and a count that equal the pair a list that still holds the deleted version was
+    /// built at.
+    fn read_pair_at_one_moment(
+        &mut self,
+        change_set_id: ChangeSetId,
+    ) -> Result<Option<(u64, u64)>> {
+        let snapshot = self
+            .connection
+            .transaction()
             .map_err(ChangeSetError::store)?;
-        Ok(Some((counter_of(counter)?, counter_of(retained)?)))
+        let key = uuid_bytes(change_set_id.get());
+        let Some(counter) = Self::read_counter(&snapshot, &key)? else {
+            return Ok(None);
+        };
+        #[cfg(feature = "fault-injection")]
+        if let Some(between) = self.seams.between_reads.as_mut() {
+            between();
+        }
+        let retained = Self::read_retained(&snapshot, &key)?;
+        snapshot.commit().map_err(ChangeSetError::store)?;
+        Ok(Some((counter, retained)))
     }
 
     /// Makes the dates of one change set current: keeps the list this store holds when the
@@ -996,7 +1039,7 @@ impl Store {
     /// Returns false when there is no such change set. The build reads every retained version's
     /// date, behind its two blobs, so it runs here and nowhere an authority is held.
     fn dates_are_current(&mut self, change_set_id: ChangeSetId) -> Result<bool> {
-        let Some(pair) = Self::read_pair(&self.connection, change_set_id)? else {
+        let Some(pair) = self.read_pair_at_one_moment(change_set_id)? else {
             return Ok(false);
         };
         let kept = self
@@ -3914,11 +3957,16 @@ mod tests {
         version: u64,
         date: u64,
     ) {
+        store_on(&mut store.connection, change_set_id, version, date);
+    }
+
+    /// The same, through any connection to the store's file.
+    fn store_on(connection: &mut Connection, change_set_id: ChangeSetId, version: u64, date: u64) {
         let row = VersionRow {
             captured_at_ms: TimestampMs::new(date),
             ..version_row(change_set_id, version)
         };
-        let transaction = store.connection.transaction().expect("a transaction");
+        let transaction = connection.transaction().expect("a transaction");
         Store::store_version(&transaction, &row, &[]).expect("the version is stored");
         transaction
             .execute(
@@ -4032,6 +4080,64 @@ mod tests {
         }
     }
 
+    /// A version that another writer deletes before a floor call, and another it stores between the
+    /// two reads that decide whether the list is current, must not leave the list kept: the floor
+    /// would name the version that is gone.
+    #[test]
+    fn the_floor_does_not_name_a_version_another_connection_deleted_while_the_pair_is_read() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("changesets.sqlite3");
+        let mut store =
+            Store::open(&path, EnvironmentId::new(kr_ipc::new_uuid())).expect("a store");
+        let change_set_id = change_set(&mut store);
+        for (version, date) in [(1, 50), (2, 100), (3, 200)] {
+            store_as_an_earlier_release_did(&mut store, change_set_id, version, date);
+        }
+        assert_eq!(
+            floor_of(&mut store, change_set_id, 175),
+            Some(3),
+            "the list is built at the counter 4 and the count 3"
+        );
+
+        // The other connection deletes version three, which moves the count and not the counter.
+        let mut other = Connection::open(&path).expect("a second connection");
+        assert_eq!(
+            other
+                .execute(
+                    "DELETE FROM versions WHERE change_set_id = ?1 AND version = 3",
+                    params![uuid_bytes(change_set_id.get())],
+                )
+                .expect("the other connection deletes"),
+            1
+        );
+        // It stores version four between the two reads, which moves the counter and the count on:
+        // the counter read before it and the count read after it equal what the list was built at.
+        let runs = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        store.seams.between_reads = Some(Box::new({
+            let runs = std::sync::Arc::clone(&runs);
+            move || {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                store_on(&mut other, change_set_id, 4, 150);
+            }
+        }));
+        assert_eq!(
+            floor_of(&mut store, change_set_id, 175),
+            None,
+            "versions one, two and four are all dated before the bound, and version three is gone"
+        );
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the other connection wrote between the two reads, once"
+        );
+        store.seams.between_reads = None;
+        assert_eq!(
+            floor_of(&mut store, change_set_id, 175),
+            floor_by_query(&store, change_set_id, 175),
+            "the next call answers what the rows answer"
+        );
+    }
+
     #[test]
     fn the_pair_is_read_from_indexes_and_no_blob_is_read() {
         let store = store();
@@ -4049,12 +4155,12 @@ mod tests {
                 .expect("the plan reads")
                 .join("; ")
         };
-        let count = plan("SELECT COUNT(*) FROM versions WHERE change_set_id = ?1");
+        let count = plan(PAIR_COUNT_SQL);
         assert!(
             count.contains("COVERING INDEX"),
             "the count of retained versions reads the primary key's index alone: {count}"
         );
-        let counter = plan("SELECT next_version FROM change_sets WHERE change_set_id = ?1");
+        let counter = plan(PAIR_COUNTER_SQL);
         assert!(
             counter.contains("SEARCH change_sets USING INDEX"),
             "the counter is one indexed read: {counter}"
