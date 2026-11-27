@@ -1160,14 +1160,26 @@ maximum. `control_frame_bytes` is from 262144 to 1048576, `input_frame_bytes` fr
 changes a limit to a number outside its range is refused with the range in its words, and a limit
 the document already holds and the edit leaves alone does not stop the owner's other edits. A
 document that holds such a number leaves that limit at the number this host last accepted, and the
-report prints the refusal on the limit's row. `attachments_per_host` is refused whatever its value,
-because this release limits attachments for each session and does not count them for the whole
-host. The members raised the document's version to 5, and a release that lacks them refuses a
-document that holds them rather than run without the limits the owner chose. So an update to such a
-release is refused while the configuration file, or the copy of it that the environment's registry
-keeps as the one accepted, holds a `limits` member in any form, `null` and empty included.
-Restoring a backup never sets or clears them. A document that is absent, or that this build cannot
-read, decides nothing about the limits: the ones this host last accepted stay in force.
+report prints the refusal on the limit's row. The copy of the document that the environment's
+registry keeps as the one accepted holds that number in the refused number's place, so a restart
+does not widen the limit. `attachments_per_host` is refused whatever its value, because this
+release limits attachments for each session and does not count them for the whole host. The members
+raised the document's version to 5. A release that lacks them refuses a document that holds them
+whole, so nothing set in the file takes effect, and its daemon does not start over an accepted copy
+that holds them. So a switch to such a release, by an update or a rollback, is refused while the
+configuration file, or the copy of it that the environment's registry keeps as the one accepted,
+holds a `limits` member in any form, `null` and empty included. Restoring a backup never sets or
+clears them. A document that is absent, or that this build cannot read, decides nothing about the
+limits: the ones this host last accepted stay in force.
+
+`kr doctor` prints words under the four limits that carry words, when they apply: how many running
+sessions started under an earlier release or have not yet confirmed the value, the number this host
+is still enforcing, and what connections that are already open keep. A limit that has been lower
+since the daemon started keeps the words about open connections when it is raised again, until the
+daemon restarts, because a restart ends every connection; the host does not know its connections'
+history, so these words can stand although no client connected under the lower value. When the
+registry cannot be read, the row says that the number of running sessions could not be read, and
+`kr doctor` can be run again.
 
 A secret is never in the document. `secrets` holds named references: what this configuration calls
 it, which secure store it lives in and its name inside that store. There is no field a value would

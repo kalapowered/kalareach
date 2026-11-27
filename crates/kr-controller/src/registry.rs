@@ -4863,7 +4863,7 @@ mod tests {
             vec![copy.to_owned()],
             "the copy in the log is found"
         );
-        std::mem::forget(daemon);
+        drop(daemon);
     }
 
     /// A registry in the shape the previous build left (version 3's), with the version it records

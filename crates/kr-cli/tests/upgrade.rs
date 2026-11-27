@@ -693,6 +693,8 @@ fn configure_the_host(host: &Host, before: &Assembled, address: Option<&str>, su
 
 /// `document` as the release `before` writes it: the same settings under the version that release
 /// lists for the configuration store.
+///
+/// Remove it when the release before reads the version this build writes.
 fn as_the_release_before_writes_it(
     document: &kr_protocol::hostinfo::configuration::ConfigurationDocument,
     before: &Assembled,
