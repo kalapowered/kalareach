@@ -228,6 +228,30 @@ mod tests {
             .collect()
     }
 
+    /// The text of the declaration that starts at `signature`, from the attributes above it to its
+    /// closing semicolon, without any white space, so that a change of a derive is held as a change
+    /// of text.
+    fn declaration_text(source: &str, signature: &str) -> String {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("`{signature}` is not in the source"));
+        let attributes: Vec<&str> = source[..start]
+            .lines()
+            .rev()
+            .take_while(|line| line.trim_start().starts_with("#["))
+            .collect();
+        let end = source[start..]
+            .find(';')
+            .unwrap_or_else(|| panic!("`{signature}` has no end at a semicolon"));
+        attributes
+            .into_iter()
+            .rev()
+            .chain(std::iter::once(&source[start..=start + end]))
+            .flat_map(str::chars)
+            .filter(|character| !character.is_whitespace())
+            .collect()
+    }
+
     fn without_white_space(text: &str) -> String {
         text.chars()
             .filter(|character| !character.is_whitespace())
@@ -236,12 +260,14 @@ mod tests {
 
     /// A key is written once, in the storage it stays in. A case cannot see a copy that the
     /// compiler may leave in a stack slot, so the text of the functions that carry a derived key from
-    /// libsodium to the value that owns it is held instead: the allocation holds only zeros when it is
-    /// made, libsodium writes the tag into the allocation's own array, and the only thing that moves
-    /// afterwards is the pointer. A change of any of them, to a local array that is filled and then
-    /// copied, or to a move of the key out of its allocation, fails here and stays failed until a
-    /// reader has seen it. It does not see what is below a call, in libsodium or in the compiler, or
-    /// the write of the tag in `sodium::hmac_sha256`.
+    /// libsodium to the value that owns it, and of the declaration of that value, is held instead:
+    /// the allocation holds only zeros when it is made, libsodium writes the tag into the
+    /// allocation's own array, the only thing that moves afterwards is the pointer, and the value
+    /// that owns the key derives nothing but `Debug`, so it cannot be cloned. A change of any of
+    /// them, to a local array that is filled and then copied, to a move of the key out of its
+    /// allocation, or to a derived `Clone`, fails here and stays failed until a reader has seen it.
+    /// It does not see what is below a call, in libsodium or in the compiler, or the write of the
+    /// tag in `sodium::hmac_sha256`.
     #[test]
     fn a_derived_key_is_written_into_its_allocation_and_never_passed_by_value() {
         let secret = include_str!("secret.rs");
@@ -266,16 +292,22 @@ mod tests {
                  message.extend_from_slice(&moment.to_be_bytes()); \
                  Self(hmac_sha256_secret(secret, &message)) }",
             ),
+            (
+                "the declaration of a numbering key",
+                declaration_text(numbering, "pub struct NumberingKey("),
+                "#[derive(Debug)] pub struct NumberingKey(Box<SymmetricKey>);",
+            ),
         ] {
             assert_eq!(
                 found,
                 without_white_space(pinned),
                 "the text of {what} changed. This case holds that no byte of a derived key is \
                  ever in a local array, a by-value argument or a by-value return: the key is \
-                 written once into its own allocation and only a pointer moves. A copy of the key \
-                 that such a change adds is not wiped by anything, and no behaviour case can see \
-                 it. A change of these bodies needs a read of the key's whole path by a second \
-                 person before the pinned text here is changed with it"
+                 written once into its own allocation and only a pointer moves, and the value that \
+                 owns it derives no trait that copies it, such as `Clone`. A copy of the key that \
+                 such a change adds is not wiped by anything, and no behaviour case can see it. A \
+                 change of these texts needs a read of the key's whole path by a second person \
+                 before the pinned text here is changed with it"
             );
         }
     }
