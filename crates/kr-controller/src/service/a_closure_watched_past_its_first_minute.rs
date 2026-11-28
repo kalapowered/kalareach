@@ -26,16 +26,17 @@ const SLOW_LOOK: Duration = Duration::from_millis(50);
 /// not a measurement.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// Waits until `condition` holds, or fails the case.
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+/// Waits until `condition` holds and says so, or says that it did not hold within [`PATIENCE`]. The
+/// case states what it expected, in its own body, from what this returns.
+async fn waited_for(mut condition: impl FnMut() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "waited for {what}, and it did not happen"
-        );
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    true
 }
 
 fn slow_watchers_of(controller: &Controller, session_id: SessionId) -> usize {
@@ -106,11 +107,12 @@ async fn a_closure_not_recorded_in_the_first_phase_is_watched_on_by_one_watcher(
         recovery,
         watchers,
     } = held;
-    until("a watcher to go on past the first phase", || {
-        slow_watchers_of(&controller, session_id) == 1
-    })
-    .await;
-    until("the other watcher of the session to end", || {
+    let went_on = waited_for(|| slow_watchers_of(&controller, session_id) == 1).await;
+    assert!(
+        went_on,
+        "a watcher goes on past the first phase, and is the session's one slow watcher"
+    );
+    let other_ended = waited_for(|| {
         watchers
             .iter()
             .filter(|watcher| watcher.is_finished())
@@ -118,6 +120,10 @@ async fn a_closure_not_recorded_in_the_first_phase_is_watched_on_by_one_watcher(
             == 1
     })
     .await;
+    assert!(
+        other_ended,
+        "the other watcher of the session ends with its first phase"
+    );
     // Past several looks of the slow phase, with the session still held.
     tokio::time::sleep(SLOW_LOOK * 6).await;
     assert_eq!(
@@ -177,17 +183,15 @@ async fn a_slow_watcher_does_not_keep_the_daemon_alive() {
         recovery,
         watchers,
     } = held;
-    until("a watcher to go on past the first phase", || {
-        slow_watchers_of(&controller, session_id) == 1
-    })
-    .await;
+    let went_on = waited_for(|| slow_watchers_of(&controller, session_id) == 1).await;
+    assert!(went_on, "a watcher goes on past the first phase");
     let weak = Arc::downgrade(&controller);
     drop(controller);
-    until(
-        "the daemon to be let go while a watcher waits for the closure",
-        || weak.strong_count() == 0,
-    )
-    .await;
+    let let_go = waited_for(|| weak.strong_count() == 0).await;
+    assert!(
+        let_go,
+        "the daemon is let go while a watcher waits for the closure"
+    );
     for watcher in watchers {
         tokio::time::timeout(PATIENCE, watcher)
             .await

@@ -989,6 +989,10 @@ fn proxy_presentations(rig: &Rig) -> u64 {
 async fn a_list_while_the_workers_close_stands_still_says_closing_and_does_not_wait_for_it() {
     // The rig's start read the session once at the daemon, which opened the daemon's read link.
     let rig = Rig::start().await;
+    assert!(
+        proxy_presentations(&rig) >= 1,
+        "the daemon's first read of the session went over a link that presents as a proxy"
+    );
     let authority = authority_presentations(&rig);
     let proxies = proxy_presentations(&rig);
     let control = list_at_the_daemon(&rig).await;
