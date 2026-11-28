@@ -140,7 +140,7 @@ impl Controller {
                         last_command_block: read.last_command_block,
                         outstanding_launches: read.outstanding_launches,
                         metrics: None,
-                        held: false,
+                        held: read.held,
                     });
                 }
                 // A worker that cannot be reached is not necessarily gone. Reconciliation asks the
