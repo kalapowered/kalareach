@@ -173,9 +173,32 @@ describe('the host\'s worker beside the identity of the application', () => {
     await waitFor(() => {
       expect(screen.getByTestId('setup-helper-stable').textContent).toBe('not stable')
     })
-    expect(screen.getByTestId('setup-helper').textContent).toMatch(
-      /Grants given to the worker would have to be given again/
+    const card = screen.getByTestId('setup-helper')
+    // A comparison that could not be made says so, with its reason below: it does not claim that
+    // the worker's grants would be lost, which no check has shown.
+    expect(card.textContent).toMatch(/Worker identity could not be confirmed/)
+    expect(card.textContent).toMatch(/cannot be compared with it/)
+    expect(card.textContent).not.toMatch(/given again/)
+  })
+
+  it('states no stability where no grant is filed, and says why nothing was read', async () => {
+    const host = fakeHost()
+    host.controls.setDesktop('windows')
+    render(
+      <AppProvider port={host.port} initialPlace={{ view: 'setup' }}>
+        <App />
+      </AppProvider>
     )
+    const card = await screen.findByTestId('setup-helper')
+    expect(within(card).getByTestId('setup-helper-program').textContent).toMatch(/kr-worker\.exe$/)
+    // No grant is filed under a signature here, so the card states no stability and no signer.
+    expect(within(card).queryByTestId('setup-helper-stable')).toBeNull()
+    expect(within(card).queryByTestId('setup-helper-signature')).toBeNull()
+    expect(card.textContent).not.toMatch(/not stable|given again/)
+    // The reason is the platform's: the host's own note, which is all there is to read.
+    const note = within(card).getByTestId('setup-helper-note')
+    expect(note.textContent).toMatch(/no signing tool/)
+    expect(note.textContent).not.toMatch(/own signature/)
   })
 
   it('reads no worker of a host paired from somewhere else, and says where it is', async () => {
