@@ -2866,6 +2866,11 @@ async fn kr_req_24_24_a_replay_that_ends_early_leaves_a_fresh_component_given_th
     tokio::join!(world.tell_privacy(&mut authority, 1, true), release);
     world.tell_privacy(&mut authority, 2, false).await;
 
+    // The restored component is ready until the pump looks at its next piece, so the words that say
+    // the replay ended are what to wait for before the account is read.
+    world
+        .until_reason(1, "the replay ended before it was confirmed")
+        .await;
     until_started_again(&world, 1).await;
     let account = world.account(1).await.expect("the component answers");
     assert_eq!(
@@ -2885,8 +2890,11 @@ async fn kr_req_24_24_a_replay_that_ends_early_leaves_a_fresh_component_given_th
 }
 
 /// KR-REQ-24.24: a state held for a component is restored only into the execution it was taken
-/// from. The instance moves to another conversation while the runtime is away, which is another
-/// source; the component starts again with no state, as it did before replays existed.
+/// from. The instance moves to another conversation, which is another source, and then the runtime
+/// is lost; the component starts again with no state, as it did before replays existed.
+///
+/// The move comes first because the link reads what the broker wants of a component when it asks the
+/// runtime to register it, which is before the case can act while the runtime is away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_24_24_a_state_taken_from_another_execution_of_the_source_is_not_restored() {
     let Some(world) = with_a_state_held(
@@ -2898,7 +2906,6 @@ async fn kr_req_24_24_a_state_taken_from_another_execution_of_the_source_is_not_
         return;
     };
 
-    lose_the_runtime(&world).await;
     world
         .broker()
         .advance_binding(
@@ -2907,6 +2914,7 @@ async fn kr_req_24_24_a_state_taken_from_another_execution_of_the_source_is_not_
             kr_protocol::scalars::TimestampMs::new(5),
         )
         .expect("the instance moves to a conversation");
+    lose_the_runtime(&world).await;
     world.let_the_compiles_go();
     until_started_again(&world, 1).await;
 
