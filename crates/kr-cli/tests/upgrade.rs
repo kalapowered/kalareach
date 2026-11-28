@@ -718,11 +718,13 @@ fn as_the_release_before_writes_it(
 }
 
 impl Updated {
-    /// Puts the registry, the attention store and the privacy record back to the versions the
-    /// release before lists for them, so that a rollback to that release can be made.
+    /// Puts the registry, the attention store, the privacy record, the plugin catalogue, the
+    /// change-set store and the workflow journal back to the versions the release before lists for
+    /// them, so that a rollback to that release can be made.
     ///
-    /// This build raised each of the three past what the release before reads, so a rollback to it
-    /// is refused for each (`a_rollback_to_the_release_before_is_refused_for_the_registry_it_cannot_read`
+    /// This build raised each of the six past what the release before reads, so a rollback to it
+    /// is refused for each (`a_rollback_to_the_release_before_is_refused_for_the_registry_it_cannot_read`,
+    /// `a_rollback_to_the_release_before_is_refused_for_the_catalogue_the_change_sets_and_the_workflows`
     /// and the rollback cases of `update.rs`). A case about another subject that needs the
     /// rollback to go on calls this first: it leaves each store as the earlier release's own tables
     /// name it, as the registry's own cases leave a file at an earlier version. The daemon of this
@@ -737,31 +739,23 @@ impl Updated {
         let privacy = environment
             .state_dir()
             .join(kr_controller::privacy::PRIVACY_RECORD);
+        let catalogue = catalogue_database_of(&environment);
+        let changesets = changesets_database_of(&environment);
+        let workflows = workflows_database_of(&environment);
         let put_back_when_above =
-            |store: &str, path: &Path, table: &str, put_back: fn(&Path, i64)| {
-                let listed = self.listed_by_the_release_before(store);
-                let connection = rusqlite::Connection::open_with_flags(
+            |store: &str, path: &Path, read_version: &str, put_back: fn(&Path, i64)| {
+                put_a_store_back_when_above(
+                    store,
                     path,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-                )
-                .unwrap_or_else(|error| panic!("the {store} opens: {error}"));
-                connection
-                    .busy_timeout(Duration::from_secs(30))
-                    .expect("waits for the daemon's writes");
-                let found: i64 = connection
-                    .query_row(&format!("SELECT version FROM {table}"), [], |row| {
-                        row.get(0)
-                    })
-                    .unwrap_or_else(|error| panic!("the {store} records its version: {error}"));
-                drop(connection);
-                if found > listed {
-                    put_back(path, listed);
-                }
+                    read_version,
+                    self.listed_by_the_release_before(store),
+                    put_back,
+                );
             };
         put_back_when_above(
             "registry",
             registry.as_path(),
-            "schema_version",
+            "SELECT version FROM schema_version",
             put_the_registry_back,
         );
         put_the_accepted_document_back(
@@ -772,26 +766,37 @@ impl Updated {
         put_back_when_above(
             "attention",
             attention.as_path(),
-            "attention_schema",
+            "SELECT version FROM attention_schema",
             put_the_attention_back,
         );
         put_back_when_above(
             "privacy",
             privacy.as_path(),
-            "privacy_schema",
+            "SELECT version FROM privacy_schema",
             put_the_privacy_back,
+        );
+        put_back_when_above(
+            "catalogue",
+            catalogue.as_path(),
+            "PRAGMA user_version",
+            put_the_catalogue_back,
+        );
+        put_back_when_above(
+            "changesets",
+            changesets.as_path(),
+            "SELECT version FROM schema_version",
+            put_the_changesets_back,
+        );
+        put_back_when_above(
+            "workflows",
+            workflows.as_path(),
+            "PRAGMA user_version",
+            put_the_workflows_back,
         );
     }
 
     fn listed_by_the_release_before(&self, store: &str) -> i64 {
-        let listed = self
-            .one
-            .manifest
-            .stores
-            .iter()
-            .find(|listed| listed.store == store)
-            .unwrap_or_else(|| panic!("the release before lists its {store}"));
-        i64::from(listed.version)
+        listed_in(&self.one.manifest.stores, store)
     }
 
     async fn new() -> Self {
@@ -876,7 +881,7 @@ impl Updated {
             configure_the_host(&host, &one, on_the_network.then_some("127.0.0.1:0"), suite);
         }
         if plugin {
-            install_plugin(&host).await;
+            install_plugin(&host, &one.manifest.stores).await;
         }
         let started_through_current = host.store.stable(Program::Controller);
         host.start_daemon(&started_through_current).await;
@@ -1563,6 +1568,205 @@ fn put_the_accepted_document_back(path: &Path, listed: u32) {
         .expect("the registry takes the document the release before accepts");
 }
 
+/// The version `stores`, the stores a release declares it reads, list for `store`: the version the
+/// release writes.
+fn listed_in(stores: &[ReleaseStore], store: &str) -> i64 {
+    let listed = stores
+        .iter()
+        .find(|listed| listed.store == store)
+        .unwrap_or_else(|| panic!("the release before lists its {store}"));
+    i64::from(listed.version)
+}
+
+/// The file of the plugin catalogue in `environment`.
+fn catalogue_database_of(environment: &kr_ipc::paths::EnvironmentPaths) -> PathBuf {
+    environment
+        .state_dir()
+        .join("catalogue")
+        .join(kr_plugin_catalogue::db::DATABASE_FILE)
+}
+
+/// The file of the change-set store in `environment`.
+fn changesets_database_of(environment: &kr_ipc::paths::EnvironmentPaths) -> PathBuf {
+    kr_changeset::service::ChangeSetService::root_of(environment)
+        .join(kr_changeset::store::STORE_FILE_NAME)
+}
+
+/// The file of the workflow journal in `environment`.
+fn workflows_database_of(environment: &kr_ipc::paths::EnvironmentPaths) -> PathBuf {
+    environment
+        .state_dir()
+        .join(kr_automation::store::WORKFLOW_DB_NAME)
+}
+
+/// The versions that the plugin catalogue, the change-set store and the workflow journal of `host`
+/// record, read while a daemon may hold the files open.
+fn catalogue_changesets_and_workflows_versions_of(host: &Host) -> (i64, i64, i64) {
+    let environment = host.tree.environment();
+    let read = |path: PathBuf, query: &str| -> i64 {
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap_or_else(|error| panic!("{} opens: {error}", path.display()))
+            .query_row(query, [], |row| row.get(0))
+            .unwrap_or_else(|error| panic!("{} records its version: {error}", path.display()))
+    };
+    (
+        read(catalogue_database_of(&environment), "PRAGMA user_version"),
+        read(
+            changesets_database_of(&environment),
+            "SELECT version FROM schema_version",
+        ),
+        read(workflows_database_of(&environment), "PRAGMA user_version"),
+    )
+}
+
+/// Puts the store at `path` back to the version `listed` with `put_back` when the version it
+/// records, which `read_version` reads, is above `listed`. A store that is not above `listed` is
+/// left as it is.
+fn put_a_store_back_when_above(
+    store: &str,
+    path: &Path,
+    read_version: &str,
+    listed: i64,
+    put_back: fn(&Path, i64),
+) {
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap_or_else(|error| panic!("the {store} opens: {error}"));
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    let found: i64 = connection
+        .query_row(read_version, [], |row| row.get(0))
+        .unwrap_or_else(|error| panic!("the {store} records its version: {error}"));
+    drop(connection);
+    if found > listed {
+        put_back(path, listed);
+    }
+}
+
+/// How many rows of `table` hold, in `column`, the name of the error code that this release added
+/// and the release before does not know.
+fn rows_naming_the_new_code(connection: &rusqlite::Connection, table: &str, column: &str) -> i64 {
+    connection
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS TEXT), ?1) > 0"
+            ),
+            [kr_protocol::error::ErrorCode::LibraryUnavailable.as_str()],
+            |row| row.get(0),
+        )
+        .expect("the rows are counted")
+}
+
+/// Writes `listed` as the version of the plugin catalogue at `path`, over a catalogue that this
+/// build wrote at its own version, which the release before lists at an earlier one. At this build
+/// the two versions differ in their number alone, and the cases that use this are about the
+/// rollback and not about the catalogue, so the version is written back first. The refusal itself
+/// is the subject of
+/// `a_rollback_to_the_release_before_is_refused_for_the_catalogue_the_change_sets_and_the_workflows`.
+/// A catalogue that is not at this build's version, or that keeps a receipt whose error names the
+/// code this release added, which the release before cannot read, fails here and is not written
+/// back.
+///
+/// Remove it when the release before lists the store at the version this release writes.
+fn put_the_catalogue_back(path: &Path, listed: i64) {
+    use kr_plugin_catalogue::db::SCHEMA_VERSION;
+    let mut connection = rusqlite::Connection::open(path).expect("the catalogue opens");
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("the catalogue is held for the write");
+    let found: i64 = transaction
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version");
+    assert_eq!(
+        found, SCHEMA_VERSION,
+        "the catalogue records version {found}; only version {SCHEMA_VERSION} is written back to version {listed}"
+    );
+    let held = rows_naming_the_new_code(&transaction, "receipts", "error");
+    assert_eq!(
+        held, 0,
+        "the catalogue keeps {held} receipt(s) whose error names a code that a release that lists version {listed} cannot read, so its version is not written back"
+    );
+    transaction
+        .pragma_update(None, "user_version", listed)
+        .expect("the version is written back");
+    transaction.commit().expect("the version is kept");
+}
+
+/// Writes `listed` as the version of the change-set store at `path`, over a store that this build
+/// wrote at its own version, which the release before lists at an earlier one. The two versions
+/// differ in their number alone at this build, and the cases that use this are about the rollback
+/// and not about the store. A store that is not at this build's version, or that keeps an action
+/// whose error code is the code this release added, which the release before cannot read, fails
+/// here and is not written back.
+///
+/// Remove it when the release before lists the store at the version this release writes.
+fn put_the_changesets_back(path: &Path, listed: i64) {
+    use kr_changeset::store::SCHEMA_VERSION;
+    let mut connection = rusqlite::Connection::open(path).expect("the change-set store opens");
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("the change-set store is held for the write");
+    let found: i64 = transaction
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .expect("the version");
+    assert_eq!(
+        found, SCHEMA_VERSION,
+        "the change-set store records version {found}; only version {SCHEMA_VERSION} is written back to version {listed}"
+    );
+    let held = rows_naming_the_new_code(&transaction, "actions", "error_code");
+    assert_eq!(
+        held, 0,
+        "the change-set store keeps {held} action(s) whose error code is one that a release that lists version {listed} cannot read, so its version is not written back"
+    );
+    transaction
+        .execute("UPDATE schema_version SET version = ?1", [listed])
+        .expect("the version is written back");
+    transaction.commit().expect("the version is kept");
+}
+
+/// Writes `listed` as the version of the workflow journal at `path`, over a journal that this
+/// build wrote at its own version, which the release before lists at an earlier one. The two
+/// versions differ in their number alone at this build, and the cases that use this are about the
+/// rollback and not about the journal. A journal that is not at this build's version, or that
+/// keeps an action record whose error code is the code this release added, which the release
+/// before cannot read, fails here and is not written back.
+///
+/// Remove it when the release before lists the store at the version this release writes.
+fn put_the_workflows_back(path: &Path, listed: i64) {
+    use kr_automation::store::WORKFLOW_SCHEMA_VERSION;
+    let mut connection = rusqlite::Connection::open(path).expect("the workflow journal opens");
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("the workflow journal is held for the write");
+    let found: i64 = transaction
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version");
+    assert_eq!(
+        found,
+        i64::from(WORKFLOW_SCHEMA_VERSION),
+        "the workflow journal records version {found}; only version {WORKFLOW_SCHEMA_VERSION} is written back to version {listed}"
+    );
+    let held = rows_naming_the_new_code(&transaction, "action_records", "error_code");
+    assert_eq!(
+        held, 0,
+        "the workflow journal keeps {held} action record(s) whose error code is one that a release that lists version {listed} cannot read, so its version is not written back"
+    );
+    transaction
+        .pragma_update(None, "user_version", listed)
+        .expect("the version is written back");
+    transaction.commit().expect("the version is kept");
+}
+
 /// Writes `listed` as the version of the attention store at `path`, over a store that a daemon of
 /// this build wrote at version 13, which the release before lists at version 12. At this build the
 /// two versions differ in their number alone, and the cases that use this are about the rollback
@@ -2126,6 +2330,78 @@ async fn a_rollback_to_the_release_before_is_refused_for_the_registry_it_cannot_
         registry_as_it_stands(host),
         before,
         "the refusal leaves the registry as it was"
+    );
+    updated.the_worker_is_as_it_was().await;
+    host.close(&updated.kr_before(), &updated.display);
+    host.worker_ended(&updated.worker).await;
+}
+
+/// This release writes the plugin catalogue, the change-set store and the workflow journal at
+/// versions that the release before does not read, and that release lists no read-through for any
+/// of the three. A host that was updated cannot go back to it: the update check reads each version,
+/// refuses the switch before it stops anything, and names each store, the version it records and
+/// what the release before reads. The refusal changes nothing: the three stores are as they were,
+/// the current release is still this one, and its daemon serves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_to_the_release_before_is_refused_for_the_catalogue_the_change_sets_and_the_workflows()
+ {
+    let updated = Updated::new().await;
+    let host = &updated.host;
+    let before = catalogue_changesets_and_workflows_versions_of(host);
+    assert_eq!(
+        before,
+        (
+            kr_plugin_catalogue::db::SCHEMA_VERSION,
+            kr_changeset::store::SCHEMA_VERSION,
+            i64::from(kr_automation::store::WORKFLOW_SCHEMA_VERSION)
+        ),
+        "the update brought each store to the version this release writes"
+    );
+
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the rollback is refused: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        message.contains("was not made") && message.contains("no store was brought forward"),
+        "the refusal says that no switch was made and no store was brought forward: {said}"
+    );
+    let (_, stores) = message
+        .split_once("as they are: ")
+        .unwrap_or_else(|| panic!("the refusal lists the stores it cannot read: {said}"));
+    for (store, version) in [
+        ("catalogue", before.0),
+        ("changesets", before.1),
+        ("workflows", before.2),
+    ] {
+        let sentence = stores
+            .split("; ")
+            .find(|sentence| sentence.starts_with(&format!("{store} of environment ")))
+            .unwrap_or_else(|| panic!("the refusal names the {store}: {said}"));
+        assert!(
+            sentence.contains(&format!("records schema version {version},"))
+                && sentence.contains("reads versions"),
+            "the refusal names the {store}, its version and what the release before reads: {sentence}"
+        );
+    }
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(updated.two.name().clone()),
+        "nothing was switched"
+    );
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", updated.two.name()),
+        "the daemon of this release serves"
+    );
+    assert_eq!(
+        catalogue_changesets_and_workflows_versions_of(host),
+        before,
+        "the refusal leaves the three stores as they were"
     );
     updated.the_worker_is_as_it_was().await;
     host.close(&updated.kr_before(), &updated.display);
@@ -3829,8 +4105,10 @@ fn write_package(into: &Path) {
 }
 
 /// Enrols a repository holding the package as the owner acting directly, synchronises it, and
-/// installs and enables the package, before any daemon opens the catalogue.
-async fn install_plugin(host: &Host) {
+/// installs and enables the package, before any daemon opens the catalogue. This build writes the
+/// catalogue, so it is put back to the version the release before lists (`stores` are the stores
+/// that release declares it reads) when the daemon of that release is to open it.
+async fn install_plugin(host: &Host, stores: &[ReleaseStore]) {
     use kr_plugin_catalogue::transport::RepositoryTransport;
     use kr_plugin_catalogue::{
         CapabilityCeiling, Catalogue, Enrolment, InstallationGrant, RepositoryId, RepositoryKind,
@@ -3895,6 +4173,14 @@ async fn install_plugin(host: &Host) {
         .set_enabled(host.tree.environment_id(), &the_plugin(), true)
         .await
         .expect("enabled");
+    drop(catalogue);
+    put_a_store_back_when_above(
+        "catalogue",
+        &catalogue_database_of(&environment),
+        "PRAGMA user_version",
+        listed_in(stores, "catalogue"),
+        put_the_catalogue_back,
+    );
 }
 
 /// Waits for `check` to give something, and fails with `what` when it never does.

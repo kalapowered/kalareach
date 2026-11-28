@@ -346,7 +346,7 @@ async fn a_host_that_cannot_bind_beside_the_daemon_of_the_release_before_leaves_
     let mut host = Host::bare_in(teardown::Tree::create().without_service_manager());
     let environment = host.tree.environment();
     environment.create().expect("the environment's directories");
-    install_plugin(&host).await;
+    install_plugin(&host, &before.stores).await;
 
     // The release before's programs, with this build's plugin host beside its worker.
     let programs = host.scratch("the-release-before");
