@@ -5245,4 +5245,34 @@ mod tests {
             before
         );
     }
+
+    /// A process that read version 8 before another one brought the store forward takes the store
+    /// as it is only when it holds this build's schema: one that records this build's version under
+    /// the write lock and lacks the rule for which objects are deleted is refused, and the step
+    /// leaves its version and its schema as it found them.
+    #[test]
+    #[ignore = "runs once this build writes version 9"]
+    fn the_step_from_version_8_refuses_a_store_at_this_builds_version_that_holds_another_schema() {
+        let root = tempfile::tempdir().expect("a disposable directory on the internal disk");
+        let mut store =
+            BackupStore::in_memory(&root.path().join("backup")).expect("a backup store");
+        store
+            .connection
+            .run_script(DROP_RELEASE_RULE)
+            .expect("the rule of this build is removed");
+        assert_eq!(version_of(&store), SCHEMA_VERSION);
+        let before = read_definition(&store.connection).expect("the schema");
+
+        let stepped = store.migrate_from_version_8();
+
+        assert!(
+            stepped.is_err(),
+            "a store at this build's version that holds another schema is refused: {stepped:?}"
+        );
+        assert_eq!(version_of(&store), SCHEMA_VERSION);
+        assert_eq!(
+            read_definition(&store.connection).expect("the schema"),
+            before
+        );
+    }
 }
