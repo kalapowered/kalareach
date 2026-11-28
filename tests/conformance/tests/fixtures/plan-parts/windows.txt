@@ -55,11 +55,11 @@ the plugin runtime's library :: cargo test --locked -p kr-plugin-runtime --lib -
 the plugin runtime running real components :: cargo test --locked -p kr-plugin-runtime --test execution -- --show-output --skip kr_req_11_41_the_budget_counts_the_compiling_threads_own_processor_time
 the plugin runtime's service over a pipe :: cargo test --locked -p kr-plugin-runtime --test service -- --show-output
 the control daemon started through the environment's scheduled task :: cargo test --locked -p kr-cli --test startup_windows -- --ignored --skip a_task_the_task_scheduler_does_not_start --show-output
+the attention store :: cargo test --locked -p kr-attention -- --show-output
 part 2/2
 the control daemon, the worker, the forwarder and the plugin host the suites start, and the release tool whose header a case reads :: cargo build --locked -p kr-controller -p kr-worker -p kr-hook -p kr-plugin-host -p kr-release
 the control daemon the suites start, built with the testing feature :: cargo build --locked -p kr-controller --features testing --bin kr-controller-held
 the description process the update suite assembles into releases :: cargo build --locked -p kr-describe-model --bin kr-describe-inference
-the attention store :: cargo test --locked -p kr-attention -- --show-output
 the client's stores and their directory flush :: cargo test --locked -p kr-client --lib -- --show-output
 the terminal input encoder :: cargo test --locked -p kr-keys -- --show-output
 the loopback listener a sign-in comes back to :: cargo test --locked -p kr-loopback -- --show-output
@@ -83,6 +83,7 @@ the plugin catalogue's package store :: cargo test --locked -p kr-plugin-catalog
 plugins installed through the daemon's catalogue :: cargo test --locked -p kr-controller --test catalogue -- --show-output
 the PowerShell bridge client over a named pipe :: cargo test --locked -p kr-shell-integration --test pwsh_windows -- --show-output
 the PowerShell package a Windows host publishes :: cargo test --locked -p kr-shell-integration --test pwsh_windows_package -- --show-output
+PowerShell sessions through a real daemon and worker :: cargo test --locked -p kr-cli --test shell_windows -- --ignored --exact --test-threads=1 a_handler_the_person_bound_on_ctrl_d_runs_outside_the_detach_condition another_chord_is_the_editors_own_on_windows ctrl_d_in_a_foreground_program_reaches_the_program ctrl_d_is_bound_to_the_detach_decision_in_a_managed_session ctrl_d_with_text_in_the_buffer_is_the_editors_own_on_windows --show-output
 the reference bridge over a real endpoint :: cargo test --locked -p kr-shell-integration --lib host::scripted:: -- --show-output
 the repository boundary :: cargo test --locked -p kr-project --test boundary -- --show-output
 what an apply carries across :: cargo test --locked -p kr-changeset --test apply -- --show-output
