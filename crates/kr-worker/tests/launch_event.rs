@@ -1360,12 +1360,12 @@ async fn a_keystroke_is_accepted_while_a_view_build_waits_for_the_attachment_lis
         "the keystroke was not accepted while the build waited for the attachment list"
     );
     drop(held);
-    let (told, _) = launch_event_where(
-        &mut watcher,
-        |event| event.input == LaunchInput::HeldElsewhere,
-        "no launch event followed once the list was let go",
-    )
-    .await;
+    let heard = launch_event_within(&mut watcher, |_| true).await;
+    assert!(
+        heard.is_some(),
+        "no launch event followed once the list was let go"
+    );
+    let (told, _) = heard.expect("asserted above");
     assert_eq!(
         told.input,
         LaunchInput::HeldElsewhere,
