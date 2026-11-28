@@ -3232,6 +3232,13 @@ impl Controller {
         self.started.route_closed.as_ref().filter(|_| selected)
     }
 
+    /// What a refusal that needs the network says of the closed route, when it is closed (clauses
+    /// S and N).
+    #[must_use]
+    pub(crate) fn route_closed_network_clause(&self) -> Option<String> {
+        self.started.route_closed_network_clause()
+    }
+
     /// The clause that says why the proxy's login stopped this host's requests, when it did.
     #[must_use]
     pub fn proxy_login_stop_clause(&self) -> Option<&'static str> {

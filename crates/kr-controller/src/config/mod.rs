@@ -849,6 +849,28 @@ impl Started {
     pub fn served(&self) -> declared::Served<'_> {
         declared::Served::over(&self.declared, self.route_closed.is_some())
     }
+
+    /// What a refusal says of a closed route (clause S of the sentences a person reads), or none
+    /// while the route is open.
+    #[must_use]
+    pub fn route_closed_clause(&self) -> Option<String> {
+        self.route_closed
+            .as_ref()
+            .map(platform_proxy::Closed::refusal)
+    }
+
+    /// What a request that needs a network says of a closed route: clause S, and clause N when the
+    /// document selects no network either, which a restart would not change.
+    #[must_use]
+    pub fn route_closed_network_clause(&self) -> Option<String> {
+        self.route_closed_clause().map(|clause| {
+            if self.declared.network.joins() {
+                clause
+            } else {
+                format!("{clause}; this host's configuration selects no network either")
+            }
+        })
+    }
 }
 
 /// What one applied edit did.

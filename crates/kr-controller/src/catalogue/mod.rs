@@ -293,6 +293,9 @@ pub struct CatalogueModule {
     /// computed for: rounds at an unchanged revision reuse it. Nothing a snapshot carries moves
     /// without the revision moving, the bridges included (see [`Self::write`]).
     snapshots: Arc<std::sync::Mutex<Option<CachedSnapshot>>>,
+    /// Why this host is not on the network when its route to its services is closed, which a
+    /// confirmed method says in place of "select a network", or none.
+    off_the_network_clause: Option<String>,
     /// The adapters the catalogue admits under now, or none stated for every adapter the host
     /// qualifies: what the catalogue holds, kept beside its lock and written under it, so a caller
     /// can tell that nothing has to change without waiting for a synchronisation that holds the
@@ -469,6 +472,14 @@ impl CatalogueModule {
         )
     }
 
+    /// Has a confirmed method say `clause` where this host is not on the network because its route
+    /// to its services is closed, in place of telling the person to select a network.
+    #[must_use]
+    pub fn with_off_the_network_clause(mut self, clause: Option<String>) -> Self {
+        self.off_the_network_clause = clause;
+        self
+    }
+
     /// Opens the environment's catalogue, applying native bridges where `bridges` says, and asking
     /// `broker` what the workers hold live whenever a reclaim needs room.
     ///
@@ -518,6 +529,7 @@ impl CatalogueModule {
             catalogue: Arc::new(Mutex::new(catalogue)),
             environment_id,
             bridges,
+            off_the_network_clause: None,
             adapters_in_force: std::sync::Mutex::new(allowed),
             setting_adapters: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
@@ -1817,6 +1829,7 @@ impl CatalogueModule {
                     action_digest,
                     params.owner_confirmation.as_ref(),
                     "enrolment",
+                    self.off_the_network_clause.as_deref(),
                 )?;
                 let confirmed = Confirmed {
                     admission,
@@ -1935,6 +1948,7 @@ impl CatalogueModule {
                                     action_digest,
                                     proof,
                                     "installation",
+                                    self.off_the_network_clause.as_deref(),
                                 ) {
                                     Ok((confirmations, confirmed)) => (
                                         Some(Confirmed {
@@ -1967,7 +1981,12 @@ impl CatalogueModule {
                             Err(_) if proof.is_none() => (None, None),
                             Err(error) => return Err(error),
                         },
-                        (Some(_), None) => return Err(off_the_network("installation")),
+                        (Some(_), None) => {
+                            return Err(off_the_network(
+                                "installation",
+                                self.off_the_network_clause.as_deref(),
+                            ));
+                        }
                     };
                 let authority: &dyn Authority = match &confirmed {
                     Some(confirmed) => confirmed,
@@ -1999,7 +2018,7 @@ impl CatalogueModule {
                         if confirmations.is_none()
                             && error.code == ErrorCode::OwnerConfirmationRequired
                         {
-                            off_the_network("installation")
+                            off_the_network("installation", self.off_the_network_clause.as_deref())
                         } else {
                             error
                         }
@@ -2117,6 +2136,7 @@ impl CatalogueModule {
                     action_digest,
                     Some(&params.owner_confirmation),
                     "grant",
+                    self.off_the_network_clause.as_deref(),
                 )?;
                 let confirmed = Confirmed {
                     admission,
@@ -3035,8 +3055,9 @@ fn confirm<'a>(
     action_digest: Digest256,
     proof: Option<&kr_protocol::pairing::OwnerConfirmationProof>,
     subject: &str,
+    closed: Option<&str>,
 ) -> Answer<(&'a dyn OwnerConfirmations, ConfirmedAction)> {
-    let confirmations = confirmations.ok_or_else(|| off_the_network(subject))?;
+    let confirmations = confirmations.ok_or_else(|| off_the_network(subject, closed))?;
     // A catalogue action sends authority to no device and grants no session right. What it
     // changes is what this host will trust or run.
     let rights = kr_protocol::scalars::CanonicalSet::new();
@@ -3058,13 +3079,18 @@ fn confirm<'a>(
 }
 
 /// What a confirmed method answers on a host that is not on the network: it has no owner device to
-/// ask, whether or not the request carries a proof.
-fn off_the_network(subject: &str) -> ProtocolError {
+/// ask, whether or not the request carries a proof. `closed` says why the host is not on the
+/// network when its route to its services is closed.
+fn off_the_network(subject: &str, closed: Option<&str>) -> ProtocolError {
+    let reason = match closed {
+        Some(clause) => format!(": {clause}"),
+        None => "; select a network and restart it".to_owned(),
+    };
     ProtocolError::new(
         ErrorCode::HostNotConfigured,
         format!(
             "this {subject} needs an owner device's confirmation, and this host is not on the \
-             network, so it has none to ask; select a network and restart it"
+             network, so it has none to ask{reason}"
         ),
     )
 }

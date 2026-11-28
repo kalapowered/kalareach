@@ -865,3 +865,190 @@ async fn a_closed_route_is_the_reason_the_doctor_gives_for_a_service_it_does_not
         check_named(&checks, "mailbox-reader").detail()
     );
 }
+
+/// Clause S of the sentences a person reads, for the script `PAC_REASON` names.
+fn closed_clause() -> String {
+    format!(
+        "this host's daemon started with its route to services closed ({PAC_REASON}), so it sends \
+         nothing to a service until it starts again with a setting it can use; `kr doctor` says \
+         how"
+    )
+}
+
+/// Clause N, which the network sites add when the configuration selects no network.
+const NO_NETWORK_EITHER: &str = "; this host's configuration selects no network either";
+
+/// What a host that is not on the network says to the three requests that need an owner device and
+/// that a client at this machine can make: the owner's clock request (the host has an owner), a
+/// pairing invitation, and a catalogue enrolment. The daemon starts over `document` on a machine
+/// whose proxy settings are `settings`.
+async fn what_a_host_off_the_network_refuses(
+    document: &ConfigurationDocument,
+    settings: &std::sync::Arc<ScriptedSettings>,
+) -> (String, String, String) {
+    use base64::Engine as _;
+    use kr_protocol::catalogue as wire;
+    use kr_protocol::confirmation::ConfirmationSubject;
+    use kr_protocol::invitation::{
+        InviteGrantKind, InviteMode, PairInviteParams, PairInviteResult,
+    };
+    use kr_protocol::rights::ActionRight;
+
+    let machine = TempHost::create();
+    write_document(&machine.environment(), document);
+    let controller = start_following(&machine, settings).await;
+    assert!(
+        controller.network_guard().is_none(),
+        "the host is not on the network"
+    );
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let environment_id = machine.environment_id();
+
+    let pairing = net_support::pairing::mutate::<_, PairInviteResult>(
+        environment_id,
+        &mut client,
+        Method::PairInvite,
+        &PairInviteParams {
+            mode: InviteMode::Direct,
+            grant_kind: InviteGrantKind::SessionInvitation,
+            proposed_grant: net_support::proposal(&[ActionRight::SessionView]),
+        },
+    )
+    .await
+    .expect_err("a host that is not on the network pairs nothing");
+    assert_eq!(pairing.code, ErrorCode::HostNotConfigured, "{pairing:?}");
+
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/plugins/catalogue/development");
+    let directory = |name: &str| {
+        url::Url::from_directory_path(
+            std::fs::canonicalize(fixture.join(name)).expect("the fixture's directory"),
+        )
+        .expect("an absolute path")
+        .to_string()
+    };
+    let defaults = kr_plugin_sdk::limits::RepositoryBudgets::defaults();
+    let enrolment = wire::CatalogueAddParams {
+        environment_id,
+        catalogue_id: "development".to_owned(),
+        kind: wire::CatalogueKind::Local,
+        metadata_url: directory("metadata"),
+        targets_url: directory("targets"),
+        root: base64::engine::general_purpose::STANDARD
+            .encode(std::fs::read(fixture.join("root.json")).expect("a trust root")),
+        budgets: wire::CatalogueBudgets {
+            metadata_bytes: defaults.metadata_bytes,
+            metadata_entries: defaults.metadata_entries,
+            retained_generations: defaults.retained_generations,
+            retained_metadata_bytes: defaults.retained_metadata_bytes,
+            payload_cache_bytes: defaults.payload_cache_bytes,
+            full_offline_mirror: false,
+        },
+        ceiling: Vec::new(),
+        owner_confirmation: Nullable::null(),
+    };
+    let catalogue = client
+        .mutate(
+            Method::CatalogueAdd,
+            ActionId::new(kr_ipc::new_uuid()),
+            target(environment_id),
+            &enrolment,
+        )
+        .await
+        .expect("the request reaches the daemon")
+        .expect_err("a host that is not on the network adopts no root");
+    assert_eq!(
+        catalogue.code,
+        ErrorCode::HostNotConfigured,
+        "{catalogue:?}"
+    );
+
+    // The host has an owner, whose device would be the only one to confirm its clock.
+    let registry = rusqlite::Connection::open(machine.environment().registry_database())
+        .expect("opens the registry");
+    registry
+        .busy_timeout(Duration::from_secs(10))
+        .expect("waits for the daemon's own use");
+    registry
+        .execute(
+            "INSERT INTO host_owner (id, how, established_at_ms) VALUES (0, 'migrated', 1)",
+            [],
+        )
+        .expect("the host has an owner");
+    let clock = net_support::pairing::request(
+        environment_id,
+        &mut client,
+        ConfirmationSubject::EstablishClock,
+    )
+    .await
+    .expect_err("a host that is not on the network asks for no confirmation");
+    assert_eq!(clock.code, ErrorCode::HostNotConfigured, "{clock:?}");
+    (clock.message, pairing.message, catalogue.message)
+}
+
+/// KR-REQ-10.02: a request that needs an owner device, made to a host whose route is closed, is
+/// refused with the reason of the closure, and with a word on the configuration when that selects
+/// no network either; a host that is open and selects no network keeps its own sentence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_route_is_the_reason_a_request_that_needs_an_owner_device_is_refused() {
+    let clause = closed_clause();
+    let sentences = |closed: &str| {
+        [
+            (
+                "the owner's clock request",
+                format!(
+                    "this host has an owner, whose device is the only thing that can confirm \
+                     its clock, and this host is not on the network: {closed}"
+                ),
+            ),
+            (
+                "a pairing",
+                format!("this host is not on the network, so it pairs nothing: {closed}"),
+            ),
+            (
+                "a confirmed method",
+                format!(
+                    "this enrolment needs an owner device's confirmation, and this host is not \
+                     on the network, so it has none to ask: {closed}"
+                ),
+            ),
+        ]
+    };
+
+    // A closed route over a configuration that selects the network: S alone.
+    let mut document = following();
+    document.network.enabled = Nullable::some(true);
+    let (clock, pairing, catalogue) =
+        what_a_host_off_the_network_refuses(&document, &ScriptedSettings::pac()).await;
+    for ((site, expected), said) in sentences(&clause)
+        .into_iter()
+        .zip([clock, pairing, catalogue])
+    {
+        assert_eq!(said, expected, "{site}, closed with the network selected");
+    }
+
+    // A closed route over a configuration that selects no network: S and N.
+    let (clock, pairing, catalogue) =
+        what_a_host_off_the_network_refuses(&following(), &ScriptedSettings::pac()).await;
+    for ((site, expected), said) in sentences(&format!("{clause}{NO_NETWORK_EITHER}"))
+        .into_iter()
+        .zip([clock, pairing, catalogue])
+    {
+        assert_eq!(said, expected, "{site}, closed with no network selected");
+    }
+
+    // An open route over a configuration that selects no network keeps the sentences of today.
+    let direct = ScriptedSettings::of(Raw::MacOs(MacOsSettings::default()));
+    let (clock, pairing, catalogue) =
+        what_a_host_off_the_network_refuses(&following(), &direct).await;
+    for (said, own) in [
+        (&clock, "select a network and restart it"),
+        (&pairing, "select a network and restart it"),
+        (&catalogue, "select a network and restart it"),
+    ] {
+        assert!(
+            said.ends_with(own) && !said.contains("route to services closed"),
+            "an open host says its own: {said}"
+        );
+    }
+}
