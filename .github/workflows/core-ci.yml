@@ -2845,10 +2845,11 @@ jobs:
   # and then the application started on an emulator, with the native library's own cases run there
   # beside it. The minified release a store ships is built and read back as well, since only it
   # shows what the minifier does to the classes that native code finds by name. The job above lints
-  # Rust and builds nothing, and the unit tests of the phone's Kotlin run in the nightly report; a
-  # library that links but does not load, a plugin the system cannot instantiate and a page that
-  # never opens all pass those. The emulator is the Android SDK's own, started with the hardware
-  # acceleration a hosted Linux runner offers.
+  # Rust and builds nothing, and the unit tests of the phone's Kotlin, which this job runs in its
+  # last step with no device, load no library and open no page; a library that links but does not
+  # load, a plugin the system cannot instantiate and a page that never opens all pass those. The
+  # emulator is the Android SDK's own, started with the hardware acceleration a hosted Linux runner
+  # offers.
   #
   # No cache is saved: the repository's caches are at their limit, and a cache saved here would
   # take the room of one every other job restores. The job's time is the cost of that, and so is
@@ -2879,13 +2880,15 @@ jobs:
   # of 240 seconds (the install's four, seven waits and the two looks after them) and 30 for its
   # clean-up, and a run that waits that long should still reach its own error line and keep the
   # device's log; the 6.5 minutes over are for the device's creation and the library's cases, which
-  # took 4.7 minutes in all in the longest of 63 runs. All the limits add up to 226 of the job's 229
-  # minutes, which leaves 3 for the set-up and clean-up that no step limit counts. The whole job
-  # took 42.4 minutes at most (run 45051604117).
+  # took 4.7 minutes in all in the longest of 63 runs. The step that runs the application's Kotlin
+  # unit tests has 20: one Gradle process that compiles one module and runs its cases, which need
+  # no device, in the project that the builds before it have already run. All the limits add up to
+  # 246 of the job's 249 minutes, which leaves 3 for the set-up and clean-up that no step limit
+  # counts. The whole job took 42.4 minutes at most (run 45051604117).
   android-app:
     name: android-app
     runs-on: ubuntu-24.04
-    timeout-minutes: 229
+    timeout-minutes: 249
     steps:
       # The runner arrives with toolchains this project never uses; the Android SDK stays, with the
       # emulator and a system image to be added to it.
@@ -3246,6 +3249,22 @@ jobs:
           sleep 600
           echo "the second run of the build"
           build
+
+      # The unit tests of the phone's Kotlin: the cases of the `krnative` module, which run on the
+      # Java virtual machine and need no device, among them the ones that read a pairing code from an
+      # image. They run on the JDK the builds above use, in the same Gradle project and with the
+      # fetch settings written above; the script prints the Gradle and the Java version it ran on.
+      # A refused fetch is tried again by those settings only: this step has no second run of its
+      # own. The JUnit files are written under the evidence directory, which the upload below keeps.
+      # It runs whatever the builds did, so that each answer is read on its own.
+      - name: Run the application's Kotlin unit tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          bash scripts/android-unit-tests.sh --results="$kr_artifacts/android-app/unit-tests"
 
       # What a cache of this job would hold, which the job saves none of: the target directory, the
       # registries and the package store as the disk report lists them, and Gradle's home.
