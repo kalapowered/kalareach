@@ -73,9 +73,8 @@ describe('the state one capability is shown as', () => {
       not_tested: 'not_checked'
     }
     for (const [reported, shown] of Object.entries(states)) {
-      expect(
-        displayState(record('desktop.screen_capture', reported as CapabilityRecord['state']), NOT_OFFERED)
-      ).toBe(shown)
+      const result = displayState(record('desktop.screen_capture', reported as CapabilityRecord['state']), NOT_OFFERED)
+      expect(result).toBe(shown)
     }
     // The same states from a question put to the platform are not the result of any check.
     expect(
