@@ -1912,7 +1912,7 @@ A desktop is not a permission. Screen capture and input injection each need an o
 permission that selecting a desktop does not carry, and `environment.capabilities` answers each of
 them separately, in the shared capability-evidence shape, saying what produced the answer and what
 makes it stale. No read there performs the operation a capability is: a platform query can refuse
-either of them and cannot establish one, so an answer nothing has run says exactly that. The owner
+either of them and cannot establish one, so an answer that no check produced says exactly that. The owner
 asks for the operations with `environment.capabilities.check`, which `docs/host/platforms.md` describes. There is no
 general desktop-control interface here either: desktop automation means the user's own tools running
 in the selected context under the permissions they were granted.
@@ -1969,7 +1969,7 @@ refusal in one; a
 refusal by a file's own permissions, or by a protection that no grant is known for, says so
 instead. `desktop_unavailable` is a desktop that is not
 there to act on, and a check that ran on a desktop that is there and did not get far enough says
-that instead. A capability nothing has performed the operation for says so, and that is an answer
+that instead. A capability the host holds no result of a check for says so, and that is an answer
 rather than a failure: it means nothing is known either way, which is different from knowing it
 cannot be done.
 
