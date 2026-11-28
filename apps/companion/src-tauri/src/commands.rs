@@ -3521,7 +3521,7 @@ impl<'a> Handed<'a> {
 /// answers with the verified attachment handle.
 ///
 /// The platform gave the file to the page rather than a path to this process, so the page hands
-/// over the bytes, raw, as the call's body, or on Android as base64 text (see [`Handed`]); the
+/// over the bytes, raw, as the call's body, or on Android as base64 text (see `Handed`); the
 /// file's name and what the upload is about come in two headers. The bytes go through the same
 /// upload a dropped file does, bounded by [`crate::transfers::MAX_HANDED_BYTES`].
 #[tauri::command]
