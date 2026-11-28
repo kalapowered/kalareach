@@ -969,6 +969,16 @@ mod tests {
         assert_eq!(helper_refusal(&program), None, "a regular file is read");
         assert!(helper_refusal("").is_some(), "no name");
         assert!(helper_refusal("kr-worker").is_some(), "a relative name");
+        // A relative name of a file that is there, where the case runs, is refused as well: the
+        // host's working directory is not this application's, so the name means another file.
+        assert!(
+            std::path::Path::new("Cargo.toml").is_file(),
+            "the case's premise: the package's own manifest is there to name"
+        );
+        assert!(
+            helper_refusal("Cargo.toml").is_some(),
+            "a relative name of a file that exists"
+        );
         assert!(
             helper_refusal("[path withheld, 22 bytes]").is_some(),
             "what a paired host is sent instead of a path"
@@ -1153,8 +1163,10 @@ mod tests {
         let own = signed();
         assert_eq!(helper_verdict(path, &own, &signed()), None);
 
+        // A verdict that says nothing is an empty sentence, which none of the sentences below is
+        // found in: a worker that is wrongly called stable fails the assertion that names it.
         let said = |own: &Signature, helper: &Signature| {
-            helper_verdict(path, own, helper).expect("this identity is not stable")
+            helper_verdict(path, own, helper).unwrap_or_default()
         };
         let other_team = Signature {
             team: Some("ZZZZZ99999".to_owned()),
