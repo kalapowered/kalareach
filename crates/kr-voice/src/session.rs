@@ -309,7 +309,11 @@ impl VoiceSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interpret::PromptBody;
+    use kr_protocol::agent::{AgentMutationTarget, AgentSubject};
+    use kr_protocol::ids::{AgentBindingRevision, ApplicationInstanceId};
     use kr_protocol::scalars::Uuid;
+    use kr_protocol::voice::VoiceDelegationId;
 
     fn voice_session(byte: u8) -> VoiceSessionId {
         VoiceSessionId::new(Uuid::from_bytes([byte; 16]))
@@ -366,6 +370,64 @@ mod tests {
         assert!(sessions.is_empty());
         // Nothing in this registry closes a terminal session, and nothing here can.
         assert!(sessions.of_device(voice_session(1), device(2)).is_err());
+    }
+
+    /// A draft for session 5, as a composition's host answer would hold it.
+    fn a_draft() -> Draft {
+        Draft {
+            text: PromptBody::new("fix the tests").expect("a prompt body"),
+            destination: session(5),
+            number: 1,
+            delegation_id: VoiceDelegationId::new("item_one").expect("an opaque identifier"),
+            offset_ms: 3_000,
+            stored_at_ms: 3_500,
+            readback_bytes: 40,
+            target: AgentMutationTarget {
+                subject: AgentSubject {
+                    session_id: session(5),
+                    application_instance_id: ApplicationInstanceId::new(Uuid::from_bytes([7; 16])),
+                },
+                binding_revision: AgentBindingRevision::new(3),
+            },
+        }
+    }
+
+    #[test]
+    fn a_composition_in_flight_holds_no_draft_once_its_voice_session_stops() {
+        let mut sessions = VoiceSessions::new();
+        started(&mut sessions);
+        let live = sessions
+            .begin_composition(voice_session(1), device(2), 3_000)
+            .expect("the voice session is live")
+            .expect("the first composition begins");
+        assert!(
+            sessions.hold_draft(voice_session(1), live, a_draft()),
+            "a live voice session holds the draft of its newest composition"
+        );
+        let generation = sessions
+            .begin_composition(voice_session(1), device(2), 6_000)
+            .expect("the voice session is live")
+            .expect("a later composition begins");
+        sessions.stop(voice_session(1), device(2)).expect("stopped");
+        assert!(
+            !sessions.hold_draft(voice_session(1), generation, a_draft()),
+            "the host's answer after the call ended holds nothing"
+        );
+    }
+
+    #[test]
+    fn a_composition_in_flight_holds_no_draft_once_its_grant_is_revoked() {
+        let mut sessions = VoiceSessions::new();
+        started(&mut sessions);
+        let generation = sessions
+            .begin_composition(voice_session(1), device(2), 3_000)
+            .expect("the voice session is live")
+            .expect("the composition begins");
+        assert_eq!(sessions.stop_under(grant(4)).len(), 1);
+        assert!(
+            !sessions.hold_draft(voice_session(1), generation, a_draft()),
+            "the host's answer after the grant was revoked holds nothing"
+        );
     }
 
     #[test]
