@@ -627,9 +627,10 @@ A test result is what this host observed, and nothing a caller reports.
   the bounds of a capture and the rules for what a version may hold, that is stored as a version of
   its own, which is a reading and not an attestation. When the copy cannot be read back, or a file
   outside the declared outputs that the reading found has a modification time in a later millisecond
-  than the closure of the session, no version is stored (the files a reading did store stay in the
-  content store); a change after the closure that leaves no such time, such as a deletion, cannot be
-  told from a change the suite made.
+  than the closure of the session, no version is stored, whatever else the copy holds, so that a
+  file written after the run ended, which the run did not use, never becomes the newest version of
+  the change set (the files a reading did store stay in the content store); a change after the
+  closure that leaves no such time, such as a deletion, cannot be told from a change the suite made.
 * **The result is bound to its run.** Reading the copy when it is made and again when the suite has
   ended is not enough. A suite that changes a file, tests the change and puts the file back, bytes
   and modification time included, leaves a copy that reads as the version. So the host also records,
@@ -644,23 +645,49 @@ A test result is what this host observed, and nothing a caller reports.
   although the copy reads as the version. A file made and removed again counts, because it moves the
   change time of the directory it was in. Two checks make equal records mean what they say. The
   filesystem has to be one whose change times this host knows to be kept (ext2 to ext4, XFS, Btrfs,
-  tmpfs, overlayfs, F2FS and ZFS on Linux; APFS on macOS), and on any other the result is
-  indeterminate. And before the suite starts the host waits, for up to three seconds, until the
-  filesystem's own clock has passed the newest change time it recorded, so that a change made in the
-  same tick as the record still shows. The record is kept in the daemon's memory by the dispatch
+  overlayfs, F2FS and ZFS on Linux; APFS on macOS), and on any other the result is indeterminate;
+  tmpfs is refused too, in words of its own, because it records no time for a store through a shared
+  mapping whose page was first read through the mapping (measured on Linux). On a refused filesystem
+  the host also makes none of the directories above a declared output, and every result of that
+  suite is indeterminate. And before the suite starts the host waits, for up to three seconds, until
+  the filesystem's own clock has passed the newest change time it recorded, so that a change made in
+  the same tick as the record still shows. The record is kept in the daemon's memory by the dispatch
   that waits for the session, so a daemon that stops while the suite runs records no result at all.
   A platform that keeps no such record has none, and a result there is indeterminate. The record
-  shows that nothing in the copy was written while the suite ran. It does not show what the suite
-  read, which can be anything on the machine. Nor does it show a write through a shared mapping that
-  the platform has not yet recorded when the result is recorded. Linux records a store through a
-  mapping when the store faults: on a filesystem that tracks writes to a mapping (ext4, measured)
-  at the first store to a clean page, and on tmpfs only when that store is the page's first access
-  through the mapping. A page made writable before the record can take later stores with no new
-  fault and no change of time, so a mapping made before the record is not shown. macOS records a
-  store when the mapping is released, so a mapping released before the session ends is shown; a
-  writable mapping released without a store counts as a write there, and the result attests no
-  version. Nor does it show a write by a process that outlives the session, or a system clock set
-  back by an account allowed to set it.
+  shows that nothing in the copy was written while the suite ran, as far as the platform records and
+  reports it; the host does not look for what they leave out. It does not decide what the result
+  says about a copy that holds something other than the version: the host reads every file at the
+  end, hashes it and compares it with the version, and a copy that differs is recorded as a derived
+  version by what it holds, whatever the record or the watcher showed. The exceptions are a file
+  dated later than the closure of the session and a copy that cannot be read completely, which
+  store no version, as said above. What the record is for is the copy that reads as the version, and
+  a change that was put back leaves the same bytes at every moment the host reads, so no digest
+  taken then could show it. These limits count, each as far as it is stated here:
+  * What the suite read. A suite can read anything else on the machine, or copy the tree somewhere
+    else, change the copy and test that.
+  * A store through a shared mapping that the platform has not recorded when the result is recorded.
+    Linux records a store through a mapping when the store faults, at the first store to a clean
+    page on a filesystem that tracks writes to a mapping. That was measured on ext4. XFS, Btrfs,
+    F2FS and ZFS are trusted for it without a measurement, and so is overlayfs: one whose upper
+    layer is on tmpfs reports itself as overlayfs, so it is not refused, and a store there can have
+    the fault tmpfs has. A page made writable before the record can take later stores with no new
+    fault and no change of time, on every one of them; only a process that is not part of the run
+    can have made such a mapping, since the copy is new, but the host does not look for one. macOS
+    records a store when the mapping is released, so a mapping released before the session ends is
+    shown, and a writable mapping released without a store counts as a write there, and the result
+    attests no version. A mapping that a process which left the session still holds when the result
+    is recorded is not shown, and the host does not look for such a holder.
+  * On macOS, for a suite that declares an output, a loss that FSEvents does not announce. A suite
+    that declares none has no watcher, and the stamps alone decide it. The declared outputs below
+    say which changes only the watcher's reports show: a name made and removed beside an output, a
+    parent's mode, owner, flags, access list, times and extended attributes that are changed and put
+    back or left changed, a parent inside a parent moved away and back, the copy moved away and back
+    where it is a parent, and a report that arrives after the host's marker.
+  * A write after the record is taken: by a process that outlives the session, or after an entry was
+    read at the end and before the whole result is recorded (each entry is read once, and a derived
+    version is read file by file, not as one snapshot of the tree). Such a write is a change after
+    the run, which is not what the result is about.
+  * A system clock set back by an account allowed to set it.
 * **Declared outputs.** A suite may declare paths it intends to write, other than its source, such
   as a build directory. These paths are not compared. Each one that is there is recorded in one
   reference, in path order, found through handles that follow no link and stay on the copy's mount.
