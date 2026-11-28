@@ -14,10 +14,8 @@
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_ipc::paths::HostPaths;
-use kr_protocol::envelope::ActionTarget;
-use kr_protocol::ids::{EnvironmentId, SessionEpoch};
+use kr_protocol::ids::EnvironmentId;
 use kr_protocol::method::Method;
-use kr_protocol::scalars::Nullable;
 use kr_protocol::session_external::{SessionExternalStartParams, SessionExternalStartResult};
 
 use crate::cli::{ExternalCommand, ExternalStartArguments};
@@ -68,13 +66,7 @@ async fn start(paths: &HostPaths, arguments: ExternalStartArguments, json: bool)
         .transpose()?;
     let (known, descriptor) = crate::resolve::find(paths, &selector, wanted)?;
     let mut worker = crate::resolve::open_worker(&descriptor, crate::build_id()).await?;
-    let target = ActionTarget {
-        environment_id: known.environment_id,
-        session_id: Nullable::some(descriptor.session_id),
-        session_epoch: Nullable::some(SessionEpoch::V1),
-        application_instance_id: Nullable::null(),
-        agent_binding_revision: Nullable::null(),
-    };
+    let target = crate::attach::target(&descriptor);
     let params = SessionExternalStartParams {
         session_id: descriptor.session_id,
         program,

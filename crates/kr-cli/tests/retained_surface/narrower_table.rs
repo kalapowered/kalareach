@@ -811,8 +811,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "run",
                 kinds: &[SightKind::Target],
-                now: "dac77ba41d7407f8f4f143f23743def2f9fcc68922118dbf10d2e96f9c72118a",
-                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers, a bridge or the desktop checks; no text of `kr_cli` names one of the six, and none sets an application instance.",
+                now: "fab98d8704f00d2c5633291a735718b9307686d96ed2aef74bc4e86867e7ccfe",
+                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers, a bridge, the desktop checks or a program started outside a session; no text of `kr_cli` names one of the six, and none sets an application instance.",
             },
             Account {
                 krate: "kr_cli",
