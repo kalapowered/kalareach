@@ -39,6 +39,12 @@ enum Answer {
     Fails(ErrorCode),
     /// The service fails with `code` once `gate` says so.
     FailsAfter(ErrorCode, tokio::sync::oneshot::Receiver<()>),
+    /// The task that carries the start dies once `gate` says so, while the service holds the
+    /// start's request: the one way a start's task is still lost, since its caller's going does
+    /// not end it.
+    Dies {
+        gate: tokio::sync::oneshot::Receiver<()>,
+    },
     /// The service answers with the call `call`, once `gate` says so, as the call an earlier
     /// attempt made when `replayed`.
     Call {
@@ -189,6 +195,10 @@ impl VoiceProviderService for ServiceScript {
                         "the service could not say what became of the start".into(),
                     ))
                 }
+                Answer::Dies { gate } => {
+                    let _ = gate.await;
+                    panic!("the start's task is lost while the service holds its request");
+                }
                 Answer::Call {
                     call,
                     replayed,
@@ -304,6 +314,18 @@ fn starting_under(
         )
         .await
     })
+}
+
+/// Waits until the coordinator counts no start as running: the task of a start that was lost is
+/// gone, and its device is free to start again. The wait is on that condition and ends at a bound.
+async fn until_no_start_is_running(controller: &Controller) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while controller.voice().coordinator().account_calls_open() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the lost start's task ends");
 }
 
 fn hold_of(controller: &Controller, actor_id: &ActorId) -> Option<crate::voice_start_holds::Row> {
@@ -804,19 +826,17 @@ async fn a_start_the_hold_refused_is_told_the_same_refusal_when_it_is_sent_again
     world.serving.abort();
 }
 
-/// KR-REQ-23.24: a start whose task is dropped while the service holds its request leaves the
+/// KR-REQ-23.24: a start whose task is lost while the service holds its request leaves the
 /// device held: the claim is unfinished, a repeat of the action is told it cannot be said what
-/// came of it, and a fresh start is refused in the hold's words without asking the service.
+/// came of it, and a fresh start is refused in the hold's words without asking the service. A
+/// start runs on a task of its own, which its caller's going does not end, so the case loses that
+/// task the way it can still be lost: it dies while the service holds the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_start_whose_task_is_dropped_holds_the_device() {
-    let (keep_waiting, gate) = tokio::sync::oneshot::channel();
+    let (lose_the_task, gate) = tokio::sync::oneshot::channel();
     let (world, service, device_id, actor_id, params) = with_service(
         vec![
-            Answer::Call {
-                call: "call-1",
-                replayed: false,
-                gate: Some(gate),
-            },
+            Answer::Dies { gate },
             // A host that wrongly admits the fresh start gets this call and fails the case at the
             // refusal it expects, not at an empty script.
             Answer::Call {
@@ -840,6 +860,12 @@ async fn a_start_whose_task_is_dropped_holds_the_device() {
             .expect_err("the task was dropped")
             .is_cancelled()
     );
+    assert!(
+        controller.voice().coordinator().account_calls_open(),
+        "the start goes on after its caller was dropped"
+    );
+    lose_the_task.send(()).expect("the service waits");
+    until_no_start_is_running(&controller).await;
 
     let repeated = starting_under(&controller, actor_id.clone(), device_id, mutation.clone())
         .await
@@ -867,26 +893,19 @@ async fn a_start_whose_task_is_dropped_holds_the_device() {
         hold_of(&controller, &actor_id).map(|row| row.action),
         Some(mutation.action_id)
     );
-    drop(keep_waiting);
     world.serving.abort();
 }
 
 /// KR-REQ-23.24: the hold is written before the service answers, so it survives a restart of the
 /// daemon over the same state: the fresh daemon refuses a start that names nothing in the hold's
-/// words and does not ask the service.
+/// words and does not ask the service. A start runs on a task of its own, which holds the daemon
+/// until the task ends, and a restart ends it, so the case loses that task while the service holds
+/// the request, which leaves the start unanswered, and then replaces the daemon.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_keeps_a_hold_written_before_the_answer() {
-    let (keep_waiting, gate) = tokio::sync::oneshot::channel();
-    let (world, service, device_id, actor_id, params) = with_service(
-        vec![Answer::Call {
-            call: "call-1",
-            replayed: false,
-            gate: Some(gate),
-        }],
-        true,
-        65,
-    )
-    .await;
+    let (lose_the_task, gate) = tokio::sync::oneshot::channel();
+    let (world, service, device_id, actor_id, params) =
+        with_service(vec![Answer::Dies { gate }], true, 65).await;
     let mutation = voice_mutation_of(Method::VoiceStart, world.environment_id, &params);
     let making = starting_under(
         &world.controller,
@@ -897,7 +916,8 @@ async fn a_restart_keeps_a_hold_written_before_the_answer() {
     service.a_start_arrives().await;
     making.abort();
     let _ = making.await;
-    drop(keep_waiting);
+    lose_the_task.send(()).expect("the service waits");
+    until_no_start_is_running(&world.controller).await;
 
     let world = restarted(world).await;
     let controller = Arc::clone(&world.controller);
