@@ -225,6 +225,22 @@ jobs:
           fi
           tmux -V
 
+      # The agents' end-to-end crate runs the lines it types at a shell in a real zsh, in the cases of
+      # its session-environment checks. They stand down where the host has no zsh and no managed
+      # shell package, and pass, which would let a runner without a zsh return them unrun. The runner
+      # image lists no zsh, so it is installed when the runner does not have one, and the step fails
+      # if there is still none, so the Test step below runs them. The install's deadline is 5
+      # minutes.
+      - name: Install zsh
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if ! command -v zsh > /dev/null; then
+            bash scripts/apt-install.sh --deadline 300 zsh
+          fi
+          zsh --version
+          test -x /usr/bin/zsh
+
       # Five checks mount a user-space filesystem on a directory and look at it from the code under
       # test: three removals and a daemon start that meet a mount whose server never answers, and a
       # daemon start that meets one whose server has stopped. The mount is made through the setuid
