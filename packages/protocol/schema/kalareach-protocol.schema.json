@@ -25453,6 +25453,17 @@
           "default": null,
           "description": "The Pkarr server this host resolves peers from."
         },
+        "platform_proxy": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether this host follows the proxy this machine's own settings name when\n`network.proxy_url` names none: on macOS the network settings, on Windows the user's\nInternet settings. It governs the same routes as `network.proxy_url`. This host reads no\nproxy setting on Linux, where a proxy is named in `network.proxy_url`. Absent means\nfalse, and an absent key is not written. It is this machine's own choice: no invitation\nor host bundle carries it."
+        },
         "proxy_url": {
           "anyOf": [
             {
@@ -44951,7 +44962,7 @@
             }
           ],
           "default": null,
-          "description": "The broker's origin: an absolute `https` address, or an `http` one on `localhost`,\n`127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path, no trailing\nslash and no port its scheme already implies. An `http` origin cannot be combined with\n`network.proxy_url`, because a proxy would carry the account token in clear text."
+          "description": "The broker's origin: an absolute `https` address, or an `http` one on `localhost`,\n`127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path, no trailing\nslash and no port its scheme already implies. An `http` origin cannot be combined with\n`network.proxy_url` or with `network.platform_proxy` set to true, because a proxy would\ncarry the account token in clear text."
         }
       },
       "type": "object"
