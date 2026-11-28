@@ -429,7 +429,12 @@ async fn an_own_key_start_the_registry_refuses_after_the_hold_row_leaves_no_row_
         the_registry_is(&daemon, RegistryState::Idle)
     })
     .await;
-    let _ = started(second.start().await);
+    let admitted = second.start().await;
+    assert!(
+        admitted.is_ok(),
+        "the next start is admitted once the row is gone and the registry is idle: {admitted:?}"
+    );
+    let _ = started(admitted);
     assert_eq!(
         daemon.stand_in.recorded().creates.len(),
         2,
