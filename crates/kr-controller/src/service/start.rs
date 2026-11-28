@@ -2276,7 +2276,9 @@ impl Controller {
         &self.started
     }
 
-    /// The route `started` selects, read as the network endpoint reads it.
+    /// The route `started` selects, read as the network endpoint reads it: closed, or through the
+    /// proxy the document names or the one this host follows from its machine's settings, with the
+    /// login stored for that proxy, or direct.
     pub(super) fn outbound_of(started: &crate::config::Started) -> Result<crate::config::Outbound> {
         use crate::config::Outbound;
 

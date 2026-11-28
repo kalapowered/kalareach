@@ -6821,11 +6821,12 @@ pub mod configuration {
     /// than a choice about it. The network variable is read by the endpoint's library, which
     /// offers no way not to: on Windows the endpoint's resolver reads the hosts file under
     /// `SystemRoot`. It moves where a lookup goes; it chooses no relay, no service and no trust.
-    /// No proxy variable is read: with no proxy selected, iroh's relay latency probe and
-    /// captive-portal check are built with no proxy, and the Pkarr clients and the resolver are
+    /// No proxy variable is read: with no proxy selected or followed, iroh's relay latency probe
+    /// and captive-portal check are built with no proxy, and the Pkarr clients and the resolver are
     /// this build's own and take none.
     ///
-    /// Every network selection, the proxy included, the voice broker's origin, the managed
+    /// Every network selection, the proxy and the switch that follows this machine's own proxy
+    /// setting included, the voice broker's origin, the managed
     /// storage service's origin, the authority feed's origin, the mailbox service's origin and the
     /// relay lease service's origin are this host's configuration document's
     /// ([`NetworkSelection`], [`VoiceSelection`], [`StorageSelection`], [`AuthoritySelection`],

@@ -582,4 +582,4 @@ names | kr_worker::privacy::Unavailable::new
 names | kr_worker::pty::command_line
 names | kr_worker::session_group::identities
 names | kr_worker::session_group::service_of
-crates/kr-controller/src/net/proxy_login.rs | Watch::start | tokio::spawn | async{check} | 1 | request | 35 | bound(guard at crates/kr-controller/src/net/proxy_login.rs:259); the watch's drop aborts the task that waits for a refused login or a failed request, and the controller holds the watch until it is dropped
+crates/kr-controller/src/net/proxy_login.rs | Watch::start | tokio::spawn | async{check} | 1 | request | 35 | bound(guard at crates/kr-controller/src/net/proxy_login.rs:260); the watch's drop aborts the task that waits for a refused login or a failed request, and the controller holds the watch until it is dropped
