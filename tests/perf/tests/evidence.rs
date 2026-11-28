@@ -16,7 +16,9 @@
 //! A run that a time-out or a cancel ends keeps what its measurements had recorded: each record
 //! reaches the caller's directory as soon as its measurement ends, and the script's exit trap
 //! appends what is left when the script ends of its own accord or by TERM, INT or HUP (the last two
-//! by traps of their own, so that a newer bash cannot end the script first); KILL runs no trap.
+//! by traps of their own: the HUP trap stops a newer bash from ending the script before the exit
+//! trap runs, while INT ran the exit trap on every bash that was measured, trap or none, so the
+//! INT case holds the behaviour and no case holds the INT trap); KILL runs no trap.
 //! These checks end a run inside a measurement, by TERM, INT and HUP, which run the trap, and by
 //! KILL, which does not, with a stand-in measurement that stops after it has recorded. A check that
 //! ends a run signals the process group of the script it started, by the script's own process

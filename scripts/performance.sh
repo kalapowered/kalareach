@@ -140,9 +140,20 @@ echo
 # measurement ends, so that a run that a time-out or a cancel cuts keeps the records of every
 # measurement that had ended. The exit trap appends what the cut one had recorded when the script
 # ends of its own accord or by TERM, and so does the end of the survivor check, before the run
-# root goes. INT and HUP have traps of their own that end the script, so the exit trap runs for
-# them under every bash: a newer bash can end the script on HUP before it runs the exit trap. KILL
-# runs no trap: the cut measurement's records then stay in the run root.
+# root goes. INT and HUP have traps of their own that end the script, so that the exit trap runs
+# for them where the script starts with those two signals not ignored: a shell cannot trap a
+# signal that it inherits as ignored, and then the signal does nothing to it. A newer bash can end
+# the script on HUP before it runs the exit trap, and the HUP trap stops that. INT ran the exit
+# trap on every bash that was measured, trap or none, so the INT trap, as far as it is read,
+# changes only how the script ends: with status 130, not killed by the signal. KILL runs no trap:
+# the cut measurement's records then stay in the run root.
+#
+# Only the end of the survivor check removes the run root, and only when no process of this run is
+# left and the records are kept. A run that a signal ends, and one that stops before that check (a
+# build that fails), leaves the run root in the temporary folder. Its name is the reader's name
+# for an evidence directory, but the records of the measurements that ended are in the caller's
+# directory, and the exit trap moves there what it finds in the run root (KILL leaves the cut
+# measurement's records in it).
 #
 # The run root is a directory that the reader makes for this run, in the temporary folder as the
 # reader reads and checks it. The reader runs in a subshell with the variable not set, so that it
@@ -183,7 +194,7 @@ keep_evidence() {
 }
 trap keep_evidence EXIT
 # The exit trap runs for INT and HUP through these, whatever the shell's version does with the
-# signal by itself.
+# signal by itself, where the script did not inherit the signal as ignored.
 trap 'exit 130' INT
 trap 'exit 129' HUP
 
