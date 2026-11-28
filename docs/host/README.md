@@ -902,7 +902,7 @@ what the platform said:
 | Read | What the device gets instead |
 | --- | --- |
 | `environment.list` | the operating-system user as a name's class and length; the runtime and state directories as a path's; a label written again as `environment <prefix> on <platform>`, because the owner's label names the account |
-| `host.info` | the name the platform shows for a sleep assertion and its reason for withholding one as their class and length; the facility the boot identity is read from, with none of its bytes; the build named in full only when it parses as one of this product's builds |
+| `host.info` | the name the platform shows for a sleep assertion and its reason for withholding one as their class and length; the facility the boot identity is read from, with none of its bytes; the program the host starts as a worker (`worker_program`) as a path's class and length; the build named in full only when it parses as one of this product's builds |
 | `environment.capabilities` | the capability evidence, the desktop context and the persistence table on the same terms as a support bundle |
 | `host.doctor` | the checks and the effective configuration on the same terms as a support bundle |
 
@@ -921,6 +921,13 @@ privacy mode off and when it is waiting for the daemon to start again after a pa
 change part way. While the host says it is in the process of changing its privacy mode, devices will
 see it as if it was private. Older builds of the host do not have the `privacy` member in
 `host.info`.
+
+`host.info` also names the program the host starts as a worker, in an optional `worker_program`
+member. The owner's own socket is answered with the absolute path, as the host resolved it when it
+started, and a paired device with that path's class and length, since the path says where the
+host's files are. The member names a file and says nothing of what the file is: a reader that wants
+to know checks the file itself, and the application on the same machine does so for the setup
+assistant (the signature of the file, on macOS). A host of an earlier release has no such member.
 
 The allowlist walk above has all four answers as roots, so a field added to one fails the build's
 own tests until it is classed.

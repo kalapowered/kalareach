@@ -484,6 +484,7 @@ mod tests {
             machine: None,
             privacy,
             default_shell_mode: None,
+            worker_program: None,
         }
     }
 

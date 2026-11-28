@@ -8337,6 +8337,7 @@ impl TestDaemon {
             machine: None,
             privacy: None,
             default_shell_mode: None,
+            worker_program: None,
         };
         // The listener belongs to the runtime that serves it: it is bound before this returns, so
         // that the endpoint exists when the test starts the command, and bound inside the runtime.

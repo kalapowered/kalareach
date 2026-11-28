@@ -6719,6 +6719,7 @@ pub(crate) mod tests {
             machine: None,
             privacy: None,
             default_shell_mode: None,
+            worker_program: None,
         }
     }
 

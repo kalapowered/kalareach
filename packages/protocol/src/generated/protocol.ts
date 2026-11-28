@@ -18413,6 +18413,13 @@ export interface HostInfoResult {
    * A UTC timestamp in milliseconds, as a decimal string in JSON.
    */
   started_at_ms: string
+  /**
+   * The program this host starts as a worker: an absolute path in the owner's answer, and a
+   * path's class and length in an exported one. It names a file and says nothing of what the
+   * file is, so a reader that wants to know checks the file itself. Absent from a host of an
+   * earlier release.
+   */
+  worker_program?: string | null
 }
 /**
  * The boot this host is running.

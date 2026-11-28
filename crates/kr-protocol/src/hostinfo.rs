@@ -63,6 +63,12 @@ pub struct HostInfoResult {
     /// Absent from a host of an earlier release, whose commands named a mode themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_shell_mode: Option<DefaultShellMode>,
+    /// The program this host starts as a worker: an absolute path in the owner's answer, and a
+    /// path's class and length in an exported one. It names a file and says nothing of what the
+    /// file is, so a reader that wants to know checks the file itself. Absent from a host of an
+    /// earlier release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_program: Option<String>,
 }
 
 /// The shell mode a host creates a session in when the request names none.
@@ -108,17 +114,21 @@ impl export::ForExport for HostInfoResult {
     /// This host's metadata as somebody other than its owner at this machine reads it.
     ///
     /// Almost all of it is this build's own: the protocol, the identifiers it generated, its
-    /// counters and its closed words. Three values are not. The name the operating system shows
+    /// counters and its closed words. Four values are not. The name the operating system shows
     /// for a sleep assertion and the sentence it gives for withholding one leave as their class and
     /// their length, and the boot this host is in leaves as the facility it was read from with none
-    /// of its value, exactly as they leave `environment.capabilities`. The build identity is named
-    /// in full when it parses as one of this product's builds, as a support bundle names it, and
-    /// as its class and its length when it does not.
+    /// of its value, exactly as they leave `environment.capabilities`. The path of the worker
+    /// program leaves as a path's class and length, as the directories of `environment.list` do.
+    /// The build identity is named in full when it parses as one of this product's builds, as a
+    /// support bundle names it, and as its class and its length when it does not.
     fn for_export(self) -> export::Exported<Self> {
         export::Exported::of(Self {
             build_id: export::build_id(&self.build_id),
             boot_identity: export::boot_identity(&self.boot_identity),
             power: export::sleep_inhibition(self.power),
+            worker_program: self.worker_program.as_deref().map(|program| {
+                export::carry(export::class("HostInfoResult", "worker_program"), program)
+            }),
             ..self
         })
     }
@@ -7067,6 +7077,7 @@ pub mod export {
             "default_shell_mode",
             ContentClass::Structure,
         ),
+        field("HostInfoResult", "worker_program", ContentClass::Path),
         field("DefaultShellMode", "mode", ContentClass::Term),
         field("DefaultShellMode", "source", ContentClass::Term),
         field("HostPrivacyState", "enabled", ContentClass::Term),
@@ -9139,8 +9150,12 @@ mod tests {
                 mode: crate::session::ShellMode::NativeCompat,
                 source: configuration::ValueSource::HostConfiguration,
             }),
+            worker_program: Some(A_WORKER_PROGRAM.to_owned()),
         }
     }
+
+    /// The program the host in [`a_host_info`] starts as a worker.
+    const A_WORKER_PROGRAM: &str = "/home/someone/.local/share/kalareach/versions/7/bin/kr-worker";
 
     /// The group an environment records, after its owner moved it into another.
     fn a_machine_group() -> MachineGroup {
@@ -9225,8 +9240,17 @@ mod tests {
             (sent.live_sessions, sent.session_limit, sent.environment_id),
             (info.live_sessions, info.session_limit, info.environment_id)
         );
+        // KR-REQ-03.28: the owner is told which file the host starts as a worker, so that the
+        // application on this machine can read its signature, and a device is told only that a
+        // path is there and how long it is.
+        assert_eq!(info.worker_program.as_deref(), Some(A_WORKER_PROGRAM));
+        assert_eq!(
+            sent.worker_program.as_deref(),
+            Some(format!("[path withheld, {} bytes]", A_WORKER_PROGRAM.len()).as_str())
+        );
         let written = serde_json::to_string(&exported).expect("the export serialises");
         assert!(!written.contains("someone"), "{written}");
+        assert!(!written.contains("kr-worker"), "{written}");
 
         // A build identifier that is not one of this product's builds is a name like any other.
         let other = HostInfoResult {
