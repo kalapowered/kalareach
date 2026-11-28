@@ -570,6 +570,7 @@ fn network_selects_alike(
         local_discovery: _,
         mainline_dht: _,
         proxy_url: _,
+        platform_proxy: _,
     } = one;
     one.joins() == other.joins()
         && one.bind_address() == other.bind_address()
@@ -582,6 +583,7 @@ fn network_selects_alike(
         && one.local_discovery() == other.local_discovery()
         && one.mainline_dht() == other.mainline_dht()
         && one.proxy_url() == other.proxy_url()
+        && one.platform_proxy() == other.platform_proxy()
 }
 
 impl Started {
