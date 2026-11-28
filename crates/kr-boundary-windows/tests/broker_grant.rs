@@ -215,6 +215,29 @@ fn scan(root: &Path) -> BTreeMap<String, Seen> {
     })
 }
 
+/// The names of the objects of the tree at `path` in the order the walk meets them: the platform's
+/// own listing order, a folder before what it holds, a link read as itself and never entered. The
+/// root has the empty name.
+fn walk_order(path: &Path, below: &str, found: &mut Vec<String>) {
+    use std::os::windows::fs::MetadataExt as _;
+    found.push(below.to_owned());
+    let attributes = fs::symlink_metadata(path)
+        .expect("the object is there")
+        .file_attributes();
+    if attributes & 0x10 != 0 && attributes & 0x400 == 0 {
+        for entry in fs::read_dir(path).expect("the folder lists") {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let child = if below.is_empty() {
+                name
+            } else {
+                format!(r"{below}\{name}")
+            };
+            walk_order(&entry.path(), &child, found);
+        }
+    }
+}
+
 /// The objects of `now` whose owner, control flags or list are not what `before` says, and any that
 /// `before` does not have.
 fn changed(before: &BTreeMap<String, Seen>, now: &BTreeMap<String, Seen>) -> BTreeSet<String> {
@@ -1149,6 +1172,11 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
             }
         }
         let before = scan(&project.root);
+        let order = privileged(|| {
+            let mut found = Vec::new();
+            walk_order(&project.root, "", &mut found);
+            found
+        });
         let outside = (scan(&decoy), scan(&elsewhere));
         let mut started = Started::new(&person, &scratch, &project, &group, number);
         let refusal = started
@@ -1158,11 +1186,14 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
         drop(hold);
         let after = scan(&project.root);
 
-        // Nothing was written after the object: the rows are those of the objects before it, none
-        // says the grant is complete, every object that has a row was changed and every other was
-        // not, and the object itself and the last object of the walk are among those that were not.
-        // These checks come before the words of the refusal, so that a grant that refuses with the
-        // wrong rule or words is judged on what it wrote first.
+        // Nothing was written after the object. The walk meets the objects in the platform's listing
+        // order, so each object that comes before the refused one has its row and was changed, and
+        // each object that comes after it has no row and was not changed. The refused object was
+        // not changed either: a refusal by the recheck of its handle comes after its row and before
+        // the write, so one last row that names it, and no other row, is valid before the words of
+        // the refusal are judged. None of the rows says the grant is complete, and no object outside
+        // the tree changed. These checks come before the rule and the words of the refusal, so that
+        // a grant that refuses with the wrong rule or words is judged on what it wrote first.
         let given = given_by(&rows);
         assert!(
             !rows
@@ -1170,32 +1201,33 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
                 .any(|row| matches!(row, Row::GrantComplete { .. })),
             "{name}: complete"
         );
-        assert!(
-            !given.is_empty() && given.len() < before.len(),
-            "{name}: {} rows",
-            given.len()
+        let at = order
+            .iter()
+            .position(|below| below == name)
+            .expect("the refused object is listed");
+        let intent = given
+            .last()
+            .is_some_and(|each| each.path.eq_ignore_ascii_case(&display(&object)));
+        assert_eq!(
+            given.len(),
+            at + usize::from(intent),
+            "{name}: the rows are those of the {at} objects before it and at most one that names it"
         );
         let keys: BTreeSet<FileKey> = given.iter().map(|each| each.key).collect();
-        // The refused object is left out of the compare: a refusal by the recheck of its handle
-        // comes after its row and before the write, so a row that was never written through is
-        // valid for it; that it is as it was is the next check.
-        let refused = before[name].key;
-        for (below, was) in before.iter().filter(|(_, was)| was.key != refused) {
-            let now = &after[below];
+        for (place, below) in order.iter().enumerate() {
+            let (was, now) = (&before[below], &after[below]);
+            let has_row = keys.contains(&was.key);
+            let expected = match place.cmp(&at) {
+                std::cmp::Ordering::Less => (true, true),
+                std::cmp::Ordering::Equal => (has_row, false),
+                std::cmp::Ordering::Greater => (false, false),
+            };
             assert_eq!(
-                keys.contains(&was.key),
-                was != now,
-                "{name}: {below:?} is changed exactly when it has a row"
+                (has_row, was != now),
+                expected,
+                "{name}: {below:?} at place {place} of the walk, the refused object at {at}: (has a row, was changed)"
             );
         }
-        assert_eq!(
-            before[name], after[name],
-            "{name}: the refused object is as it was"
-        );
-        assert_eq!(
-            before["work.txt"], after["work.txt"],
-            "{name}: the last object is as it was"
-        );
         assert!(
             outside == (scan(&decoy), scan(&elsewhere)),
             "{name}: an object outside the tree was changed, by a link or by another name"
@@ -1207,6 +1239,9 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
             format!("{}: {words}", display(&object)),
             "{name}"
         );
+        // Each of the four refusals of the grant comes before the row of the object, so no row names
+        // it.
+        assert!(!intent, "{name}: a row names the object it refused");
     }
 }
 
