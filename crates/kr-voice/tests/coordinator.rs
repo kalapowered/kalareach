@@ -6843,7 +6843,16 @@ fn confirm_at(compose_at: u64, text: &str, after_floor: i64) -> u64 {
 fn performed(outcome: &VoiceDelegationOutcome) -> &str {
     match outcome {
         VoiceDelegationOutcome::Performed { summary, .. } => summary,
-        other => panic!("this delegation is performed, not {other:?}"),
+        _ => "",
+    }
+}
+
+/// The reason and the words of a refusal, and nothing when the outcome is not one, so that a case
+/// that expects a refusal fails at an assertion of its own.
+fn refused_with(outcome: &VoiceDelegationOutcome) -> (Option<VoiceRefusal>, String) {
+    match outcome {
+        VoiceDelegationOutcome::Refused { reason, message } => (Some(*reason), message.clone()),
+        _ => (None, String::new()),
     }
 }
 
@@ -7049,8 +7058,8 @@ async fn a_prompt_that_cannot_be_read_back_whole_is_refused_and_replaces_the_dra
             NOW,
         )
         .await;
-        let (reason, message) = refusal(&result.outcome);
-        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        let (reason, message) = refused_with(&result.outcome);
+        assert_eq!(reason, Some(VoiceRefusal::NotUnderstood), "{name}");
         assert!(
             !message.contains("sk-abc"),
             "a refusal never quotes the text"
@@ -7068,8 +7077,8 @@ async fn a_prompt_that_cannot_be_read_back_whole_is_refused_and_replaces_the_dra
             NOW + 20_000,
         )
         .await;
-        let (reason, message) = refusal(&confirmed.outcome);
-        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        let (reason, message) = refused_with(&confirmed.outcome);
+        assert_eq!(reason, Some(VoiceRefusal::NotUnderstood), "{name}");
         assert!(message.contains("no prompt held"), "{name}: {message}");
     }
     assert_eq!(
@@ -7106,8 +7115,8 @@ async fn a_prompt_that_reads_as_a_send_confirmation_is_refused_and_replaces_the_
             NOW,
         )
         .await;
-        let (reason, message) = refusal(&result.outcome);
-        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        let (reason, message) = refused_with(&result.outcome);
+        assert_eq!(reason, Some(VoiceRefusal::NotUnderstood), "{name}");
         assert!(
             !message.contains(body),
             "{name}: a refusal never quotes the text"
@@ -7125,8 +7134,8 @@ async fn a_prompt_that_reads_as_a_send_confirmation_is_refused_and_replaces_the_
             NOW + 20_000,
         )
         .await;
-        let (reason, message) = refusal(&confirmed.outcome);
-        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        let (reason, message) = refused_with(&confirmed.outcome);
+        assert_eq!(reason, Some(VoiceRefusal::NotUnderstood), "{name}");
         assert!(message.contains("no prompt held"), "{name}: {message}");
     }
 
@@ -7196,8 +7205,8 @@ async fn a_confirmation_that_names_the_session_sends_the_draft_once() {
         NOW + 5_000,
     )
     .await;
-    let (reason, message) = refusal(&again.outcome);
-    assert_eq!(reason, VoiceRefusal::NotUnderstood);
+    let (reason, message) = refused_with(&again.outcome);
+    assert_eq!(reason, Some(VoiceRefusal::NotUnderstood));
     assert!(message.contains("no prompt held"), "{message}");
     assert_eq!(
         asked(&fixture).len(),
@@ -7227,6 +7236,13 @@ async fn a_confirmation_that_does_not_name_the_destination_is_refused() {
             "send it to session 2",
             VoiceRefusal::DestinationNotNamed,
         ),
+        (6, "yes", "yes", VoiceRefusal::DestinationNotNamed),
+        (
+            7,
+            "yes-send",
+            "yes, send it",
+            VoiceRefusal::DestinationNotNamed,
+        ),
     ] {
         let result = deliver(
             &fixture,
@@ -7235,7 +7251,7 @@ async fn a_confirmation_that_does_not_name_the_destination_is_refused() {
             NOW + 5_000,
         )
         .await;
-        assert_eq!(refusal(&result.outcome).0, reason, "{name}");
+        assert_eq!(refused_with(&result.outcome).0, Some(reason), "{name}");
     }
     assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
 
@@ -7261,8 +7277,8 @@ async fn a_confirmation_that_does_not_name_the_destination_is_refused() {
     )
     .await;
     assert_eq!(
-        refusal(&outside.outcome).0,
-        VoiceRefusal::SessionOutsideVoiceSession
+        refused_with(&outside.outcome).0,
+        Some(VoiceRefusal::SessionOutsideVoiceSession)
     );
     assert_eq!(asked(&narrow), vec![VoiceAction::ComposePrompt]);
 
@@ -7290,8 +7306,8 @@ async fn a_confirmation_that_does_not_name_the_destination_is_refused() {
     )
     .await;
     assert_eq!(
-        refusal(&result.outcome).0,
-        VoiceRefusal::SessionOutsideVoiceSession
+        refused_with(&result.outcome).0,
+        Some(VoiceRefusal::SessionOutsideVoiceSession)
     );
     assert_eq!(asked(&shared), vec![VoiceAction::ComposePrompt]);
 }
@@ -7318,8 +7334,8 @@ async fn a_confirmation_said_before_the_read_back_could_have_ended_is_refused() 
             NOW + 5_000,
         )
         .await;
-        let (reason, message) = refusal(&result.outcome);
-        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        let (reason, message) = refused_with(&result.outcome);
+        assert_eq!(reason, Some(VoiceRefusal::NotUnderstood), "{name}");
         assert!(message.contains("heard the draft"), "{name}: {message}");
     }
     assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
@@ -7354,8 +7370,8 @@ async fn an_expired_or_replaced_draft_is_not_sent() {
         NOW + kr_voice::DRAFT_LIFE_MS,
     )
     .await;
-    let (reason, message) = refusal(&expired.outcome);
-    assert_eq!(reason, VoiceRefusal::NotUnderstood);
+    let (reason, message) = refused_with(&expired.outcome);
+    assert_eq!(reason, Some(VoiceRefusal::NotUnderstood));
     assert!(message.contains("expired"), "{message}");
 
     // The same confirmation a moment sooner sends it.
@@ -7418,7 +7434,7 @@ async fn an_expired_or_replaced_draft_is_not_sent() {
 }
 
 fn message_of(outcome: &VoiceDelegationOutcome) -> String {
-    refusal(outcome).1
+    refused_with(outcome).1
 }
 
 /// KR-REQ-15.21: with no draft, after the voice session ends, and in a later voice session, a
@@ -7460,7 +7476,10 @@ async fn a_confirmation_with_no_draft_or_after_the_call_sends_nothing() {
         NOW + 5_000,
     )
     .await;
-    assert_eq!(refusal(&after.outcome).0, VoiceRefusal::UnknownVoiceSession);
+    assert_eq!(
+        refused_with(&after.outcome).0,
+        Some(VoiceRefusal::UnknownVoiceSession)
+    );
 
     // A later call starts with no draft: the earlier call's draft left with it.
     let later = started_on_two(
@@ -7501,7 +7520,10 @@ async fn sending_needs_a_broadened_grant_and_the_devices_own_right() {
         NOW + 5_000,
     )
     .await;
-    assert_eq!(refusal(&default.outcome).0, VoiceRefusal::OutsideVoiceGrant);
+    assert_eq!(
+        refused_with(&default.outcome).0,
+        Some(VoiceRefusal::OutsideVoiceGrant)
+    );
     assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
 
     // The device's own grant holds the right to view and no right to prompt, so a voice grant
@@ -7528,7 +7550,10 @@ async fn sending_needs_a_broadened_grant_and_the_devices_own_right() {
         NOW + 5_000,
     )
     .await;
-    assert_eq!(refusal(&refused.outcome).0, VoiceRefusal::OutsideVoiceGrant);
+    assert_eq!(
+        refused_with(&refused.outcome).0,
+        Some(VoiceRefusal::OutsideVoiceGrant)
+    );
     assert_eq!(asked(&viewer), vec![VoiceAction::ComposePrompt]);
 }
 
@@ -7556,8 +7581,8 @@ async fn a_composition_without_a_target_for_its_session_holds_nothing() {
         )
         .await;
         assert_eq!(
-            refusal(&result.outcome).0,
-            VoiceRefusal::NoSuchEffect,
+            refused_with(&result.outcome).0,
+            Some(VoiceRefusal::NoSuchEffect),
             "{name}"
         );
         let confirmed = deliver(
@@ -7607,7 +7632,7 @@ async fn a_late_composition_never_replaces_a_later_one() {
     });
     assert_eq!(performed(&quick_answer.outcome), read_back("fix the tests"));
     assert!(
-        refusal(&slow_answer.outcome).1.contains("replaced"),
+        refused_with(&slow_answer.outcome).1.contains("replaced"),
         "{:?}",
         slow_answer.outcome
     );
@@ -7625,7 +7650,10 @@ async fn a_late_composition_never_replaces_a_later_one() {
         NOW,
     )
     .await;
-    assert_eq!(refusal(&old.outcome).0, VoiceRefusal::NotUnderstood);
+    assert_eq!(
+        refused_with(&old.outcome).0,
+        Some(VoiceRefusal::NotUnderstood)
+    );
 
     let sent = deliver(
         &fixture,
@@ -7643,6 +7671,69 @@ async fn a_late_composition_never_replaces_a_later_one() {
         sent.outcome,
         VoiceDelegationOutcome::Performed { .. }
     ));
+    let proposals = fixture.submitter.proposals();
+    let prompt = proposals
+        .last()
+        .and_then(|proposal| proposal.prompt.as_ref());
+    assert_eq!(prompt.map(|each| each.text.as_str()), Some("fix the tests"));
+}
+
+/// KR-REQ-15.21: a composition whose host answer comes after a later composition has begun, and
+/// before that one is answered, holds nothing: the later one is the draft a confirmation sends.
+#[tokio::test]
+async fn a_composition_answered_after_a_later_one_began_holds_nothing() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let release_first = fixture.submitter.holds_the_next_composition();
+    let first = says(
+        voice_session_id,
+        "first",
+        3_000,
+        "tell session 1 to fix the docs",
+    );
+    let second = says(
+        voice_session_id,
+        "second",
+        6_000,
+        "tell session 1 to fix the tests",
+    );
+    // The first waits for the host (it is polled first and takes the gate); the second begins and
+    // waits too; the first is answered while the second is still waiting; then the second is.
+    let (first_answer, second_answer) = tokio::join!(deliver(&fixture, &first, 2, NOW), async {
+        let release_second = fixture.submitter.holds_the_next_composition();
+        let (answer, ()) = tokio::join!(deliver(&fixture, &second, 3, NOW), async {
+            release_first.send(()).expect("the first answer waits");
+            tokio::task::yield_now().await;
+            release_second.send(()).expect("the second answer waits");
+        });
+        answer
+    });
+    assert!(
+        refused_with(&first_answer.outcome).1.contains("replaced"),
+        "{:?}",
+        first_answer.outcome
+    );
+    assert_eq!(
+        performed(&second_answer.outcome),
+        read_back("fix the tests")
+    );
+
+    let sent = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "confirm",
+            confirm_at(6_000, "fix the tests", 0),
+            "send it to session 1",
+        ),
+        4,
+        NOW + 9_000,
+    )
+    .await;
+    assert!(
+        matches!(sent.outcome, VoiceDelegationOutcome::Performed { .. }),
+        "{:?}",
+        sent.outcome
+    );
     let proposals = fixture.submitter.proposals();
     let prompt = proposals
         .last()
@@ -7730,8 +7821,8 @@ async fn asking_again_for_a_composition_drops_its_draft() {
         .restate(device(PHONE), action(1), &compose, &kept, NOW + 1_000)
         .await
         .expect("an answer");
-    let (reason, message) = refusal(&again.outcome);
-    assert_eq!(reason, VoiceRefusal::NotUnderstood);
+    let (reason, message) = refused_with(&again.outcome);
+    assert_eq!(reason, Some(VoiceRefusal::NotUnderstood));
     assert!(message.contains("Say the prompt again"), "{message}");
     let confirmed = deliver(
         &fixture,
