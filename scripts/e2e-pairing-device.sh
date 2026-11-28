@@ -732,7 +732,11 @@ place_ios() { # <udid>
         [ -e "$harness/finish" ] && return 0
         sleep 1
     done
-    if ! xcrun simctl addmedia "$udid" "$harness/pick/$picture" >"$artefacts/place.log" 2>&1; then
+    # The photo picker lists newest first by the picture's own date, which for a PNG is the file's: a copy made now is newer
+    # than the invitation's pictures the host wrote at the pairing, so the leg's picture is the first cell.
+    mkdir -p "$harness/pick-now"
+    cp "$harness/pick/$picture" "$harness/pick-now/$picture"
+    if ! xcrun simctl addmedia "$udid" "$harness/pick-now/$picture" >"$artefacts/place.log" 2>&1; then
         printf 'the picture could not be added to the photo library\n' >"$harness/place-failed"
         return 0
     fi

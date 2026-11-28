@@ -1035,4 +1035,188 @@ final class PairingTests: DeviceTestCase {
         XCTAssertEqual(read("received-1-1.txt"), "h1s1=1 h1s2=1 h2s1=1 target=h1s1 text=\(commandThird)", "the first host's first agent was not sent the message alone")
         say("PAIRING a message written in the first host's first session, once that host was chosen again, reached the agent of that session once and no other agent")
     }
+
+    // MARK: The files leg
+
+    /// The names of the leg's own picture and file, from the record the script made of them
+    /// (`pick/test-files.txt`: kind, name, size, SHA-256).
+    private func pickedName(_ kind: String) -> String {
+        let line = read("pick/test-files.txt").components(separatedBy: "\n").first { $0.hasPrefix(kind + " ") } ?? ""
+        return line.components(separatedBy: " ").dropFirst().first ?? ""
+    }
+
+    /// Writes the application's whole tree beside the pictures, to read the system's pickers by.
+    private func keepTheTree(_ name: String) {
+        try? app.debugDescription.write(toFile: "\(shots)/ios-\(name)-tree.txt", atomically: true, encoding: .utf8)
+    }
+
+    /// How many rows of the page say a file was added to the draft.
+    private func filesAdded() -> Int {
+        app.staticTexts.matching(NSPredicate(format: "label == 'Added to this draft'")).count
+    }
+
+    /// Asks the script to put the leg's own picture in the photo library and its file in the Files app's
+    /// storage, once the phone is in the session, and waits until it says it has.
+    private func askForTheLegsFiles() {
+        touch("go-place")
+        eventually("the script to put the leg's picture and file on the simulator", timeout: 180) {
+            FileManager.default.fileExists(atPath: path("placed")) || FileManager.default.fileExists(atPath: path("place-failed"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path("place-failed")), read("place-failed"))
+        // The script started the Files app to make its storage, which took the front; the application is brought
+        // back to it as it was left, on the session.
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "the application did not come back to the front")
+    }
+
+    /// The control that raises the system's menu of sources, and the entry of that menu. The entries belong
+    /// to the system and carry no identifier, so they are found by the words the earlier cases use.
+    private func chooseSource(_ control: String, entry: String) {
+        // The composer's own control, a button of the page: found by its name, which the page gives it.
+        let button = app.buttons[control].firstMatch
+        if !button.waitForExistence(timeout: 30) { keepTheTree("composer-without-\(control.lowercased().replacingOccurrences(of: " ", with: "-"))") }
+        XCTAssertTrue(button.exists, "no \(control) control on the page")
+        button.tap()
+        let item = app.buttons[entry]
+        XCTAssertTrue(item.waitForExistence(timeout: 15), "the menu of sources has no \(entry)")
+        keepTheTree("sources-menu-\(control.lowercased().replacingOccurrences(of: " ", with: "-"))")
+        item.tap()
+    }
+
+    /// Waits until the page shows one more file as added to the draft (true), or one more card that says a file was
+    /// not sent or was not added to the draft (false, and the card's words).
+    private func pickOutcome(added: Int, refused: Int, what: String) -> (sent: Bool, words: String) {
+        var outcome: (sent: Bool, words: String) = (false, "")
+        eventually("the page to show \(what) as added to this draft or as not sent", timeout: 90) {
+            if filesAdded() > added {
+                outcome = (true, "")
+                return true
+            }
+            let cards = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'was not sent' OR label CONTAINS 'It was not added to this draft'"))
+            if cards.count > refused {
+                outcome = (false, cards.element(boundBy: cards.count - 1).label)
+                return true
+            }
+            return false
+        }
+        return outcome
+    }
+
+    /// The picture: the system's photo picker lists the library newest first, and the leg's picture was the
+    /// last one added. The picker keeps the choice open until its top bar's confirm button is pressed: the
+    /// bar's own Cancel has an identifier, and the confirm button is the bar's button beside it that is as
+    /// small as it and has none.
+    private func pickTheNewestPicture() {
+        chooseSource("Photo library", entry: "Photo Library")
+        let newest = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 30), "the photo picker showed no picture")
+        Thread.sleep(forTimeInterval: 2)
+        screenshot("photo-picker")
+        keepTheTree("photo-picker")
+        // The grid reports none of its pictures as hittable, so the tap goes to the middle of the first one's box.
+        newest.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "identifier == %@", "Cancel")).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10), "the photo picker has no Cancel")
+        let bar = cancel.frame
+        let confirm = { () -> XCUIElement? in
+            self.app.buttons.allElementsBoundByIndex
+                .filter { abs($0.frame.minY - bar.minY) < 6 && $0.frame.minX > bar.maxX && $0.frame.width < 60 }
+                .max { $0.frame.minX < $1.frame.minX }
+        }
+        eventually("the photo picker's confirm button to be enabled", timeout: 20) { confirm()?.isEnabled ?? false }
+        screenshot("photo-picker-selected")
+        confirm()?.tap()
+    }
+
+    /// The element of the picker that is the leg's file: the file's own name is the one label read.
+    private func theFileCell(_ name: String) -> XCUIElement {
+        let stem = name.components(separatedBy: ".").first ?? name
+        return app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS %@", stem, stem)).firstMatch
+    }
+
+    /// The file: the system's file picker, opened over the Files app's local storage, where the script put it.
+    /// The picker opens on its Recents tab, which lists only what was opened lately: the file is under Browse,
+    /// which is the last button of the picker's tab bar (found by the bar's identifier). The picker keeps the choice
+    /// open until the bar's Open button, which takes the place of its Cancel and is wider, is pressed.
+    /// Returns why it could not be reached, or nil once it was chosen.
+    private func pickTheFile(_ name: String) -> String? {
+        chooseSource("Files", entry: "Choose Files")
+        let cell = theFileCell(name)
+        let tabs = app.tabBars["DOC.browsingModeTabBar"]
+        _ = waitUntil(20) { cell.exists || tabs.exists }
+        keepTheTree("files-picker-first")
+        screenshot("files-picker-first")
+        if !cell.exists {
+            guard tabs.exists else { return "the Files picker shows no tab bar" }
+            tabs.buttons.element(boundBy: tabs.buttons.count - 1).tap()
+            _ = waitUntil(15) { cell.exists }
+            keepTheTree("files-picker-browse")
+        }
+        guard cell.waitForExistence(timeout: 20) else { return "the Files picker does not list \(name)" }
+        screenshot("files-picker")
+        cell.tap()
+        let bar = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+        let open = { () -> XCUIElement? in
+            bar.buttons.allElementsBoundByIndex.filter { $0.frame.width > 60 }.max { $0.frame.minX < $1.frame.minX }
+        }
+        guard waitUntil(15, { open()?.isEnabled ?? false }) else { return "the Files picker offers no Open once \(name) is selected" }
+        screenshot("files-picker-selected")
+        open()?.tap()
+        return nil
+    }
+
+    /// The phone is paired with the first host, opens that host's second session, and picks one picture from
+    /// the photo library and one file from Files, both put on the simulator by the script. The host's own
+    /// record of what it received is read by the script. Run only when the script asks for the files leg
+    /// (`KR_PAIRING_LEG=files`).
+    func testZZFilesAPictureAndAFileFromTheSystemsPickers() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["KR_PAIRING_LEG"] == "files", "the files leg is not asked for")
+        pairWith("direct", valueFile: "host-value.txt", approve: "approve", shot: "first")
+        say("PAIRING the phone is paired with the first host as an owner device")
+        openShell("Sessions")
+        rowsListed([1, 2], "the first host's two sessions")
+        askAbout("listed", "1")
+        XCTAssertEqual(read("listed-1.txt"), "host=1 sessions=1,2", "the first host lists other sessions")
+        openSession(2)
+        screenshot("session-two-open")
+        say("PAIRING the phone opened the first host's second session")
+
+        askForTheLegsFiles()
+        pickTheNewestPicture()
+        say("PAIRING the phone chose the newest picture of the system's photo picker, the one the leg added last")
+        var added = 0, refused = 0
+        let picture = pickOutcome(added: added, refused: refused, what: "the picture")
+        screenshot(picture.sent ? "picture-added" : "picture-refused")
+        if picture.sent {
+            added += 1
+            say("PAIRING the page shows the picture as added to this draft")
+        } else {
+            refused += 1
+            say("PAIRING-FAILED the page shows the picture as added to this draft: the page says '\(picture.words)'")
+        }
+
+        let name = pickedName("file")
+        XCTAssertFalse(name.isEmpty, "the record names no file")
+        if let reason = pickTheFile(name) {
+            screenshot("files-picker-unreached")
+            say("PAIRING-NOT-RUN the Files pick: \(reason)")
+            // The picker is the system's: its own Cancel ends it, which is not a pick.
+            let cancel = app.buttons.matching(NSPredicate(format: "label == 'Cancel'")).allElementsBoundByIndex.first { $0.isHittable }
+            cancel?.tap()
+        } else {
+            say("PAIRING the system's file picker listed the leg's own file, and the phone chose it")
+            let file = pickOutcome(added: added, refused: refused, what: "the file")
+            screenshot(file.sent ? "file-added" : "file-refused")
+            if file.sent {
+                say("PAIRING the page shows the file as added to this draft")
+            } else {
+                refused += 1
+                say("PAIRING-FAILED the page shows the file as added to this draft: the page says '\(file.words)'")
+            }
+        }
+        askAbout("uploaded", "1")
+        say("PAIRING the host wrote what its transfer journal holds of the phone's files")
+        XCTAssertEqual(refused, 0, "the page did not send a file the phone picked")
+    }
 }
