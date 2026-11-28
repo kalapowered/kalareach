@@ -1791,15 +1791,22 @@ impl<'a> Resolver<'a> {
             known_differences: Vec::new(),
             flaky: false,
         };
-        let command = |pattern: String| {
+        // The command that runs one test with the configuration of the step that reported it.
+        let command = |config: Option<&str>, pattern: String| {
+            let config = config.map_or_else(String::new, |config| {
+                format!("--config {} ", plan::quote(config))
+            });
             format!(
-                "pnpm --dir {} exec vitest run {} -t {}",
+                "pnpm --dir {} exec vitest run {config}{} -t {}",
                 plan::quote(package),
                 plan::quote(relative),
                 plan::quote(&pattern)
             )
         };
-        let unreported = command(escape_pattern(title));
+        let configuration = |step: &Executed| match &step.step.reading {
+            plan::Reading::Vitest { config, .. } => config.clone(),
+            _ => None,
+        };
         if let Some(lane) = self
             .options
             .plan
@@ -1825,7 +1832,7 @@ impl<'a> Resolver<'a> {
                         && covers.iter().any(|pattern| plan::matches(pattern, file)))
             })
             .collect();
-        let Some(&(index, step)) = covering.first() else {
+        let Some(&(_, first_step)) = covering.first() else {
             let reason = self
                 .options
                 .plan
@@ -1836,7 +1843,7 @@ impl<'a> Resolver<'a> {
                 Outcome::NotRun,
                 Some(reason),
                 Vec::new(),
-                Some(unreported),
+                Some(command(None, escape_pattern(title))),
             )];
         };
         // The cases that each step with a readable report holds at this place.
@@ -1849,7 +1856,8 @@ impl<'a> Resolver<'a> {
             })
             .collect();
         if reported.is_empty() {
-            return self.typescript_unreported(index, step, file, title, record, unreported);
+            let unreported = command(configuration(first_step).as_deref(), escape_pattern(title));
+            return typescript_unreported(&covering, file, title, record, unreported);
         }
         let mut records = Vec::new();
         for rows in pair_rows(&reported) {
@@ -1873,7 +1881,8 @@ impl<'a> Resolver<'a> {
                     flaky: row.case.flaky,
                 })
                 .collect();
-            // Vitest matches a pattern against the titles joined by ` > `, outermost first.
+            // Vitest 5 matches a pattern against the titles joined by ` > `, outermost first, and
+            // Vitest 4 against the titles joined by a space: the pattern accepts both.
             let pattern = format!(
                 "^{}$",
                 first
@@ -1882,8 +1891,10 @@ impl<'a> Resolver<'a> {
                     .iter()
                     .map(|title| escape_pattern(title))
                     .collect::<Vec<_>>()
-                    .join(" > ")
+                    .join("(?: > | )")
             );
+            let reporting = reproducing(&runs).map_or(first.step, |run| run.step - 1);
+            let config = configuration(&self.executed[reporting]);
             let (outcome, reason) = combine(&runs).unwrap_or((Outcome::NotRun, None));
             records.push(record(
                 case_name(
@@ -1895,55 +1906,10 @@ impl<'a> Resolver<'a> {
                 outcome,
                 reason,
                 runs,
-                Some(command(pattern)),
+                Some(command(config.as_deref(), pattern)),
             ));
         }
         records
-    }
-
-    /// The record of a test that no step with a readable report holds, from the first step that
-    /// reads the package's tests.
-    fn typescript_unreported(
-        &self,
-        index: usize,
-        step: &Executed,
-        file: &str,
-        title: &str,
-        record: impl Fn(String, Outcome, Option<String>, Vec<RunRecord>, Option<String>) -> TestRecord,
-        unreported: String,
-    ) -> Vec<TestRecord> {
-        let (outcome, reason) = if let (Some(_), Some(why)) = (step.blocked, &step.error) {
-            (
-                Outcome::NotRun,
-                format!("the step that runs the package's tests was {why}"),
-            )
-        } else if step.js.is_none() {
-            (
-                Outcome::Failed,
-                format!(
-                    "the package's tests did not report: {}",
-                    step.error.clone().unwrap_or_default()
-                ),
-            )
-        } else {
-            (
-                Outcome::NotRun,
-                "the package's test script did not report this test".to_owned(),
-            )
-        };
-        let run = RunRecord {
-            step: index + 1,
-            outcome: outcome.clone(),
-            reason: Some(reason.clone()),
-            flaky: false,
-        };
-        vec![record(
-            format!("{file} {title}"),
-            outcome,
-            Some(reason),
-            vec![run],
-            Some(unreported),
-        )]
     }
 
     /// Tests that failed in some step and are keyed to no identifier.
@@ -2030,6 +1996,64 @@ impl<'a> Resolver<'a> {
         }
         failed.into_iter().collect()
     }
+}
+
+/// The record of a keyed test that no step with a readable report holds: each step that covers it
+/// adds one run, and `combine` decides. A step that never started (a set-up step failed, or a budget
+/// was spent) is not run with its reason, and comes first. A step that was attempted and left no
+/// readable report is failed with its error. A readable step that lacks the test is not run, and
+/// comes last. With more than one covering step each reason begins with the step's number.
+fn typescript_unreported(
+    covering: &[(usize, &Executed)],
+    file: &str,
+    title: &str,
+    record: impl Fn(String, Outcome, Option<String>, Vec<RunRecord>, Option<String>) -> TestRecord,
+    unreported: String,
+) -> Vec<TestRecord> {
+    let named = |index: usize, reason: String| {
+        if covering.len() > 1 {
+            format!("step {}: {reason}", index + 1)
+        } else {
+            reason
+        }
+    };
+    let (mut never, mut attempted, mut lacking) = (Vec::new(), Vec::new(), Vec::new());
+    for (index, step) in covering {
+        let run = |outcome: Outcome, reason: String| RunRecord {
+            step: index + 1,
+            outcome,
+            reason: Some(named(*index, reason)),
+            flaky: false,
+        };
+        if let (Some(_), Some(why)) = (step.blocked, &step.error) {
+            never.push(run(
+                Outcome::NotRun,
+                format!("the step that runs the package's tests was {why}"),
+            ));
+        } else if step.js.is_none() {
+            attempted.push(run(
+                Outcome::Failed,
+                format!(
+                    "the package's tests did not report: {}",
+                    step.error.clone().unwrap_or_default()
+                ),
+            ));
+        } else {
+            lacking.push(run(
+                Outcome::NotRun,
+                "the step's report did not hold this test".to_owned(),
+            ));
+        }
+    }
+    let runs: Vec<RunRecord> = never.into_iter().chain(attempted).chain(lacking).collect();
+    let (outcome, reason) = combine(&runs).unwrap_or((Outcome::NotRun, None));
+    vec![record(
+        format!("{file} {title}"),
+        outcome,
+        reason,
+        runs,
+        Some(unreported),
+    )]
 }
 
 /// One case of one step, with its place among the step's cases of the same key.

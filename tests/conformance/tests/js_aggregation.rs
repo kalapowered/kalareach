@@ -417,3 +417,301 @@ fn a_report_of_a_step_that_does_not_cover_the_file_adds_no_run() {
     assert_eq!(record.outcome, Outcome::Passed, "{record:?}");
     assert_eq!(steps_of(&document), [vec![1]]);
 }
+
+fn reasons(document: &Document) -> Vec<String> {
+    document.identifiers[ROW]
+        .tests
+        .iter()
+        .map(|test| test.reason.clone().unwrap_or_default())
+        .collect()
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// that no readable report names reads from what each covering step did: both steps unreadable is a
+/// failed test that names both steps and their errors.
+#[test]
+fn a_test_no_readable_report_names_is_failed_by_each_unreadable_step_naming_it() {
+    let document = assembled(
+        &[(3, "t")],
+        &[
+            unreadable("the first is not JSON"),
+            unreadable("the second has no file"),
+        ],
+    );
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::Failed, "{record:?}");
+    assert_eq!(steps_of(&document), [vec![1, 2]]);
+    let reason = record.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains("step 1") && reason.contains("the first is not JSON"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("step 2") && reason.contains("the second has no file"),
+        "{reason}"
+    );
+    assert_eq!(document.summary.failed_steps, [1, 2]);
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a step
+/// that never started because a set-up step failed or a budget was spent makes the test not run with
+/// that step's reason, first among its reasons; an attempted step with no readable report beside it
+/// makes the test failed, and a readable step that lacks the test adds only its own not-run reason.
+#[test]
+fn the_reasons_a_test_no_step_reported_is_not_run_or_failed_come_in_a_fixed_order() {
+    let step = companion_step();
+    let set_up = kr_conformance::run::not_run(&step, 4, "the set-up", "exited with status 1");
+    let budget = kr_conformance::run::not_run_for_budget(&step, 2);
+    let lacking = ran(
+        companion_step(),
+        report_of(vec![case(9, "another test", js::Outcome::Passed)]),
+    );
+    // A set-up step failed, and a step that lacks the test comes after: not run, the set-up first.
+    let document = assembled(&[(3, "t")], &[set_up.clone(), lacking.clone()]);
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::NotRun, "{record:?}");
+    let reason = record.reason.as_deref().unwrap_or_default();
+    let (first, then) = (
+        reason.find("set-up step 4"),
+        reason.find("did not hold this test"),
+    );
+    assert!(
+        first.is_some() && then.is_some() && first < then,
+        "{reason}"
+    );
+    assert_eq!(steps_of(&document), [vec![1, 2]]);
+    // The step lacking the test comes first in the plan: its reason still comes second.
+    let document = assembled(&[(3, "t")], &[lacking, set_up.clone()]);
+    let reason = reasons(&document).remove(0);
+    let (first, then) = (
+        reason.find("set-up step 4"),
+        reason.find("did not hold this test"),
+    );
+    assert!(first < then, "{reason}");
+    // A budget spent reads the same, with the budget's reason.
+    let document = assembled(&[(3, "t")], &[budget]);
+    assert_eq!(document.identifiers[ROW].tests[0].outcome, Outcome::NotRun);
+    assert!(
+        reasons(&document)[0].contains("budget was spent by step 2"),
+        "{:?}",
+        reasons(&document)
+    );
+    // An attempted step with no readable report beside a step that never started: failed.
+    let document = assembled(&[(3, "t")], &[set_up, unreadable("the file is not there")]);
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::Failed, "{record:?}");
+    assert_eq!(document.identifiers[ROW].verdict, report::Verdict::Failed);
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: an
+/// empty report is a failed step, and the test it covers is failed with the report's own words.
+#[cfg(unix)]
+#[test]
+fn an_empty_report_fails_its_step_and_the_tests_it_covers() {
+    let root = tempfile::tempdir().expect("a root");
+    let canonical = std::fs::canonicalize(root.path()).expect("its path");
+    let evidence = tempfile::tempdir().expect("an evidence directory");
+    let output = evidence.path().join("report.json");
+    let source = root.path().join("source.json");
+    std::fs::write(&source, r#"{"testResults": []}"#).expect("a report to copy");
+    let mut step = companion_step();
+    step.command = vec![
+        "cp".to_owned(),
+        source.to_string_lossy().into_owned(),
+        output.to_string_lossy().into_owned(),
+    ];
+    step.output = Some(output.to_string_lossy().into_owned());
+    step.env = Vec::new();
+    step.needs = Vec::new();
+    let lister = PathBuf::from("/nonexistent/lister");
+    let place = kr_conformance::run::Place {
+        root: &canonical,
+        directory: &canonical,
+        evidence: evidence.path(),
+        environment: &[],
+        lister: &lister,
+        deadline: None,
+    };
+    let executed = kr_conformance::run::execute(&step, 1, &place, &[]);
+    let document = assembled(&[(3, "t")], &[executed]);
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::Failed, "{record:?}");
+    assert!(
+        record
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains(js::HOLDS_NO_TEST),
+        "{record:?}"
+    );
+    assert_eq!(document.summary.failed_steps, [1]);
+}
+
+fn fixture_report(version: &str) -> Report {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js-reports");
+    let text = std::fs::read_to_string(folder.join(format!("vitest-{version}/report.json")))
+        .expect("the stored report");
+    let root = Path::new("/captured");
+    let value = serde_json::from_str(&text.replace("${ROOT}", "/captured")).expect("JSON");
+    kr_conformance::vitest::parse(&value, root).expect("readable")
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a keyed
+/// test of a file whose `beforeAll` threw reads not run with the reason the report allows, where it
+/// once read ignored, and the file's failure fails the step.
+#[test]
+fn a_keyed_test_its_suites_set_up_stopped_is_not_run_and_the_step_fails() {
+    for version in ["5.0.1", "4.1.11"] {
+        let mut report = fixture_report(version);
+        report
+            .cases
+            .retain(|case| case.file == "before-all.test.ts");
+        report
+            .errors
+            .retain(|error| error.contains("before-all.test.ts"));
+        for case in &mut report.cases {
+            case.file = FILE.to_owned();
+        }
+        let errors = report.errors.clone();
+        let mut executed = ran(companion_step(), report);
+        executed.error = Some(format!("the report holds errors: {}", errors.join("; ")));
+        let document = assembled(&[(7, "is stopped first")], &[executed]);
+        let identifier = &document.identifiers[ROW];
+        let record = &identifier.tests[0];
+        assert_eq!(record.outcome, Outcome::NotRun, "{version}: {record:?}");
+        assert!(
+            record
+                .reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("does not show"),
+            "{record:?}"
+        );
+        assert_eq!(document.summary.failed_steps, [1], "{version}");
+        assert!(!document.passed());
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a case
+/// a reader reports as not run keeps its reason and reads not run, in its record and in its
+/// identifier.
+#[test]
+fn a_case_a_reader_reports_not_run_keeps_its_reason_and_reads_not_run() {
+    let mut stopped = case(3, "t", js::Outcome::NotRun);
+    stopped.reason = Some("its worker was stopped".to_owned());
+    let document = assembled(
+        &[(3, "t")],
+        &[ran(companion_step(), report_of(vec![stopped]))],
+    );
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::NotRun);
+    assert_eq!(record.reason.as_deref(), Some("its worker was stopped"));
+    assert_eq!(document.identifiers[ROW].verdict, report::Verdict::NotRun);
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// command that reproduces a test comes from the step that reported it, so the second
+/// configuration's command holds its `--config`, and a pattern accepts the title names of both
+/// Vitest versions, which join a suite's and a test's titles with ` > ` or a space.
+#[test]
+fn the_command_of_a_test_is_the_reporting_steps_with_its_config_and_both_name_joins() {
+    let with_config = |config: Option<&str>| {
+        let mut step = companion_step();
+        step.reading = Reading::Vitest {
+            directory: PACKAGE.to_owned(),
+            config: config.map(str::to_owned),
+            covers: vec![format!("{PACKAGE}/**")],
+        };
+        step
+    };
+    let mut nested = case(3, "t", js::Outcome::Passed);
+    nested.titles = vec!["suite".to_owned(), "t (a)".to_owned()];
+    let only_second = assembled(
+        &[(3, "t (a)")],
+        &[
+            ran(
+                with_config(None),
+                report_of(vec![case(9, "other", js::Outcome::Passed)]),
+            ),
+            ran(
+                with_config(Some("vitest.second.ts")),
+                report_of(vec![nested.clone()]),
+            ),
+        ],
+    );
+    let command = only_second.identifiers[ROW].tests[0]
+        .command
+        .clone()
+        .expect("a command");
+    assert_eq!(
+        command,
+        "pnpm --dir apps/companion exec vitest run --config vitest.second.ts src/forms.test.ts -t '^suite(?: > | )t \\(a\\)$'"
+    );
+    let first_only = assembled(
+        &[(3, "t (a)")],
+        &[ran(with_config(None), report_of(vec![nested]))],
+    );
+    let command = first_only.identifiers[ROW].tests[0]
+        .command
+        .clone()
+        .expect("a command");
+    assert!(!command.contains("--config"), "{command}");
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
+/// generated command selects the case it names in the Vitest that core installs: run on a project
+/// with a suite whose title holds characters of a pattern, it selects that case and no other.
+#[cfg(unix)]
+#[test]
+#[ignore = "runs core's installed Vitest on a project of its own: the host first runs `pnpm install --frozen-lockfile`"]
+fn the_generated_command_selects_the_case_it_names_in_the_installed_vitest() {
+    use std::process::Command;
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let modules = repository.join("packages/protocol/node_modules");
+    assert!(
+        modules.join("vitest").exists(),
+        "the packages are installed: {modules:?}"
+    );
+    let project = tempfile::tempdir().expect("a project");
+    std::fs::create_dir(project.path().join("src")).expect("a folder");
+    std::fs::write(
+        project.path().join("package.json"),
+        r#"{"private":true,"type":"module"}"#,
+    )
+    .expect("a manifest");
+    std::fs::write(
+        project.path().join("src/forms.test.ts"),
+        "import { describe, expect, it } from 'vitest';\n\
+         describe('suite (a)', () => {\n  it('selects [this] one', () => { expect(1).toBe(1); });\n  \
+         it('and not this one', () => { expect(1).toBe(2); });\n});\n",
+    )
+    .expect("a source");
+    std::os::unix::fs::symlink(&modules, project.path().join("node_modules")).expect("a link");
+    let mut named = case(3, "selects [this] one", js::Outcome::Passed);
+    named.titles = vec!["suite (a)".to_owned(), "selects [this] one".to_owned()];
+    let document = assembled(
+        &[(3, "selects [this] one")],
+        &[ran(companion_step(), report_of(vec![named]))],
+    );
+    let command = document.identifiers[ROW].tests[0]
+        .command
+        .clone()
+        .expect("a command");
+    let command = command.replacen(
+        "--dir apps/companion",
+        &format!("--dir '{}'", project.path().display()),
+        1,
+    );
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(&command)
+        .output()
+        .expect("pnpm runs");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{command}\n{text}");
+    assert!(
+        text.contains("1 passed") && !text.contains("failed"),
+        "{command}\n{text}"
+    );
+}
