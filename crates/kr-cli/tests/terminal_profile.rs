@@ -196,6 +196,175 @@ fn command_in(directory: &Path) -> Vec<String> {
     .to_vec()
 }
 
+/// The directories a store's path can hold in these cases: a space, as the macOS store's does
+/// (`~/Library/Application Support`), a single quote, and a double quote.
+const HARD_DIRECTORIES: [&str; 3] = ["Application Support", "it's here", "say \"hi\" here"];
+
+/// Writes `script` to `program` as an executable, by a process of its own: a file this process
+/// holds open for writing while another thread starts a child cannot be run until that child has
+/// started its own program.
+#[cfg(unix)]
+fn write_program(program: &Path, script: &str) {
+    let status = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"printf '%s' "$1" > "$2" && chmod 755 "$2""#)
+        .arg("write-program")
+        .arg(script)
+        .arg(program)
+        .status()
+        .expect("a shell to write the program");
+    assert!(status.success(), "the program was written: {status:?}");
+}
+
+/// The command of a profile whose `kr` is in `directory` under `root`. Where there is a shell, the
+/// program is there and prints the words it was started with, so that a case can run the command
+/// and read the words back.
+fn hard_command(root: &Path, directory: &str) -> Vec<String> {
+    let program = root.join(directory).join("kr");
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(program.parent().expect("a directory")).expect("a directory");
+        write_program(&program, "#!/bin/sh\nprintf '%s\\0' \"$0\" \"$@\"\n");
+    }
+    [
+        program.to_str().expect("a path that is text"),
+        "new",
+        "--attach",
+        "--hold-on-failure",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// The shells a person's profile command can be read by here: the system's own.
+#[cfg(unix)]
+fn shells() -> Vec<&'static str> {
+    let found: Vec<&str> = ["/bin/sh", "/bin/bash", "/bin/zsh"]
+        .into_iter()
+        .filter(|shell| Path::new(shell).exists())
+        .collect();
+    assert!(found.contains(&"/bin/sh"), "a system has a shell");
+    found
+}
+
+/// The words a program of `hard_command` was started with when a shell runs `script` with `home` as
+/// its home, then whatever else came of the run: the text the script printed after the program
+/// (what ran after it, if the program did not replace the shell) and, where the shell failed, its
+/// exit status and complaint. A case compares the whole with the command, so that any of them
+/// fails it at its own assertion.
+#[cfg(unix)]
+fn run_in_shell(shell: &str, script: &str, home: &Path) -> Vec<String> {
+    let output = std::process::Command::new(shell)
+        .args(["-c", script])
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("a shell runs");
+    let mut words: Vec<String> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .map(|word| String::from_utf8_lossy(word).into_owned())
+        .collect();
+    // The program ends each word with a NUL: what follows the last NUL is not one of its words.
+    let after = words.pop().unwrap_or_default();
+    if !after.is_empty() {
+        words.push(format!("then printed {after:?}"));
+    }
+    if !output.status.success() {
+        words.push(format!(
+            "{shell} failed with {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    words
+}
+
+/// What each of the system's shells reads `text` as: the shell and the words. None where there is
+/// no shell to read it by.
+fn read_by_shells(text: &str, home: &Path) -> Vec<(&'static str, Vec<String>)> {
+    #[cfg(unix)]
+    {
+        shells()
+            .into_iter()
+            .map(|shell| (shell, run_in_shell(shell, text, home)))
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (text, home);
+        Vec::new()
+    }
+}
+
+/// The words of a Windows command line, read by the standard argument parser: a double quote
+/// wraps words with spaces in them, a quote is escaped with a backslash, and the backslashes before
+/// a quote are halved.
+fn windows_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quoted = false;
+    let mut backslashes = 0_usize;
+    for character in line.chars() {
+        match character {
+            '\\' => backslashes += 1,
+            '"' => {
+                word.extend(std::iter::repeat_n('\\', backslashes / 2));
+                if backslashes % 2 == 1 {
+                    word.push('"');
+                } else {
+                    quoted = !quoted;
+                }
+                backslashes = 0;
+                started = true;
+            }
+            ' ' | '\t' if !quoted => {
+                word.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            other => {
+                word.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                word.push(other);
+                started = true;
+            }
+        }
+    }
+    word.extend(std::iter::repeat_n('\\', backslashes));
+    if started {
+        words.push(word);
+    }
+    words
+}
+
+/// The text of a value in a KDE configuration file: the escapes the file's syntax has are read.
+fn kconfig_text(value: &str) -> String {
+    let mut text = String::new();
+    let mut characters = value.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            text.push(character);
+            continue;
+        }
+        text.push(match characters.next() {
+            Some('s') => ' ',
+            Some('n') => '\n',
+            Some('r') => '\r',
+            Some('t') => '\t',
+            Some(other) => other,
+            None => '\\',
+        });
+    }
+    text
+}
+
 /// What a person has on their machine: a home, the directories programs are found in, and the
 /// installation's own directories.
 struct Person {
@@ -377,6 +546,126 @@ fn an_install_adds_one_file_and_a_removal_puts_the_home_back() {
             application.terminal
         );
         assert!(person.record().profiles().expect("reads").is_empty());
+    }
+}
+
+/// KR-REQ-01.21: the command a profile file holds reads back, by the rule of the terminal that
+/// reads it, as the program's own path whole and the arguments, whatever the store's path holds: a
+/// space (the macOS store's does), a single quote or a double quote. Konsole and iTerm2 read the
+/// words of a shell, which the system's own shells read here; Windows Terminal reads a Windows
+/// command line.
+#[test]
+fn the_command_of_a_profile_file_reads_back_whole_from_a_path_with_a_space_or_a_quote() {
+    for directory in HARD_DIRECTORIES {
+        for application in applications() {
+            let person = Person::with(&application);
+            let command = hard_command(person.tree.root(), directory);
+            person
+                .install(application.terminal, &command)
+                .expect("installs");
+            let text =
+                std::fs::read_to_string((application.profile)(&person)).expect("the profile");
+            let document = || serde_json::from_str::<serde_json::Value>(&text).expect("JSON");
+            // Each reading of the command: who read it, and the words they read.
+            let readings: Vec<(&str, Vec<String>)> = match application.terminal {
+                ProfileTerminal::Konsole => {
+                    let value = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Command="))
+                        .expect("a command");
+                    read_by_shells(&kconfig_text(value), &person.home)
+                }
+                ProfileTerminal::Iterm2 => {
+                    let value = document()["Profiles"][0]["Command"].clone();
+                    read_by_shells(value.as_str().expect("a command"), &person.home)
+                }
+                ProfileTerminal::WindowsTerminal => {
+                    let value = document()["profiles"][0]["commandline"].clone();
+                    vec![(
+                        "the Windows argument parser",
+                        windows_words(value.as_str().expect("a command line")),
+                    )]
+                }
+                other => panic!("{other:?} is not a profile file"),
+            };
+            for (reader, words) in readings {
+                assert_eq!(
+                    words, command,
+                    "{:?} in {directory}: {reader}",
+                    application.terminal
+                );
+            }
+        }
+    }
+}
+
+/// KR-REQ-01.21: the command GNOME Terminal and Ptyxis are given in their settings, which parse it
+/// as the words of a shell, reads back as the program's own path whole and the arguments, whatever
+/// the store's path holds. The settings tool is a stand-in that answers the reads a plan makes, so
+/// that the case reads the value the plan would set, in the tool's own text form.
+#[cfg(unix)]
+#[test]
+fn the_command_of_a_profile_in_settings_reads_back_whole_from_a_path_with_a_space_or_a_quote() {
+    /// The string a GVariant text of one string holds.
+    fn variant_text(text: &str) -> String {
+        let inner = text
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+            .expect("a string in single quotes");
+        let mut value = String::new();
+        let mut characters = inner.chars();
+        while let Some(character) = characters.next() {
+            if character == '\\' {
+                value.push(match characters.next().expect("an escaped character") {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                });
+            } else {
+                value.push(character);
+            }
+        }
+        value
+    }
+
+    for directory in HARD_DIRECTORIES {
+        for (terminal, program) in [
+            (ProfileTerminal::GnomeTerminal, "gnome-terminal"),
+            (ProfileTerminal::Ptyxis, "ptyxis"),
+        ] {
+            let person = Person::new();
+            std::fs::write(person.programs.join(program), b"").expect("a program");
+            let tool = person.programs.join("gsettings");
+            write_program(
+                &tool,
+                "#!/bin/sh\n\
+                 case \"$1\" in\n\
+                 list-schemas) echo org.gnome.Terminal.ProfilesList; echo org.gnome.Ptyxis;;\n\
+                 list-relocatable-schemas) echo org.gnome.Terminal.Legacy.Profile; echo org.gnome.Ptyxis.Profile;;\n\
+                 get) case \"$3\" in\n\
+                 list|profile-uuids) echo \"['b1dcc9dd']\";;\n\
+                 default|default-profile-uuid) echo \"'b1dcc9dd'\";;\n\
+                 *) echo \"'Default'\";; esac;;\n\
+                 esac\n",
+            );
+            let mut places = person.places();
+            places.settings.program = tool;
+            let command = hard_command(person.tree.root(), directory);
+            let plan = profile::plan(terminal, &places, &command, None).expect("a plan");
+            let Wrote::Settings(wrote) = plan.wrote else {
+                panic!("{terminal:?} keeps its profile in settings");
+            };
+            let value = &wrote
+                .keys
+                .iter()
+                .find(|key| key.key == "custom-command")
+                .expect("the command key")
+                .value;
+            for (shell, words) in read_by_shells(&variant_text(value), &person.home) {
+                assert_eq!(words, command, "{terminal:?} in {directory}: {shell}");
+            }
+        }
     }
 }
 
@@ -1588,6 +1877,38 @@ mod terminal_app {
         assert_eq!(without_the_entry(&domain), before);
         assert!(xml(&domain, "Window Settings.KalaReach").is_none());
         assert!(person.record().profiles().expect("reads").is_empty());
+    }
+
+    /// KR-REQ-01.21: what Terminal starts for the entry's command is the program's own path whole
+    /// and the arguments, whatever the store's path holds (a space, as the macOS store's does, a
+    /// single quote or a double quote), and the program replaces the shell. Terminal's rule for
+    /// the entry: with `RunCommandAsShell` true ("Run inside shell" off) the command replaces the
+    /// shell and is split at white space, with no quote read; with it false the person's login
+    /// shell reads the command, by a shell's rule.
+    #[test]
+    fn the_command_starts_the_program_whole_from_a_path_with_a_space_or_a_quote_and_replaces_the_shell()
+     {
+        for directory in HARD_DIRECTORIES {
+            let (person, domain) = person();
+            let command = hard_command(person.tree.root(), directory);
+            person
+                .install(ProfileTerminal::AppleTerminal, &command)
+                .expect("installs");
+            let text = raw(&domain, "Window Settings.KalaReach.CommandString");
+            if raw(&domain, "Window Settings.KalaReach.RunCommandAsShell") == "true" {
+                let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+                assert_eq!(
+                    words, command,
+                    "{directory}: Terminal splits at white space"
+                );
+                continue;
+            }
+            // What follows the command runs only if the command did not replace the shell, and shows
+            // as a word of its own.
+            for (shell, words) in read_by_shells(&format!("{text}; printf after"), &person.home) {
+                assert_eq!(words, command, "{directory}: {shell} reads {text}");
+            }
+        }
     }
 
     /// An entry that holds data is read whole: one the person changes by a font or a colour is a
