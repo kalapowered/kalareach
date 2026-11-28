@@ -9970,7 +9970,7 @@
           "description": "How this host changes release: the owner's update policy and the update channel it\nreads.\n\nA section of level 10: written when either member is not null, and ignored, with a\ncount, by a release that reads level 9. A release that does not know it has no update\npolicy, so a host rolled back to one changes release only when a person runs\n`kr host update`, and its command that reads the channel does not exist. Read by\n`kr host update` when it runs, from the document as it then stands. No profile,\nrequest or environment variable can set it."
         },
         "version": {
-          "default": 5,
+          "default": 6,
           "description": "The schema version this document is written against.",
           "format": "uint64",
           "minimum": 0,

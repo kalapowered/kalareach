@@ -1831,7 +1831,14 @@ pub mod configuration {
     /// host may do as the budgets do, so a release that lacks them refuses a document that holds
     /// them whole, and a switch to such a release is refused while the document holds the member
     /// ([`FIRST_VERSION_WITH_LIMITS`]).
-    pub const VERSION: u64 = 5;
+    ///
+    /// Version 6 is where the platform proxy switch arrived (`network.platform_proxy`). A host that
+    /// follows its machine's proxy settings sends requests the way a release without the member
+    /// does not, so a release that lacks it must not read the document as one without it. A
+    /// release before this one reads a document at version 6 as one at the version it reads
+    /// through, and refuses it whole when it holds the member. The member is written only when
+    /// the owner set it, so the document of a host that never did is read by both.
+    pub const VERSION: u64 = 6;
 
     /// The first version of the document that may hold `ceilings.limits`.
     ///
@@ -1864,12 +1871,13 @@ pub mod configuration {
     /// does not know inside a member it reads, at any depth, makes the document unusable whole and
     /// leaves it as it is, as it does at every version, and nothing is read out of it. (A document
     /// above this build's level has its unknown top-level sections ignored and counted before that
-    /// read.) The release that writes that version adds members that narrow what a host may do,
-    /// so this build never reads past one: a document it cannot read is not read as no document,
-    /// and the copy of the accepted document that the registry keeps is held to the same rule (a
-    /// daemon does not start over a copy it cannot read). A document that holds none of those
-    /// members is the document this build writes, and the next edit writes it at [`VERSION`].
-    pub const READS_THROUGH: u64 = 6;
+    /// read.) The release that writes that version adds members that narrow or redirect what a
+    /// host may do, so this build never reads past one: a document it cannot read is not read as
+    /// no document, and the copy of the accepted document that the registry keeps is held to the
+    /// same rule (a daemon does not start over a copy it cannot read). A document that holds none
+    /// of those members is the document this build writes, and the next edit writes it at
+    /// [`VERSION`].
+    pub const READS_THROUGH: u64 = 7;
 
     /// The oldest version this build reads and brings forward.
     ///

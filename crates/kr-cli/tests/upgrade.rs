@@ -7542,3 +7542,155 @@ async fn the_release_before_starts_over_the_backup_store_this_release_wrote_at_v
         "and the deletion rows are as they were"
     );
 }
+
+/// Writes the configuration document of `host`'s daemon by hand, at the oldest version every release
+/// reads, with `platform_proxy` set to the JSON text `member` in `network` when one is given.
+fn write_a_document_by_hand(host: &Host, member: Option<&str>) {
+    let network = member.map_or_else(String::new, |value| {
+        format!(r#", "network": {{"platform_proxy": {value}}}"#)
+    });
+    let path = kr_worker::config::document_path(&host.tree.environment());
+    std::fs::create_dir_all(path.parent().expect("the document has a directory"))
+        .expect("the state directory");
+    kr_ipc::paths::write_owner_only_file(
+        &path,
+        format!(r#"{{"version": 1, "revision": 1{network}}}"#).as_bytes(),
+    )
+    .expect("the configuration document");
+}
+
+/// Starts `program` as `host`'s daemon and waits for it to end, which a daemon that refuses to start
+/// does; returns the daemon's log. A daemon that is still serving at the watchdog's deadline fails
+/// the case, and its own handle ends it.
+fn a_daemon_that_ends_without_serving(host: &Host, program: &Path) -> String {
+    let arguments = host.daemon_arguments();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let log = host.tree.root().join("daemon-refused.log");
+    let file = std::fs::File::create(&log).expect("the daemon's log");
+    let mut command = host.command(program, &arguments);
+    command.current_dir(host.tree.root());
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(file.try_clone().expect("duplicates the log"))
+        .stderr(file)
+        .spawn()
+        .expect("the daemon starts");
+    let begun = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("asks after the daemon") {
+            assert!(!status.success(), "the daemon ended as a success");
+            return std::fs::read_to_string(&log).unwrap_or_default();
+        }
+        if begun.elapsed() > LIVENESS_DEADLINE {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the daemon serves over a document it cannot read");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// KR-REQ-10.02, layer 1, a check of what the release before did: the release before reads a
+/// document that holds `network.platform_proxy`, set to `null`, `false` or `true`, as one with a
+/// member it does not know. Its daemon starts in the fail-closed state, which answers on the local
+/// socket and starts no session; the same document without the member is the control, and a session
+/// is made. It runs no code of this build's writer: the omission of an unset key is the case of the
+/// document's own reader.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_before_fails_closed_over_a_document_that_holds_the_platform_proxy_switch() {
+    for member in [None, Some("null"), Some("false"), Some("true")] {
+        let one = previous().assembled(1);
+        let mut host = Host::bare();
+        host.install(&one);
+        write_a_document_by_hand(&host, member);
+        let controller = host.store.stable(Program::Controller);
+        host.start_daemon(&controller).await;
+        let kr = host.program(one.name(), Program::Kr);
+        let said = format!("a document with the member {member:?}");
+        let machine = host.run(&kr, &["--json", "host", "machine"]);
+        assert!(
+            machine.status.success(),
+            "{said}: the local socket answers: {}",
+            String::from_utf8_lossy(&machine.stderr)
+        );
+        let cwd = host.tree.root().display().to_string();
+        let created = host.run(
+            &kr,
+            &[
+                "new",
+                "--shell-mode",
+                "native_compat",
+                "--invisible",
+                "--headless",
+                "--cwd",
+                &cwd,
+                "--shell",
+                &default_shell(),
+                "--startup",
+                "interactive",
+                "--json",
+            ],
+        );
+        assert_eq!(
+            created.status.success(),
+            member.is_none(),
+            "{said}: a session is made only by a host that can use its document: {}{}",
+            String::from_utf8_lossy(&created.stdout),
+            String::from_utf8_lossy(&created.stderr)
+        );
+    }
+}
+
+/// KR-REQ-10.02, layer 2, a check of what the release before did, with a copy of the accepted
+/// document that this case builds by hand at the document version every release reads: the release
+/// before does not start over a registry whose accepted copy holds `network.platform_proxy`, `false`
+/// or `true`, and serves nothing. The control is a hand-built copy with no member (what this build
+/// writes for an unset key), over which it starts. The registry stays at the schema version the
+/// release before wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_before_does_not_start_over_an_accepted_copy_that_holds_the_platform_proxy_switch()
+ {
+    let one = previous().assembled(1);
+    let mut host = Host::bare();
+    host.install(&one);
+    write_a_document_by_hand(&host, None);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    assert!(
+        host.stop_the_daemon().await,
+        "the daemon of the release before ends"
+    );
+    let registry = host.tree.environment().registry_database();
+    let schema = |path: &Path| -> i64 {
+        rusqlite::Connection::open(path)
+            .expect("the registry")
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .expect("the version")
+    };
+    let written_by_the_release_before = schema(&registry);
+    for (member, starts) in [(Some("false"), false), (Some("true"), false), (None, true)] {
+        let network = member.map_or_else(String::new, |value| {
+            format!(r#", "network": {{"platform_proxy": {value}}}"#)
+        });
+        // A copy built by hand and not written by any release: the name of the case says so.
+        let copy = format!(r#"{{"version": 1, "revision": 3{network}}}"#);
+        rusqlite::Connection::open(&registry)
+            .expect("the registry")
+            .execute(
+                "UPDATE environment SET accepted_revision = 3, accepted_document = ?1",
+                [&copy],
+            )
+            .expect("the hand-built copy replaces the accepted one");
+        if starts {
+            host.start_daemon(&controller).await;
+            assert!(host.stop_the_daemon().await, "the daemon ends");
+        } else {
+            a_daemon_that_ends_without_serving(&host, &controller);
+        }
+        assert_eq!(
+            schema(&registry),
+            written_by_the_release_before,
+            "the member {member:?}: the registry is as the release before wrote it"
+        );
+    }
+}

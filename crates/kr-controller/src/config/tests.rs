@@ -1071,7 +1071,7 @@ fn only_a_loaded_document_puts_enrolment_budgets_in_force() {
         "an invalid document decides nothing"
     );
 
-    std::fs::write(&path, br#"{"version": 7, "preferences": {}}"#).expect("written");
+    std::fs::write(&path, br#"{"version": 8, "preferences": {}}"#).expect("written");
     assert_eq!(
         catalogue::budgets_in_force(&open(&environment)),
         None,
@@ -1085,7 +1085,7 @@ fn an_edit_refuses_a_document_at_a_version_this_build_does_not_know() {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let path = kr_worker::config::document_path(&environment);
-    let written = br#"{"version": 7, "preferences": {}}"#;
+    let written = br#"{"version": 8, "preferences": {}}"#;
     kr_ipc::paths::write_owner_only_file(&path, written).expect("writes the document");
 
     let refused = edit_once(
