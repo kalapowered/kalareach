@@ -1084,6 +1084,32 @@ fn what_an_earlier_read_of_the_channel_left_is_removed() {
     assert_staging_is_empty(&host);
 }
 
+/// KR-REQ-26.09: a temporary file that a write to the channel's record left when it was cut short,
+/// and a file that a file manager adds, do not stop the channel from being read. The read goes on,
+/// removes the temporary file (the update lock is held, so no write of the record is under way),
+/// and leaves the other file alone and out of what it keeps.
+#[test]
+fn a_temporary_file_in_the_channels_record_does_not_stop_the_channel_being_read() {
+    let (host, _server) = channel_host(&[&first()]);
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    let record = host.store.root().join("channel");
+    let temporary = record.join(".0123456789abcdef.tmp");
+    let other = record.join(".DS_Store");
+    std::fs::write(&temporary, b"half a file").expect("written");
+    std::fs::write(&other, b"not the record's").expect("written");
+
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(!temporary.exists(), "the temporary file is removed");
+    assert!(other.exists(), "a file that is no temporary one is left");
+    assert!(
+        record.join("timestamp.json").is_file(),
+        "the record is as it was"
+    );
+    assert_staging_is_empty(&host);
+}
+
 /// A proxy that asks for a login, which an update outside the control daemon cannot give, is said
 /// to be the reason: the request went to the proxy and never to the channel, and nothing is
 /// admitted or left.

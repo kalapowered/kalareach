@@ -496,6 +496,7 @@ pub async fn read(
             Shown::ipc(&error)
         ))
     })?;
+    remove_temporaries(&stored);
     copy_files(&stored, &copy).map_err(Failure::Refused)?;
 
     let root = serde_json::to_vec(&trusted.to_kept()).map_err(|_| {
@@ -676,18 +677,38 @@ fn files(directory: &Path) -> std::result::Result<Vec<(String, Vec<u8>)>, Shown>
     let mut held = Vec::new();
     for entry in std::fs::read_dir(directory).map_err(|_| unreadable())? {
         let entry = entry.map_err(|_| unreadable())?;
-        let named = entry.file_name().to_str().map(str::to_owned);
-        let plain = entry.file_type().is_ok_and(|kind| kind.is_file());
-        let (Some(name), true) = (named, plain) else {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             return Err(unreadable());
         };
-        if name.starts_with('.') || held.len() >= CHECKPOINT_FILES {
+        // What starts with a dot is not the library's: a temporary file of a write that was cut
+        // short, a file a file manager adds. It is neither read nor kept.
+        if name.starts_with('.') {
+            continue;
+        }
+        let plain = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if !plain || held.len() >= CHECKPOINT_FILES {
             return Err(unreadable());
         }
         let bytes = read_bounded(&entry.path()).ok_or_else(unreadable)?;
         held.push((name, bytes));
     }
     Ok(held)
+}
+
+/// Removes the temporary files that a write of the record left when it was cut short:
+/// `write_owner_only_file` makes each through a file named `.<id>.tmp` beside the file it writes.
+/// The update lock is held, so no write of the record is under way. A file that cannot be removed
+/// stays, and [`files`] passes over it.
+fn remove_temporaries(record: &Path) {
+    for entry in std::fs::read_dir(record).into_iter().flatten().flatten() {
+        let temporary = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with('.') && name.ends_with(".tmp"));
+        if temporary && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The bytes of a file of a record directory, which is private to this user, or nothing when the
