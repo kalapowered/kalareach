@@ -1,12 +1,13 @@
 /**
  * What the launch surface draws, and what a press does (KR-REQ-13.11).
  *
- * The scripted host answers with what a real worker answered in each state a companion can meet
- * (`fixtures/shell-launch`, which the worker's own case holds), and takes a launch as the worker does:
- * only from a view that holds the session's input, and only at the prompt the quote names. What is
- * checked is what the page makes of those answers: a button is lit only at a verified empty prompt
- * on the link that holds the input, every other row of the table is words, and a press whose quote
- * went stale is refused by the host, shows no success, and is followed by a read.
+ * The scripted host answers with what a real worker answered in seven of the states a companion can
+ * meet (`fixtures/shell-launch`, which the worker's own case holds), and takes a launch as the
+ * worker does: only from a view that holds the session's input, and only at the prompt the quote
+ * names. What is checked is what the page makes of those answers: a button is lit only at a
+ * verified empty prompt on the link that holds the input, every other row of the table is words,
+ * and a press whose quote went stale is refused by the host, shows no success, and is followed by a
+ * read.
  */
 
 import type { ReactNode } from 'react'

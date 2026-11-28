@@ -3,10 +3,11 @@
  *
  * The answers are the ones a real worker gave: they were recorded from a worker whose reader a test
  * scripted, seven examples of the states a companion meets and not every state a worker can return,
- * and a check on the worker fails when it says something else for one of them
+ * and a check on the worker fails when the worker says something else for one of them
  * (`fixtures/shell-launch`). The host changes only what a person's screen would not take from the
- * worker's answer as given: the session it names, and the prompt generation and buffer revision of
- * a verified editor, which move as the test moves the prompt.
+ * worker's answer as given: the session it names, the shell of a stock-shell session, and the
+ * prompt generation and buffer revision of a verified editor, which move as the test moves the
+ * prompt.
  *
  * A launch is taken as the worker takes it: only from a view that holds the session's input, and
  * only when the prompt generation and the buffer revision it quotes are the ones the prompt has now.

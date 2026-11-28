@@ -10515,10 +10515,11 @@ fn recorded_as(
     recorded.insert(name.to_owned(), answer);
 }
 
-/// KR-REQ-13.11: the answers the companion's page is drawn from are the ones a worker gives. Each
-/// state a companion can meet is reached on a real worker whose reader is scripted, and what the
-/// worker answered is held against the answers the page's host serves, so a change in what a worker
-/// says cannot reach a person's screen unseen. `KR_WRITE_FIXTURES=1` records them again.
+/// KR-REQ-13.11: the answers the companion's page is drawn from are the ones a worker gives. Seven
+/// states a companion meets are reached on a real worker whose reader is scripted, not every state
+/// a worker can return, and what the worker answered is held against the answers the page's host
+/// serves, so a change in what a worker says in one of them cannot reach a person's screen unseen.
+/// `KR_WRITE_FIXTURES=1` records them again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_13_11_the_answers_recorded_for_the_page_are_the_ones_a_worker_gives() {
     let root = std::env::temp_dir().join(format!("kr-launch-answers-{}", kr_ipc::new_uuid()));
