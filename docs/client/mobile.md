@@ -448,6 +448,11 @@ cd apps/companion/src-tauri/gen/android && ./gradlew :krnative:test
 scripts/android-unit-tests.sh
 scripts/ios-unit-tests.sh
 
+# The unit tests of the Swift package under native/platform/ios/Session, which holds the sign-in
+# session's rules, the call link and the QR reader. They run on the Mac itself, with no simulator,
+# and the script writes only to a --results path that does not exist yet.
+scripts/ios-session-tests.sh
+
 # The hand-written Android tree, compiled by the application module. A syntax error anywhere
 # under native/android/android/ fails this.
 cd apps/companion/src-tauri/gen/android && ./gradlew :app:compileUniversalDebugKotlin

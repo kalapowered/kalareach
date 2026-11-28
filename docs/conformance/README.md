@@ -78,7 +78,7 @@ plan names the groups and the steps of each; the table is core's.
 | `performance` | The measurements `scripts/performance.sh` takes, and the release-build terminal and transport measurements | As on Linux | Not run: these drive Unix pseudo-terminals |
 | `typescript` | Each package's `test` script with vitest's JSON report, and the report's own TypeScript reading test | As on Linux | Not run |
 | `applications` | The application matrix | As on Linux | Not run: each program is recorded with its reason |
-| `phones` | `scripts/android-unit-tests.sh`: the Android application's Kotlin unit tests, run by Gradle on a JDK; the Android SDK is not needed | `scripts/ios-unit-tests.sh`: the iOS application's Swift unit tests, run by Xcode in an iPhone simulator | Not run: the Kotlin tests run in the Linux report and the Swift tests in the macOS report |
+| `phones` | `scripts/android-unit-tests.sh`: the Android application's Kotlin unit tests, run by Gradle on a JDK; the Android SDK is not needed | `scripts/ios-unit-tests.sh`: the iOS application's Swift unit tests, run by Xcode in an iPhone simulator; `scripts/ios-session-tests.sh`: the unit tests of the Swift package that holds the application's session, call link and QR reading code, run by Xcode on the Mac itself | Not run: the Kotlin tests run in the Linux report and the Swift tests in the macOS report |
 
 The report's own tests check the `end-to-end` and `performance` lists against the two scripts, and
 the macOS and Windows plans against the landing workflow's jobs, so the report cannot drift from
@@ -805,10 +805,14 @@ nothing on this platform (its `[[group_absent]]` entry) or, when there is none, 
 | Files | Where they run |
 | --- | --- |
 | `apps/companion/native/android/src/test/**` | The `phones` group in the Linux report, with Gradle |
-| `apps/companion/native/ios/Tests/**` | The `phones` group in the macOS report, with Xcode |
+| `apps/companion/native/ios/Tests/**` | The `phones` group in the macOS report, with Xcode in an iPhone simulator |
+| `apps/companion/native/platform/ios/Session/Tests/**` | The `phones` group in the macOS report, with Xcode on the Mac itself |
 | `apps/companion/e2e/**` | Playwright over the built interface: the landing workflow's companion job runs it |
 
-A comment in a Kotlin or Swift file of the first two lanes keys what it stands next to. A comment
+A lane that a step reads names that step in its `step` key, the `id` of a step that reads a lane,
+and the report reads the lane's tests from the results of that step and no other: the two Xcode
+lanes read the results of their own runs, whichever ran first. A comment in a Kotlin or Swift file
+of the first three lanes keys what it stands next to. A comment
 directly above a test, with nothing but comments between them, or inside its body, keys that test
 alone: a Kotlin function annotated `@Test` (a quoted name is the text between its backticks), or a
 Swift method of a class whose name begins with `test` and that takes nothing. A comment directly
@@ -836,7 +840,7 @@ exactly one other is given to the other file, so its cases count for that file's
 that name the missed class in its own file fail for want of a case; a failure of it still fails the
 run, as a failure of those rows or as one listed outside any row.
 
-The two scripts run the tests unchanged and leave what the tool wrote at the path `--results` names:
+The three scripts run the tests unchanged and leave what the tool wrote at the path `--results` names:
 Gradle's JUnit files in a directory, and, for Xcode, the tree `xcrun xcresulttool get test-results
 tests` prints for the result bundle, in one file with the bundle beside it. They print
 `kr-tool: <name>: <value>` lines for the JDK and Gradle, or Xcode, the simulator and its runtime
