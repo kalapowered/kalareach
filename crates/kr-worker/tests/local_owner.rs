@@ -3893,7 +3893,7 @@ async fn a_worker_that_cannot_hold_a_program_outside_a_job_refuses_the_request_b
     );
 
     let journal = kr_worker::journal::Journal::open(
-        &wired._temp.environment().journal_database(wired.session_id),
+        wired._temp.environment().journal_database(wired.session_id),
     )
     .expect("opens the journal");
     let stored = journal
