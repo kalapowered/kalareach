@@ -3482,6 +3482,42 @@ async fn kr_req_12_09_a_prompt_the_upstream_answers_ends_with_a_typed_result() {
     );
 }
 
+/// KR-REQ-12.09: a prompt admitted while the program's own gateway connection carries the
+/// instance's operations records the typed word. The admission takes it from the connection's
+/// transport, which keeps the trait's default. The result of a prompt carries the word the
+/// transport sets when it answers, not the admission's, so the admission's is read on the
+/// admission itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_12_09_a_prompt_admitted_on_the_connection_records_a_typed_word() {
+    let host = host().await;
+    register(&host, None);
+    let _transport = real_transport(&host).await;
+    let broker = host.service.broker();
+    let caller = kr_worker::broker::Caller {
+        actor_id: kr_protocol::ids::ActorId::new("automation-1").expect("valid"),
+        grant_id: None,
+        ingress: kr_protocol::actor::ActorIngress::Workflow,
+        device_id: None,
+    };
+    let params = AgentPromptParams {
+        target: AgentMutationTarget {
+            subject: subject(host.session_id, instance()),
+            binding_revision: AgentBindingRevision::new(1),
+        },
+        draft_id: Nullable::null(),
+        text: Nullable::some(PromptText::new("run the checks").expect("valid")),
+    };
+    let admitted = broker
+        .admit_prompt(&caller, &params, false, TimestampMs::new(5))
+        .expect("the connection's transport admits the prompt");
+    assert_eq!(
+        admitted.provenance(),
+        kr_protocol::broker::ActionProvenance::UpstreamTypedRpc,
+        "a prompt the typed connection will carry is recorded as a typed request"
+    );
+    broker.abandon(&admitted);
+}
+
 /// KR-REQ-12.09: an approval the upstream asks over the program's own gateway connection, and a
 /// person answers, is answered over the same connection and ends with a typed result. The request
 /// arrives through the connection's owner and is given its meaning by the connector's table; the
