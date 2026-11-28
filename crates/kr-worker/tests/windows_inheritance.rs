@@ -25,7 +25,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use kr_worker::windows::job::{AgentJob, SessionJob};
-use kr_worker::windows::launch::{Spec, inheriting, start};
+use kr_worker::windows::launch::{
+    Environment, Outside, OutsideSpec, Spec, inheriting, start, start_outside,
+};
 use windows_sys::Wdk::Foundation::{NtQueryObject, ObjectBasicInformation};
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
@@ -351,4 +353,98 @@ fn the_time_reading_waits_for_a_launchs_window() {
         let _ = PlatformTimeAdapter::new().read();
     });
     assert_eq!(waiting, 1, "the time reading held nothing of the event");
+}
+
+/// Starts `ping` outside `jobs`' session job, as the worker does for a program the owner asked it to
+/// start, and calls `before_it_runs` with the process while it is still suspended.
+fn start_outside_the_job(
+    jobs: &Jobs,
+    before_it_runs: impl FnOnce(&Outside) -> Result<(), String>,
+) -> std::io::Result<Outside> {
+    start_outside(
+        &OutsideSpec {
+            program: &system_program("ping.exe"),
+            arguments: &["-n".to_owned(), "600".to_owned(), "127.0.0.1".to_owned()],
+            directory: &std::env::temp_dir(),
+            environment: &Environment::of_this_process_with(&[]).expect("an environment"),
+            session: &jobs.session,
+        },
+        before_it_runs,
+    )
+}
+
+/// KR-REQ-07.63: a program started outside the session's job holds the three handles it is given
+/// and no other handle of the worker, and the session's job does not hold it. Control: a process
+/// started the plain way holds a handle that is inheritable, so the count sees one.
+#[test]
+fn a_program_started_outside_the_job_holds_no_handle_of_the_worker() {
+    let _alone = alone();
+    let event = Event::new();
+    event.inheritable(true);
+    let mut plain = ping_the_plain_way("600");
+    assert_eq!(
+        event.holders(),
+        2,
+        "the process started the plain way holds the event"
+    );
+    let _ = plain.kill();
+    let _ = plain.wait();
+    event.wait_until_alone();
+
+    let jobs = Jobs::new();
+    let outside = start_outside_the_job(&jobs, |_| Ok(())).expect("the program starts");
+    assert_eq!(
+        event.holders(),
+        1,
+        "the program started outside the job holds none of the worker's other handles"
+    );
+    assert!(
+        !jobs
+            .session
+            .process_ids()
+            .expect("the job lists")
+            .contains(&outside.id()),
+        "and the session's job does not hold it"
+    );
+    outside.end().expect("the test ends the program it started");
+}
+
+/// KR-REQ-07.63: a program started outside the session's job is not created while another start
+/// holds the window in which a launch's handles are inheritable, so what that launch made
+/// inheritable is never inherited by two starts at once. Control: it goes on and creates the
+/// program once the window is closed.
+#[test]
+fn a_program_started_outside_the_job_waits_while_another_start_holds_the_window() {
+    let _alone = alone();
+    let jobs = Arc::new(Jobs::new());
+    let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let window = inheriting();
+    let starting = {
+        let jobs = Arc::clone(&jobs);
+        let created = Arc::clone(&created);
+        std::thread::spawn(move || {
+            start_outside_the_job(&jobs, |_| {
+                created.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        })
+    };
+    let begun = Instant::now();
+    while begun.elapsed() < WINDOW {
+        assert!(
+            !created.load(std::sync::atomic::Ordering::SeqCst),
+            "the program was created in a window another start held"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    drop(window);
+    let outside = starting
+        .join()
+        .expect("the start returns")
+        .expect("and creates its program");
+    assert!(
+        created.load(std::sync::atomic::Ordering::SeqCst),
+        "the program is created once the window is closed"
+    );
+    outside.end().expect("the test ends the program it started");
 }
