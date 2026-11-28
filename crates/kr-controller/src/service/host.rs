@@ -245,7 +245,9 @@ impl Controller {
             // it. A copy that never waits: the lock itself is held across a delivery exchange
             // while a change of privacy mode queues.
             privacy: Some(self.privacy.state().observed()),
-            worker_program: None,
+            // The path the daemon resolved at start and gives every launch, so that the setup
+            // assistant on this machine reads the signature of the file this host starts.
+            worker_program: Some(self.worker_program.display().to_string()),
         })
     }
 
