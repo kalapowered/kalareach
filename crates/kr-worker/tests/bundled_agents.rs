@@ -31,7 +31,7 @@ use kr_protocol::root::CommandBypassReason;
 use kr_protocol::scalars::{Digest256, Uuid};
 use kr_shell_integration::host::command::{InvocationContext, Resolution, resolve};
 use kr_worker::broker::Broker;
-use kr_worker::broker::adoption::{Adoptions, Foreground};
+use kr_worker::broker::adoption::{ADOPTED_REFUSAL, Adoptions, Foreground};
 use kr_worker::broker::binder::Recognition;
 use kr_worker::broker::catalogue::{Admissions, testing};
 use kr_worker::broker::connectors::{ConnectorSource, ConnectorSources, QualifiedExecutable};
@@ -604,6 +604,107 @@ fn an_opencode_program_is_found_as_a_native_terminal_bound_to_neither_of_its_two
     );
 }
 
+/// KR-REQ-12.19, KR-REQ-12.23, KR-REQ-12.24: when the signed records name a build for the OpenCode
+/// profile alone, that profile covers the build's version and the other, whose records name
+/// nothing of the build, does not, so the rank of packages of one publisher chooses the first. The
+/// program is still the person's own agent and runs as typed: it is found running as a native
+/// terminal instance bound to `kalareach/opencode` at the version its records name, with the
+/// observation the ceiling gives that profile and no right to act, and no binding names
+/// `kalareach/opencode-attach`. The case above shows that every other build of the name still ties.
+#[test]
+fn an_opencode_build_that_only_the_opencode_profile_names_is_bound_to_it_alone() {
+    let mut setup = Setup::new();
+    let (_, resolution) = decided("opencode");
+    let Resolution::Bypassed {
+        arguments, reason, ..
+    } = resolution
+    else {
+        panic!("opencode is run as typed under the default configuration");
+    };
+    let (typed, program) = setup.typed_at("named/bin/opencode", &arguments[1..]);
+    setup.name_the_build(2, &["opencode"], &program, "1.18.31");
+    assert_eq!(
+        selected_plugin(
+            &setup
+                .broker
+                .recognise(&program.display().to_string(), Some(&digest_of(&program)))
+        ),
+        Some(plugin("opencode")),
+        "the profile whose records name the build covers it, and the other knows nothing of it"
+    );
+    let told = setup.adopt(&foreground(&typed, &program, reason));
+    assert_eq!(told.len(), 1, "the program is found running: {told:?}");
+    let summary = &told[0];
+    assert_eq!(
+        summary.mode,
+        IntegrationMode::NativeTerminal,
+        "the native terminal is the default"
+    );
+    assert_eq!(
+        summary.bypass.as_ref(),
+        Some(&CommandBypassReason::NotIntegrated),
+        "its line was answered that it is not integrated"
+    );
+    assert_eq!(
+        summary.plugin_id.as_ref().map(ToString::to_string),
+        Some("kalareach/opencode".to_owned()),
+        "the profile that recognises it"
+    );
+    assert_eq!(
+        summary.refusal.as_ref().map(String::as_str),
+        Some(ADOPTED_REFUSAL),
+        "it was adopted, not launched: no bridge is admitted, and no tie is announced"
+    );
+    let instance = summary.application_instance_id;
+    let profile = setup
+        .broker
+        .profile_of(instance)
+        .expect("the profile it was observed running");
+    assert_eq!(
+        profile.binary.version, "1.18.31",
+        "the version is the one the records name for this build"
+    );
+    let own: Vec<_> = setup
+        .broker
+        .live_bindings()
+        .into_iter()
+        .filter(|live| live.application_instance_id == instance)
+        .collect();
+    assert_eq!(own.len(), 1, "one binding stands for it: {own:?}");
+    assert_eq!(
+        own[0].release.package_digest,
+        setup.digest_of("opencode"),
+        "bound to the shipped opencode"
+    );
+    let attach = setup.digest_of("opencode-attach");
+    assert!(
+        setup
+            .broker
+            .live_bindings()
+            .into_iter()
+            .all(|live| live.release.package_digest != attach),
+        "no binding names kalareach/opencode-attach"
+    );
+    let grants = setup
+        .broker
+        .binding_record(own[0].binding_id)
+        .expect("the binding is live")
+        .grants;
+    assert!(
+        grants.holds(BrokerGrant::Observation),
+        "the profile observes what the ceiling lets it"
+    );
+    for acting in [
+        BrokerGrant::UpstreamAction,
+        BrokerGrant::ApprovalInterpreter,
+    ] {
+        assert!(
+            !grants.holds(acting),
+            "no control surface the ceiling does not give: {acting:?}"
+        );
+    }
+}
+
 /// The digest of the file at `path`.
 fn digest_of(path: &Path) -> Digest256 {
     Digest256::from_bytes(kr_cbor::sha256(&std::fs::read(path).expect("a file")))
@@ -618,6 +719,14 @@ fn tied_plugins(recognition: &Recognition) -> Option<Vec<PluginId>> {
                 .map(|package| package.plugin_id.clone())
                 .collect(),
         ),
+        _ => None,
+    }
+}
+
+/// The package a decision chose, where it chose one.
+fn selected_plugin(recognition: &Recognition) -> Option<PluginId> {
+    match recognition {
+        Recognition::Package(found) => Some(found.plugin_id.clone()),
         _ => None,
     }
 }
