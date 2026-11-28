@@ -5,10 +5,10 @@
 //!
 //! Each event is driven as the worker meets it. A daemon restart is the daemon's connection ending
 //! with nothing said, and a replacement proving the next generation on the worker's real endpoint.
-//! A plugin that reconnects is its connection ending, and the process this worker launched
-//! connecting again under the identifier its requests were recorded under. A fresh launch of the
-//! plugin, a process of its own, is refused that identifier: the broker restores one only to the
-//! launch that made it, so a new execution never answers what an earlier one was asked. A worker's
+//! The end of a plugin's connection settles the approval it relayed as cancelled; its receipt and
+//! question stay where they were. Nothing reopens a closed connection, so a fresh launch of the
+//! plugin, a process of its own, gets nothing of an earlier one. A plugin runtime that is killed
+//! ends no connection: kr-controller's `plugin_observation` suite shows it. A worker's
 //! death is a real one: this test binary is run again as a child process that writes its journal
 //! and its question ledger as the worker does and is killed (`SIGKILL`, or `TerminateProcess` on
 //! Windows), and the archive then takes the journal over and recovers it.
