@@ -1048,26 +1048,31 @@ fn a_run_that_changed_a_tested_path_and_restored_it_attests_nothing() {
     }
 }
 
-/// The program for the mapping case: python maps the file it is given. Given a second argument it
-/// reads the first byte from the file handle, maps the file shared and writable, so that the first
-/// access through the mapping is a write, changes the byte and puts it back, so that the bytes are
-/// as they were, and ends without asking for the mapping to be flushed; otherwise it maps the file
-/// read-only and reads the byte. (A read through a writable mapping before the write can leave a
-/// writable page that later stores reach without a fault, on a filesystem that does not track
-/// writes to a mapping, such as tmpfs; and a writable mapping that is never written moves the
-/// change time on macOS when it is unmapped, so the control maps read-only.)
+/// The program for the mapping cases: python maps the file it is given, in the mode its second
+/// argument names. `write-first` reads the first byte from the file handle, maps the file shared
+/// and writable, so that the first access through the mapping is a write, changes the byte and
+/// puts it back, so that the bytes are as they were, and ends without asking for the mapping to be
+/// flushed. `read-first` does the same but reads the first byte through the mapping, so that the
+/// first access to the page is a read. `read` maps the file read-only and reads the byte (a
+/// writable mapping that is never written moves the change time on macOS when it is unmapped, so
+/// the control maps read-only).
 const MAPPED_WRITE: &str = r#"import mmap, sys
-if len(sys.argv) > 2:
-    with open(sys.argv[1], "r+b") as handle:
-        first = handle.read(1)[0]
-        view = mmap.mmap(handle.fileno(), 0)
-        view[0] = first ^ 1
-        view[0] = first
-        view.close()
-else:
+mode = sys.argv[2]
+if mode == "read":
     with open(sys.argv[1], "rb") as handle:
         view = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
         view[0]
+        view.close()
+else:
+    with open(sys.argv[1], "r+b") as handle:
+        if mode == "write-first":
+            first = handle.read(1)[0]
+            view = mmap.mmap(handle.fileno(), 0)
+        else:
+            view = mmap.mmap(handle.fileno(), 0)
+            first = view[0]
+        view[0] = first ^ 1
+        view[0] = first
         view.close()
 "#;
 
@@ -1084,18 +1089,15 @@ fn python3() -> std::path::PathBuf {
     .expect("a python3 for the mapping case")
 }
 
-/// Runs the mapping program on `file`, which it writes through a shared mapping, and puts back,
-/// when `write` is set, and only reads through a read-only one otherwise.
-fn map_shared(file: &Path, write: bool) {
-    let mut command = std::process::Command::new(python3());
-    command.args(["-c", MAPPED_WRITE]).arg(file);
-    if write {
-        command.arg("write");
-    }
-    assert!(
-        command.status().expect("python3 runs").success(),
-        "the mapping program ends well"
-    );
+/// Runs the mapping program on `file` in `mode`: `read`, `write-first` or `read-first`.
+fn map_shared(file: &Path, mode: &str) {
+    let status = std::process::Command::new(python3())
+        .args(["-c", MAPPED_WRITE])
+        .arg(file)
+        .arg(mode)
+        .status()
+        .expect("python3 runs");
+    assert!(status.success(), "the mapping program ends well");
 }
 
 /// KR-REQ-14.34: a run that wrote through a shared mapping and put the byte back leaves a copy that
@@ -1110,16 +1112,288 @@ fn a_run_that_wrote_through_a_shared_mapping_and_put_the_byte_back_attests_nothi
 
     // The control: the same file mapped and read, writing nothing.
     let read = a_run_in(&fixture, "mapped-only", &[], |directory| {
-        map_shared(&directory.join("README.md"), false);
+        map_shared(&directory.join("README.md"), "read");
     });
     assert_eq!(read.tested_source, TestedSource::UnmodifiedVersion);
     assert!(read.tested_version.0.is_some());
 
     let written = a_run_in(&fixture, "mapped-and-written", &[], |directory| {
-        map_shared(&directory.join("README.md"), true);
+        map_shared(&directory.join("README.md"), "write-first");
     });
     assert_eq!(written.tested_source, TestedSource::Indeterminate);
     assert!(written.tested_version.0.is_none(), "it attests no version");
+}
+
+/// KR-REQ-14.34: a run that read a page through a shared writable mapping first, and then stored
+/// through it and put the byte back, leaves a copy that reads as the version. On the disk
+/// filesystems this host trusts the store is recorded when the page is first written, and on macOS
+/// when the mapping is released, so the result attests nothing there too. This is the control of
+/// the same program on tmpfs.
+#[test]
+fn a_run_that_read_a_page_through_a_shared_mapping_and_then_stored_attests_nothing() {
+    let fixture = Fixture::create();
+    let result = a_run_in(&fixture, "mapped-read-first", &[], |directory| {
+        map_shared(&directory.join("README.md"), "read-first");
+    });
+    assert_eq!(
+        result.tested_source,
+        TestedSource::Indeterminate,
+        "{}",
+        result.attestation
+    );
+    assert!(result.tested_version.0.is_none(), "it attests no version");
+}
+
+/// Whether the change set `of` names has a version newer than it.
+fn has_a_version_newer_than(fixture: &Fixture, of: kr_protocol::changeset::VersionRef) -> bool {
+    fixture
+        .service()
+        .newest_versions_after(&std::collections::BTreeMap::from([(
+            of.change_set_id,
+            of.version,
+        )]))
+        .expect("the store reads")
+        .iter()
+        .any(|head| head.change_set_id == of.change_set_id)
+}
+
+/// Asserts that `result` attests no version and records a derived version in which `path` holds
+/// `bytes`.
+fn assert_derived_with(
+    fixture: &Fixture,
+    result: &kr_protocol::changeset::MaterialisationResult,
+    path: &str,
+    bytes: &[u8],
+) {
+    assert_eq!(result.tested_source, TestedSource::Indeterminate);
+    assert!(result.tested_version.0.is_none(), "it attests no version");
+    let Nullable(Some(derived)) = result.derived_output_version else {
+        panic!(
+            "the result records the version the directory held: {}",
+            result.attestation
+        );
+    };
+    let manifest = fixture
+        .service()
+        .manifest(derived.change_set_id, derived.version)
+        .expect("the derived version's manifest");
+    assert!(
+        manifest.path("stray.tmp").is_none(),
+        "the stray name is not in it"
+    );
+    assert_eq!(
+        fixture
+            .service()
+            .objects()
+            .get(
+                manifest
+                    .path(path)
+                    .expect("the path is in it")
+                    .content_digest
+            )
+            .expect("its content"),
+        bytes
+    );
+}
+
+/// KR-REQ-14.34: a copy whose content differs from the version when the result is recorded is
+/// recorded as a derived version by what it holds, and neither the watcher nor the stamps of the
+/// binding decide that. One run is bound before it starts, declares an output, makes and removes a
+/// name in the directory the output is in (a write the watcher and the stamps both report) and
+/// leaves a file changed. Another changes the same file with a binding this host does not hold.
+#[test]
+fn a_changed_copy_is_a_derived_version_whatever_the_binding_saw() {
+    let fixture = Fixture::create();
+    let changed = b"the run's own idea of this file\n";
+
+    let watched = a_run_in(&fixture, "changed-and-watched", &["out"], |directory| {
+        write(directory, "out/artefact", "built\n");
+        write(directory, "stray.tmp", "x");
+        std::fs::remove_file(directory.join("stray.tmp")).expect("the run removes the name");
+        write_bytes(directory, "README.md", changed);
+    });
+    assert_derived_with(&fixture, &watched, "README.md", changed);
+
+    let (record, made) = a_copy_to_run_in(&fixture, "changed-and-unbound");
+    let outputs = declared(&fixture, &record, &[]).expect("the declaration is fine");
+    let nowhere = binding::bind_run(
+        fixture.service(),
+        kr_protocol::ids::MaterialisationId::new(kr_ipc::new_uuid()),
+        &outputs,
+    );
+    write_bytes(Path::new(&made.directory_path), "README.md", changed);
+    let unbound = materialise::record_result(
+        fixture.service(),
+        made.materialisation_id,
+        &report(),
+        &outputs,
+        &nowhere,
+    )
+    .expect("the result is recorded")
+    .result;
+    assert_derived_with(&fixture, &unbound, "README.md", changed);
+}
+
+/// KR-REQ-14.34: a file whose own modification time is later than the end of the run the caller
+/// reported is a file the run did not use, so a result about the copy attests no version and
+/// records no derived version either, even though the copy was changed: a stray later write must
+/// not become the newest version of the change set. The control is the same change without the
+/// later time, which is recorded.
+#[test]
+fn a_file_dated_after_the_end_of_the_run_attests_nothing_and_records_no_version() {
+    let fixture = Fixture::create();
+    let changed = b"the run's own idea of this file\n";
+
+    let control = a_run_in(&fixture, "changed-in-time", &[], |directory| {
+        write_bytes(directory, "README.md", changed);
+    });
+    assert_derived_with(&fixture, &control, "README.md", changed);
+
+    let dated = a_run_in(&fixture, "changed-and-dated-later", &[], |directory| {
+        write_bytes(directory, "README.md", changed);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(directory.join("README.md"))
+            .and_then(|handle| handle.set_modified(later))
+            .expect("the run dates the file later");
+    });
+    assert_eq!(dated.tested_source, TestedSource::Indeterminate);
+    assert!(dated.tested_version.0.is_none(), "it attests no version");
+    assert!(
+        dated.derived_output_version.0.is_none(),
+        "it records no derived version: {}",
+        dated.attestation
+    );
+    assert!(
+        dated.attestation.contains("after the run"),
+        "it says why: {}",
+        dated.attestation
+    );
+    assert!(
+        !has_a_version_newer_than(&fixture, dated.input_version),
+        "the change set has no newer version"
+    );
+}
+
+/// Moves `directory` to a name beside it and back, and does nothing else.
+fn rename_away_and_back(directory: &Path) {
+    let mut name = directory.file_name().expect("a name").to_owned();
+    name.push("-away");
+    let elsewhere = directory.with_file_name(name);
+    std::fs::rename(directory, &elsewhere).expect("the run moves the directory away");
+    std::fs::rename(&elsewhere, directory).expect("and moves it back");
+}
+
+/// KR-REQ-14.34: a suite that declares no output has no watcher, so the copy's own stamp is what
+/// shows a copy moved away and back with nothing made in it: a rename moves the change time of the
+/// directory it renames (measured on ext4 and APFS).
+#[test]
+fn a_copy_moved_away_and_back_with_no_declared_output_is_a_write() {
+    let fixture = Fixture::create();
+    let result = a_run_in(&fixture, "moves-the-copy-and-no-output", &[], |directory| {
+        rename_away_and_back(directory);
+    });
+    assert_eq!(
+        result.tested_source,
+        TestedSource::Indeterminate,
+        "{}",
+        result.attestation
+    );
+    assert!(result.tested_version.0.is_none(), "it attests no version");
+}
+
+/// What `statfs` says a path is on, as the magic number of Linux filesystems.
+#[cfg(target_os = "linux")]
+fn filesystem_type(path: &Path) -> u64 {
+    let stat = rustix::fs::statfs(path).expect("the filesystem is read");
+    u64::try_from(stat.f_type).unwrap_or(0) & 0xFFFF_FFFF
+}
+
+/// The magic number of tmpfs.
+#[cfg(target_os = "linux")]
+const TMPFS: u64 = 0x0102_1994;
+
+/// When a file was last modified and when its inode last changed, for a message.
+#[cfg(target_os = "linux")]
+fn times_of(file: &Path) -> String {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let metadata = std::fs::metadata(file).expect("the file is there");
+    format!(
+        "modified {}.{:09}, changed {}.{:09}",
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    )
+}
+
+/// KR-REQ-14.34: the copy is on tmpfs, which records no change time for a store through a shared
+/// mapping whose page was read through the mapping first, so a run that did that and put the byte
+/// back leaves nothing the binding can see, and a result about it attests no version because this
+/// host does not trust tmpfs for it. The case runs the copy on `/dev/shm` and says where the copy
+/// is and what its times were; the program on a disk filesystem is the control above.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_on_tmpfs_that_read_a_page_through_a_shared_mapping_and_then_stored_attests_nothing() {
+    let fixture = Fixture::create_in(Path::new("/dev/shm"));
+    let mut times = String::new();
+    let result = a_run_in(&fixture, "mapped-read-first-on-tmpfs", &[], |directory| {
+        assert_eq!(filesystem_type(directory), TMPFS, "the copy is on tmpfs");
+        let file = directory.join("README.md");
+        let before = times_of(&file);
+        map_shared(&file, "read-first");
+        times = format!("{before}; after the program {}", times_of(&file));
+    });
+    assert_eq!(
+        result.tested_source,
+        TestedSource::Indeterminate,
+        "times: {times}; {}",
+        result.attestation
+    );
+    assert!(result.tested_version.0.is_none(), "it attests no version");
+    assert!(
+        result.attestation.contains("tmpfs"),
+        "it names the filesystem: {}",
+        result.attestation
+    );
+}
+
+/// KR-REQ-14.34: on tmpfs a run that touched nothing attests no version either, and says that the
+/// copy is on tmpfs, while a copy a run changed is still read and recorded as a derived version,
+/// which needs no change time.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_on_tmpfs_attests_no_version_and_a_changed_one_is_still_derived() {
+    let fixture = Fixture::create_in(Path::new("/dev/shm"));
+    let changed = b"the run's own idea of this file\n";
+
+    let untouched = a_run_in(&fixture, "untouched-on-tmpfs", &[], |directory| {
+        assert_eq!(filesystem_type(directory), TMPFS, "the copy is on tmpfs");
+        std::fs::read(directory.join("README.md")).expect("the run reads the file");
+    });
+    assert_eq!(
+        untouched.tested_source,
+        TestedSource::Indeterminate,
+        "{}",
+        untouched.attestation
+    );
+    assert!(
+        untouched.tested_version.0.is_none(),
+        "it attests no version"
+    );
+    assert!(
+        untouched.attestation.contains("tmpfs"),
+        "it names the filesystem: {}",
+        untouched.attestation
+    );
+
+    let edited = a_run_in(&fixture, "changed-on-tmpfs", &[], |directory| {
+        assert_eq!(filesystem_type(directory), TMPFS, "the copy is on tmpfs");
+        write_bytes(directory, "README.md", changed);
+    });
+    assert_derived_with(&fixture, &edited, "README.md", changed);
 }
 
 /// KR-REQ-14.34 and KR-REQ-25.20: a declared output is the one place a run may write. The

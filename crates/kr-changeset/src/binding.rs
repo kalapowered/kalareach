@@ -3441,13 +3441,31 @@ mod unix {
         #[cfg(target_os = "linux")]
         #[test]
         fn only_the_linux_filesystems_known_to_keep_change_times_are_trusted() {
-            for kept in [0xEF53, 0x0102_1994, 0x5846_5342, 0x9123_683E] {
+            // ext2 to ext4, XFS, Btrfs, overlayfs, F2FS and ZFS.
+            for kept in [
+                0xEF53,
+                0x5846_5342,
+                0x9123_683E,
+                0x794C_7630,
+                0xF2F5_2010,
+                0x2FC1_2FC1,
+            ] {
                 assert!(super::known_type(kept).is_ok(), "{kept:#x}");
             }
             // NFS, FUSE, SMB and FAT.
             for other in [0x6969, 0x6573_5546, 0xFE53_4D42, 0x4D44] {
                 assert!(super::known_type(other).is_err(), "{other:#x}");
             }
+        }
+
+        /// KR-REQ-14.34: tmpfs keeps no change time for a store through a shared mapping whose
+        /// page was read through the mapping first, so a copy on it is refused, and the words say
+        /// that the copy is on tmpfs and not that the filesystem is one this host does not know.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn tmpfs_is_refused_in_words_of_its_own() {
+            let words = super::known_type(0x0102_1994).expect_err("tmpfs is refused");
+            assert!(words.contains("tmpfs"), "{words}");
         }
 
         /// As on Linux; only APFS is trusted.

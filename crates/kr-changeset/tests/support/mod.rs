@@ -52,7 +52,19 @@ impl Fixture {
     /// place a test can get between them.
     #[must_use]
     pub fn with_interposition(interposition: Option<kr_project::git::Interposition>) -> Self {
-        let host = TempHost::create();
+        Self::open(TempHost::create(), interposition)
+    }
+
+    /// Opens a fresh host whose tree, and so every materialisation, is under `parent`.
+    ///
+    /// A test that needs the copy on a filesystem of its own, such as a memory-backed one, names
+    /// the directory that is on it. The working directory stays on the internal disk.
+    #[must_use]
+    pub fn create_in(parent: &Path) -> Self {
+        Self::open(TempHost::create_in(parent), None)
+    }
+
+    fn open(host: TempHost, interposition: Option<kr_project::git::Interposition>) -> Self {
         let mut service =
             ProjectService::open(&host.environment()).expect("the project service opens");
         if let Some(interposition) = interposition {
