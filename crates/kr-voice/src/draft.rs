@@ -215,9 +215,9 @@ impl Slot {
         if held.destination != confirming.destination {
             return Err(NotTaken::OtherDestination);
         }
-        if confirming.first_start_ms <= held.offset_ms
-            || confirming.first_start_ms
-                < held.offset_ms.saturating_add(floor_ms(held.readback_bytes))
+        // The floor is never zero, so a confirmation that starts at or before the composition's own
+        // offset is before the read-back too.
+        if confirming.first_start_ms < held.offset_ms.saturating_add(floor_ms(held.readback_bytes))
         {
             return Err(NotTaken::BeforeTheReadBack);
         }
