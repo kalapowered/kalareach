@@ -470,8 +470,8 @@ fn decide_x11(capability: &str, tool: Option<String>, holds_display_name: bool) 
                 Sentence::new()
                     .stated(
                         "X11 grants this to a client that holds the display and its authority. \
-                         This process holds a display name. Nothing here has checked its \
-                         authority or opened the display with ",
+                         This process holds a display name. This host holds no result of a \
+                         check that opened the display with ",
                     )
                     .path(Path::new(&tool))
                     .stated(", so whether it opens is not established"),
@@ -539,7 +539,8 @@ pub fn decide_unix(capability: &str, desktop: &DesktopContext, tool: Option<Stri
                         .stated(" uses for ")
                         .stated(route)
                         .stated(
-                            ", so no per-use permission stands in the way. Nothing here has run it",
+                            ", so no per-use permission stands in the way. This host holds no \
+                             result of a check for it",
                         ),
                     // The tool does not go through the compositor at all.
                     WaylandPath::Device => Sentence::new()
@@ -548,7 +549,7 @@ pub fn decide_unix(capability: &str, desktop: &DesktopContext, tool: Option<Stri
                         .stated(route)
                         .stated(
                             ": it goes through its own service and the input devices, which need \
-                             their own permission. Nothing here has run it",
+                             their own permission. This host holds no result of a check for it",
                         ),
                     // Which route the pair takes is not something a name settles.
                     WaylandPath::Unqualified => Sentence::new()
@@ -1202,7 +1203,14 @@ mod tests {
                 continue;
             }
             let said = answer.reason.as_ref().expect("a reason").as_str();
-            for claim in ["has performed the operation", "reads the permission itself"] {
+            // "Nothing here has ..." says that no check was ever made, which is untrue where a
+            // withdrawal took a result the platform's answer now stands in for.
+            for claim in [
+                "has performed the operation",
+                "reads the permission itself",
+                "Nothing here has run it",
+                "Nothing here has checked",
+            ] {
                 assert!(!said.contains(claim), "{claim}: {said}");
             }
             scanned += 1;
@@ -1509,8 +1517,8 @@ mod tests {
         );
         assert!(!reason.contains("permission"), "{reason}");
         assert_eq!(without.tool, tool);
-        // With a display name the words say that this process holds a name and that nothing here
-        // has checked its authority, and no tool is no installation.
+        // With a display name the words say that this process holds a name and that this host holds
+        // no result of a check that opened the display, and no tool is no installation.
         let with = decide_x11(capabilities::SCREEN_CAPTURE, tool, true);
         assert_eq!(with.state, CapabilityState::NotTested);
         let reason = with.reason.expect("a reason").as_str().to_owned();
@@ -1519,7 +1527,7 @@ mod tests {
             "{reason}"
         );
         assert!(
-            reason.contains("Nothing here has checked its authority or opened the display with "),
+            reason.contains("This host holds no result of a check that opened the display with "),
             "{reason}"
         );
         assert!(!reason.contains("holds both"), "{reason}");
