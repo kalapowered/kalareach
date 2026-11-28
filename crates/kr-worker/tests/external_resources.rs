@@ -1,10 +1,19 @@
 //! A program the worker starts outside the session's job: the closure lists it while it runs, and
 //! nothing the session owns, records for a daemon to stop, or counts as accounted for names it.
 
-use kr_protocol::identity::ProcessStartIdentity;
+use kr_protocol::error::ErrorCode;
+use kr_protocol::identity::{ProcessStartIdentity, WorkerProfile};
+use kr_protocol::ids::{ConnectionId, SessionId};
+use kr_protocol::scalars::Uuid;
+use kr_protocol::session_external::{
+    MAX_EXTERNAL_ARGUMENT_BYTES, MAX_EXTERNAL_ARGUMENTS, MAX_EXTERNAL_PROGRAM_BYTES,
+    SessionExternalStartParams,
+};
+use kr_worker::external::{admit_caller, admit_request};
 use kr_worker::ownership::{
     EXTERNAL, EXTERNAL_START_LIMIT, MAX_EXTERNAL_RESOURCES, OwnedProcesses, OwnershipBoundary,
 };
+use kr_worker::questions::binding::{Binding, VerifiedSource};
 
 fn this_process() -> ProcessStartIdentity {
     kr_ipc::identity::current_process_start_identity().expect("this process's identity")
@@ -147,4 +156,101 @@ fn the_programs_a_session_starts_outside_its_job_are_bounded() {
         MAX_EXTERNAL_RESOURCES,
         "what was started is still listed"
     );
+}
+
+fn a_caller_inside_the_session() -> Binding {
+    Binding::Verified(VerifiedSource {
+        process: this_process(),
+        executable: None,
+        session_member: true,
+        ancestry: true,
+        launch_channel: false,
+        connection_id: ConnectionId::new(Uuid::from_bytes([1; 16])),
+    })
+}
+
+/// KR-REQ-07.63: the worker starts a program outside the session's job for a caller the kernel
+/// found outside the session, and for nobody else.
+///
+/// A caller inside the session could otherwise start a replacement for itself that the job does not
+/// hold. Whether the caller is inside is the kernel's answer taken before the request is read: a
+/// caller inside, one whose place the kernel would not establish and one that was never bound are
+/// each refused with `PERMISSION_DENIED`, and only a caller the kernel placed outside passes.
+#[test]
+fn only_a_caller_the_kernel_placed_outside_the_session_may_start_a_program_outside_its_job() {
+    let outside = Binding::Unbound("its process is not in the session".to_owned());
+    admit_caller(Some(&outside)).expect("a caller outside the session is admitted");
+
+    let inside = a_caller_inside_the_session();
+    let undetermined = Binding::Undetermined("the kernel would not name its parent".to_owned());
+    for (binding, what) in [
+        (Some(&inside), "a caller inside the session"),
+        (Some(&undetermined), "a caller the kernel would not place"),
+        (None, "a request that was never bound"),
+    ] {
+        let refusal = admit_caller(binding).expect_err(what);
+        assert_eq!(
+            refusal.code(),
+            ErrorCode::PermissionDenied,
+            "{what}: {refusal}"
+        );
+    }
+}
+
+fn asking_for(program: &str, arguments: Vec<String>) -> SessionExternalStartParams {
+    SessionExternalStartParams {
+        session_id: SessionId::new(kr_ipc::new_uuid()),
+        program: program.to_owned(),
+        arguments,
+    }
+}
+
+/// KR-REQ-07.63: what the request names is bounded, and only a worker bound to the person's desktop
+/// on a platform where a job holds the session starts the program.
+///
+/// A program that is not an absolute path, one over its bound, too many arguments and one argument
+/// over its bound are `INVALID_ARGUMENT`. A request within the bounds is admitted by a desktop-bound
+/// worker on Windows and refused with `UNSUPPORTED_CAPABILITY` by every other worker.
+#[test]
+fn the_request_for_a_program_outside_the_job_is_bounded_and_needs_a_desktop() {
+    let absolute = if cfg!(windows) {
+        r"C:\Windows\System32\notepad.exe"
+    } else {
+        "/bin/ls"
+    };
+    let over_a_path = format!("/{}", "p".repeat(MAX_EXTERNAL_PROGRAM_BYTES));
+    for (params, what) in [
+        (asking_for("notepad.exe", Vec::new()), "a relative program"),
+        (
+            asking_for(&over_a_path, Vec::new()),
+            "a path over its bound",
+        ),
+        (
+            asking_for(absolute, vec![String::new(); MAX_EXTERNAL_ARGUMENTS + 1]),
+            "too many arguments",
+        ),
+        (
+            asking_for(absolute, vec!["a".repeat(MAX_EXTERNAL_ARGUMENT_BYTES + 1)]),
+            "an argument over its bound",
+        ),
+    ] {
+        let refusal = admit_request(&params, WorkerProfile::DesktopBound).expect_err(what);
+        assert_eq!(
+            refusal.code(),
+            ErrorCode::InvalidArgument,
+            "{what}: {refusal}"
+        );
+    }
+
+    let within = asking_for(absolute, vec!["a".repeat(MAX_EXTERNAL_ARGUMENT_BYTES)]);
+    let headless = admit_request(&within, WorkerProfile::HeadlessUser)
+        .expect_err("a worker with a desktop of its own refuses");
+    assert_eq!(headless.code(), ErrorCode::UnsupportedCapability);
+    let bound = admit_request(&within, WorkerProfile::DesktopBound);
+    if cfg!(windows) {
+        bound.expect("a desktop-bound worker on Windows admits a request within the bounds");
+    } else {
+        let refusal = bound.expect_err("no job holds a session on this platform");
+        assert_eq!(refusal.code(), ErrorCode::UnsupportedCapability);
+    }
 }

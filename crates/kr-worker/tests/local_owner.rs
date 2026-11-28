@@ -3849,3 +3849,62 @@ async fn the_release_a_refused_keystroke_asks_for_leaves_a_newer_lease_alone() {
     );
     typing.close();
 }
+
+// ---------------------------------------------------------------------------------------------
+// KR-REQ-07.63: a program started outside the session's job
+// ---------------------------------------------------------------------------------------------
+
+/// KR-REQ-07.63: the owner's request for a program outside the session's job is refused by name
+/// where the worker cannot hold one, and nothing is recorded.
+///
+/// This worker is headless, so on Windows no desktop is bound to it, and everywhere else no job
+/// holds the session: whichever platform runs the case, the answer is `UNSUPPORTED_CAPABILITY`. The
+/// caller is the owner as the daemon forwards it, outside the session, so it is the worker's
+/// reading of the request that refuses and not its reading of the caller. The record that says a
+/// program was started is the one thing that would show a start, and it is not written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_that_cannot_hold_a_program_outside_a_job_refuses_the_request_by_name() {
+    let wired = wired("sleep 120").await;
+    let params = kr_protocol::session_external::SessionExternalStartParams {
+        session_id: wired.session_id,
+        program: if cfg!(windows) {
+            r"C:\Windows\System32\notepad.exe"
+        } else {
+            "/bin/ls"
+        }
+        .to_owned(),
+        arguments: Vec::new(),
+    };
+    let mut proxy = wired.daemon(ControllerConnectionRole::Proxy).await;
+    let refused = wired
+        .forward(
+            &mut proxy,
+            &the_owner_forwarded(),
+            &[ActionRight::HostManage],
+            Method::SessionExternalStart,
+            &params,
+        )
+        .await
+        .expect_err("a worker that cannot hold a program outside a job starts none");
+    assert_eq!(
+        refused.code,
+        ErrorCode::UnsupportedCapability,
+        "refused by name: {refused:?}"
+    );
+
+    let journal = kr_worker::journal::Journal::open(
+        &wired._temp.environment().journal_database(wired.session_id),
+    )
+    .expect("opens the journal");
+    let stored = journal
+        .read_owned(wired.session_id)
+        .expect("reads the record");
+    assert!(
+        stored.is_none_or(|record| !record
+            .limits
+            .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())),
+        "no record says a program was started"
+    );
+    drop(proxy);
+    wired.close();
+}

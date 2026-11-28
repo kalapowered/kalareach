@@ -55,28 +55,16 @@ pub fn admit_caller(binding: Option<&Binding>) -> Result<()> {
     }
 }
 
-/// Admits the request: this worker can start the program where it runs, and what was asked is
-/// within the bounds.
+/// Admits the request: what was asked is within the bounds, and this worker can start the program
+/// where it runs.
+///
+/// What was asked is read first, so a request that is malformed is refused alike on every platform.
 ///
 /// # Errors
 ///
-/// Returns `UNSUPPORTED_CAPABILITY` where the worker cannot hold the program outside a job, and
-/// `INVALID_ARGUMENT` for a program that is not an absolute path or an argument over its bound.
+/// Returns `INVALID_ARGUMENT` for a program that is not an absolute path or an argument over its
+/// bound, and `UNSUPPORTED_CAPABILITY` where the worker cannot hold the program outside a job.
 pub fn admit_request(params: &SessionExternalStartParams, profile: WorkerProfile) -> Result<()> {
-    if !cfg!(windows) {
-        return Err(WorkerError::Unsupported {
-            detail: "a program is started outside a session's job only by a worker on Windows, \
-                     where a job holds the session"
-                .to_owned(),
-        });
-    }
-    if profile != WorkerProfile::DesktopBound {
-        return Err(WorkerError::Unsupported {
-            detail: "this worker is not bound to the person's desktop, so a program it started \
-                     would run on a desktop nobody sees"
-                .to_owned(),
-        });
-    }
     if params.program.len() > MAX_EXTERNAL_PROGRAM_BYTES
         || !std::path::Path::new(&params.program).is_absolute()
     {
@@ -94,6 +82,20 @@ pub fn admit_request(params: &SessionExternalStartParams, profile: WorkerProfile
             "at most {MAX_EXTERNAL_ARGUMENTS} arguments of at most {MAX_EXTERNAL_ARGUMENT_BYTES} \
              bytes each"
         )));
+    }
+    if !cfg!(windows) {
+        return Err(WorkerError::Unsupported {
+            detail: "a program is started outside a session's job only by a worker on Windows, \
+                     where a job holds the session"
+                .to_owned(),
+        });
+    }
+    if profile != WorkerProfile::DesktopBound {
+        return Err(WorkerError::Unsupported {
+            detail: "this worker is not bound to the person's desktop, so a program it started \
+                     would run on a desktop nobody sees"
+                .to_owned(),
+        });
     }
     Ok(())
 }
