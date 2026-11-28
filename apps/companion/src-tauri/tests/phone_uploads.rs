@@ -6352,6 +6352,7 @@ async fn kr_req_13_12_a_reach_of_another_account_leaves_the_answered_upload_paus
     };
     let bytes = pattern(5);
     let (content, gate, _release) = gated(&bytes);
+    let in_memory = Arc::downgrade(&content);
     let key = kr_ipc::new_uuid();
     let sending = {
         let sent = request(&adopted, &bytes, content, key);
@@ -6378,6 +6379,10 @@ async fn kr_req_13_12_a_reach_of_another_account_leaves_the_answered_upload_paus
     );
     desk.idle().await;
     assert_eq!(desk.phase_for_test(key), Some("paused"));
+    assert!(
+        in_memory.upgrade().is_none(),
+        "the answer let go of the file's bytes in memory"
+    );
     let chunks = control.sent(kr_protocol::method::Method::UploadChunk);
 
     // Another account reaches the host: the upload stays paused and nothing more is sent.
@@ -6396,6 +6401,73 @@ async fn kr_req_13_12_a_reach_of_another_account_leaves_the_answered_upload_paus
     })
     .await;
     assert_eq!(control.sent(kr_protocol::method::Method::UploadFinish), 1);
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12: the start that a send makes for itself verifies nothing, and still reads the copy of
+/// an upload that was released meanwhile. A cleanup's resolution pauses the upload, whose copy is
+/// placed, while another account's connection is the newest; that releases its bytes and answers its
+/// command. The send then makes its own start, on its own connection, and the host publishes the file
+/// from the copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_send_whose_upload_was_released_before_its_own_start_goes_on_from_its_copy()
+{
+    use kr_client::services::AccountMark;
+    use testing::{Awaited, Fault, Point};
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let desk = desk_of(&phone.companion);
+    let paired = paired_of(&phone.companion).await;
+    let own = Paired {
+        account: Some(AccountMark::from_bytes([1; 32])),
+        ..paired.clone()
+    };
+    let key = kr_ipc::new_uuid();
+    let bytes = pattern(5);
+    let gate = desk.hold_after_copy_for_test();
+    let after = testing::hold_at(key, Point::AfterCopy);
+    let tail = testing::hold_awaited(key, Awaited::BeforeTail);
+    let decided = testing::hold_at(key, Point::DecisionDone);
+    let exited = testing::hold_at(key, Point::SenderExit);
+    let _panics = testing::arm(key, Fault::PanicInWork);
+    let send = {
+        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let (desk, own) = (Arc::clone(&desk), own.clone());
+        tokio::spawn(async move { desk.send(own, sent).await })
+    };
+    after.until_passed(1).await;
+    assert_eq!(
+        testing::read_copy(&folder(&phone), key),
+        Some(bytes.clone()),
+        "the send placed its copy"
+    );
+    // Another account reached the host after the send's connection.
+    desk.host_reached(on_account(&paired, 2, 100));
+    // The cleanup has stopped the upload and its work has panicked; its resolution pauses the upload
+    // and answers its command, and the send has not made its start.
+    desk.forgotten(paired.device_id);
+    tail.until_arrived(1).await;
+    tail.release();
+    decided.until_passed(1).await;
+    assert_eq!(desk.phase_for_test(key), Some("paused"));
+    gate.add_permits(1);
+    // The send's own start makes the upload's one sender, which ends however it ends.
+    tokio::time::timeout(WATCHDOG, exited.until_passed(1))
+        .await
+        .expect("the start of the send made a sender, and it ended");
+    assert_eq!(
+        desk.phase_for_test(key),
+        None,
+        "the upload is published from its copy"
+    );
+    assert_eq!(
+        control.sent(kr_protocol::method::Method::UploadFinish),
+        1,
+        "the host verified the file whole and published it"
+    );
+    let _ = tokio::time::timeout(WATCHDOG, send).await;
+    settled(&desk).await;
     adopted.stop().await;
 }
 

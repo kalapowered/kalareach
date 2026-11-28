@@ -241,8 +241,23 @@ impl Store {
         placed
     }
 
-    fn read_copy(&self, key: Uuid) -> std::io::Result<Vec<u8>> {
-        std::fs::read(self.path(key, COPY_EXTENSION))
+    /// Reads the copy of `key`, which is `byte_len` bytes long by its entry: no more than one byte
+    /// over that length is ever read, so a copy that grew cannot fill memory, and only a copy of
+    /// exactly that length is returned.
+    fn read_copy(&self, key: Uuid, byte_len: u64) -> std::io::Result<Vec<u8>> {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        std::fs::File::open(self.path(key, COPY_EXTENSION))?
+            .take(byte_len.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 == byte_len {
+            Ok(bytes)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the copy is not the length that was declared",
+            ))
+        }
     }
 
     /// Counts a failed durable removal and says so in one line. It counts the operations that
@@ -396,6 +411,38 @@ impl Content for Shared {
     }
 }
 
+/// What an upload holds in place of its bytes once its command was answered that the file is kept
+/// for its account: the declared length and digest, and no bytes. The copy on disk is all the upload
+/// has, and every start reads it again before anything is sent.
+struct Released {
+    byte_len: u64,
+    digest: Digest256,
+}
+
+impl std::fmt::Debug for Released {
+    /// How long the released content is, never its digest.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Released")
+            .field("bytes", &self.byte_len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Content for Released {
+    fn byte_len(&self) -> u64 {
+        self.byte_len
+    }
+
+    fn digest(&self) -> Digest256 {
+        self.digest
+    }
+
+    fn read_at(&self, _offset: u64, _len: u64) -> kr_client::Result<Vec<u8>> {
+        Err(ClientError::ConnectionEnded)
+    }
+}
+
 /// How an upload's command ends.
 #[derive(Clone, Debug)]
 enum Outcome {
@@ -517,6 +564,14 @@ struct Live {
     /// A failed copy write leaves it set and no start takes the upload: the send's own end takes an
     /// `Admitted` upload out of the desk, and `copy_gone` or `kept` ends one that a cleanup holds.
     copy_pending: AtomicBool,
+    /// Whether the upload's content is [`Released`]: its command was answered that the file is kept
+    /// for its account, and its bytes left memory with the answer. Set, with the content, under the
+    /// gate by [`Registry::keep_for_its_account`]; cleared by the reload of the sender in force, which
+    /// reads the copy again. Every start of a released upload reloads before it sends.
+    released: AtomicBool,
+    /// Owned by a reload of the copy until its disk work ends, so that a second reload, of a later
+    /// sender, waits for the first to finish with the disk.
+    reading: Mutex<()>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -535,6 +590,8 @@ impl Live {
             started: AtomicBool::new(false),
             copy_gone: AtomicBool::new(false),
             copy_pending: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+            reading: Mutex::new(()),
             published: AtomicBool::new(file.reached == Reached::Published),
             generation: AtomicU64::new(0),
             file: Mutex::new(file),
@@ -985,6 +1042,10 @@ impl Registry {
     /// an outcome that is there already, a failure of this device's own journal above all, stands.
     /// A connection of the upload's own account, as a lease stop leaves, answers nothing. The upload
     /// stays held, paused, with its entry and its copy.
+    ///
+    /// The answer means the bytes are gone: the content in memory is replaced by [`Released`] and the
+    /// old content drops, here, before the answer is written, so that nothing of the file but its
+    /// copy is held while another account is signed in.
     fn keep_for_its_account(&self, live: &Arc<Live>, newest: Option<&Connection>) {
         let held = self
             .held
@@ -1004,6 +1065,16 @@ impl Registry {
         {
             return;
         }
+        let bytes = {
+            let mut content = locked(&live.content);
+            let released: Arc<dyn Content> = Arc::new(Released {
+                byte_len: content.byte_len(),
+                digest: content.digest(),
+            });
+            std::mem::replace(&mut *content, released)
+        };
+        live.released.store(true, Ordering::Release);
+        drop(bytes);
         live.outcome
             .send_replace(Some(Outcome::Failed(CommandError::refused(
                 KEPT_FOR_ITS_ACCOUNT,
@@ -1291,9 +1362,14 @@ impl Drop for Stopped<'_> {
 /// The state of every upload this device sends to a paired host.
 ///
 /// **Locks, in order.** `registry` (the gate); inside it only `Live.task`, `Live.phase`,
-/// `Live.generation`, the immutable `Live.owner` and `Live.key`, and the atomic `Live.published`;
-/// then `sessions`, `verdicts` and `root`. No helper takes the gate again when its caller holds it:
-/// it is handed the guard. `Live.file` is taken under the gate only by the write of a send's entry
+/// `Live.generation`, `Live.content`, the immutable `Live.owner` and `Live.key`, and the atomics
+/// `Live.published` and `Live.released`; then `sessions`, `verdicts` and `root`. No helper takes the
+/// gate again when its caller holds it: it is handed the guard. `Live.content` is taken under the
+/// gate by the answer that a file is kept for its account (`Registry::keep_for_its_account`), which
+/// drops the old bytes in that section before it writes the answer, and by the install of a reload;
+/// no code takes the gate while it holds `Live.content`. `Live.reading` is taken on a blocking
+/// thread, outside the gate, by a reload of a released upload's copy, and that thread takes no other
+/// lock while it holds it. `Live.file` is taken under the gate only by the write of a send's entry
 /// in `keep_and_start` and by the read of an upload's source in `lacks_its_copy`, and the gate is
 /// never taken inside `Live::change`, so the gate reads `owner` and `published`, not the entry.
 /// `Live.placing` is taken under the gate with `Live.task`, and
@@ -1801,6 +1877,8 @@ impl Desk {
             locked(&self.resumed).insert(live.key, link);
         }
         let generation = live.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        // A released upload has no bytes: its copy is read again, whatever this start verifies.
+        let reload = verify || live.released.load(Ordering::Acquire);
         let desk = Arc::clone(self);
         let running = Arc::clone(live);
         let task = tauri::async_runtime::spawn(async move {
@@ -1810,7 +1888,7 @@ impl Desk {
             let _exit = testing::ExitNote(running.key);
             #[cfg(feature = "testing")]
             testing::at_sender_start(running.key).await;
-            if verify && !desk.is_the_content(&running, generation).await {
+            if reload && !desk.is_the_content(&running, generation).await {
                 return;
             }
             let freed_before = desk.places_freed.load(Ordering::Acquire);
@@ -1843,9 +1921,13 @@ impl Desk {
     }
 
     /// Whether the content of an upload that resumes is the one declared; when it is not, the upload
-    /// ends and its entry says it cannot resume.
+    /// ends and its entry says it cannot resume. A released upload reads its copy again first,
+    /// whether or not it has a transfer.
     async fn is_the_content(&self, live: &Arc<Live>, generation: u64) -> bool {
         let file = live.file();
+        if live.released.load(Ordering::Acquire) {
+            return self.reload(live, generation, &file).await;
+        }
         if live.transfer().is_none() || file.source == Source::Copy {
             return true;
         }
@@ -1863,6 +1945,61 @@ impl Desk {
             Outcome::Failed(CommandError::refused(CANNOT_RESUME)),
         );
         false
+    }
+
+    /// Reads the copy of the released upload `live` again, for its sender of `generation`, and
+    /// installs it when it is the file that was declared (its length and its digest). The read is
+    /// owned until its disk work ends; a sender that a stop overtook reads nothing, or installs
+    /// nothing, and ends nothing. A copy that is gone or changed ends the upload as one that cannot
+    /// resume.
+    async fn reload(&self, live: &Arc<Live>, generation: u64, file: &UploadFile) -> bool {
+        enum Read {
+            Overtaken,
+            Copy(Held),
+            Gone,
+        }
+        let store = self.store().ok();
+        let (reading, declared) = (Arc::clone(live), file.clone());
+        let read = tauri::async_runtime::spawn_blocking(move || {
+            let Some(store) = store else {
+                return Read::Gone;
+            };
+            let _owned = locked(&reading.reading);
+            if reading.generation.load(Ordering::Acquire) != generation {
+                return Read::Overtaken;
+            }
+            let copy = store
+                .read_copy(declared.key, declared.byte_len)
+                .ok()
+                .map(Held::new)
+                .filter(|held| held.digest() == declared.digest);
+            #[cfg(feature = "testing")]
+            testing::pause(reading.key, testing::Point::Reloading);
+            copy.map_or(Read::Gone, Read::Copy)
+        })
+        .await
+        .unwrap_or(Read::Gone);
+        match read {
+            Read::Overtaken => false,
+            Read::Copy(copy) => {
+                let _gate = locked(&self.registry);
+                if live.generation.load(Ordering::Acquire) != generation {
+                    return false;
+                }
+                *locked(&live.content) = Arc::new(copy);
+                live.released.store(false, Ordering::Release);
+                true
+            }
+            Read::Gone => {
+                locked(&self.verdicts).insert(file.key, Verdict::CannotResume);
+                self.end_as(
+                    live,
+                    generation,
+                    Outcome::Failed(CommandError::refused(CANNOT_RESUME)),
+                );
+                false
+            }
+        }
     }
 
     async fn send_once(
@@ -2333,7 +2470,7 @@ impl Desk {
         let (store, file) = (store.clone(), file.clone());
         tauri::async_runtime::spawn_blocking(move || {
             let content: Arc<dyn Content> = match &file.source {
-                Source::Copy => Arc::new(Held::new(store.read_copy(file.key).ok()?)),
+                Source::Copy => Arc::new(Held::new(store.read_copy(file.key, file.byte_len).ok()?)),
                 Source::Path { path } => Arc::new(crate::transfers::DroppedFile::open(path).ok()?),
             };
             (content.byte_len() == file.byte_len && content.digest() == file.digest)
@@ -3389,7 +3526,7 @@ impl Desk {
 /// places in the desk's code where it can stop a thread to put two operations in an order.
 #[cfg(feature = "testing")]
 pub mod testing {
-    use super::{Reached, STORE_VERSION, Source, Store, UploadFile};
+    use super::{COPY_EXTENSION, Reached, STORE_VERSION, Source, Store, UploadFile};
     use kr_client::services::AccountMark;
     use kr_protocol::envelope::ActionTarget;
     use kr_protocol::ids::{DeviceId, EnvironmentId, TransferId};
@@ -3478,6 +3615,8 @@ pub mod testing {
         /// A reach was told to the desk as the newest connection and has not yet taken the gate for
         /// what it does to the uploads of other accounts. Held, under the device's identifier.
         ReachObserved,
+        /// A reload of a released upload has read its copy, still owning the read. Held.
+        Reloading,
     }
 
     /// A place in the desk's code where an operation waits without blocking its thread, so that a
@@ -3957,12 +4096,11 @@ pub mod testing {
     /// The copy of `key`'s content kept in `root`, when there is one.
     #[must_use]
     pub fn read_copy(root: &Path, key: Uuid) -> Option<Vec<u8>> {
-        Store {
+        let store = Store {
             root: root.to_path_buf(),
             failures: Arc::default(),
-        }
-        .read_copy(key)
-        .ok()
+        };
+        std::fs::read(store.path(key, COPY_EXTENSION)).ok()
     }
 }
 
@@ -4684,6 +4822,10 @@ mod tests {
             Some(KEPT_FOR_ITS_ACCOUNT),
             "the command is told that the file is kept for its account"
         );
+        assert!(
+            !keeps_its_bytes(&live),
+            "the answer lets go of the bytes in memory"
+        );
         assert!(locked(&desk.registry).held.contains_key(&key));
         assert!(store.path(key, UPLOAD_EXTENSION).exists());
         assert!(store.path(key, COPY_EXTENSION).exists());
@@ -4708,6 +4850,10 @@ mod tests {
             outcome_words(&live).as_deref(),
             Some(KEPT_FOR_ITS_ACCOUNT),
             "the reach of another account tells the command that the file is kept"
+        );
+        assert!(
+            !keeps_its_bytes(&live),
+            "the reach lets go of the bytes in memory with the answer"
         );
         assert!(locked(&desk.registry).held.contains_key(&key));
         assert!(store.path(key, UPLOAD_EXTENSION).exists());
@@ -4747,7 +4893,7 @@ mod tests {
     /// account `cd`'s: what the command of the upload ends with, and what the upload stands in.
     async fn settled_beside_another_account(
         change: impl FnOnce(&Desk, &Live),
-    ) -> (Option<String>, Phase, bool) {
+    ) -> (Option<String>, Phase, bool, bool) {
         let (_dir, desk, live, _store) = held_for(
             Some("ab".repeat(32)),
             Some(TransferId::new(kr_ipc::new_uuid())),
@@ -4758,27 +4904,38 @@ mod tests {
         desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
         let phase = *locked(&live.phase);
         let held = locked(&desk.registry).held.contains_key(&live.key);
-        (outcome_words(&live), phase, held)
+        (outcome_words(&live), phase, held, keeps_its_bytes(&live))
+    }
+
+    /// Whether the upload still holds the bytes of its content in memory: it is not marked released,
+    /// and its content reads.
+    fn keeps_its_bytes(live: &Live) -> bool {
+        !live.released.load(Ordering::Acquire) && locked(&live.content).read_at(0, 1).is_ok()
     }
 
     /// KR-REQ-13.12: an upload whose cancel is owed, in the desk's record of the keys the person
     /// cancelled or in its entry, is not told that its file is kept: it is cancelled, not kept.
     #[tokio::test]
     async fn an_upload_whose_cancel_is_owed_is_not_answered_as_kept() {
-        let (outcome, phase, held) = settled_beside_another_account(|desk, live| {
+        let (outcome, phase, held, bytes) = settled_beside_another_account(|desk, live| {
             locked(&desk.registry).record_cancel(live.key);
         })
         .await;
         assert_eq!(outcome, None, "a key the person cancelled");
         assert_eq!(phase, Phase::Paused);
         assert!(held);
-        let (outcome, phase, held) = settled_beside_another_account(|_, live| {
+        assert!(bytes, "a key the person cancelled keeps its bytes");
+        let (outcome, phase, held, bytes) = settled_beside_another_account(|_, live| {
             live.cancel_asked.store(true, Ordering::Release);
         })
         .await;
         assert_eq!(outcome, None, "an entry that says the cancel was asked");
         assert_eq!(phase, Phase::Paused);
         assert!(held);
+        assert!(
+            bytes,
+            "an entry that says the cancel was asked keeps its bytes"
+        );
     }
 
     /// KR-REQ-13.12: the connection of the upload's own account, newest after a lease stop, answers
@@ -4796,6 +4953,10 @@ mod tests {
         desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
         assert_eq!(*locked(&live.phase), Phase::Paused);
         assert_eq!(outcome_words(&live), None);
+        assert!(
+            keeps_its_bytes(&live),
+            "the upload's own account keeps its bytes"
+        );
     }
 
     /// KR-REQ-13.12: a failure of this device's own journal, and any outcome the command has already,
@@ -4820,8 +4981,12 @@ mod tests {
             words.contains("disk full"),
             "the journal's failure: {words}"
         );
+        assert!(
+            keeps_its_bytes(&live),
+            "the journal's failure keeps the bytes: the next start reads no copy"
+        );
 
-        let (outcome, _, _) = settled_beside_another_account(|_, live| {
+        let (outcome, _, _, bytes) = settled_beside_another_account(|_, live| {
             live.outcome
                 .send_replace(Some(Outcome::Failed(CommandError::refused(
                     "an earlier word",
@@ -4829,22 +4994,60 @@ mod tests {
         })
         .await;
         assert_eq!(outcome.as_deref(), Some("an earlier word"));
+        assert!(bytes, "an outcome that stands keeps the bytes");
     }
 
     /// KR-REQ-13.12: an upload whose entry says the handle is published has no copy left, and one whose
     /// send is still writing its copy has none yet: neither is told that its file is kept.
     #[tokio::test]
     async fn an_upload_with_no_copy_in_place_is_not_answered_as_kept() {
-        let (outcome, ..) = settled_beside_another_account(|_, live| {
+        let (outcome, _, _, bytes) = settled_beside_another_account(|_, live| {
             live.published.store(true, Ordering::Release);
         })
         .await;
         assert_eq!(outcome, None, "a published entry");
-        let (outcome, ..) = settled_beside_another_account(|_, live| {
+        assert!(
+            bytes,
+            "a published entry: no copy is read for it, so its bytes stay"
+        );
+        let (outcome, _, _, bytes) = settled_beside_another_account(|_, live| {
             live.copy_pending.store(true, Ordering::Release);
         })
         .await;
         assert_eq!(outcome, None, "a copy that is being written");
+        assert!(bytes, "a copy that is being written: its bytes stay");
+        // A paused upload whose send failed before any start, and that a cleanup still holds, is not
+        // answered by the reach of another account either: no start takes it, and its copy is gone.
+        let (_dir, desk, live, _store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        *locked(&live.phase) = Phase::Paused;
+        live.copy_gone.store(true, Ordering::Release);
+        desk.host_reached(reach_as(&live, 0xcd, 9));
+        assert_eq!(outcome_words(&live), None, "a copy that is gone");
+        assert!(
+            keeps_its_bytes(&live),
+            "a copy that is gone: its bytes stay"
+        );
+    }
+
+    /// KR-REQ-13.12: an upload that is sending, or that has not yet been started, is not answered as
+    /// kept by the reach of another account: only a paused upload is, and its bytes stay in memory.
+    #[tokio::test]
+    async fn an_upload_that_is_sending_is_not_answered_as_kept() {
+        let (_dir, desk, live, _store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        for phase in [Phase::Sending, Phase::Admitted] {
+            *locked(&live.phase) = phase;
+            desk.host_reached(reach_as(&live, 0xcd, 9));
+            assert_eq!(outcome_words(&live), None, "{phase:?}");
+            assert!(keeps_its_bytes(&live), "{phase:?}");
+        }
     }
 
     /// KR-REQ-13.12: a file read from where it is keeps no copy here, and its command keeps its
@@ -4870,6 +5073,10 @@ mod tests {
         desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
         assert_eq!(*locked(&live.phase), Phase::Paused);
         assert_eq!(outcome_words(&live), None);
+        assert!(
+            keeps_its_bytes(&live),
+            "a file read from where it is keeps its bytes"
+        );
     }
 
     /// KR-REQ-13.12: a reach of another host, or as another device, answers no command of an upload
@@ -4888,6 +5095,7 @@ mod tests {
         };
         desk.host_reached(elsewhere);
         assert_eq!(outcome_words(&live), None, "another host");
+        assert!(keeps_its_bytes(&live), "another host");
         let another_device = Paired {
             device_id: DeviceId::new(kr_ipc::new_uuid()),
             ..reach_as(&live, 0xcd, 9)
@@ -4896,6 +5104,234 @@ mod tests {
         // starts for this upload has not run, so only the answer itself could have written.
         desk.host_reached(another_device);
         assert_eq!(outcome_words(&live), None, "another device");
+        assert!(keeps_its_bytes(&live), "another device");
+    }
+
+    /// A desk that holds the upload of the account `ab` whose copy is `bytes` and whose entry
+    /// describes it, as the connection of another account answers its command: its content is
+    /// released from memory, and its copy is all it has.
+    async fn released_with(
+        bytes: &[u8],
+        transfer: Option<TransferId>,
+    ) -> (tempfile::TempDir, Arc<Desk>, Arc<Live>, Store) {
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
+        };
+        let desk = Arc::new(Desk::default());
+        desk.keep_at(store.root.clone());
+        let key = kr_ipc::new_uuid();
+        let content = Held::new(bytes.to_vec());
+        let entry = UploadFile {
+            account: Some("ab".repeat(32)),
+            byte_len: content.byte_len(),
+            digest: content.digest(),
+            ..file(
+                key,
+                transfer,
+                if transfer.is_some() {
+                    Reached::Begun
+                } else {
+                    Reached::Beginning
+                },
+            )
+        };
+        store.write(&entry).expect("the entry");
+        store
+            .write_copy(key, bytes, || Ok(Some(())))
+            .expect("the copy");
+        let live = Live::new(entry, Arc::new(content), true);
+        locked(&desk.registry).held.insert(key, Arc::clone(&live));
+        newest_of(&desk, &live, "cd", 9);
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        (dir, desk, live, store)
+    }
+
+    /// KR-REQ-13.12: the answer that a file is kept for its account lets go of the bytes in memory,
+    /// and every start of the upload reads its copy again, whether the upload has a transfer or has
+    /// none: the copy is the file that was declared.
+    #[tokio::test]
+    async fn an_answered_upload_lets_go_of_its_bytes_and_a_start_reads_its_copy_again() {
+        let bytes = b"the file that the account kept".to_vec();
+        let declared = Held::new(bytes.clone());
+        for transfer in [Some(TransferId::new(kr_ipc::new_uuid())), None] {
+            let (_dir, desk, live, _store) = released_with(&bytes, transfer).await;
+            assert_eq!(
+                outcome_words(&live).as_deref(),
+                Some(KEPT_FOR_ITS_ACCOUNT),
+                "the command is answered"
+            );
+            assert!(
+                live.released.load(Ordering::Acquire),
+                "the upload is released"
+            );
+            assert!(
+                locked(&live.content).read_at(0, 1).is_err(),
+                "the bytes are gone"
+            );
+            assert_eq!(locked(&live.content).byte_len(), declared.byte_len());
+            assert_eq!(locked(&live.content).digest(), declared.digest());
+            assert!(
+                desk.is_the_content(&live, 0).await,
+                "the copy is the file that was declared"
+            );
+            assert!(
+                !live.released.load(Ordering::Acquire),
+                "the copy is installed"
+            );
+            assert_eq!(
+                locked(&live.content)
+                    .read_at(0, declared.byte_len())
+                    .expect("the bytes are read"),
+                bytes
+            );
+            assert!(locked(&desk.registry).held.contains_key(&live.key));
+            assert_eq!(outcome_words(&live).as_deref(), Some(KEPT_FOR_ITS_ACCOUNT));
+        }
+    }
+
+    /// KR-REQ-13.12: a copy that has the declared length and other bytes is not the file: a start of
+    /// the released upload ends it as one that cannot resume, whatever the length says.
+    #[tokio::test]
+    async fn a_copy_of_the_declared_length_with_other_bytes_cannot_resume_a_released_upload() {
+        let bytes = b"the file that the account kept".to_vec();
+        let (_dir, desk, live, store) =
+            released_with(&bytes, Some(TransferId::new(kr_ipc::new_uuid()))).await;
+        let mut other = bytes.clone();
+        other[3] ^= 1;
+        std::fs::write(store.path(live.key, COPY_EXTENSION), &other).expect("the copy changed");
+        assert!(
+            !desk.is_the_content(&live, 0).await,
+            "the copy is not the file"
+        );
+        assert_eq!(outcome_words(&live).as_deref(), Some(CANNOT_RESUME));
+        assert!(!locked(&desk.registry).held.contains_key(&live.key));
+        assert!(matches!(
+            locked(&desk.verdicts).get(&live.key),
+            Some(Verdict::CannotResume)
+        ));
+        assert!(
+            live.released.load(Ordering::Acquire),
+            "no changed copy is installed"
+        );
+    }
+
+    /// KR-REQ-13.12: a copy that is shorter or longer than the declared length, and a copy that is
+    /// gone, end a start of the released upload as one that cannot resume.
+    #[tokio::test]
+    async fn a_copy_that_is_shorter_longer_or_gone_cannot_resume_a_released_upload() {
+        let bytes = b"the file that the account kept".to_vec();
+        let mut shorter = bytes.clone();
+        shorter.pop();
+        let mut longer = bytes.clone();
+        longer.push(b'!');
+        for (changed, why) in [
+            (Some(shorter), "a shorter copy"),
+            (
+                Some(longer),
+                "a longer copy, whose declared bytes come first",
+            ),
+            (None, "a copy that is gone"),
+        ] {
+            let (_dir, desk, live, store) =
+                released_with(&bytes, Some(TransferId::new(kr_ipc::new_uuid()))).await;
+            let copy = store.path(live.key, COPY_EXTENSION);
+            match changed {
+                Some(changed) => std::fs::write(&copy, changed).expect("the copy changed"),
+                None => std::fs::remove_file(&copy).expect("the copy removed"),
+            }
+            assert!(!desk.is_the_content(&live, 0).await, "{why}");
+            assert_eq!(
+                outcome_words(&live).as_deref(),
+                Some(CANNOT_RESUME),
+                "{why}"
+            );
+            assert!(
+                !locked(&desk.registry).held.contains_key(&live.key),
+                "{why}"
+            );
+        }
+    }
+
+    /// KR-REQ-13.12: a copy is read only up to the length that was declared, and only a copy of
+    /// exactly that length is returned.
+    #[test]
+    fn a_copy_is_read_only_when_it_has_the_declared_length() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
+        };
+        let key = kr_ipc::new_uuid();
+        store
+            .write_copy(key, b"abcdef", || Ok(Some(())))
+            .expect("the copy");
+        assert_eq!(
+            store.read_copy(key, 6).ok().as_deref(),
+            Some(&b"abcdef"[..]),
+            "the declared length"
+        );
+        assert!(store.read_copy(key, 5).is_err(), "a longer copy");
+        assert!(store.read_copy(key, 7).is_err(), "a shorter copy");
+        assert!(
+            store.read_copy(kr_ipc::new_uuid(), 6).is_err(),
+            "a copy that is gone"
+        );
+    }
+
+    /// KR-REQ-13.12: a reload owns the read until its disk work ends, and a stop that comes meanwhile
+    /// moves the generation on: the late reload installs nothing and ends nothing, and a reload of
+    /// the old generation that has not read yet reads nothing at all. The sender in force reads
+    /// and installs.
+    #[cfg(feature = "testing")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_reload_that_a_stop_overtook_installs_nothing_and_owns_the_read_until_it_ends() {
+        let bytes = b"the file that the account kept".to_vec();
+        let (_dir, desk, live, _store) =
+            released_with(&bytes, Some(TransferId::new(kr_ipc::new_uuid()))).await;
+        let hold = testing::hold_at(live.key, testing::Point::Reloading);
+        let reloading = {
+            let (desk, live) = (Arc::clone(&desk), Arc::clone(&live));
+            tokio::spawn(async move { desk.is_the_content(&live, 0).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), hold.until_passed(1))
+            .await
+            .expect("the reload read the copy");
+        assert!(
+            live.reading.try_lock().is_err(),
+            "the reload owns the read while its disk work runs"
+        );
+        // A stop moves the generation on while the read is held.
+        live.generation.fetch_add(1, Ordering::AcqRel);
+        hold.release();
+        assert!(
+            !reloading.await.expect("the reload ended"),
+            "a reload that a stop overtook goes no further"
+        );
+        assert!(
+            live.released.load(Ordering::Acquire),
+            "the late reload installed nothing"
+        );
+        assert!(!keeps_its_bytes(&live));
+        assert!(locked(&desk.registry).held.contains_key(&live.key));
+        assert_eq!(outcome_words(&live).as_deref(), Some(KEPT_FOR_ITS_ACCOUNT));
+        assert!(
+            live.reading.try_lock().is_ok(),
+            "the read is let go when its disk work ends"
+        );
+        // A reload of the old generation that comes now reads nothing.
+        let read = hold.passed();
+        assert!(!desk.is_the_content(&live, 0).await);
+        assert_eq!(
+            hold.passed(),
+            read,
+            "no disk work for a sender that a stop overtook"
+        );
+        // The sender in force reads the copy and installs it.
+        assert!(desk.is_the_content(&live, 1).await);
+        assert!(!live.released.load(Ordering::Acquire));
+        assert!(keeps_its_bytes(&live));
     }
 
     /// KR-REQ-13.12: the failure a sender ends its command with is written in the gate
