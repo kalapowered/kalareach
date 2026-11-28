@@ -39,8 +39,8 @@ use kr_protocol::attention::{
 use kr_protocol::scalars::U64;
 
 /// The script's first words: the registration it ran under, and the helpers. `start` forks a
-/// forwarder at once, as this shell's own child (or beneath a shell that stays), and holds its
-/// input until `feed` gives it; `later` waits until the clock tick has passed `$1`, since the
+/// forwarder at once, as this shell's own child (or beneath a shell that stays and ends with the
+/// forwarder's own status), and holds its input until `feed` gives it; `later` waits until the clock tick has passed `$1`, since the
 /// worker compares the kernel's start ticks of the forwarders (where the system keeps none, there
 /// is nothing to wait for).
 const PRELUDE: &str = r#"
@@ -71,7 +71,7 @@ wait_for() {
 start() {
   mkfifo "$1.in"
   if [ "$2" = grand ]; then
-    sh -c '"$0" claude-code hook; :' "$hook" < "$1.in" 2> "$1.err" > /dev/null &
+    sh -c '"$0" claude-code hook; exit $?' "$hook" < "$1.in" 2> "$1.err" > /dev/null &
   else
     "$hook" claude-code hook < "$1.in" 2> "$1.err" > /dev/null &
   fi
@@ -365,6 +365,12 @@ fn gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_on
                 assert!(
                     early <= started,
                     "the early forwarder was forked no later than the SessionStart's: {lines:?}"
+                );
+            }
+            if let (Some(started), Some(grand)) = (ticks("first"), ticks("grand")) {
+                assert!(
+                    grand > started,
+                    "the grandchild's forwarder was forked after the SessionStart's: {lines:?}"
                 );
             }
 
