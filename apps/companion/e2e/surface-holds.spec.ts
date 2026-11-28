@@ -81,7 +81,7 @@ test.describe('a part that two surfaces hold at once', () => {
           })
           setTimeout(() => {
             watch.observe(part, { attributes: true, attributeFilter: ['inert'] })
-            part.setAttribute('inert', '')
+            part.inert = true
             setTimeout(() => {
               watch.disconnect()
               part.removeAttribute('inert')
