@@ -159,31 +159,59 @@ pub struct Closed {
 }
 
 impl Closed {
+    /// The words of the reason, in the tense-neutral form that every site that names it uses: what
+    /// comes before the name of the source, the name, and what comes after it.
+    const fn words(&self) -> (&'static str, &'static str, &'static str) {
+        let from = self.from.label();
+        match self.reason {
+            Reason::Pac => (
+                "a proxy auto-configuration script is set in ",
+                from,
+                ", which this host does not run",
+            ),
+            Reason::Socks => (
+                "only a SOCKS proxy is set in ",
+                from,
+                ", which this host does not support",
+            ),
+            Reason::Address => (
+                "the proxy set in ",
+                from,
+                " is not an address this host can use (it takes an http or https address with a \
+                 host, an optional port and nothing after them)",
+            ),
+            Reason::Credentials => (
+                "the proxy set in ",
+                from,
+                " carries a user name or a password in its address, which this host does not \
+                 take from an address",
+            ),
+            Reason::NoReader => (
+                "this host reads no proxy setting on this platform, though \
+                 network.platform_proxy is true",
+                "",
+                "",
+            ),
+            Reason::Unreadable => ("this host could not read ", from, ""),
+            Reason::Unread => ("this host did not read ", from, ""),
+        }
+    }
+
     /// The reason in a sentence, in the tense-neutral form that every site that names it uses.
     #[must_use]
     pub fn sentence(&self) -> String {
-        let from = self.from.label();
-        match self.reason {
-            Reason::Pac => format!(
-                "a proxy auto-configuration script is set in {from}, which this host does not run"
-            ),
-            Reason::Socks => {
-                format!("only a SOCKS proxy is set in {from}, which this host does not support")
-            }
-            Reason::Address => format!(
-                "the proxy set in {from} is not an address this host can use (it takes an http \
-                 or https address with a host, an optional port and nothing after them)"
-            ),
-            Reason::Credentials => format!(
-                "the proxy set in {from} carries a user name or a password in its address, which \
-                 this host does not take from an address"
-            ),
-            Reason::NoReader => "this host reads no proxy setting on this platform, though \
-                                 network.platform_proxy is true"
-                .to_owned(),
-            Reason::Unreadable => format!("this host could not read {from}"),
-            Reason::Unread => format!("this host did not read {from}"),
-        }
+        let (before, from, after) = self.words();
+        format!("{before}{from}{after}")
+    }
+
+    /// The reason, appended to a sentence of a doctor check from the same words.
+    #[must_use]
+    pub fn said_in(
+        &self,
+        detail: kr_protocol::hostinfo::export::Sentence,
+    ) -> kr_protocol::hostinfo::export::Sentence {
+        let (before, from, after) = self.words();
+        detail.stated(before).stated(from).stated(after)
     }
 
     /// What a request is told while the route is closed for this reason (clause S of the

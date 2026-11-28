@@ -130,6 +130,45 @@ const BEHIND_REMEDY: &str = "This host catches up with its authority feed by its
      --confirm` gives the record's full path. Until then no remote device is served, owner \
      devices included, and the person at this machine is not refused. ";
 
+/// The steps shared by the remedies for a host that has read no authority feed in this run.
+macro_rules! unread_feed_steps {
+    () => {
+        "Until then revoke at this machine what you do not want served, with `kr organisation \
+         withdraw`, `kr device revoke` and `kr share revoke`, which need no confirmation and work \
+         while this stands, but do not revoke every owner device. Do not remove the file \
+         `restored-policy.cbor` beside the registry database: a record removed before this host \
+         has read its feed through ends the wait at the next start, and a host that cannot then \
+         reach its feed serves every device an owner revoked through the feed since the copy that \
+         its list does not name. Once the host has read its feed through, this check names what \
+         to revoke and gives the steps that end the wait, and the refusal of `kr host policy \
+         --confirm` gives the record's full path. Until then no remote device is served, owner \
+         devices included, and the person at this machine is not refused. "
+    };
+}
+
+/// As [`WAITS_REMEDY`], for a host whose route to its services is closed: no scan can read its
+/// authority feed in this run.
+const CLOSED_ROUTE_REMEDY: &str = concat!(
+    "This host's route to its services is closed, so no scan can read its authority feed in this \
+     run. Follow the remedy of the configuration-proxy check and run `kr host stop`; the daemon \
+     asks its feed by itself once its route is open. ",
+    unread_feed_steps!(),
+    feed_note!(),
+    exclusive_note!()
+);
+
+/// As [`WAITS_REMEDY`], for a host that started over a configuration document it could not use:
+/// it does not know which authority feed to read.
+const UNKNOWN_FEED_REMEDY: &str = concat!(
+    "This host started over a configuration document it could not use, so it does not know which \
+     authority feed it should read and has read none in this run. Put the configuration document \
+     right (the check of that document says how) and run `kr host stop`; the daemon reads the \
+     document again and, where it names an authority feed, asks it by itself. ",
+    unread_feed_steps!(),
+    feed_note!(),
+    exclusive_note!()
+);
+
 /// How many devices a refusal or the doctor names.
 const MOST_NAMED: usize = 8;
 
@@ -140,6 +179,18 @@ enum Owing {
     AScanThrough,
     /// Devices or grants the requests the feed holds name are live here.
     Targets(OwedNow),
+    /// The host declares an authority feed, or may declare one, and no scan can read it in this
+    /// run.
+    FeedNotRead(FeedUnread),
+}
+
+/// Why this run has read no authority feed and reads none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FeedUnread {
+    /// The document names a feed, and the route to its services is closed for this reason.
+    ClosedRoute(crate::service::net::platform_proxy::Closed),
+    /// The document could not be used, so which feed to read is not known.
+    NotKnown,
 }
 
 /// The targets a restored policy's wait owes that are live now.
@@ -162,6 +213,65 @@ struct OwedNow {
     /// cap kept an entry out of the list: what is left is to make room by revoking targets, not to
     /// wait for the host.
     making_room: bool,
+    /// Why no feed has been read, when none can be in this run.
+    feed_unread: Option<FeedUnread>,
+}
+
+impl FeedUnread {
+    /// What this host did not do, in the words a refusal and the check use for it.
+    fn why_none_was_read(&self) -> String {
+        match self {
+            Self::ClosedRoute(closed) => format!(
+                "this host's route to its services is closed ({}), so it has read no \
+                 authority feed in this run",
+                closed.sentence()
+            ),
+            Self::NotKnown => "this host started over a configuration document it could not use, \
+                               so it has read no authority feed in this run"
+                .to_owned(),
+        }
+    }
+
+    /// What the person does about it.
+    const fn the_way_out(&self) -> &'static str {
+        match self {
+            Self::ClosedRoute(_) => "open the route and start again",
+            Self::NotKnown => "put the document right and start again",
+        }
+    }
+
+    /// Appends the clause of the check that says a confirmation is refused for it.
+    fn the_check_says(
+        &self,
+        detail: kr_protocol::hostinfo::export::Sentence,
+    ) -> kr_protocol::hostinfo::export::Sentence {
+        match self {
+            Self::ClosedRoute(closed) => closed
+                .said_in(detail.stated(
+                    "; a confirmation is refused while this host's route to its services is \
+                     closed (",
+                ))
+                .stated(
+                    "), because its authority feed cannot be read until it starts again with a \
+                     setting it can use, and a device an owner revoked through the feed since the \
+                     copy would be served once the wait ends",
+                ),
+            Self::NotKnown => detail.stated(
+                "; a confirmation is refused while this host runs over a configuration document \
+                 it could not use, because it does not know which authority feed to read, and a \
+                 device an owner revoked through the feed since the copy would be served once \
+                 the wait ends",
+            ),
+        }
+    }
+
+    /// The remedy of the check for it.
+    const fn the_remedy(&self) -> &'static str {
+        match self {
+            Self::ClosedRoute(_) => CLOSED_ROUTE_REMEDY,
+            Self::NotKnown => UNKNOWN_FEED_REMEDY,
+        }
+    }
 }
 
 /// Names a target in a refusal.
@@ -234,6 +344,22 @@ fn the_refusal_while_the_wait_is_owed(
              when `kr doctor` no longer says that a confirmation is refused until a scan has, for \
              the host asks its feed again by itself; {cost}"
         ),
+        Owing::FeedNotRead(FeedUnread::ClosedRoute(closed)) => format!(
+            "this host's configuration selects an authority feed, and this host's route to its \
+             services is closed ({}), so no scan has read the feed and none will until it \
+             starts again with a setting it can use; a device an owner revoked through the feed \
+             since the copy may be live in the registry and would be served once the wait ends; \
+             open the route and start again, then ask when `kr doctor` no longer says that a \
+             confirmation is refused until a scan has; {cost}",
+            closed.sentence()
+        ),
+        Owing::FeedNotRead(FeedUnread::NotKnown) => "this host started over a configuration \
+             document it could not use, so it does not know which authority feed it should read, \
+             and no scan has read one; a device an owner revoked through the feed since the copy \
+             may be live in the registry and would be served once the wait ends; put the document \
+             right and start again, then ask when `kr doctor` no longer says that a confirmation \
+             is refused until a scan has"
+            .to_owned(),
         Owing::Targets(owed) => {
             let names = owed
                 .named
@@ -256,14 +382,42 @@ fn the_refusal_while_the_wait_is_owed(
                  `kr share revoke` for a share, which need no confirmation and work while the \
                  wait stands, and confirm again"
             );
-            if owed.full {
+            if owed.full && owed.feed_unread.is_some() {
+                said.push_str(
+                    "; the list this host keeps is full, so more may be owed than it names: \
+                     revoke these, open the route (or put the document right) and start again, \
+                     and a host that reads its feed asks it again by itself and finds the rest",
+                );
+            } else if owed.full {
                 said.push_str(
                     "; the list this host keeps is full, so more may be owed than it names: once \
                      these are revoked a host that reads its feed asks it again by itself and finds \
                      the rest",
                 );
             }
-            if owed.every_owner && owed.catching_up {
+            if let Some(cause) = &owed.feed_unread {
+                if owed.every_owner {
+                    let way = cause.the_way_out();
+                    let (first, rest) = way.split_at(1);
+                    said.push_str(&format!(
+                        "; these are every owner device of this host, so do not revoke all of \
+                         them, and do not remove the record of the restore yet: {}, and a record \
+                         removed before it has read the feed through ends the wait at the next \
+                         start, after which a host that cannot reach its feed serves every device \
+                         an owner revoked through it. {}{rest}; the steps that keep an owner \
+                         device are given once this host has caught up with its feed",
+                        cause.why_none_was_read(),
+                        first.to_uppercase()
+                    ));
+                } else {
+                    said.push_str(&format!(
+                        "; {}, so a confirmation is still refused once these are revoked, until a \
+                         scan of this run has read the feed: {}",
+                        cause.why_none_was_read(),
+                        cause.the_way_out()
+                    ));
+                }
+            } else if owed.every_owner && owed.catching_up {
                 said.push_str(
                     "; these are every owner device of this host, so do not revoke all of them, \
                      and do not remove the record of the restore yet: this host has not caught \
@@ -603,8 +757,32 @@ impl Controller {
         if let Some(owed) = self.what_is_owed_now(held, most) {
             return Some(Owing::Targets(owed));
         }
+        if let Some(cause) = self.feed_unread() {
+            return Some(Owing::FeedNotRead(cause));
+        }
         let feed = self.feed_runtime()?;
         (!feed.has_read_the_feed_through()).then_some(Owing::AScanThrough)
+    }
+
+    /// Why no scan reads a feed in this run, when this host cannot read one that its document may
+    /// select, and none when a runtime reads it, the feed removed this host, or the document
+    /// declares none. Read from what the document declared, and never from what is served, so that
+    /// a host that does not run its feed is not taken for a host that has none to wait for.
+    fn feed_unread(&self) -> Option<FeedUnread> {
+        if self.feed_runtime().is_some() {
+            return None;
+        }
+        if self.started.unusable.is_some() {
+            return Some(FeedUnread::NotKnown);
+        }
+        let origin = self.started.declared.authority.origin()?;
+        if self.authority_feed().is_removed_from(origin) {
+            return None;
+        }
+        self.started
+            .route_closed
+            .as_ref()
+            .map(|closed| FeedUnread::ClosedRoute(*closed))
     }
 
     /// The targets the wait owes that are live now.
@@ -675,6 +853,7 @@ impl Controller {
             every_owner,
             catching_up: self.may_be_catching_up(),
             making_room: self.is_making_room(),
+            feed_unread: self.feed_unread(),
         })
     }
 
@@ -685,6 +864,7 @@ impl Controller {
             || self.feed_runtime().is_some_and(|feed| {
                 !feed.has_read_the_feed_through() && !feed.has_scanned_the_feed_to_its_end()
             })
+            || self.feed_unread().is_some()
     }
 
     /// Whether a scan of this run has read a feed that has not removed this host to its end, the
@@ -783,6 +963,7 @@ impl Controller {
             _ => &[],
         };
         let owing = self.what_the_confirmation_waits_for(held, restored::MOST_OWED);
+        let unread = self.feed_unread();
         let every_owner = matches!(&owing, Some(Owing::Targets(owed)) if owed.every_owner);
         let making_room = matches!(&owing, Some(Owing::Targets(owed)) if owed.making_room);
         // The steps that remove the record come only once the host has caught up with its feed: a
@@ -804,6 +985,7 @@ impl Controller {
                 "; a confirmation is refused until a scan of this run has read this host's \
                  authority feed through and written what it owes, and none has yet",
             ),
+            Some(Owing::FeedNotRead(cause)) => cause.the_check_says(detail),
             Some(Owing::Targets(owed)) => {
                 let detail = owed.named.iter().take(MOST_NAMED).fold(
                     detail.stated(
@@ -828,6 +1010,10 @@ impl Controller {
                     detail.stated("; the list this host keeps is full, so more may be owed")
                 } else {
                     detail
+                };
+                let detail = match &owed.feed_unread {
+                    Some(cause) => cause.the_check_says(detail),
+                    None => detail,
                 };
                 if owed.every_owner && (behind || not_compared) {
                     detail.stated(
@@ -861,7 +1047,9 @@ impl Controller {
             detail,
             // The steps that keep an owner device come first: the detail says the remedy gives them
             // whenever the list names every owner device, a record that cannot be read included.
-            Some(if behind || (not_compared && every_owner) {
+            Some(if let Some(cause) = &unread {
+                cause.the_remedy()
+            } else if behind || (not_compared && every_owner) {
                 BEHIND_REMEDY
             } else if every_owner && making_room {
                 FULL_OWNER_REMEDY

@@ -6146,6 +6146,180 @@ async fn a_closed_start_over_a_document_that_names_no_feed_clears_the_removal_an
     assert_eq!(after.records, feed.records, "the records stay");
 }
 
+/// A host that holds a restored policy and has caught up with its feed: the wait is recorded and no
+/// device or share is owed.
+async fn a_restored_policy_waiting_with_nothing_owed() -> Rig {
+    let (Restorable { rig, earlier, .. }, earlier_mirror) = a_policy_the_registry_will_lose().await;
+    let rig = rig
+        .restarted(false, |tree| {
+            put_the_registry_back(tree, &earlier);
+            put_the_mirror_back(tree, &earlier_mirror);
+        })
+        .await;
+    rig.until_the_carrier_is_idle().await;
+    rig
+}
+
+/// Restarts `rig` with the machine's proxy settings naming a script this host does not run, over a
+/// document that follows them and names the feed at `origin` when it is given.
+async fn restarted_closed(rig: Rig, origin: Option<&str>) -> Rig {
+    rig.restarted_over(Some(net_support::ScriptedSettings::pac()), false, |tree| {
+        net_support::write_following_document(tree, origin, None);
+    })
+    .await
+}
+
+/// KR-REQ-10.02: a route the platform's proxy setting closes leaves the feed a host declares
+/// unread, and the confirmation of a restored policy stays refused as it is for an open host whose
+/// feed cannot be read: the record stands, the person is told why, and the remedy neither says the
+/// host catches up by itself nor gives the removal of the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_policy_is_not_confirmed_while_a_closed_route_leaves_its_feed_unread() {
+    let rig = a_restored_policy_waiting_with_nothing_owed().await;
+    assert!(
+        matches!(rig.the_record(), Found::Record(_)),
+        "the wait is recorded"
+    );
+    let origin = rig.served.origin().to_owned();
+
+    let rig = restarted_closed(rig, Some(&origin)).await;
+    assert!(
+        matches!(
+            rig.host.controller().started_outbound(),
+            Ok(kr_controller::config::Outbound::Closed(_))
+        ) && rig.host.controller().startup().route_closed.is_some(),
+        "the route is closed"
+    );
+    let refused = rig
+        .the_owner_tries_to_confirm()
+        .await
+        .expect_err("a host whose feed is declared and unread refuses the confirmation");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(
+        refused.message.contains("route to its services is closed"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        !refused.message.contains("this host owes"),
+        "no device is named: {}",
+        refused.message
+    );
+    assert!(
+        matches!(rig.the_record(), Found::Record(_)),
+        "the record stands"
+    );
+    let check = rig
+        .the_restored_policy_check()
+        .await
+        .expect("the doctor says the policy waits");
+    assert!(
+        check.detail().contains("route to its services is closed"),
+        "{}",
+        check.detail()
+    );
+    let remedy = check.remedy().expect("a remedy");
+    assert!(
+        remedy.contains("Follow the remedy of the configuration-proxy check"),
+        "{remedy}"
+    );
+    assert!(!remedy.contains("pair a new owner device"), "{remedy}");
+    assert!(
+        remedy.contains("Do not remove the file `restored-policy.cbor`"),
+        "{remedy}"
+    );
+
+    // Open, with the feed unreachable: still refused.
+    let direct = net_support::ScriptedSettings::of(
+        kr_controller::service::net::platform_proxy::Raw::MacOs(Default::default()),
+    );
+    let rig = rig
+        .restarted_over(Some(direct), true, |tree| {
+            net_support::write_following_document(tree, Some(&origin), None);
+        })
+        .await;
+    assert!(
+        rig.the_owner_tries_to_confirm().await.is_err(),
+        "an open host that cannot read its feed still refuses"
+    );
+}
+
+/// KR-REQ-10.02: a host that started over a document it could not use does not know which feed to
+/// read, so it refuses the confirmation of a restored policy and says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_policy_is_not_confirmed_over_a_document_that_cannot_be_used() {
+    let rig = a_restored_policy_waiting_with_nothing_owed().await;
+    assert!(
+        matches!(rig.the_record(), Found::Record(_)),
+        "the wait is recorded"
+    );
+
+    let rig = rig
+        .restarted(false, net_support::write_unusable_document)
+        .await;
+    let refused = rig
+        .the_owner_tries_to_confirm()
+        .await
+        .expect_err("a host that does not know its feed refuses the confirmation");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains("does not know which authority feed"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        matches!(rig.the_record(), Found::Record(_)),
+        "the record stands"
+    );
+    let check = rig
+        .the_restored_policy_check()
+        .await
+        .expect("the doctor says the policy waits");
+    let remedy = check.remedy().expect("a remedy");
+    assert!(
+        remedy.contains("does not know which authority feed it should read"),
+        "{remedy}"
+    );
+    assert!(!remedy.contains("pair a new owner device"), "{remedy}");
+}
+
+/// KR-REQ-10.02: a closed route does not refuse the confirmation of a host whose feed removed it,
+/// which an open host accepts, and none of a host whose document names no feed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_route_refuses_no_confirmation_that_an_open_host_accepts() {
+    // The feed that removed the host.
+    let rig = a_restored_policy_waiting_with_nothing_owed().await;
+    assert!(
+        matches!(rig.the_record(), Found::Record(_)),
+        "the wait is recorded"
+    );
+    rig.the_feed_removes_the_host().await;
+    let origin = rig.served.origin().to_owned();
+    let rig = restarted_closed(rig, Some(&origin)).await;
+    assert!(rig.host.controller().startup().route_closed.is_some());
+    let outcome = rig.the_owner_tries_to_confirm().await;
+    assert!(
+        outcome.as_ref().is_ok_and(|confirmed| confirmed.lifted),
+        "a host the feed removed accepts the confirmation, as an open host does: {outcome:?}"
+    );
+
+    // A document that names no feed.
+    let rig = a_restored_policy_waiting_with_nothing_owed().await;
+    assert!(
+        matches!(rig.the_record(), Found::Record(_)),
+        "the wait is recorded"
+    );
+    let rig = restarted_closed(rig, None).await;
+    assert!(rig.host.controller().startup().route_closed.is_some());
+    let outcome = rig.the_owner_tries_to_confirm().await;
+    assert!(
+        outcome.as_ref().is_ok_and(|confirmed| confirmed.lifted),
+        "a host that names no feed accepts the confirmation, as an open host does: {outcome:?}"
+    );
+}
+
 /// A request taken from one feed does not hold up another the host is pointed at: the revisions a
 /// request was numbered under are the first feed's, and the second holds none of them. The request
 /// published again there is judged afresh, and the one behind it is carried out.
