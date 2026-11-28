@@ -1541,15 +1541,20 @@ jobs:
       # and one outside every job, in another launch's job, with the wrong credential, with an
       # environment session identifier alone, or presenting an identity the kernel did not name is
       # refused. The registration directory and the credential file are read back by their
-      # access-control lists, from the opened object. The transport, broker, gateway and listener
-      # suites beside it run over that same endpoint.
+      # access-control lists, from the opened object. The transport, broker, gateway, listener and
+      # live-ownership suites beside it run over that same endpoint.
       - name: Test the launch endpoint, the registration and the credential
         if: ${{ !cancelled() && matrix.part == 'second' }}
         run: cargo test --locked -p kr-worker --test windows_endpoint
 
-      - name: Test the listener, the transport and the broker over the launch endpoint
+      # The listener, the transport, the broker and the gateway over the launch endpoint, and what a
+      # worker keeps live: the receipt, the approval and the question survive the control daemon's
+      # restart (its connection ends and a replacement proves the next generation on the worker's
+      # endpoint), and a worker ended through its process handle (`TerminateProcess` here) leaves
+      # its dispatch unknown once the archive takes its journal over.
+      - name: Test the listener, the transport, the broker, the gateway and the live ownership
         if: ${{ !cancelled() && matrix.part == 'second' }}
-        run: cargo test --locked -p kr-worker --test listener --test transport --test broker --test gateway
+        run: cargo test --locked -p kr-worker --test listener --test transport --test broker --test gateway --test live_ownership
 
       # The agent mutations through the real dispatch path, over what a launch records and a
       # launched agent's transport carries: a refusal is a rejection with a receipt, and an upstream
