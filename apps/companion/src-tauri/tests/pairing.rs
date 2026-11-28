@@ -2544,3 +2544,37 @@ async fn a_stop_whose_clear_is_refused_answers_with_the_stores_words() {
         .await
         .expect("the stop that follows ends the new attempt");
 }
+
+/// A stop whose owner panicked in the clear answers that this computer could not confirm that what
+/// the attempt stored is cleared, not that the attempt has not ended and not success: the attempt's
+/// task had ended, the screen is back at its start, and a start is admitted once the mark is
+/// released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_clear_panics_answers_that_it_could_not_confirm() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+
+    let fault = device.pairing().hosts.panic_attempt_removal();
+    let refusal = stopped(device)
+        .await
+        .expect_err("a stop whose clear panicked says so");
+    assert!(
+        refusal
+            .message
+            .contains("could not confirm that what it stored is cleared"),
+        "{}",
+        refusal.message
+    );
+    assert!(!refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    assert!(
+        matches!(device.view().state, AttemptState::Idle),
+        "the screen is back at its start"
+    );
+    drop(fault);
+    released(device).await;
+    settled(device, &real.code).await;
+    stopped(device)
+        .await
+        .expect("the stop that follows ends the new attempt");
+}

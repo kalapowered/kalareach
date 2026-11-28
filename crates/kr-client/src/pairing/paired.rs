@@ -706,6 +706,10 @@ impl PairedHosts {
                 Shown::within(&self.directory, ATTEMPT_FILE)
             )));
         }
+        #[cfg(any(test, feature = "testing"))]
+        if seams::is_on(&self.seams.attempt_removal_panic) {
+            panic!("a test made this removal panic");
+        }
         let path = self.directory.join(ATTEMPT_FILE);
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -1068,6 +1072,8 @@ mod seams {
         /// In `forget_if`, where it removes a readable attempt, and in the removal that the
         /// attempt's own clears make.
         pub(super) attempt_removal_fault: AtomicBool,
+        /// In `remove_attempt_file`, which the attempt's own clears use, where it panics.
+        pub(super) attempt_removal_panic: AtomicBool,
         /// In `write_hosts`, before the file is written.
         pub(super) hosts_write_fault: AtomicBool,
     }
@@ -1129,6 +1135,13 @@ impl PairedHosts {
     #[must_use]
     pub fn fail_attempt_removal(&self) -> Fault<'_> {
         seams::fault(&self.seams.attempt_removal_fault)
+    }
+
+    /// Makes the removal that the attempt's own clears make panic, until the fault is dropped. The
+    /// records' writer lock is held in that removal, as it is when the removal fails.
+    #[must_use]
+    pub fn panic_attempt_removal(&self) -> Fault<'_> {
+        seams::fault(&self.seams.attempt_removal_panic)
     }
 
     /// Makes a write of the paired-host file fail before it writes anything, until the fault is
