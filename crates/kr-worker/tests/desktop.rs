@@ -404,9 +404,50 @@ fn process_group(pid: u32) -> Option<u32> {
         .flatten()
 }
 
+/// KR-REQ-03.18, KR-ACC-021 (desktop generations stay distinct): a login-session generation alone
+/// tells one desktop from the next, and a record that names only a generation is described by a
+/// reading of that generation and by no other, on any host whether or not it has a graphical login.
+/// The case that follows reads the generation of a login this host is in and so has nothing to
+/// assert on a host that has none.
+#[test]
+fn a_record_that_names_only_a_generation_is_described_by_that_generation_and_no_other() {
+    let reading = |generation: u64| desktop::Login {
+        kind: DesktopSessionKind::MacosSecuritySession,
+        platform_session: Some("100019".to_owned()),
+        generation: Some(generation),
+        generation_source: kr_protocol::desktop::DesktopGenerationSource::MacosSessionCreator,
+        anchor: None,
+        graphic_access: true,
+        remote: false,
+        availability: DesktopAvailability::Available,
+        display_server: DisplayServer::Quartz,
+        compositor: None,
+    };
+    let recorded = DesktopBinding {
+        desktop_session_id: Nullable::null(),
+        login_generation: Nullable::some(kr_protocol::scalars::U64::new(1_000)),
+    };
+    assert_eq!(
+        desktop::describes(&reading(1_000), &recorded),
+        Some(true),
+        "the login the record names"
+    );
+    assert_eq!(
+        desktop::describes(&reading(1_001), &recorded),
+        Some(false),
+        "the same platform session number in a later login is another desktop"
+    );
+    assert_eq!(
+        desktop::describes(&reading(999), &recorded),
+        Some(false),
+        "and an earlier one is not this desktop either"
+    );
+}
+
 /// KR-REQ-03.18: the desktop context binds the user, the platform login-session identifier, the
 /// host boot identity and the login-session generation, and a reused platform session number is
-/// not the same desktop.
+/// not the same desktop. KR-ACC-021: the generation and boot legs read a login this host is in, so a
+/// host with no graphical login, as the build host is, returns at the first branch without them.
 #[test]
 fn the_desktop_identity_binds_the_user_the_platform_session_the_boot_and_the_generation() {
     let boot = kr_ipc::identity::boot_identity().expect("a boot identity");

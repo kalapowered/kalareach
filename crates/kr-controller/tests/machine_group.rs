@@ -1568,7 +1568,8 @@ async fn listed_groups(client: &mut LocalClient) -> Vec<(EnvironmentId, Option<M
         .collect()
 }
 
-/// KR-REQ-03.11: grouping grants nothing. A device paired with one environment of a group gains
+/// KR-REQ-03.11, KR-ACC-021 (logical machines stay distinct from authority): grouping grants
+/// nothing. A device paired with one environment of a group gains
 /// nothing on the other: no grant, no visibility, no route and no pairing there. A step that
 /// changes an environment's group leaves its keys, its grants, its devices, its session identifiers,
 /// its enrolments and its identity file as they were, bytes, mode, modification time and file

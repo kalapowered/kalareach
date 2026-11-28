@@ -1162,7 +1162,8 @@ async fn a_second_hello_is_not_carried_over_an_open_bridge() {
     stub.abort();
 }
 
-/// KR-REQ-25.26: a socket forwarded from somewhere else is authenticated as whoever forwarded it,
+/// KR-REQ-25.26, KR-ACC-021 (users stay distinct: a daemon of another user is not this
+/// environment's): a socket forwarded from somewhere else is authenticated as whoever forwarded it,
 /// so a daemon that did not see this helper's own user is not this environment's own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_daemon_that_did_not_authenticate_the_helper_as_its_own_user_is_refused() {
@@ -1193,6 +1194,81 @@ async fn a_daemon_that_did_not_authenticate_the_helper_as_its_own_user_is_refuse
     }
     drop(helper.finish());
     stub.abort();
+}
+
+/// KR-REQ-25.26, KR-ACC-021: what an invocation of one user asks is carried to a daemon that saw
+/// that user and to no other. A request written after the refusal of a daemon that saw another user
+/// is carried nowhere and no frame comes back, while the same request is carried to a daemon that
+/// saw the helper's own user and is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_is_carried_to_a_daemon_that_saw_this_user_and_to_none_that_saw_another() {
+    let request = BridgeFrame::Control(Box::new(ControlFrame::Request(Request {
+        request_id: RequestId::new(7),
+        method: Method::EnvironmentList.into(),
+        method_version: MethodVersion::V1,
+        params: ParamsValue::empty(),
+    })));
+    let served = ParamsValue::from_typed(&kr_protocol::hostinfo::EnvironmentListResult {
+        environments: Vec::new(),
+    })
+    .expect("the answer encodes");
+
+    // The control: the daemon saw the helper's own user, so the request is carried and answered.
+    let own = kr_ipc::testing::TempHost::create();
+    let own_stub = stub_controller_seeing(
+        own.environment()
+            .controller_endpoint()
+            .expect("an endpoint"),
+        own.environment_id(),
+        Ok(served.clone()),
+        u64::from(kr_ipc::paths::current_uid()),
+    )
+    .await;
+    let mut helper = Helper::start(&own);
+    helper.write(&hello(ActorIngress::LocalIpc));
+    assert!(matches!(helper.read(), BridgeFrame::HelloAck(_)));
+    helper.write(&request);
+    match helper.read() {
+        BridgeFrame::Control(carried) => match *carried {
+            ControlFrame::Response(response) => {
+                assert_eq!(response.outcome, Outcome::Ok(served));
+            }
+            other => panic!("expected a response, got {other:?}"),
+        },
+        other => panic!("the daemon that saw this user is carried the request: {other:?}"),
+    }
+    drop(helper.finish());
+    own_stub.abort();
+
+    // Another user's daemon: refused, and the request that follows reaches nobody.
+    let another = kr_ipc::testing::TempHost::create();
+    let other_stub = stub_controller_seeing(
+        another
+            .environment()
+            .controller_endpoint()
+            .expect("an endpoint"),
+        another.environment_id(),
+        Ok(ParamsValue::empty()),
+        u64::from(kr_ipc::paths::current_uid()) + 1,
+    )
+    .await;
+    let mut helper = Helper::start(&another);
+    helper.write(&hello(ActorIngress::LocalIpc));
+    match helper.read() {
+        BridgeFrame::Refused(error) => assert_eq!(error.code, ErrorCode::PermissionDenied),
+        other => panic!("a daemon that saw another user is refused, not served: {other:?}"),
+    }
+    helper.write_bytes(&codec().encode_message(&request).expect("the frame encodes"));
+    let mut after = Vec::new();
+    let _ = helper.output.read_to_end(&mut after);
+    assert!(
+        after.is_empty(),
+        "nothing comes back after the refusal: {} bytes",
+        after.len()
+    );
+    let (code, _) = helper.finish();
+    assert_ne!(code, Some(0), "the helper ends as a refused one");
+    other_stub.abort();
 }
 
 /// KR-REQ-03.14: an opening that may not start anything and finds no daemon says so in a frame. The

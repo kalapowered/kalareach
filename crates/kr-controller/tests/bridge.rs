@@ -1981,7 +1981,8 @@ async fn a_helper_that_ends_after_it_acknowledged_is_told_by_its_program() {
     );
 }
 
-/// KR-REQ-25.26: an answer that is not the record's registers nothing, and takes back what an
+/// KR-REQ-25.26, KR-ACC-021 (users stay distinct: an answer from another user registers nothing):
+/// an answer that is not the record's registers nothing, and takes back what an
 /// earlier answer had registered: another user, another environment, or this host's own, which is
 /// what a socket forwarded from here is answered by.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
