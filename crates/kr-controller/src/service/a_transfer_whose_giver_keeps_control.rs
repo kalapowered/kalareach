@@ -13,7 +13,7 @@ use super::a_voice_grant_on_the_floor::paired;
 use crate::sharing::ShareRequest;
 
 /// A paired device whose four keys this host holds, which a transfer can hand control to.
-fn paired_with_all_keys(controller: &crate::service::Controller) -> DeviceId {
+pub(super) fn paired_with_all_keys(controller: &crate::service::Controller) -> DeviceId {
     let keys = kr_crypto::keys::DeviceKeys::generate()
         .expect("keys")
         .public_keys();

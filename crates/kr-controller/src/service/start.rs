@@ -694,14 +694,17 @@ impl Controller {
         // the catalogue's first check on, and the disable policy this reading decides, so the
         // first round a worker that outlived the last daemon receives carries it: the cadence that
         // sends it starts below, before the document is accepted.
-        let catalogue = Arc::new(crate::catalogue::CatalogueModule::open(
-            &setup.paths,
-            &Self::outbound_of(&started)?,
-            Arc::clone(&plugin_bridge) as Arc<dyn kr_plugin_catalogue::BrokerBridge>,
-            startup_budgets.or(accepted_budgets).unwrap_or_default(),
-            startup_policy.or(accepted_policy),
-            policy.adapter_allowlist(),
-        )?);
+        let catalogue = Arc::new(
+            crate::catalogue::CatalogueModule::open(
+                &setup.paths,
+                &Self::outbound_of(&started)?,
+                Arc::clone(&plugin_bridge) as Arc<dyn kr_plugin_catalogue::BrokerBridge>,
+                startup_budgets.or(accepted_budgets).unwrap_or_default(),
+                startup_policy.or(accepted_policy),
+                policy.adapter_allowlist(),
+            )?
+            .with_off_the_network_clause(started.route_closed_network_clause()),
+        );
         // What the host's local owner may do, as the policy loaded states it: the first value of
         // the standing that every policy put in force after it replaces.
         let local_owner_standing = arc_swap::ArcSwap::from_pointee(

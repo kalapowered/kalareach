@@ -357,18 +357,24 @@ impl Controller {
                     let owner = Arc::clone(&self.owner);
                     let on_the_network = self.network_guard().is_some();
                     let stopped = self.proxy_login_stop_clause();
+                    let closed = self.route_closed_network_clause();
                     return blocking(move || {
                         // A host that has an owner is confirmed by an owner device, and a device
                         // reaches a host only over its network: asking would leave a challenge
                         // nobody can answer.
                         if !on_the_network && owner.enrolment()? == HostEnrolment::Enrolled {
-                            return Err(ControllerError::NotConfigured(match stopped {
-                                // The proxy stopped this host's network: the kind says why.
-                                Some(clause) => format!(
+                            return Err(ControllerError::NotConfigured(match (closed, stopped) {
+                                // The route is closed, or the proxy stopped this host's network:
+                                // the reason says why, and a closed route comes first.
+                                (Some(clause), _) => format!(
                                     "this host has an owner, whose device is the only thing that \
                                      can confirm its clock, and this host is not on the network: {clause}"
                                 ),
-                                None => "this host has an owner, whose device is the only thing \
+                                (None, Some(clause)) => format!(
+                                    "this host has an owner, whose device is the only thing that \
+                                     can confirm its clock, and this host is not on the network: {clause}"
+                                ),
+                                (None, None) => "this host has an owner, whose device is the only thing \
                                          that can confirm its clock, and it is not on the \
                                          network; select a network and restart it"
                                     .to_owned(),
@@ -526,7 +532,7 @@ impl Controller {
                 let params: PairInviteParams = decode(&mutation.params)?;
                 let network_config = self
                     .network_guard()
-                    .ok_or_else(not_on_network)?
+                    .ok_or_else(|| not_on_network(self.route_closed_network_clause()))?
                     .network_config()?;
                 let controller = Arc::clone(self);
                 blocking(move || {
@@ -575,7 +581,7 @@ impl Controller {
     fn pairing_service(&self) -> Result<Arc<PairingHost>> {
         self.network_guard()
             .map(|guard| Arc::clone(guard.pairing()))
-            .ok_or_else(not_on_network)
+            .ok_or_else(|| not_on_network(self.route_closed_network_clause()))
     }
 }
 
@@ -613,9 +619,14 @@ fn decode<T: kr_protocol::wire::WireMessage>(params: &ParamsValue) -> Result<T> 
         .map_err(|error| ControllerError::InvalidArgument(error.to_string()))
 }
 
-fn not_on_network() -> ControllerError {
-    ControllerError::NotConfigured(
-        "this host is not on the network, so it pairs nothing; select a network and restart it"
-            .to_owned(),
-    )
+/// What a pairing request says of a host that is not on the network: why, when its route to its
+/// services is closed (`closed` is that clause), and what to select otherwise.
+fn not_on_network(closed: Option<String>) -> ControllerError {
+    ControllerError::NotConfigured(match closed {
+        Some(clause) => format!("this host is not on the network, so it pairs nothing: {clause}"),
+        None => {
+            "this host is not on the network, so it pairs nothing; select a network and restart it"
+                .to_owned()
+        }
+    })
 }
