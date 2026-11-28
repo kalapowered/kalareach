@@ -209,6 +209,38 @@ impl Closed {
         format!("{before}{from}{after}")
     }
 
+    /// The words of the reason that come before the name of its source, as the first words of a
+    /// sentence of their own.
+    const fn opening(&self) -> &'static str {
+        match self.reason {
+            Reason::Pac => "A proxy auto-configuration script is set in ",
+            Reason::Socks => "Only a SOCKS proxy is set in ",
+            Reason::Address | Reason::Credentials => "The proxy set in ",
+            Reason::NoReader => {
+                "This host reads no proxy setting on this platform, though \
+                 network.platform_proxy is true"
+            }
+            Reason::Unreadable => "This host could not read ",
+            Reason::Unread => "This host did not read ",
+        }
+    }
+
+    /// What a command line says when it would send a request through the proxy the machine's
+    /// settings name and cannot follow them: the reason, then what to do before the command is run
+    /// again.
+    #[must_use]
+    pub fn for_a_command(&self) -> kr_protocol::hostinfo::export::Sentence {
+        let (_, from, after) = self.words();
+        kr_protocol::hostinfo::export::Sentence::new()
+            .stated(self.opening())
+            .stated(from)
+            .stated(after)
+            .stated(
+                "; name the proxy in network.proxy_url or set network.platform_proxy to false \
+                 first",
+            )
+    }
+
     /// The reason, appended to a sentence of a doctor check from the same words.
     #[must_use]
     pub fn said_in(
@@ -562,6 +594,37 @@ mod tests {
             .remedy()
             .contains("--proxy-login")
         );
+    }
+
+    /// KR-REQ-10.02: the words a command line says for a refused setting are the reason's own,
+    /// opened with a capital, and what to do next.
+    #[test]
+    fn a_command_line_says_the_reason_as_a_sentence_of_its_own_and_what_to_do() {
+        for reason in [
+            Reason::Pac,
+            Reason::Socks,
+            Reason::Address,
+            Reason::Credentials,
+            Reason::NoReader,
+            Reason::Unreadable,
+            Reason::Unread,
+        ] {
+            let closed = Closed {
+                reason,
+                from: Source::MacOs,
+            };
+            let sentence = closed.sentence();
+            let (first, rest) = sentence.split_at(1);
+            assert_eq!(
+                closed.for_a_command().as_str(),
+                format!(
+                    "{}{rest}; name the proxy in network.proxy_url or set network.platform_proxy \
+                     to false first",
+                    first.to_uppercase()
+                ),
+                "{reason:?}"
+            );
+        }
     }
 
     /// KR-REQ-10.02: the Mac's dictionary, key by key. An https proxy with a host and a port is

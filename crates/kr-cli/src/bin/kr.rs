@@ -1459,7 +1459,13 @@ async fn run(cli: Cli) -> Result<Completion> {
                 Ok(Completion::Done)
             }
             HostCommand::Network(network) => {
-                kr_cli::network::run(&paths, &network, cli.json).await?;
+                kr_cli::network::run(
+                    &paths,
+                    &network,
+                    cli.json,
+                    &kr_controller::service::net::platform_proxy::System,
+                )
+                .await?;
                 Ok(Completion::Done)
             }
             HostCommand::TerminalProfile(arguments) => {
