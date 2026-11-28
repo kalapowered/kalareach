@@ -4518,12 +4518,12 @@ async fn kr_req_13_12_a_send_whose_copy_flush_fails_after_a_cleanup_stopped_its_
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (FU11): a cleanup whose work panicked does not start an upload whose copy is not
-/// there. The cleanup waits for the send's task, so the send's own end, a failed directory flush,
-/// removes nothing; the cleanup's work begins after it, panics, and its resolution starts no sender
-/// for an upload with no copy.
+/// KR-REQ-13.12 (FU11): a cleanup whose work panicked does not start an upload whose send's own end
+/// was a failed flush. The cleanup waits for the send's task, so that end removes nothing; the
+/// cleanup's work begins after it, panics, and its resolution starts no sender for the upload that
+/// the cleanup kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_copy_was_removed() {
+async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_copy_flush_failed() {
     a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: false,
         fault: Some(testing::Fault::CopyFlushFails),
@@ -4548,9 +4548,9 @@ fn on_account(paired: &Paired, mark: u8, after: u64) -> Paired {
 /// KR-REQ-13.12 (FU12): a cleanup whose work panicked resolves an upload whose send failed also when
 /// no connection of the upload's account is there to start it on. The newest connection the desk knows
 /// belongs to another account; the cleanup waits for the send's task and then resolves, and no sender
-/// starts for an upload with no copy.
+/// starts for the upload that the cleanup kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_cleanup_ends_an_upload_whose_copy_was_removed_when_it_has_no_connection() {
+async fn kr_req_13_12_a_cleanup_ends_the_upload_it_kept_when_it_has_no_connection() {
     a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: false,
         fault: Some(testing::Fault::CopyFlushFails),
@@ -4663,9 +4663,9 @@ async fn kr_req_13_12_a_stale_reach_does_not_end_an_upload_that_a_cleanup_holds(
 /// KR-REQ-13.12 (FU13): an upload whose copy was never placed is ended and a reach starts nothing for
 /// it. A cleanup waits for the send's copy; the copy's write fails, so neither copy nor entry exists
 /// when the work begins; the work panics. The newest connection the desk knows belongs to another
-/// account, so the resolution has nothing to start the upload on, and it ends the upload that has no
-/// copy instead of leaving it paused. A reach of the upload's own account then finds no upload and
-/// starts no sender.
+/// account, so the resolution has nothing to start the upload on, and it ends the upload that the
+/// cleanup kept instead of leaving it paused. A reach of the upload's own account then finds no
+/// upload and starts no sender.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_reach_starts_nothing_for_an_upload_whose_copy_was_never_placed() {
     let resolved = a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
@@ -4674,8 +4674,8 @@ async fn kr_req_13_12_a_reach_starts_nothing_for_an_upload_whose_copy_was_never_
         other_account: true,
     })
     .await;
-    // The send's own end removed nothing and set no mark, because the cleanup kept the pair; nothing
-    // else ends an upload whose copy was never placed but the resolution, which reads the folder.
+    // The send's own end removed nothing and set no `copy_gone`, because the cleanup kept the pair;
+    // only the resolution ends this upload, and it does so for an upload that carries `kept`.
     assert_eq!(
         resolved.phase, None,
         "an upload whose copy was never placed stays held after the resolution"
@@ -4708,9 +4708,9 @@ async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_sen
 /// KR-REQ-13.12 (FU16): a send whose start is refused while a cleanup holds its upload leaves what
 /// the cleanup keeps. The cleanup waits for the send, which waits after its copy, and starts no
 /// sender while the copy is on its way; after the send's refusal its work begins, and its resolution
-/// starts no sender for an upload with no copy.
+/// starts no sender for the upload that it kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_refused_send_leaves_the_copy_of_an_upload_that_a_cleanup_started() {
+async fn kr_req_13_12_a_refused_send_leaves_the_copy_of_an_upload_that_a_cleanup_holds() {
     a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: true,
         fault: None,
@@ -4863,8 +4863,8 @@ async fn kr_req_13_12_a_resolution_does_not_start_an_upload_whose_copy_is_not_pl
         other_account: false,
     })
     .await;
-    // The send's own end removed nothing and set no mark, because the cleanup kept the pair; nothing
-    // else ends an upload whose copy was never placed but the resolution, which reads the folder.
+    // The send's own end removed nothing and set no `copy_gone`, because the cleanup kept the pair;
+    // only the resolution ends this upload, and it does so for an upload that carries `kept`.
     assert_eq!(
         resolved.phase, None,
         "an upload whose copy was never placed stays held after the resolution"
@@ -5137,7 +5137,7 @@ async fn kr_req_13_12_a_stopped_sender_removes_no_file_of_the_upload_a_cleanup_h
 /// the send is refused when it goes on. The newest connection belongs to another account, so the
 /// resolution that follows has nothing to start the upload on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_send_whose_upload_a_cleanup_started_answers_the_uploads_outcome() {
+async fn kr_req_13_12_a_send_whose_upload_a_cleanup_holds_answers_its_own_refusal() {
     a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: true,
         fault: None,
@@ -5198,7 +5198,7 @@ async fn kr_req_13_12_a_panic_in_the_task_of_a_send_leaves_no_admitted_upload() 
 
 /// KR-REQ-13.12 (FU1b): a send whose task panics after its copy is placed leaves the pair that the
 /// cleanup holding its upload keeps: the cleanup waits for the task, the entry and the copy stand
-/// until its work begins, and no sender starts for an upload with no copy.
+/// until its work begins, and no sender starts for the upload that the cleanup kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_refused_send_leaves_the_copy_a_kept_entry_names() {
     a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
