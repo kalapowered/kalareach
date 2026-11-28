@@ -368,9 +368,10 @@ describe('the setup card for session descriptions', () => {
     expect(screen.queryByTestId('setup-model-progress')?.textContent).not.toMatch(/Last read/)
   })
 
-  // The host may be gone when the press arrives: it is refused in the host's words and the control
-  // stays, so a person whose connection dropped for a moment can stop the fetch when it is back.
-  it('refuses a press on the control that stops the fetch in the host’s words while the host does not answer, and stops the fetch once it does', async () => {
+  // The host may be gone when the press arrives: a refusal shows in the words it came with and the
+  // control stays, so a person whose connection dropped for a moment can stop the fetch when it is
+  // back.
+  it('sends a press on the control that stops the fetch while the host does not answer, shows a refusal in the words it came with, keeps the control, and stops the fetch once the host answers', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { port, controls } = fakeHost()
     controls.changeDescriptionSetup({
