@@ -1427,6 +1427,14 @@ command = [
 ]
 
 [[step]]
+id = 'rust-the-windows-signature-gate-against-files-it-must'
+group = 'rust'
+what = 'the Windows signature gate against files it must refuse and accept'
+platforms = ['windows']
+reading = 'cargo'
+command = ['cargo', 'test', '--locked', '-p', 'kr-release', '--test', 'windows_signature_gate']
+
+[[step]]
 id = 'rust-the-reference-bridge-over-a-real-endpoint'
 group = 'rust'
 what = 'the reference bridge over a real endpoint'

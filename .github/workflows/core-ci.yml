@@ -1348,6 +1348,8 @@ jobs:
       #   - the recovery bundle's write record, `kr-client`'s `recovery`;
       #   - the host's events reaching a page in a real window, `companion-tauri`'s
       #     `host_events`;
+      #   - the gate that holds a release's signed files, `kr-release`'s `windows_signature_gate`,
+      #     which runs the gate's own test script with real signed and unsigned files;
       #   - the ARM64 compile of `kr-ipc`, `kr-worker`, `kr-controller`, `kr-cli`, `kr-term` and
       #     `kr-project`, which runs nothing, and the documentation of this platform's own code.
       # "The attach client" means the part of it that runs here - `crates/kr-cli/tests/attach.rs`
@@ -2058,6 +2060,19 @@ jobs:
       - name: Test what an apply carries across
         if: ${{ !cancelled() && matrix.part == 'second' }}
         run: cargo test --locked -p kr-changeset --test apply -- --nocapture
+
+      # The gate that holds a Windows release's signed files to a trusted chain, a timestamp and the
+      # publisher, tried with real files on this platform: what it refuses (an empty directory, a
+      # file with no signature, a signature nothing trusts, no timestamp, another publisher's
+      # signature, a file altered after it was signed, a signed PowerShell module) and what it
+      # accepts (an executable and a PowerShell file that Microsoft signed and timestamped). The
+      # script makes a throwaway signing certificate in the runner's user store and removes it with
+      # its key. It asks a public timestamping service for the timestamped fixtures, so a run with
+      # no route to one fails for that and not for the gate.
+      - name: The Windows signature gate against files it must refuse and accept
+        if: ${{ !cancelled() && matrix.part == 'second' }}
+        timeout-minutes: 15
+        run: cargo test --locked -p kr-release --test windows_signature_gate
 
       # The handle-based authority itself: the no-escape policy against the fixture's own tree, and
       # what a replacement reads, writes and verifies on an object's access-control list and the
