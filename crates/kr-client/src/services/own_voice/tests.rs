@@ -33,18 +33,21 @@ fn fresh() -> World {
     world_with(|keys, _| keys)
 }
 
-/// A key source whose read takes `takes` on the continuous clock, as a secret store that is slow
-/// to answer does.
+/// A key source whose read takes `takes` on the continuous clock while it is armed, as a secret
+/// store that is slow to answer does.
 #[derive(Debug)]
 struct SlowKey {
     keys: Arc<StaticKey>,
     clock: kr_transport::clock::ManualClock,
     takes: Duration,
+    armed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl OwnKeySource for SlowKey {
     fn key(&self) -> std::result::Result<Option<SecretText>, KeyUnreadable> {
-        self.clock.advance(self.takes);
+        if self.armed.load(Ordering::SeqCst) {
+            self.clock.advance(self.takes);
+        }
         self.keys.key()
     }
 }
@@ -490,19 +493,27 @@ async fn a_start_past_its_send_limit_asks_nothing_and_leaves_no_row() {
 }
 
 /// The limit is read after the key is, immediately before the request is written: a key store that
-/// answers slowly can carry a start past its limit, and then nothing is sent. A check made before
-/// the key is read would let this start through.
+/// answers slowly can carry a start past its limit, and then nothing is sent. A check made only
+/// before the key is read would let this start through.
 #[tokio::test(start_paused = true)]
 async fn a_start_whose_key_read_carries_it_past_its_send_limit_asks_nothing_and_leaves_no_row() {
-    let world = world_with(|keys, clock| {
-        Arc::new(SlowKey {
-            keys,
-            clock,
-            takes: Duration::from_secs(31),
-        })
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let world = world_with({
+        let armed = Arc::clone(&armed);
+        move |keys, clock| {
+            Arc::new(SlowKey {
+                keys,
+                clock,
+                takes: Duration::from_secs(31),
+                armed,
+            })
+        }
     });
     let request = limited(&world, 30);
     let attempt = world.provider.begin(&request).await.expect("begin");
+    let reads_at_begin = world.keys.reads();
+    // The key store is slow only to the read that the request's creation makes.
+    armed.store(true, Ordering::SeqCst);
     let refusal = world
         .provider
         .dispatch(attempt, &request)
@@ -511,7 +522,7 @@ async fn a_start_whose_key_read_carries_it_past_its_send_limit_asks_nothing_and_
     assert_eq!(refusal.code(), ErrorCode::UpstreamUnavailable);
     assert_eq!(
         world.keys.reads(),
-        1,
+        reads_at_begin + 1,
         "the key was read before the limit was checked"
     );
     assert!(
@@ -521,8 +532,10 @@ async fn a_start_whose_key_read_carries_it_past_its_send_limit_asks_nothing_and_
     assert!(world.ledger.rows().expect("rows").is_empty());
     assert_eq!(world.provider.registry().state(), RegistryState::Idle);
     // The same slow read inside a longer limit is sent.
+    armed.store(false, Ordering::SeqCst);
     let next = limited(&world, 60);
     let attempt = world.provider.begin(&next).await.expect("begin");
+    armed.store(true, Ordering::SeqCst);
     let started = world
         .provider
         .dispatch(attempt, &next)
