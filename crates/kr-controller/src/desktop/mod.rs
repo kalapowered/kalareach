@@ -149,9 +149,10 @@ mod platform {
 ///   establish that a process of the same account cannot still ask launchd for the graphical
 ///   domain either, so the answer says the lifetime is not established. A definite answer this
 ///   host has not established would be worse than none, because somebody would plan around it.
-/// - The refusing supervisor of a daemon for which launchd confirmed no domain when it started.
-///   It starts no worker, so there is no headless session whose logout could be reported, and the
-///   answer says so and points at the doctor's `supervisor` check.
+/// - The refusing supervisor of a daemon for which launchd did not confirm a domain when it
+///   started. It starts no worker and no headless session itself, and the answer says so and points
+///   at the doctor's `supervisor` check. A worker outlives the daemon, so the answer does not say
+///   that no session exists.
 /// - The detached process of a build made for tests. It keeps this daemon's launch context, and
 ///   what a logout does to it is the platform's own behaviour, so it is not established either. No
 ///   shipped build selects it.
@@ -179,8 +180,8 @@ fn macos_headless_words(
             LogoutPersistence::NotEstablished,
             "nothing, because this daemon starts no worker",
             "launchd did not confirm a domain for this user when this daemon started, so it \
-             starts no worker, and no headless session exists whose logout could be reported. \
-             The doctor's supervisor check says what was found and names kr host restart.",
+             starts no worker and no headless session itself. The doctor's supervisor check \
+             says what was found and names kr host restart.",
         );
     }
     (
@@ -427,6 +428,11 @@ mod tests {
             // A daemon that held a detached process did not look for a domain, and one whose
             // question went unanswered did not find that there was none.
             assert!(!detail.contains("found no"), "{own}: {detail}");
+            // Workers outlive the daemon: one that an earlier daemon started can still be running
+            // when this one starts none, so no answer says that a session cannot exist.
+            for claim in ["session exists", "sessions exist", "cannot exist"] {
+                assert!(!detail.contains(claim), "{own}: {detail}");
+            }
         }
     }
 
