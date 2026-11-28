@@ -1825,6 +1825,66 @@ async fn a_device_with_a_history_bound_that_names_the_host_s_own_revision_is_ans
     host.stop().await;
 }
 
+/// KR-REQ-10.49 and KR-REQ-23.45: a number above the largest the store holds is refused as an
+/// invalid argument whoever names it, a device whose history has a bound among them, and the whole
+/// request is refused with it, so a batch that also names the number the device was shown records
+/// nothing. The largest number the store holds is not refused: the device is answered stale for
+/// it, as for any number it was not given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_with_a_history_bound_that_names_a_number_beyond_the_store_is_refused_whole() {
+    let owner_keys = DeviceKeys::generate().expect("owner keys");
+    let host = net_support::Host::start(&owner_keys).await;
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let (_phone, bounded) =
+        net_support::paired_device(&host, &owner_keys, &[ActionRight::SessionView]).await;
+    host.controller()
+        .attention()
+        .observe(&[approval(session_id, "req-1")])
+        .expect("the store records the approval");
+    let seen = device_inbox(&bounded).await;
+    assert_eq!(seen.items.len(), 1);
+    let (key, shown) = (seen.items[0].key.clone(), seen.items[0].revision);
+    let naming = |revision: U64| AttentionItemRevision {
+        key: key.clone(),
+        revision,
+    };
+
+    for beyond in [9_223_372_036_854_775_808_u64, u64::MAX] {
+        for items in [
+            vec![naming(U64::new(beyond))],
+            vec![naming(shown), naming(U64::new(beyond))],
+        ] {
+            let refused = device_mutation::<AttentionAcknowledgeResult>(
+                &bounded,
+                ActionTarget::environment(host.environment_id),
+                Method::AttentionAcknowledge,
+                &AttentionAcknowledgeParams { items },
+            )
+            .await
+            .expect_err("a number the store cannot hold is refused");
+            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{beyond}");
+        }
+    }
+    assert!(
+        !device_inbox(&bounded).await.items[0].acknowledged,
+        "a request that is refused whole records nothing"
+    );
+
+    let largest: AttentionAcknowledgeResult = device_mutation(
+        &bounded,
+        ActionTarget::environment(host.environment_id),
+        Method::AttentionAcknowledge,
+        &AttentionAcknowledgeParams {
+            items: vec![naming(U64::new(9_223_372_036_854_775_807))],
+        },
+    )
+    .await
+    .expect("the largest number the store holds is answered and not refused");
+    assert!(largest.acknowledged.is_empty());
+    assert_eq!(largest.stale, vec![key.clone()]);
+    host.stop().await;
+}
+
 /// KR-REQ-10.49, KR-REQ-25.01 and KR-REQ-23.45: earlier history is opt-in. A device paired under a
 /// grant with no history cursor is shown what was first seen after its pairing and nothing from
 /// before it, and an acknowledgement of an item from before is stale. The controls: a device whose

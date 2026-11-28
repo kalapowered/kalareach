@@ -6528,26 +6528,107 @@ fn function_opened_by(trimmed: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Every line of `source` outside a `//` comment that holds the text `dropped`, each with the
-/// function it stands in (empty outside one), sorted. The text is the one thing every write of the
-/// engine's count has to spell, so no form of write, and no helper, alias or replacement, escapes
-/// the list.
+/// `line` with the inside of each string and character literal, and a `//` comment that ends it,
+/// blanked to spaces, so that every offset stays where it was. `in_text` carries a string that
+/// runs on past the end of the line. Raw strings and block comments are not read.
+fn without_literals(line: &str, in_text: &mut bool) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut code = String::with_capacity(line.len());
+    let mut at = 0;
+    while at < chars.len() {
+        let (mut taken, mut blank) = (1, *in_text);
+        match chars[at] {
+            '\\' if *in_text => taken = 2,
+            '"' => {
+                *in_text = !*in_text;
+                blank = false;
+            }
+            '/' if !*in_text && chars.get(at + 1) == Some(&'/') => {
+                taken = chars.len() - at;
+                blank = true;
+            }
+            '\'' if !*in_text => {
+                let closing = if chars.get(at + 1) == Some(&'\\') {
+                    chars
+                        .get(at + 3..)
+                        .and_then(|rest| rest.iter().position(|character| *character == '\''))
+                        .map(|end| at + 3 + end)
+                } else {
+                    Some(at + 2).filter(|closing| chars.get(*closing) == Some(&'\''))
+                };
+                if let Some(closing) = closing {
+                    taken = closing + 1 - at;
+                    blank = true;
+                }
+            }
+            _ => {}
+        }
+        for character in &chars[at..(at + taken).min(chars.len())] {
+            if blank {
+                code.push_str(&" ".repeat(character.len_utf8()));
+            } else {
+                code.push(*character);
+            }
+        }
+        at += taken;
+    }
+    code
+}
+
+/// Every line of `source` that holds the text `dropped`, except a line that is only a `//`
+/// comment, each with the function it stands in, sorted: the function whose header or body holds
+/// the text, empty outside one. A function is found by `fn` and its name, and its body by counting
+/// the braces outside strings and character literals, so a function written inside another
+/// leaves the lines after it in the outer one. The scan reads the text of one file: it finds a
+/// write that spells the word, in whatever form, and not one that does not, such as a write of the
+/// whole engine, a method that a macro makes, or a module in another file.
 fn lines_naming_the_dropped_count(source: &str) -> Vec<(String, String)> {
-    let mut inside = String::new();
+    let mut depth = 0_usize;
+    let mut nesting = 0_usize;
+    let mut bodies: Vec<(String, usize)> = Vec::new();
+    let mut header: Option<String> = None;
+    let mut in_text = false;
     let mut found = Vec::new();
     for line in source.lines() {
-        if line == "}" {
-            inside.clear();
-        }
         let trimmed = line.trim();
-        if trimmed.starts_with("//") {
+        if !in_text && trimmed.starts_with("//") {
             continue;
         }
-        if let Some(name) = function_opened_by(trimmed) {
-            inside = name;
+        let code = without_literals(trimmed, &mut in_text);
+        if let Some(name) = function_opened_by(&code) {
+            header = Some(name);
         }
-        if trimmed.contains("dropped") {
-            found.push((inside.clone(), trimmed.to_owned()));
+        let mut inside = None;
+        for (at, character) in code.char_indices() {
+            if inside.is_none() && trimmed.as_bytes()[at..].starts_with(b"dropped") {
+                inside = Some(
+                    header
+                        .clone()
+                        .or_else(|| bodies.last().map(|(name, _)| name.clone()))
+                        .unwrap_or_default(),
+                );
+            }
+            match character {
+                '{' => {
+                    depth += 1;
+                    if let Some(name) = header.take() {
+                        bodies.push((name, depth));
+                    }
+                }
+                '}' => {
+                    if bodies.last().is_some_and(|(_, opened)| *opened == depth) {
+                        bodies.pop();
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                '(' | '[' => nesting += 1,
+                ')' | ']' => nesting = nesting.saturating_sub(1),
+                ';' if nesting == 0 => header = None,
+                _ => {}
+            }
+        }
+        if let Some(inside) = inside {
+            found.push((inside, trimmed.to_owned()));
         }
     }
     found.sort();
@@ -6578,11 +6659,12 @@ fn the_lines_that_name_the_dropped_count() -> Vec<(String, String)> {
 }
 
 /// Letting go of an item for want of room is one function of the engine, and the count of what has
-/// been let go of rises there and nowhere else, so every drop the engine makes, and every later
-/// reason it has to make one, is counted once and is the one thing that writes a record of it. The
-/// scan reads the whole of the engine's source and is closed: every line outside a comment that
-/// names the count is one of the known lines, each in the function it stands in today, so a write
-/// of any other form, in any other place, fails it, and so does a known line that is missing.
+/// been let go of is written there, and where a stored count is restored, and nowhere else in the
+/// file. The scan reads the whole of `engine.rs` and is closed over the lines of that file: every
+/// line that is not a comment and names the count is one of the known lines, each in the function
+/// it stands in today, so a write of any other form, or the known write in another function, fails
+/// it, and so does a known line that is missing. It shows where the count is named, not how often
+/// a line runs.
 #[test]
 fn the_dropped_count_rises_only_inside_drop_item() {
     assert_eq!(
@@ -6593,7 +6675,8 @@ fn the_dropped_count_rises_only_inside_drop_item() {
 }
 
 /// The scan of the dropped count refuses each other form of write: the engine with one added, or
-/// with its own write changed or moved, no longer reads as the known lines.
+/// with its own write changed or moved, no longer reads as the known lines. A brace in a string
+/// or a character, and a comment that ends a line, do not change where a function ends or begins.
 #[test]
 fn the_scan_of_the_dropped_count_refuses_every_other_form_of_write() {
     let source = include_str!("../src/engine.rs");
@@ -6673,6 +6756,15 @@ fn the_scan_of_the_dropped_count_refuses_every_other_form_of_write() {
                 &format!("    fn elsewhere(&mut self) {{\n        {write}\n    }}"),
             ),
         ),
+        (
+            "the write moved after a nested function of the name drop_item",
+            source.replace(write, "").replace(
+                "self.dropped = restored.dropped;",
+                &format!(
+                    "self.dropped = restored.dropped;\n        fn drop_item() {{}}\n        drop_item();\n        {write}"
+                ),
+            ),
+        ),
     ];
     for (form, changed) in variants {
         assert_ne!(changed, source, "{form} changes the source");
@@ -6682,4 +6774,18 @@ fn the_scan_of_the_dropped_count_refuses_every_other_form_of_write() {
             "the scan refuses {form}"
         );
     }
+
+    // Text that holds a brace or the word `fn` and is not code leaves the write where it is.
+    let text = source.replace(
+        write,
+        &format!(
+            "let _ = (\"}}\", '{{');\n        let _ = 0; // fn elsewhere() {{\n        {write}"
+        ),
+    );
+    assert_ne!(text, source, "the lines of text change the source");
+    assert_eq!(
+        lines_naming_the_dropped_count(&text),
+        known,
+        "a brace in a string or a character, and a comment that ends a line, are not code"
+    );
 }
