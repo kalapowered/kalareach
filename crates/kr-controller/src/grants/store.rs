@@ -652,7 +652,6 @@ impl GrantDirectory {
         migrate_revocation_answers(&connection)?;
         migrate_delegation_answers(&connection)?;
         migrate_voice_barrier_answers(&connection)?;
-        migrate_voice_start_answers(&connection)?;
         migrate_grants(&connection)?;
         migrate_policy(&connection)?;
         migrate_fence_debt(&connection)?;
@@ -4249,22 +4248,21 @@ fn migrate_voice_barrier_answers(connection: &Connection) -> Result<()> {
 /// repeat of that start is still not performed again; an older typed client cannot decode the
 /// rewritten descriptor.
 ///
-/// One immediate transaction, so two processes opening one store change a row once; an answer is
-/// written only when its new shape decodes as this build's `VoiceStartResult`, and one already in
-/// this build's shape does not decode as the earlier one and is not touched, so a second open
-/// writes nothing.
+/// It runs on the connection it is given and begins no transaction: the registry's step to schema
+/// version 25 calls it inside the one immediate transaction that also writes the version, so the
+/// answers and the version are both on disk or neither is, and two processes opening one registry
+/// change a row once. An answer is written only when its new shape decodes as this build's
+/// `VoiceStartResult`, and one already in this build's shape does not decode as the earlier one
+/// and is not touched, so a second run writes nothing. It returns how many answers it wrote.
 ///
 /// Remove this upgrade, with [`EarlierVoiceStartResult`], once no supported upgrade starts from a
 /// build that kept a start's descriptor with the broker's members.
-fn migrate_voice_start_answers(connection: &Connection) -> Result<()> {
+pub(crate) fn migrate_voice_start_answers(connection: &Connection) -> Result<usize> {
     use kr_protocol::voice::{
         VoiceSessionControl, VoiceSessionDescriptor, VoiceStartOutcome, VoiceStartResult,
     };
 
-    let transaction =
-        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
-            .map_err(ControllerError::registry)?;
-    let candidates: Vec<(String, Vec<u8>)> = transaction
+    let candidates: Vec<(String, Vec<u8>)> = connection
         .prepare(
             "SELECT actor_id, action_id FROM authority_receipts
               WHERE result IS NOT NULL
@@ -4278,7 +4276,7 @@ fn migrate_voice_start_answers(connection: &Connection) -> Result<()> {
         .map_err(ControllerError::registry)?;
     let mut brought = 0_usize;
     for (actor_id, action_id) in candidates {
-        let stored: Vec<u8> = transaction
+        let stored: Vec<u8> = connection
             .query_row(
                 "SELECT result FROM authority_receipts WHERE actor_id = ?1 AND action_id = ?2",
                 params![actor_id, action_id],
@@ -4319,7 +4317,7 @@ fn migrate_voice_start_answers(connection: &Connection) -> Result<()> {
         if kr_cbor::from_canonical_slice::<VoiceStartResult>(&written, &limits).is_err() {
             continue;
         }
-        transaction
+        connection
             .execute(
                 "UPDATE authority_receipts SET result = ?3 WHERE actor_id = ?1 AND action_id = ?2",
                 params![actor_id, action_id, written],
@@ -4327,13 +4325,7 @@ fn migrate_voice_start_answers(connection: &Connection) -> Result<()> {
             .map_err(ControllerError::registry)?;
         brought += 1;
     }
-    if brought > 0 {
-        eprintln!(
-            "kr-controller: {brought} stored voice start answer{} brought to the shape this build reads",
-            if brought == 1 { "" } else { "s" },
-        );
-    }
-    transaction.commit().map_err(ControllerError::registry)
+    Ok(brought)
 }
 
 /// A started voice session's answer as earlier builds stored it: the broker's members beside the
@@ -5988,93 +5980,6 @@ mod tests {
         let written = (read(1), read(2));
         drop(GrantDirectory::open(&path).expect("the store opens again"));
         assert_eq!((read(1), read(2)), written, "nothing is upgraded twice");
-    }
-
-    /// KR-REQ-09.12: the answer kept for a `voice.start` that began a call at the managed broker, as
-    /// an earlier build stored it with the broker's members beside the descriptor, comes forward
-    /// once when the store opens, as `control.broker` holding those values and every other member
-    /// as it was. An outcome that holds no descriptor is as it was, and a second open writes
-    /// nothing.
-    #[test]
-    fn a_start_answer_an_earlier_build_kept_comes_forward_once_with_the_broker_in_control() {
-        use kr_protocol::ids::VoiceSessionId;
-        use kr_protocol::voice::{
-            VoiceAction, VoiceGrantStatement, VoiceSessionControl, VoiceStartOutcome,
-            VoiceStartResult,
-        };
-
-        let directory = tempfile::TempDir::new().expect("a directory on the internal disk");
-        let path = directory.path().join("registry.db");
-        drop(GrantDirectory::open(&path).expect("the store is created"));
-
-        let actions: kr_protocol::scalars::CanonicalSet<VoiceAction> =
-            [VoiceAction::Status].into_iter().collect();
-        let earlier = EarlierVoiceStartResult {
-            outcome: EarlierVoiceStartOutcome::Started {
-                session: Box::new(EarlierVoiceSessionDescriptor {
-                    voice_session_id: VoiceSessionId::new(Uuid::from_bytes([0x81; 16])),
-                    grant_id: GrantId::new(Uuid::from_bytes([0x82; 16])),
-                    statement: VoiceGrantStatement::of(&actions),
-                    session_ids: [SessionId::new(Uuid::from_bytes([0x83; 16]))]
-                        .into_iter()
-                        .collect(),
-                    call_id: "call_1".to_owned(),
-                    provider_session_id: "live_1".to_owned(),
-                    answer_sdp: "v=0".to_owned(),
-                    model: "gpt-live-1".to_owned(),
-                    broker_origin: "https://voice.example".to_owned(),
-                    control_path: "/v1/calls/call_1/control".to_owned(),
-                    heartbeat_seconds: 7,
-                    closes_at_ms: TimestampMs::new(1_700_000_900_000),
-                    disclosure: vec!["a line".to_owned()],
-                }),
-            },
-        };
-        let stored = kr_cbor::to_canonical_vec(&earlier).expect("the earlier shape encodes");
-        assert!(
-            kr_cbor::from_canonical_slice::<VoiceStartResult>(&stored, &kr_cbor::Limits::DEFAULT)
-                .is_err(),
-            "this build's reader refuses what the earlier build stored"
-        );
-        write_raw_receipt(&path, 1, &stored);
-        let unavailable = kr_cbor::to_canonical_vec(&VoiceStartResult {
-            outcome: VoiceStartOutcome::CreationUnknown {
-                attempt_id: "attempt_1".to_owned(),
-                message: "unknown".to_owned(),
-            },
-        })
-        .expect("encodes");
-        write_raw_receipt(&path, 2, &unavailable);
-
-        drop(GrantDirectory::open(&path).expect("the store opens and brings the row forward"));
-
-        let read = |action: u8| raw_receipt(&path, action).0;
-        let started: VoiceStartResult =
-            kr_cbor::from_canonical_slice(&read(1), &kr_cbor::Limits::DEFAULT)
-                .expect("a start answer this build reads");
-        let VoiceStartOutcome::Started { session } = started.outcome else {
-            panic!("the answer is still a started call");
-        };
-        assert_eq!(
-            session.control,
-            VoiceSessionControl::Broker {
-                origin: "https://voice.example".to_owned(),
-                control_path: "/v1/calls/call_1/control".to_owned(),
-                heartbeat_seconds: 7,
-            }
-        );
-        assert_eq!(session.call_id, "call_1");
-        assert_eq!(session.provider_session_id, "live_1");
-        assert_eq!(session.closes_at_ms, TimestampMs::new(1_700_000_900_000));
-        assert_eq!(
-            read(2),
-            unavailable,
-            "an answer with no descriptor is as it was"
-        );
-
-        let written = read(1);
-        drop(GrantDirectory::open(&path).expect("the store opens again"));
-        assert_eq!(read(1), written, "nothing is upgraded twice");
     }
 
     /// KR-REQ-09.12: the grant store's own open leaves the kept answer of a `voice.start` as an

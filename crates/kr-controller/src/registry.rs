@@ -1948,9 +1948,12 @@ impl Registry {
     /// and records the version. The kept answers of `voice.start` are not left as they were: the
     /// descriptor of a started call holds how the device reaches the call's control as one union,
     /// and an answer that an earlier build kept with the broker's three members is rewritten to it
-    /// by `migrate_voice_start_answers` when the grant directory opens. A release before this one
-    /// does not decode an answer so rewritten, so the registry's version rises past the one a
-    /// release before could read through.
+    /// by `migrate_voice_start_answers`. The rewrite and the version are written in one immediate
+    /// transaction, so that both are on disk or neither is: a stop at any point leaves the answers
+    /// as the version in the file says they are, and no version that a release opens holds an
+    /// answer that its reader refuses. A release before this one does not decode an answer so
+    /// rewritten, so the registry's version rises past the one a release before could read
+    /// through.
     ///
     /// No release writes version 24: the release before this one reads through it, so that a
     /// release that writes a store at its next version can write it, and this release writes 25 and
@@ -1960,9 +1963,35 @@ impl Registry {
     /// this version.
     fn migrate_23_to_25(&self) -> Result<()> {
         self.connection
-            .execute("UPDATE schema_version SET version = 25", [])
+            .execute_batch("BEGIN IMMEDIATE")
             .map_err(ControllerError::registry)?;
-        Ok(())
+        let outcome = crate::grants::store::migrate_voice_start_answers(&self.connection).and_then(
+            |brought| {
+                self.connection
+                    .execute("UPDATE schema_version SET version = 25", [])
+                    .map_err(ControllerError::registry)?;
+                self.connection
+                    .execute_batch("COMMIT")
+                    .map_err(ControllerError::registry)?;
+                Ok(brought)
+            },
+        );
+        match outcome {
+            Ok(brought) => {
+                if brought > 0 {
+                    eprintln!(
+                        "kr-controller: {brought} stored voice start answer{} brought to the shape this build reads",
+                        if brought == 1 { "" } else { "s" },
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => {
+                // A batch that stopped at a failed statement leaves its transaction open.
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 
     /// Settles every record of a process in whole seconds that the kernel can settle.
