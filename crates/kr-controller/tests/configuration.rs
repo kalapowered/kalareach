@@ -3651,11 +3651,11 @@ fn record_unreachable_worker(
     reservation.session_id
 }
 
-/// A document of level 9: a setting this build knows, a ceiling, and two sections of a newer
+/// A document of level 10, one above this build: a setting this build knows, a ceiling, and two sections of a newer
 /// release, one whose name looks like a credential.
 const AT_A_HIGHER_LEVEL: &[u8] = br#"{
   "version": 3,
-  "level": 9,
+  "level": 10,
   "revision": 5,
   "preferences": { "sleep_inhibition": "battery_too" },
   "ceilings": { "session_limit": 4 },
@@ -3725,8 +3725,12 @@ async fn a_document_at_a_higher_level_applies_its_known_members_and_reports_the_
         .expect("the document check");
     assert_eq!(check.status, kr_protocol::hostinfo::DoctorStatus::Warning);
     let said = check.detail();
+    let level = kr_protocol::hostinfo::configuration::LEVEL;
+    assert_eq!(level + 1, 10, "the document is one level above this build");
     assert!(
-        said.contains("level 9") && said.contains("reads level 8") && said.contains("2 members"),
+        said.contains(&format!("level {}", level + 1))
+            && said.contains(&format!("reads level {level}"))
+            && said.contains("2 members"),
         "the levels and the count: {said}"
     );
     assert!(check.remedy().is_some(), "and what to do about it");
@@ -3763,7 +3767,10 @@ async fn a_document_at_a_higher_level_applies_its_known_members_and_reports_the_
         .expect_err("an edit of a document above this build's level is refused");
     let said = format!("{refused}");
     assert!(
-        said.contains("level 9") && said.contains("nothing was written"),
+        said.contains(&format!(
+            "level {}",
+            kr_protocol::hostinfo::configuration::LEVEL + 1
+        )) && said.contains("nothing was written"),
         "{said}"
     );
     assert_eq!(std::fs::read(&path).expect("the document"), before);

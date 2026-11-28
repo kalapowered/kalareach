@@ -2106,7 +2106,7 @@ fn a_named_own_voice_provider_survives_the_file_and_the_registrys_copy() {
         typed.own_voice.provider(),
         Some(OwnVoiceProvider::OpenaiLive)
     );
-    assert_eq!(typed.level, 8);
+    assert_eq!(typed.level, 9);
     let copy = contents_in(&typed, &THIS_RELEASE);
     assert_eq!(
         copy, written,

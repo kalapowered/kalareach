@@ -4245,10 +4245,9 @@ fn migrate_voice_barrier_answers(connection: &Connection) -> Result<()> {
 /// controlled at the broker, so each such answer is written with `control.broker` holding those
 /// three values. Every other outcome of the answer is unchanged, and so is every other kept type.
 ///
-/// An older release that reads an answer this step rewrote does not decode it: a repeat of that
-/// start under such a release meets an answer it cannot read, and the release answers as it does
-/// for any kept answer it cannot read (`unreadable_voice_record`, which keeps the start from being
-/// performed again).
+/// An older release passes an answer this step rewrote through as an answer it recorded, so a
+/// repeat of that start is still not performed again; an older typed client cannot decode the
+/// rewritten descriptor.
 ///
 /// One immediate transaction, so two processes opening one store change a row once; an answer is
 /// written only when its new shape decodes as this build's `VoiceStartResult`, and one already in
