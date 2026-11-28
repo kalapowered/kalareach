@@ -1273,7 +1273,7 @@ fn family_problems(root: &Path, package: &Path, record: &Record) -> Vec<String> 
     for unit in record
         .units
         .iter()
-        .filter(|unit| !unit.test && unit.package == package)
+        .filter(|unit| !unit.test && unit.package == package && unit.kinds != ["custom-build"])
     {
         for path in &unit.files {
             let source = path.starts_with(package.join("src"))
@@ -2095,6 +2095,78 @@ fn class(
         .map_err(Clone::clone)
 }
 
+/// What the comparison of a record with the scan needs: the checkout, its targets, what the scan
+/// knows (canonical path to whether only a test build reads it), the family package's folder, the
+/// pinned list and the unbuilt list.
+struct Gate<'a> {
+    root: &'a Path,
+    roots: &'a [Root],
+    known: &'a BTreeMap<PathBuf, bool>,
+    family: &'a Path,
+    pins: &'a [Pin],
+    unbuilt: &'a [(&'a str, &'a str, &'a str)],
+}
+
+/// Compares the records of the slices that `switch` names (a comma list of `host` and `windows`),
+/// each the file `<slice>.json` in `folder`: the line that the case prints and the problems. A
+/// slice with no readable record, an unfinished one, a wrong identity and every problem of the
+/// comparison are problems; an unknown slice name is one too.
+fn gate_problems(gate: &Gate, switch: &str, folder: &Path) -> (String, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut compared = Vec::new();
+    let (mut units, mut names) = ((0, 0), Vec::new());
+    for name in switch.split(',') {
+        if !["host", "windows"].contains(&name) {
+            problems.push(format!(
+                "the switch names a slice that is not known: {name}"
+            ));
+            continue;
+        }
+        let path = folder.join(format!("{name}.json"));
+        let (Ok(text), Ok(modified)) = (
+            std::fs::read_to_string(&path),
+            std::fs::metadata(&path).and_then(|found| found.modified()),
+        ) else {
+            problems.push(format!("the record {} does not read", path.display()));
+            continue;
+        };
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        match units_of(&text, gate.roots, gate.root, &canonicalised, &read) {
+            Err(error) => problems.push(format!("{name}: {error}")),
+            Ok(record) => {
+                names.push(name);
+                units.0 += record.units.iter().filter(|unit| !unit.test).count();
+                units.1 += record.units.iter().filter(|unit| unit.test).count();
+                problems.extend(slice_problems(name, &record, gate.family));
+                problems.extend(family_problems(gate.root, gate.family, &record));
+                if name == "host" {
+                    problems.extend(unbuilt_problems(gate.roots, &record, gate.unbuilt));
+                }
+                let found = compiled_problems(gate.root, &record, gate.known, gate.pins, modified);
+                problems.extend(found.problems.iter().map(|each| format!("{name}: {each}")));
+                compared.push(found);
+            }
+        }
+    }
+    let each: Vec<&Compared> = compared.iter().collect();
+    problems.extend(pin_problems(gate.pins, &each));
+    let total = |count: fn(&Compared) -> usize| compared.iter().map(count).sum::<usize>();
+    let line = format!(
+        "compiled reach: slices={} units={}+{} files={} read_tokens={} pinned={} generated={} linter_inputs={} unread_in_tests={} problems={}",
+        names.join(","),
+        units.0,
+        units.1,
+        total(|found| found.files),
+        total(|found| found.read_tokens),
+        total(|found| found.pinned),
+        total(|found| found.generated),
+        total(|found| found.linter_inputs),
+        total(|found| found.unread_in_tests),
+        problems.len()
+    );
+    (line, problems)
+}
+
 /// The compiler's own list of files for each product unit is compared with what the scan reads
 /// (the real checkout, with the records that a job made). The switch `KR_REQUIRE_COMPILER_RECORDS`
 /// names the slices, `host` and `windows`, whose records `<slice>.json` stand in the folder
@@ -2127,60 +2199,19 @@ fn every_file_that_the_compiler_lists_for_a_product_unit_is_read_by_the_scan() {
             .and_modify(|found| *found = *found && *only)
             .or_insert(*only);
     }
-    let mut problems = scan.links.clone();
     let family = root.join("crates/kr-ipc");
     let pins = data_files();
-    let mut compared = Vec::new();
-    let (mut units, mut names) = ((0, 0), Vec::new());
-    for name in switch.split(',') {
-        if !["host", "windows"].contains(&name) {
-            problems.push(format!(
-                "the switch names a slice that is not known: {name}"
-            ));
-            continue;
-        }
-        let path = folder.join(format!("{name}.json"));
-        let (Ok(text), Ok(modified)) = (
-            std::fs::read_to_string(&path),
-            std::fs::metadata(&path).and_then(|found| found.modified()),
-        ) else {
-            problems.push(format!("the record {} does not read", path.display()));
-            continue;
-        };
-        let read = |path: &Path| std::fs::read_to_string(path).ok();
-        match units_of(&text, &roots, &root, &canonicalised, &read) {
-            Err(error) => problems.push(format!("{name}: {error}")),
-            Ok(record) => {
-                names.push(name);
-                units.0 += record.units.iter().filter(|unit| !unit.test).count();
-                units.1 += record.units.iter().filter(|unit| unit.test).count();
-                problems.extend(slice_problems(name, &record, &family));
-                problems.extend(family_problems(&root, &family, &record));
-                if name == "host" {
-                    problems.extend(unbuilt_problems(&roots, &record, &UNBUILT));
-                }
-                let found = compiled_problems(&root, &record, &known, &pins, modified);
-                problems.extend(found.problems.iter().map(|each| format!("{name}: {each}")));
-                compared.push(found);
-            }
-        }
-    }
-    let each: Vec<&Compared> = compared.iter().collect();
-    problems.extend(pin_problems(&pins, &each));
-    let total = |count: fn(&Compared) -> usize| compared.iter().map(count).sum::<usize>();
-    println!(
-        "compiled reach: slices={} units={}+{} files={} read_tokens={} pinned={} generated={} linter_inputs={} unread_in_tests={} problems={}",
-        names.join(","),
-        units.0,
-        units.1,
-        total(|found| found.files),
-        total(|found| found.read_tokens),
-        total(|found| found.pinned),
-        total(|found| found.generated),
-        total(|found| found.linter_inputs),
-        total(|found| found.unread_in_tests),
-        problems.len()
-    );
+    let gate = Gate {
+        root: &root,
+        roots: &roots,
+        known: &known,
+        family: &family,
+        pins: &pins,
+        unbuilt: &UNBUILT,
+    };
+    let (line, mut problems) = gate_problems(&gate, &switch, &folder);
+    println!("{line}");
+    problems.extend(scan.links.iter().cloned());
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -2340,6 +2371,99 @@ fn a_dependency_file_and_a_record_are_read_by_their_shapes() {
     );
     let both = record(&[&lib, &unit_test, done]).expect("a unit test is a unit too");
     assert_eq!(both.units.iter().filter(|unit| unit.test).count(), 1);
+    // The gate: the slices that the switch names are read from the folder, and a missing, an
+    // unfinished and a misplaced record are each a problem.
+    let write = |name: &str, text: &str| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        std::fs::write(path, text).expect("a file");
+    };
+    let windows_deps = at("target/x86_64-pc-windows-gnu/debug/deps");
+    write("target/debug/deps/a-h1.d", &lib_d);
+    write("target/x86_64-pc-windows-gnu/debug/deps/a-h1.d", &lib_d);
+    write("target/debug/build/a-h2/build_script_build-h2.d", &script_d);
+    let windows_lib = artifact(
+        "a",
+        "lib",
+        "crates/a/src/lib.rs",
+        false,
+        &format!("{windows_deps}/liba-h1.rmeta"),
+    );
+    let host_record = [script.as_str(), lib.as_str(), executed.as_str(), done].join("\n");
+    let windows_record = [script.as_str(), windows_lib.as_str(), done].join("\n");
+    write("records/host.json", &host_record);
+    write("records/windows.json", &windows_record);
+    write("wrong/host.json", &windows_record);
+    write("wrong/windows.json", &host_record);
+    write(
+        "unfinished/host.json",
+        &format!("{lib}\n{{\"reason\":\"build-finished\",\"success\":false}}"),
+    );
+    let scan: BTreeMap<PathBuf, bool> = [
+        "crates/a/src/lib.rs",
+        "crates/a/src/x.rs",
+        "crates/a/build.rs",
+    ]
+    .iter()
+    .map(|name| (folder.join(name), false))
+    .collect();
+    let family = folder.join("crates/a");
+    let run = |family: &Path, switch: &str, name: &str| {
+        let gate = Gate {
+            root: &folder,
+            roots: &roots,
+            known: &scan,
+            family,
+            pins: &[],
+            unbuilt: &[],
+        };
+        gate_problems(&gate, switch, &folder.join(name))
+    };
+    let (line, problems) = run(&family, "host,windows", "records");
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(
+        line.contains("slices=host,windows") && line.contains("problems=0"),
+        "{line}"
+    );
+    let (line, problems) = run(&family, "host,windows", "wrong");
+    let all = problems.join("\n");
+    assert!(
+        all.contains("host record has a x86_64-pc-windows-gnu folder"),
+        "{all}"
+    );
+    assert!(
+        all.contains("windows record has no x86_64-pc-windows-gnu folder"),
+        "{all}"
+    );
+    assert!(!line.contains("problems=0"), "{line}");
+    let (_, problems) = run(&family, "windows", "unfinished");
+    assert!(
+        problems
+            .iter()
+            .any(|each| each.contains("windows.json does not read")),
+        "{problems:?}"
+    );
+    let (_, problems) = run(&family, "host", "unfinished");
+    assert!(
+        problems
+            .iter()
+            .any(|each| each.contains("did not finish with success")),
+        "{problems:?}"
+    );
+    let (_, problems) = run(&family, "linux", "records");
+    assert!(
+        problems
+            .iter()
+            .any(|each| each.contains("not known: linux")),
+        "{problems:?}"
+    );
+    let (_, problems) = run(&folder.join("crates/other"), "host", "records");
+    assert!(
+        problems
+            .iter()
+            .any(|each| each.contains("no product unit of the family package")),
+        "{problems:?}"
+    );
 }
 
 /// Each file that a unit lists is judged in the order of the rule: the linter's manifest, a file of
