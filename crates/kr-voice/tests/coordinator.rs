@@ -7701,6 +7701,14 @@ async fn a_composition_answered_after_a_later_one_began_holds_nothing() {
     let (first_answer, second_answer) = tokio::join!(deliver(&fixture, &first, 2, NOW), async {
         let release_second = fixture.submitter.holds_the_next_composition();
         let (answer, ()) = tokio::join!(deliver(&fixture, &second, 3, NOW), async {
+            // Until the second has begun and asked the host: the draft's own, the first's and its.
+            for turn in 0.. {
+                if fixture.submitter.proposals().len() >= 3 {
+                    break;
+                }
+                assert!(turn < 1_000, "the second composition never asked the host");
+                tokio::task::yield_now().await;
+            }
             release_first.send(()).expect("the first answer waits");
             tokio::task::yield_now().await;
             release_second.send(()).expect("the second answer waits");
