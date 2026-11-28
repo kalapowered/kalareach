@@ -1638,6 +1638,22 @@ const ONLY_THE_LEGS_UPLOADS: &str = "the host holds no upload of the phone but t
 const NO_OTHER_SESSION: &str =
     "no draft attachment of the phone in the host's record belongs to a draft in another session";
 const NO_RECORD: &str = "the host's transfer journal holds the phone's uploads";
+const KNOWN_CHECKS: [&str; 14] = [
+    VERIFIED_PICTURE,
+    VERIFIED_FILE,
+    PICTURE_NAMED,
+    FILE_NAMED,
+    PICTURE_PUBLISHED,
+    PICTURE_DRAFT,
+    PICTURE_DRAFT_STATES,
+    FILE_PUBLISHED,
+    FILE_DRAFT,
+    FILE_DRAFT_STATES,
+    FILE_NOT_RUN,
+    ONLY_THE_LEGS_UPLOADS,
+    NO_OTHER_SESSION,
+    NO_RECORD,
+];
 
 fn upload_line(
     name: &str,
@@ -1742,12 +1758,20 @@ struct Judged {
 }
 
 impl Judged {
-    /// The names of the checks that did not pass (a failure or a pick that did not run), in the judge's order.
-    fn not_passed(&self) -> Vec<&str> {
+    /// The checks that did not pass (a failure or a pick that did not run), in the judge's order, each named
+    /// by the one of `KNOWN_CHECKS` that its name starts with (a check that is none of them is `"an unknown
+    /// check"`, and the output a case prints holds its name).
+    fn not_passed(&self) -> Vec<&'static str> {
         self.checks
             .iter()
             .filter(|(_, verdict)| verdict != "1")
-            .map(|(name, _)| name.as_str())
+            .map(|(name, _)| {
+                KNOWN_CHECKS
+                    .iter()
+                    .find(|known| name.starts_with(**known))
+                    .copied()
+                    .unwrap_or("an unknown check")
+            })
             .collect()
     }
 
@@ -1756,26 +1780,6 @@ impl Judged {
             .iter()
             .find(|(name, _)| name.starts_with(prefix))
             .map(|(_, verdict)| verdict.as_str())
-    }
-
-    /// Fails unless the judge returned 1 and the checks that did not pass are exactly those that start with
-    /// `expected`, in order.
-    fn assert_fails_only(&self, expected: &[&str]) {
-        let not_passed = self.not_passed();
-        assert_eq!(self.code, Some(1), "{}", self.output);
-        assert_eq!(
-            not_passed.len(),
-            expected.len(),
-            "not passed: {not_passed:?}\n{}",
-            self.output
-        );
-        for (found, wanted) in not_passed.iter().zip(expected) {
-            assert!(
-                found.starts_with(wanted),
-                "{found:?} is not {wanted:?}\n{}",
-                self.output
-            );
-        }
     }
 }
 
@@ -1881,7 +1885,12 @@ fn the_files_leg_does_not_pass_when_the_files_pick_did_not_run() {
         "{}",
         judged.output
     );
-    judged.assert_fails_only(&[FILE_NOT_RUN]);
+    assert_eq!(
+        (judged.code, judged.not_passed()),
+        (Some(1), vec![FILE_NOT_RUN]),
+        "{}",
+        judged.output
+    );
 }
 
 /// The host's record is the evidence: none, or one that holds neither file, fails the leg by the checks that
@@ -1890,21 +1899,34 @@ fn the_files_leg_does_not_pass_when_the_files_pick_did_not_run() {
 fn the_files_leg_fails_when_the_hosts_record_is_missing_or_empty() {
     let driver = driver_says("android", true);
     let missing = judged("android", &driver, None);
-    missing.assert_fails_only(&[NO_RECORD]);
+    assert_eq!(
+        (missing.code, missing.not_passed()),
+        (Some(1), vec![NO_RECORD]),
+        "{}",
+        missing.output
+    );
 
     let empty = judged("android", &driver, Some(""));
-    empty.assert_fails_only(&[
-        VERIFIED_PICTURE,
-        PICTURE_PUBLISHED,
-        PICTURE_DRAFT,
-        PICTURE_DRAFT_STATES,
-        VERIFIED_FILE,
-        FILE_NAMED,
-        FILE_PUBLISHED,
-        FILE_DRAFT,
-        FILE_DRAFT_STATES,
-        ONLY_THE_LEGS_UPLOADS,
-    ]);
+    assert_eq!(
+        (empty.code, empty.not_passed()),
+        (
+            Some(1),
+            vec![
+                VERIFIED_PICTURE,
+                PICTURE_PUBLISHED,
+                PICTURE_DRAFT,
+                PICTURE_DRAFT_STATES,
+                VERIFIED_FILE,
+                FILE_NAMED,
+                FILE_PUBLISHED,
+                FILE_DRAFT,
+                FILE_DRAFT_STATES,
+                ONLY_THE_LEGS_UPLOADS
+            ]
+        ),
+        "{}",
+        empty.output
+    );
 }
 
 /// A file whose size or digest is not the leg's own was not the file the leg made, whatever its name says.
@@ -1925,7 +1947,13 @@ fn the_files_leg_fails_a_file_whose_size_or_digest_is_not_the_legs_own() {
         file_draft("2", "open", "recorded"),
     ]
     .concat();
-    judged("android", &driver, Some(&wrong_size)).assert_fails_only(&[VERIFIED_PICTURE]);
+    let verdict = judged("android", &driver, Some(&wrong_size));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![VERIFIED_PICTURE]),
+        "{}",
+        verdict.output
+    );
 
     // A digest the host verified that is another's: no upload of the picture is found, so the checks that
     // follow it by its upload fail with it.
@@ -1937,12 +1965,21 @@ fn the_files_leg_fails_a_file_whose_size_or_digest_is_not_the_legs_own() {
         file_draft("2", "open", "recorded"),
     ]
     .concat();
-    judged("android", &driver, Some(&wrong_digest)).assert_fails_only(&[
-        VERIFIED_PICTURE,
-        PICTURE_PUBLISHED,
-        PICTURE_DRAFT,
-        PICTURE_DRAFT_STATES,
-    ]);
+    let verdict = judged("android", &driver, Some(&wrong_digest));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (
+            Some(1),
+            vec![
+                VERIFIED_PICTURE,
+                PICTURE_PUBLISHED,
+                PICTURE_DRAFT,
+                PICTURE_DRAFT_STATES
+            ]
+        ),
+        "{}",
+        verdict.output
+    );
 
     // The digest the host verified and the one the phone declared must both be the leg's own.
     let declared_differs = whole_record().replacen(
@@ -1950,7 +1987,13 @@ fn the_files_leg_fails_a_file_whose_size_or_digest_is_not_the_legs_own() {
         &format!("declared={other}"),
         1,
     );
-    judged("android", &driver, Some(&declared_differs)).assert_fails_only(&[VERIFIED_PICTURE]);
+    let verdict = judged("android", &driver, Some(&declared_differs));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![VERIFIED_PICTURE]),
+        "{}",
+        verdict.output
+    );
 }
 
 /// An upload that is in another session, or a draft that is, is not the leg's own: the first host's second
@@ -1965,7 +2008,13 @@ fn the_files_leg_fails_an_upload_or_a_draft_in_the_wrong_session() {
         file_draft("2", "open", "recorded"),
     ]
     .concat();
-    judged("android", &driver, Some(&upload_elsewhere)).assert_fails_only(&[PICTURE_PUBLISHED]);
+    let verdict = judged("android", &driver, Some(&upload_elsewhere));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![PICTURE_PUBLISHED]),
+        "{}",
+        verdict.output
+    );
 
     let draft_elsewhere = [
         picture_upload("2"),
@@ -1974,8 +2023,13 @@ fn the_files_leg_fails_an_upload_or_a_draft_in_the_wrong_session() {
         file_draft("2", "open", "recorded"),
     ]
     .concat();
-    judged("android", &driver, Some(&draft_elsewhere))
-        .assert_fails_only(&[PICTURE_DRAFT, NO_OTHER_SESSION]);
+    let verdict = judged("android", &driver, Some(&draft_elsewhere));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![PICTURE_DRAFT, NO_OTHER_SESSION]),
+        "{}",
+        verdict.output
+    );
 
     // A session the host's open list does not hold is written as none, which is no session of the leg's.
     let unlisted = [
@@ -1985,7 +2039,13 @@ fn the_files_leg_fails_an_upload_or_a_draft_in_the_wrong_session() {
         file_draft("2", "open", "recorded"),
     ]
     .concat();
-    judged("android", &driver, Some(&unlisted)).assert_fails_only(&[PICTURE_PUBLISHED]);
+    let verdict = judged("android", &driver, Some(&unlisted));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![PICTURE_PUBLISHED]),
+        "{}",
+        verdict.output
+    );
 }
 
 /// A draft is the leg's own only when it is open and its binding is recorded. The leg sends no prompt, so no
@@ -2016,7 +2076,12 @@ fn the_files_leg_fails_a_draft_or_a_binding_in_any_state_but_open_and_recorded()
                 "{platform} {draft_state} {binding}: {}",
                 judged.output
             );
-            judged.assert_fails_only(&[PICTURE_DRAFT_STATES]);
+            assert_eq!(
+                (judged.code, judged.not_passed()),
+                (Some(1), vec![PICTURE_DRAFT_STATES]),
+                "{}",
+                judged.output
+            );
         }
     }
     // The file's own draft is read the same way.
@@ -2027,7 +2092,13 @@ fn the_files_leg_fails_a_draft_or_a_binding_in_any_state_but_open_and_recorded()
         file_draft("2", "open", "failed"),
     ]
     .concat();
-    judged("ios", &driver_says("ios", true), Some(&record)).assert_fails_only(&[FILE_DRAFT_STATES]);
+    let verdict = judged("ios", &driver_says("ios", true), Some(&record));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![FILE_DRAFT_STATES]),
+        "{}",
+        verdict.output
+    );
 }
 
 /// A draft holds the file it was made for: it is found by the upload's own identifier, so a draft that
@@ -2047,8 +2118,13 @@ fn the_files_leg_finds_a_files_draft_by_the_uploads_identifier() {
         file_draft("2", "open", "recorded"),
     ]
     .concat();
-    judged("android", &driver_says("android", true), Some(&record))
-        .assert_fails_only(&[PICTURE_DRAFT, PICTURE_DRAFT_STATES]);
+    let verdict = judged("android", &driver_says("android", true), Some(&record));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![PICTURE_DRAFT, PICTURE_DRAFT_STATES]),
+        "{}",
+        verdict.output
+    );
 }
 
 /// The host holds the leg's two uploads and no other of the phone.
@@ -2064,7 +2140,12 @@ fn the_files_leg_fails_an_upload_of_the_phone_that_is_not_the_legs() {
     );
     let record = [whole_record(), extra].concat();
     let judged = judged("android", &driver_says("android", true), Some(&record));
-    judged.assert_fails_only(&[ONLY_THE_LEGS_UPLOADS]);
+    assert_eq!(
+        (judged.code, judged.not_passed()),
+        (Some(1), vec![ONLY_THE_LEGS_UPLOADS]),
+        "{}",
+        judged.output
+    );
     assert!(
         judged.output.contains("3 uploads, expected 2"),
         "{}",
@@ -2081,7 +2162,13 @@ fn the_files_leg_compares_a_pictures_name_on_ios_and_not_on_android() {
         "upload name=29.png",
         1,
     );
-    judged("ios", &driver_says("ios", true), Some(&renamed)).assert_fails_only(&[PICTURE_NAMED]);
+    let verdict = judged("ios", &driver_says("ios", true), Some(&renamed));
+    assert_eq!(
+        (verdict.code, verdict.not_passed()),
+        (Some(1), vec![PICTURE_NAMED]),
+        "{}",
+        verdict.output
+    );
     let android = judged("android", &driver_says("android", true), Some(&renamed));
     assert_eq!(android.code, Some(0), "{}", android.output);
     assert_eq!(

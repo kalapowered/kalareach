@@ -242,19 +242,23 @@ class FilesLegGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             run = Path(folder)
             (run / pairing.READ_ONLY_MARK).write_text("emulator-5594\n")
-            # A phone: it answers neither property. The mark of the script is no reason to clear it.
-            phone = FakePhone({})
-            with self.assertRaises(SystemExit):
-                pairing.put_the_legs_files_on(phone, run / "pick", run / "shots", run)
-            self.assertTrue(phone.calls)
-            self.assertTrue(all(call[:2] == ("shell", "getprop") for call in phone.calls), phone.calls)
-            # An emulator the script left no mark for.
-            (run / pairing.READ_ONLY_MARK).unlink()
-            emulator = FakePhone({"ro.boot.qemu": "1"})
-            with self.assertRaises(SystemExit):
-                pairing.put_the_legs_files_on(emulator, run / "pick", run / "shots", run)
-            self.assertTrue(emulator.calls)
-            self.assertTrue(all(call[:2] == ("shell", "getprop") for call in emulator.calls), emulator.calls)
+            # A phone: it answers neither property, so the script's mark is no reason to clear it. Then an
+            # emulator that the script left no mark for.
+            phone, emulator = FakePhone({}), FakePhone({"ro.boot.qemu": "1"})
+            for device in (phone, emulator):
+                if device is emulator:
+                    (run / pairing.READ_ONLY_MARK).unlink()
+                try:
+                    pairing.put_the_legs_files_on(device, run / "pick", run / "shots", run)
+                except SystemExit:
+                    pass
+                except Exception as went_on:
+                    self.fail(f"{device.serial} was not refused: it went on to {went_on!r}")
+                else:
+                    self.fail(f"{device.serial} was not refused")
+                self.assertTrue(device.calls)
+                # Nothing but the two questions that the guard asks was put to the device.
+                self.assertEqual({call[:2] for call in device.calls}, {("shell", "getprop")}, device.calls)
 
 
 class PairedPicker(unittest.TestCase):
