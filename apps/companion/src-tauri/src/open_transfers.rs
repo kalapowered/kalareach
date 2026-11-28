@@ -239,17 +239,25 @@ impl Store {
         std::fs::read(self.path(key, COPY_EXTENSION))
     }
 
-    /// Counts a removal that failed and says so in one line. The file stays until a later reach or
-    /// the person's own removal takes it.
+    /// Counts a failed durable removal and says so in one line. It counts the operations that
+    /// failed, not the files that remain: an unlink that went and whose flush of the folder failed
+    /// is counted, and a file or a folder that is not there is no failure, because nothing is left
+    /// behind. A file that stays is taken by a later reach or by the person's own removal. The
+    /// removals of the uploads desk go through here, except the unlinks of a staged file that a
+    /// copy's own write makes when it does not place the copy (`write_copy`).
     fn counted(&self, removed: std::io::Result<()>) -> std::io::Result<()> {
-        if let Err(error) = &removed {
-            let failed = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
-            tracing::warn!(
-                failed,
-                "this device could not remove a file it keeps for an upload: {error}"
-            );
+        match removed {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => {
+                let failed = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
+                tracing::warn!(
+                    failed,
+                    "this device could not remove a file it keeps for an upload: {error}"
+                );
+                Err(error)
+            }
+            Ok(()) => Ok(()),
         }
-        removed
     }
 
     /// Removes the copy of `key`, proving the removal durable.
@@ -4689,6 +4697,84 @@ mod tests {
         assert!(
             !locked(&desk.registry).held.contains_key(&live.key),
             "the forget ended the upload"
+        );
+    }
+
+    /// KR-REQ-13.12 (F1, F2): a pair of which neither file goes cleanly. The entry cannot be removed
+    /// as a file, and the copy goes but the flush of the folder is refused. Both removals are tried
+    /// and counted, and the first error, the copy's, is the one returned.
+    #[test]
+    fn kr_req_13_12_a_pair_that_cannot_be_removed_counts_both_failures_and_returns_the_copys_error()
+    {
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
+        };
+        let key = kr_ipc::new_uuid();
+        store
+            .write(&file(key, None, Reached::Begun))
+            .expect("the entry");
+        store
+            .write_copy(key, b"mine", || Ok(Some(())))
+            .expect("the copy");
+        make_unremovable(&store, key, UPLOAD_EXTENSION);
+        let _refused = kr_flush::testing::refuse_flushes_of(store.root.clone());
+
+        let error = store.remove(key).expect_err("neither file went cleanly");
+
+        assert_eq!(
+            error.to_string(),
+            "a test made this flush fail",
+            "the copy's error, the first, is returned"
+        );
+        assert_eq!(
+            store.failures.load(Ordering::Acquire),
+            2,
+            "both failed removals are counted"
+        );
+    }
+
+    /// KR-REQ-13.12 (F2): a staged file that cannot be removed is counted.
+    #[test]
+    fn kr_req_13_12_a_staged_file_that_cannot_be_removed_is_counted() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
+        };
+        let staged = store.root.join("left.bytes.staged-1");
+        std::fs::create_dir_all(&staged).expect("a directory in the place of the file");
+        std::fs::write(staged.join("inner"), b"x").expect("a file in the directory");
+
+        let error = store.remove_staged(&staged);
+
+        assert!(error.is_err(), "the failure is returned");
+        assert_eq!(
+            store.failures.load(Ordering::Acquire),
+            1,
+            "the failed removal of the staged file is counted"
+        );
+    }
+
+    /// KR-REQ-13.12 (F2): removing what is not there, in a folder that does not exist yet, leaves
+    /// nothing behind and is no failure.
+    #[test]
+    fn kr_req_13_12_removing_what_is_not_there_is_no_failure() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            root: dir.path().join("open-transfers"),
+            failures: Arc::default(),
+        };
+
+        store
+            .remove(kr_ipc::new_uuid())
+            .expect("nothing is left behind");
+
+        assert_eq!(
+            store.failures.load(Ordering::Acquire),
+            0,
+            "nothing failed, so nothing is counted"
         );
     }
 }
