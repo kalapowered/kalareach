@@ -277,11 +277,12 @@ pub fn dimensions(dimensions: kr_protocol::session::Dimensions) -> Document {
 
 /// The kinds of resource a closure record says survived, as a worker and this host's daemon write
 /// them. Any other kind is replaced.
-const SURVIVING_KINDS: [&str; 4] = [
+const SURVIVING_KINDS: [&str; 5] = [
     "process",
     "unestablished",
     "unaccounted_worker",
     "left_for_a_daemon",
+    "external",
 ];
 
 /// Renders a session's closure record, whole: how it closed, what it terminated and what survived
@@ -1261,6 +1262,11 @@ mod tests {
                     kind: "desktop_resource".to_owned(),
                     detail: String::new(),
                 },
+                kr_protocol::session::SurvivingResource {
+                    kind: "external".to_owned(),
+                    detail: "a browser (process 9, started 3) was started outside the session"
+                        .to_owned(),
+                },
             ],
             ownership_coverage: kr_protocol::session::OwnershipCoverage::Incomplete,
             durability: kr_protocol::session::Durability::Volatile,
@@ -1284,6 +1290,7 @@ mod tests {
             json!([
                 { "kind": "process", "detail": "[message withheld, 26 bytes]" },
                 { "kind": "[a resource kind]", "detail": "[message withheld, 0 bytes]" },
+                { "kind": "external", "detail": "[message withheld, 64 bytes]" },
             ])
         );
         assert_eq!(rendered["reason"], json!("close_requested"));

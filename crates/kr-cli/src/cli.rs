@@ -89,6 +89,9 @@ pub enum Command {
     /// Manage the commands that the launch buttons offer beside the installed agents.
     #[command(subcommand)]
     Launch(LaunchCommand),
+    /// Start a program that outlives a session.
+    #[command(subcommand)]
+    External(ExternalCommand),
     /// Capture, read or materialise exact versions of a workspace's work.
     #[command(subcommand)]
     Changeset(ChangesetCommand),
@@ -278,6 +281,30 @@ pub struct ProjectAdoptArguments {
     /// The environment.
     #[command(flatten)]
     pub selector: EnvironmentSelector,
+}
+
+/// One `kr external` operation.
+#[derive(Subcommand)]
+pub enum ExternalCommand {
+    /// Start a program outside a session's job, so that closing the session does not end it.
+    ///
+    /// Run it in a terminal that is not a KalaReach session. The program starts in its own folder,
+    /// with no input, no output and none of the session's variables. The session's closure lists
+    /// it while it runs and never ends it.
+    Start(ExternalStartArguments),
+}
+
+/// `kr external start`.
+#[derive(Args)]
+pub struct ExternalStartArguments {
+    /// The session whose worker starts the program, by display number or identifier.
+    pub session: String,
+    /// The environment, when a display number is ambiguous.
+    #[command(flatten)]
+    pub selector: EnvironmentSelector,
+    /// The absolute path of the program, and then its arguments, after `--`.
+    #[arg(last = true, num_args = 1.., value_name = "PROGRAM")]
+    pub command: Vec<String>,
 }
 
 /// One `kr launch` operation.
