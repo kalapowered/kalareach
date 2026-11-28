@@ -784,8 +784,8 @@ function IdentityStep({
       <Card data-testid="setup-helper">
         <header className="card-header">
           <h2>The host on this machine</h2>
-          <Badge tone={identity.helper_build ? 'success' : 'neutral'}>
-            {identity.helper_build ? 'In contact' : 'Not in contact'}
+          <Badge tone={identity.host_build ? 'success' : 'neutral'}>
+            {identity.host_build ? 'In contact' : 'Not in contact'}
           </Badge>
         </header>
         <div className="card-body">
@@ -796,13 +796,51 @@ function IdentityStep({
           <dl className="detail-list">
             <div>
               <dt>Build</dt>
-              <dd className="mono small">{identity.helper_build ?? 'no host yet'}</dd>
+              <dd className="mono small">{identity.host_build ?? 'no host yet'}</dd>
             </div>
             <div>
               <dt>Environment</dt>
-              <dd className="mono small">{identity.helper_environment ?? '—'}</dd>
+              <dd className="mono small">{identity.host_environment ?? '—'}</dd>
             </div>
+            <div>
+              <dt>Worker program</dt>
+              <dd className="mono small" data-testid="setup-helper-program">
+                {identity.helper.program ?? 'not named'}
+              </dd>
+            </div>
+            {filed && identity.helper.signature ? (
+              <div>
+                <dt>Worker signed by</dt>
+                <dd data-testid="setup-helper-signature">
+                  {signatureLine(identity.helper.signature)}
+                </dd>
+              </div>
+            ) : null}
+            {identity.helper.status === 'named' ? (
+              <div>
+                <dt>Worker identity</dt>
+                <dd data-testid="setup-helper-stable">
+                  {identity.helper.stable ? 'stable' : 'not stable'}
+                </dd>
+              </div>
+            ) : null}
           </dl>
+          {identity.helper.note && filed && !identity.helper.stable && identity.helper.program ? (
+            <Banner
+              tone="warning"
+              title="Grants given to the worker would have to be given again"
+              detail={identity.helper.note}
+            />
+          ) : identity.helper.note ? (
+            <p className="faint small" data-testid="setup-helper-note">
+              {identity.helper.note}
+            </p>
+          ) : null}
+          {identity.helper.status === 'named' ? (
+            <p className="faint small" data-testid="setup-ceiling-helper">
+              {identity.helper.unverified}
+            </p>
+          ) : null}
         </div>
       </Card>
 

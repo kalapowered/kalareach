@@ -100,6 +100,7 @@ import type {
   Settled,
   SessionStanding,
   SettingsPane,
+  SetupHelper,
   SetupIdentity,
   StandingEvent,
   SyncServiceView,
@@ -2293,7 +2294,8 @@ export function fakeHost(
       }),
     onAuthorisedFileChanged: () => registering.then(() => () => undefined),
 
-    setupIdentity: () => Promise.resolve(setupIdentity(identityStable, connected, standingOn)),
+    setupIdentity: () =>
+      Promise.resolve(setupIdentity(identityStable, connected, standingOn, pairedDevice)),
 
     openSettingsPane: (pane) => {
       const found = SETTINGS_PANES.find((each) => each.id === pane)
@@ -6019,7 +6021,84 @@ const SETTINGS_PANES: readonly SettingsPane[] = [
 ]
 
 /** The identity this host reports for the application asking. */
-function setupIdentity(stable: boolean, connected: boolean, desktop: FakeDesktop): SetupIdentity {
+/** What the application reads of the program the host on this machine starts as a worker. */
+function setupHelper(
+  stable: boolean,
+  connected: boolean,
+  paired: boolean,
+  desktop: FakeDesktop
+): SetupHelper {
+  const unverified =
+    'This reads the signature on the file the host names, once, now. It does not show that a ' +
+    'worker that is already running is that file, or that the host starts the same file next time.'
+  if (!connected) {
+    return { status: 'no_host', program: null, signature: null, stable: false, note: null, unverified }
+  }
+  if (paired) {
+    return {
+      status: 'elsewhere',
+      program: null,
+      signature: null,
+      stable: false,
+      note:
+        'This host is paired from somewhere else, so the program it starts is a file of another ' +
+        'machine and is not read here.',
+      unverified
+    }
+  }
+  const program =
+    desktop === 'windows'
+      ? 'C:\\Program Files\\KalaReach\\host\\kr-worker.exe'
+      : desktop === 'macos'
+        ? '/Users/sam/Library/Application Support/kalareach/versions/0.1.0/bin/kr-worker'
+        : '/home/sam/.local/share/kalareach/versions/0.1.0/bin/kr-worker'
+  if (desktop !== 'macos') {
+    const refusal = 'this platform has no signing tool this application reads'
+    return {
+      status: 'named',
+      program,
+      signature: {
+        read: false,
+        authority: null,
+        team: null,
+        identifier: null,
+        ad_hoc: false,
+        valid: false,
+        refusal
+      },
+      stable: false,
+      note: `The signature on ${program} could not be read: ${refusal}.`,
+      unverified
+    }
+  }
+  return {
+    status: 'named',
+    program,
+    signature: {
+      read: true,
+      authority: 'Developer ID Application: Kala',
+      team: 'ABCDE12345',
+      identifier: 'to.kala.reach.worker',
+      ad_hoc: false,
+      valid: true,
+      refusal: null
+    },
+    stable,
+    note: stable
+      ? null
+      : "This application's own signature is not one the operating system recognises again " +
+        "after a rebuild, so the worker's cannot be compared with it.",
+    unverified
+  }
+}
+
+function setupIdentity(
+  stable: boolean,
+  connected: boolean,
+  desktop: FakeDesktop,
+  paired: boolean
+): SetupIdentity {
+  const helper = setupHelper(stable, connected, paired, desktop)
   if (desktop !== 'macos') {
     // Where there is no signing tool the application reads no signature, and says why.
     return {
@@ -6046,8 +6125,9 @@ function setupIdentity(stable: boolean, connected: boolean, desktop: FakeDesktop
         'This reads the identity a grant is filed under, and the signature on it. It cannot tell ' +
         'you a permission has been granted: on this platform the only way to establish that is to ' +
         'perform the operation the permission guards.',
-      helper_build: connected ? 'kr-controller 0.1.0+2fe00021' : null,
-      helper_environment: connected ? ENVIRONMENT : null
+      host_build: connected ? 'kr-controller 0.1.0+2fe00021' : null,
+      host_environment: connected ? ENVIRONMENT : null,
+      helper
     }
   }
   return {
@@ -6089,8 +6169,9 @@ function setupIdentity(stable: boolean, connected: boolean, desktop: FakeDesktop
       'This reads the identity a grant is filed under, and the signature on it. It cannot tell ' +
       'you a permission has been granted: on this platform the only way to establish that is to ' +
       'perform the operation the permission guards.',
-    helper_build: connected ? 'kr-controller 0.1.0+2fe00021' : null,
-    helper_environment: connected ? ENVIRONMENT : null
+    host_build: connected ? 'kr-controller 0.1.0+2fe00021' : null,
+    host_environment: connected ? ENVIRONMENT : null,
+    helper
   }
 }
 

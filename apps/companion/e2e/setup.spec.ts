@@ -115,6 +115,17 @@ test.describe('the first-start assistant', () => {
     await capture(page, 'setup-identity-03.28')
   })
 
+  test('names the file the host starts as its worker, with who signed it', async ({ page }) => {
+    await openSetup(page)
+    const host = page.getByTestId('setup-helper')
+    await expect(host.getByTestId('setup-helper-program')).toContainText('kr-worker')
+    await expect(host.getByTestId('setup-helper-signature')).toContainText(
+      'Developer ID Application: Kala (ABCDE12345)'
+    )
+    await expect(host.getByTestId('setup-helper-stable')).toHaveText('stable')
+    await expect(host.getByTestId('setup-ceiling-helper')).toContainText('next time')
+  })
+
   test('guides each macOS category separately, with the route and the ceiling', async ({
     page
   }) => {

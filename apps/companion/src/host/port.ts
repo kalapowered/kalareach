@@ -425,9 +425,33 @@ export interface SetupIdentity {
   /** What this check did not establish, always stated. */
   readonly unverified: string
   /** The host build this application is in contact with, where there is one. */
-  readonly helper_build: string | null
+  readonly host_build: string | null
   /** The environment that host owns. */
-  readonly helper_environment: string | null
+  readonly host_environment: string | null
+  /** What this application read of the program that host starts as a worker. */
+  readonly helper: SetupHelper
+}
+
+/**
+ * Where the reading of the host's worker stands: no host at all, a host paired from somewhere else
+ * (its files are not here), a host on this machine of a release that names no worker, a name that
+ * is not a file this application reads, or a file that was named.
+ */
+export type SetupHelperStatus = 'no_host' | 'elsewhere' | 'not_reported' | 'refused' | 'named'
+
+/** What this application read of the program the host on this machine starts as a worker. */
+export interface SetupHelper {
+  readonly status: SetupHelperStatus
+  /** The file the host named, as it said it. */
+  readonly program: string | null
+  /** The signature read on that file, where one was asked of the platform. */
+  readonly signature: SigningIdentity | null
+  /** Whether a grant given to that file survives a rebuild: signed, verified, not ad hoc, by this application's team. */
+  readonly stable: boolean
+  /** Why not, or what was not read, in words. */
+  readonly note: string | null
+  /** What this reading never establishes, always stated. */
+  readonly unverified: string
 }
 
 /** The signature on the application, as the platform reports it. */
