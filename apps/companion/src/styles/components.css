@@ -370,7 +370,9 @@ main .sheet * {
 }
 
 .btn:disabled:active,
-.icon-btn:disabled:active {
+.icon-btn:disabled:active,
+.btn[aria-disabled='true']:active,
+.icon-btn[aria-disabled='true']:active {
   transform: none;
 }
 

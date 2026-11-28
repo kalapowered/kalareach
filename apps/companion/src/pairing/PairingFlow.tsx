@@ -10,7 +10,9 @@
  * Each state change moves focus to the new state's heading, so a screen reader reads the state
  * rather than the person having to look for it. Nothing spins: while native code works, one status
  * line says what it is doing, and while the page waits for a person the countdown is the only thing
- * that changes.
+ * that changes. While a stop waits for its answer, one line at the foot of the column says so, and
+ * says after ten seconds that the stop has not been confirmed; the control that asked for the stop
+ * is inert until the answer comes.
  */
 
 import {
@@ -50,6 +52,9 @@ import {
   failureWords,
   minutesLeft,
   readingFrom,
+  STOP_LATE_MS,
+  STOP_LATE_WORDS,
+  STOPPING_WORDS,
   timeLeft,
   triesTheCodeAgain,
   UNTIL_THEN,
@@ -57,6 +62,26 @@ import {
   type NextAction,
   type Reading
 } from './words'
+
+/**
+ * A stop that has been asked for and has not answered. `late` is whether ten seconds have passed,
+ * and `fromIdle` whether the screen was already at its start when the stop was pressed, as a pasted
+ * invitation's is: such a screen is no sign that the stop has taken effect.
+ */
+interface Stopping {
+  readonly late: boolean
+  readonly fromIdle: boolean
+}
+
+/**
+ * What a control that asks for a stop carries while one is in flight: inert, and described by the
+ * line that says why. It is not disabled, because a disabled button loses the focus a keyboard or a
+ * screen reader is on.
+ */
+interface StopControl {
+  readonly 'aria-disabled': boolean
+  readonly 'aria-describedby'?: string
+}
 
 /** Which of the column's states is showing. */
 type Screen = 'entry' | 'pasted' | 'working' | 'awaiting' | 'reconnecting' | 'paired' | 'ended'
@@ -145,6 +170,11 @@ export function PairingFlow({
   const heading = useRef<HTMLHeadingElement>(null)
   const field = useRef<HTMLInputElement>(null)
   const selectOnEntry = useRef(false)
+  const [stopping, setStopping] = useState<Stopping | null>(null)
+  // The web view's own timer for the ten seconds, so that no state of native code can hold it. It is
+  // set for as long as a stop is in flight, and a press while it is set asks for nothing.
+  const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopLine = useId()
 
   useEffect(() => {
     let watching = true
@@ -238,19 +268,51 @@ export function PairingFlow({
   const service = view?.origin.host ?? 'the pairing service'
   const thisDevice = device === 'phone' ? 'this phone' : 'this computer'
 
+  useEffect(
+    () => () => {
+      if (stopTimer.current !== null) clearTimeout(stopTimer.current)
+    },
+    []
+  )
+
+  const atStart = view?.state.state === 'idle'
   const stop = useCallback(
     (afterwards?: () => void) => {
+      if (stopTimer.current !== null) return
+      setStopping({ late: false, fromIdle: atStart })
+      stopTimer.current = setTimeout(() => {
+        setStopping((now) => (now === null ? null : { ...now, late: true }))
+      }, STOP_LATE_MS)
+      const answered = () => {
+        if (stopTimer.current !== null) clearTimeout(stopTimer.current)
+        stopTimer.current = null
+        setStopping(null)
+      }
       port
         .pairingStop()
         .then(() => {
+          answered()
           afterwards?.()
         })
         .catch((error: unknown) => {
+          answered()
           say(failureMessage(error), 'danger')
         })
     },
-    [port, say]
+    [port, say, atStart]
   )
+  const stopControl: StopControl =
+    stopping === null
+      ? { 'aria-disabled': false }
+      : { 'aria-disabled': true, 'aria-describedby': stopLine }
+  // The line is empty once the screen has gone back to its start after a stop that began elsewhere:
+  // the stop's effect is on screen then, and the answer follows at once.
+  const stopWords =
+    stopping === null || (atStart && !stopping.fromIdle)
+      ? ''
+      : stopping.late
+        ? STOP_LATE_WORDS
+        : STOPPING_WORDS
 
   const pair = () => {
     const problem = codeProblem(code)
@@ -538,6 +600,7 @@ export function PairingFlow({
           onCancel={() => {
             stop()
           }}
+          stopControl={stopControl}
         />
       ) : null}
 
@@ -570,6 +633,7 @@ export function PairingFlow({
           <div className="row">
             <Button
               data-testid="stop-waiting"
+              {...stopControl}
               onClick={() => {
                 setCode('')
                 stop(() => {
@@ -595,6 +659,7 @@ export function PairingFlow({
           <div className="row">
             <Button
               data-testid="stop-waiting"
+              {...stopControl}
               onClick={() => {
                 setCode('')
                 stop(() => {
@@ -622,6 +687,7 @@ export function PairingFlow({
             <Button
               tone="primary"
               data-testid="pairing-done"
+              {...stopControl}
               onClick={() => {
                 stop()
               }}
@@ -640,6 +706,7 @@ export function PairingFlow({
           reading={reading}
           heading={heading}
           onAction={next}
+          stopControl={stopControl}
         />
       ) : null}
 
@@ -660,6 +727,15 @@ export function PairingFlow({
           }
         />
       ) : null}
+
+      <p
+        id={stopLine}
+        role="status"
+        data-testid="stop-line"
+        className={`pairing-stop-line small${stopping?.late === true ? '' : ' muted'}`}
+      >
+        {stopWords}
+      </p>
     </div>
   )
 }
@@ -675,7 +751,8 @@ function Ended({
   service,
   reading,
   heading,
-  onAction
+  onAction,
+  stopControl
 }: {
   readonly failure: PairingFailure
   readonly mode: AttemptMode
@@ -683,6 +760,7 @@ function Ended({
   readonly reading: Reading
   readonly heading: RefObject<HTMLHeadingElement | null>
   readonly onAction: (action: NextAction) => void
+  readonly stopControl: StopControl
 }): ReactNode {
   const { action } = failureWords(failure, service, mode, reading)
   const alternatives = failureAlternatives(failure)
@@ -711,6 +789,7 @@ function Ended({
         <Button
           tone="primary"
           data-testid="failure-action"
+          {...stopControl}
           onClick={() => {
             onAction(action)
           }}
@@ -742,7 +821,8 @@ function Pasted({
   heading,
   now,
   onPair,
-  onCancel
+  onCancel,
+  stopControl
 }: {
   readonly thisDevice: string
   readonly invitation: InvitationSummary
@@ -750,6 +830,7 @@ function Pasted({
   readonly now: number
   readonly onPair: () => void
   readonly onCancel: () => void
+  readonly stopControl: StopControl
 }): ReactNode {
   return (
     <section
@@ -780,7 +861,7 @@ function Pasted({
           </p>
         </div>
         <div className="card-footer">
-          <Button onClick={onCancel} data-testid="cancel-invitation">
+          <Button onClick={onCancel} data-testid="cancel-invitation" {...stopControl}>
             Cancel
           </Button>
           <Button tone="primary" onClick={onPair} data-testid="pair-invitation">

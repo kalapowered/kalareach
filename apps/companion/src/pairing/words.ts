@@ -416,6 +416,23 @@ export function secondsLeft(ms: number, now: number): string {
   return `${minutes}:${String(seconds % 60).padStart(2, '0')} left`
 }
 
+/** How long a stop may wait for its answer before the page says that it has not been confirmed. */
+export const STOP_LATE_MS = 10_000
+
+/** What the stop line says from the press until the answer, or until ten seconds have passed. */
+export const STOPPING_WORDS = 'Stopping the attempt.'
+
+/**
+ * What the stop line says when the stop has not answered after ten seconds. It says what this
+ * application has not confirmed, never that the attempt still runs: the answer may be on its way,
+ * and the attempt may have ended already. A system window comes first, because it is the one thing
+ * that can hold the application up and a person can answer. The words promise no time. Opening the
+ * application again resumes an attempt that was waiting, so the line says that it may continue, and
+ * that another stop may fail in the same way.
+ */
+export const STOP_LATE_WORDS =
+  'This application has not confirmed that the stop is complete. If a system window asks for a password or a permission, answer it. If nothing changes, quit this application and open it again. The attempt may continue, and you can try to stop it again.'
+
 /** A grouped verification value spelled for a screen reader: "f 3 c 1, 4 6 f d". */
 export function spelledValue(value: string): string {
   return value

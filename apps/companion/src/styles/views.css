@@ -1755,6 +1755,15 @@
   gap: var(--gap-2);
 }
 
+/*
+ * The stop's line is the column's last item and is always in the page, so that it speaks when it
+ * fills: nothing a person reads or presses moves when it arrives. Empty, it cancels the gap above
+ * it and takes no room.
+ */
+.pairing-stop-line:empty {
+  margin-block-start: calc(var(--gap-6) * -1);
+}
+
 .pairing-column .danger-text {
   color: var(--danger);
 }
