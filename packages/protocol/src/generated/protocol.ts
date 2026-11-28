@@ -13778,12 +13778,12 @@ export interface NetworkSelection {
 /**
  * The voice provider account this host's own calls run on, chosen by the owner.
  *
- * A section of level 8: written when its `provider` member is not null. A release that
- * reads level 7 does not know it: it applies the rest of the document, counts the section
+ * A section of level 9: written when its `provider` member is not null. A release that
+ * reads level 8 does not know it: it applies the rest of the document, counts the section
  * among the members it ignores, and builds no voice provider for it. A document that
- * names this section and `voice.broker_origin` is refused by a release that reads level 8,
+ * names this section and `voice.broker_origin` is refused by a release that reads level 9,
  * and by an older one it is read with the section ignored and the broker built, so a host
- * rolled back below level 8 with both named runs the managed broker. The daemon reads the
+ * rolled back below level 9 with both named runs the managed broker. The daemon reads the
  * section when it starts its voice service, so a change applies at the next start.
  */
 export interface OwnVoiceSelection {

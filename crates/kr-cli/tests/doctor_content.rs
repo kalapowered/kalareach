@@ -603,12 +603,14 @@ async fn a_bundle_asked_for_without_content_carries_no_content_entry() {
 async fn kr_doctor_prints_the_members_a_higher_level_document_adds_and_the_bundle_withholds_them() {
     const NAME: &str = "zq_api_credential_hint";
     const OTHER: &str = "zq_other_hint";
+    let reads = kr_protocol::hostinfo::configuration::LEVEL;
+    let above = reads + 1;
     let host = Host::start().await;
     let document = kr_cli::doctor::configuration::document_path(&host.temp.environment());
     kr_ipc::paths::write_owner_only_file(
         &document,
         format!(
-            r#"{{"version": 3, "level": 9, "preferences": {{"sleep_inhibition": "battery_too"}}, "{NAME}": {{"enabled": true}}, "{OTHER}": {{}}}}"#
+            r#"{{"version": 3, "level": {above}, "preferences": {{"sleep_inhibition": "battery_too"}}, "{NAME}": {{"enabled": true}}, "{OTHER}": {{}}}}"#
         )
         .as_bytes(),
     )
@@ -628,10 +630,11 @@ async fn kr_doctor_prints_the_members_a_higher_level_document_adds_and_the_bundl
     );
     let status = said
         .lines()
-        .find(|line| line.starts_with("configuration ") && line.contains("level 9"))
+        .find(|line| line.starts_with("configuration ") && line.contains(&format!("level {above}")))
         .unwrap_or_else(|| panic!("no line of the levels: {said}"));
     assert!(
-        status.contains("reads level 8") && status.contains("2 members this build does not know"),
+        status.contains(&format!("reads level {reads}"))
+            && status.contains("2 members this build does not know"),
         "{status}"
     );
     assert!(
