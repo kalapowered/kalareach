@@ -422,3 +422,173 @@ fn a_file_the_report_cannot_write_is_not_named_as_the_place_of_the_reason() {
         "{printed}"
     );
 }
+
+/// The disk report's `end` mode, run as the program a job runs, with a hosted macOS runner's
+/// environment and nothing of this machine's own: the samples hold one line, so the kernel's log is
+/// read; the programs that read it answer at once, and so does `du`. `value` is what the evidence
+/// variable holds, or none, and `temporary` is the temporary folder it names in place of the state
+/// folder's own `tmp`. Returns what the script printed, both streams together, and the state
+/// folder, whose `tmp` is the temporary folder the script works in.
+fn end_report(value: Option<&str>, temporary_folder: Option<&str>) -> (String, tempfile::TempDir) {
+    let state = tempfile::tempdir().expect("a state directory");
+    let bin = state.path().join("bin");
+    let temporary = state.path().join("tmp");
+    for folder in [
+        bin.clone(),
+        temporary.clone(),
+        state.path().join("home"),
+        state.path().join("kr-disk-report"),
+    ] {
+        std::fs::create_dir_all(folder).expect("a folder");
+    }
+    write_program(
+        &bin.join("du"),
+        "#!/bin/sh\nfor last; do :; done\nprintf '0\\t%s\\n' \"$last\"\n",
+    );
+    let reader = state.path().join("log");
+    write_program(&reader, "#!/bin/sh\nexit 0\n");
+    let privilege = state.path().join("privilege");
+    write_program(&privilege, "#!/bin/sh\nshift\nexec \"$@\"\n");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock")
+        .as_secs();
+    std::fs::write(
+        state.path().join("kr-disk-report/samples"),
+        format!("S {} 1000\n", now - 600),
+    )
+    .expect("the samples");
+    let mut command = Command::new("bash");
+    command
+        .arg(script())
+        .args(["end", "the end"])
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
+        )
+        .env("HOME", state.path().join("home"))
+        .env(
+            "TMPDIR",
+            temporary_folder.map_or(temporary.clone().into_os_string(), Into::into),
+        )
+        .env("RUNNER_TEMP", state.path())
+        .env("RUNNER_ENVIRONMENT", "github-hosted")
+        .env("KR_DISK_REPORT_LOG", &reader)
+        .env("KR_DISK_REPORT_PRIVILEGE", &privilege);
+    if let Some(value) = value {
+        command.env("KR_TEST_ARTIFACTS_DIR", value);
+    }
+    let output = command.output().expect("bash runs");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (printed, state)
+}
+
+/// The `disk-faults.txt` files that stand in a directory of the reader's own under `temporary`.
+fn kept_by_the_reader(temporary: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(temporary)
+        .expect("lists the temporary folder")
+        .filter_map(|entry| {
+            let entry = entry.expect("an entry");
+            let made = entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("kr-test-artifacts.");
+            let file = entry.path().join("disk-faults.txt");
+            (made && file.is_file()).then_some(file)
+        })
+        .collect()
+}
+
+/// Where the run names no evidence directory, the closing report keeps the kernel's log in a
+/// directory that the reader makes for the run, and not in a fixed place of `/tmp`.
+#[test]
+fn an_end_report_with_no_evidence_directory_keeps_the_kernel_log_in_one_the_reader_makes() {
+    if cfg!(not(target_os = "macos")) {
+        return;
+    }
+    let (printed, state) = end_report(None, None);
+    let kept = kept_by_the_reader(&state.path().join("tmp"));
+    assert_eq!(kept.len(), 1, "{printed}");
+    let text = std::fs::read_to_string(&kept[0]).expect("the file");
+    assert!(
+        text.contains("the kernel's log was read: 0 matching lines"),
+        "{text}\n{printed}"
+    );
+}
+
+/// A value the reader refuses is said once by the closing report, which reads the directory once
+/// for its two uses of it, and the kernel's log is kept in a directory that the reader makes.
+#[test]
+fn a_refused_evidence_directory_is_said_once_in_end_mode_and_the_log_is_kept_in_one_the_reader_makes()
+ {
+    if cfg!(not(target_os = "macos")) {
+        return;
+    }
+    let (printed, state) = end_report(Some("/usr/kr-evidence-the-reader-refuses"), None);
+    assert_eq!(
+        printed
+            .matches("kr-artifacts: the evidence directory")
+            .count(),
+        1,
+        "{printed}"
+    );
+    assert_eq!(
+        kept_by_the_reader(&state.path().join("tmp")).len(),
+        1,
+        "{printed}"
+    );
+}
+
+/// Where the reader can make no directory of its own (the temporary folder is one it refuses), the
+/// kernel's log stays in the report's own state folder, and the reader says why it made none.
+#[test]
+fn an_end_report_whose_reader_makes_no_directory_keeps_the_kernel_log_in_its_own_state_folder() {
+    if cfg!(not(target_os = "macos")) {
+        return;
+    }
+    let (printed, state) = end_report(None, Some("a-folder-the-reader-refuses"));
+    assert!(
+        printed.contains("kr-artifacts: no directory of this run's own can be made"),
+        "{printed}"
+    );
+    let text = std::fs::read_to_string(state.path().join("kr-disk-report/disk-faults.txt"))
+        .unwrap_or_else(|error| panic!("the file is not in the state folder: {error}\n{printed}"));
+    assert!(
+        text.contains("the kernel's log was read: 0 matching lines"),
+        "{text}"
+    );
+}
+
+/// The report measures the evidence directory where the run names one and says nothing of one where
+/// it names none. Each size line names what it measured, with the measuring itself stood in for.
+#[test]
+fn the_report_measures_the_evidence_directory_where_the_run_names_one() {
+    let state = tempfile::tempdir().expect("a state directory");
+    let report = |value: Option<&str>| {
+        let setting = match value {
+            Some(value) => format!("mkdir -p '{value}'\nexport KR_TEST_ARTIFACTS_DIR='{value}'\n"),
+            None => "unset KR_TEST_ARTIFACTS_DIR\n".to_owned(),
+        };
+        let body = format!(
+            "size_of() {{ echo \"  $1 :: ${{2-}}\"; }}\npnpm_store() {{ :; }}\n{setting}report\n"
+        );
+        let (text, ok) = in_shell(state.path(), &body);
+        assert!(ok, "{text}");
+        text
+    };
+    let evidence = state.path().join("evidence");
+    let named = report(Some(&evidence.display().to_string()));
+    assert!(
+        named
+            .lines()
+            .any(|line| line.starts_with("  the test evidence :: ") && line.ends_with("/evidence")),
+        "{named}"
+    );
+    let unnamed = report(None);
+    assert!(!unnamed.contains("the test evidence"), "{unnamed}");
+}
