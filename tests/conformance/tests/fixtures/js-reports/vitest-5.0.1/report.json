@@ -1,12 +1,12 @@
 {
-  "numTotalTestSuites": 11,
-  "numPassedTestSuites": 2,
+  "numTotalTestSuites": 15,
+  "numPassedTestSuites": 6,
   "numFailedTestSuites": 9,
   "numPendingTestSuites": 0,
-  "numTotalTests": 13,
-  "numPassedTests": 6,
+  "numTotalTests": 16,
+  "numPassedTests": 7,
   "numFailedTests": 2,
-  "numPendingTests": 4,
+  "numPendingTests": 6,
   "numTodoTests": 1,
   "snapshot": {
     "added": 0,
@@ -24,7 +24,7 @@
     "updated": 0,
     "didUpdate": false
   },
-  "startTime": 1795861748064,
+  "startTime": 1795878898443,
   "success": false,
   "testResults": [
     {
@@ -36,7 +36,7 @@
           "fullName": "tear-down passes before the tear-down",
           "status": "passed",
           "title": "passes before the tear-down",
-          "duration": 0.8185419999999795,
+          "duration": 1.1523329999999987,
           "failureMessages": [],
           "location": {
             "line": 7,
@@ -47,11 +47,52 @@
           "benchmarks": []
         }
       ],
-      "startTime": 1795861748444,
-      "endTime": 1795861748444.8186,
+      "startTime": 1795878898767,
+      "endTime": 1795878898768.1523,
       "status": "failed",
       "message": "",
       "name": "${ROOT}/after-all.test.ts"
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [
+            "retired"
+          ],
+          "fullName": "retired first",
+          "status": "skipped",
+          "title": "first",
+          "failureMessages": [],
+          "location": {
+            "line": 4,
+            "column": 3
+          },
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [
+            "retired"
+          ],
+          "fullName": "retired second",
+          "status": "skipped",
+          "title": "second",
+          "failureMessages": [],
+          "location": {
+            "line": 5,
+            "column": 3
+          },
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        }
+      ],
+      "startTime": 1795878898443,
+      "endTime": 1795878898443,
+      "status": "passed",
+      "message": "",
+      "name": "${ROOT}/all-skipped.test.ts"
     },
     {
       "assertionResults": [
@@ -88,16 +129,16 @@
           "benchmarks": []
         }
       ],
-      "startTime": 1795861748064,
-      "endTime": 1795861748064,
+      "startTime": 1795878898443,
+      "endTime": 1795878898443,
       "status": "failed",
       "message": "",
       "name": "${ROOT}/before-all.test.ts"
     },
     {
       "assertionResults": [],
-      "startTime": 1795861748064,
-      "endTime": 1795861748064,
+      "startTime": 1795878898443,
+      "endTime": 1795878898443,
       "status": "failed",
       "message": "the file cannot be collected",
       "name": "${ROOT}/collect.test.ts"
@@ -111,7 +152,7 @@
           "fullName": "mixed fails ordinarily",
           "status": "failed",
           "title": "fails ordinarily",
-          "duration": 4.5440830000000005,
+          "duration": 4.535000000000025,
           "failureMessages": [
             "AssertionError: expected 1 to be 2 // Object.is equality"
           ],
@@ -146,7 +187,7 @@
           "fullName": "mixed passes beside a failure",
           "status": "passed",
           "title": "passes beside a failure",
-          "duration": 0.47462499999994634,
+          "duration": 0.23562500000002728,
           "failureMessages": [],
           "location": {
             "line": 8,
@@ -157,11 +198,39 @@
           "benchmarks": []
         }
       ],
-      "startTime": 1795861748444,
-      "endTime": 1795861748448.5442,
+      "startTime": 1795878898778,
+      "endTime": 1795878898783.2356,
       "status": "failed",
       "message": "",
       "name": "${ROOT}/mixed.test.ts"
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [
+            "relay"
+          ],
+          "fullName": "relay passes on its second attempt",
+          "status": "passed",
+          "title": "passes on its second attempt",
+          "duration": 4.157624999999996,
+          "failureMessages": [
+            "AssertionError: expected 1 to be 2 // Object.is equality"
+          ],
+          "location": {
+            "line": 6,
+            "column": 3
+          },
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        }
+      ],
+      "startTime": 1795878898764,
+      "endTime": 1795878898768.1577,
+      "status": "passed",
+      "message": "",
+      "name": "${ROOT}/retry.test.ts"
     },
     {
       "assertionResults": [
@@ -172,7 +241,7 @@
           "fullName": "rows shares a title",
           "status": "passed",
           "title": "shares a title",
-          "duration": 0.8504159999999956,
+          "duration": 1.085374999999999,
           "failureMessages": [],
           "location": {
             "line": 4,
@@ -189,7 +258,7 @@
           "fullName": "rows shares a title",
           "status": "passed",
           "title": "shares a title",
-          "duration": 0.12779199999999946,
+          "duration": 0.14350000000001728,
           "failureMessages": [],
           "location": {
             "line": 4,
@@ -206,7 +275,7 @@
           "fullName": "rows shares a title and fails in its second row",
           "status": "passed",
           "title": "shares a title and fails in its second row",
-          "duration": 0.08766699999995353,
+          "duration": 0.10066600000001813,
           "failureMessages": [],
           "location": {
             "line": 7,
@@ -223,7 +292,7 @@
           "fullName": "rows shares a title and fails in its second row",
           "status": "failed",
           "title": "shares a title and fails in its second row",
-          "duration": 1.7590410000000247,
+          "duration": 1.9557499999999948,
           "failureMessages": [
             "AssertionError: expected 2 to be 1 // Object.is equality"
           ],
@@ -236,8 +305,8 @@
           "benchmarks": []
         }
       ],
-      "startTime": 1795861748473,
-      "endTime": 1795861748476.759,
+      "startTime": 1795878898722,
+      "endTime": 1795878898725.9558,
       "status": "failed",
       "message": "",
       "name": "${ROOT}/rows.test.ts"
@@ -251,7 +320,7 @@
           "fullName": "surface draws",
           "status": "passed",
           "title": "draws",
-          "duration": 0.8866669999999885,
+          "duration": 2.147999999999996,
           "failureMessages": [],
           "location": {
             "line": 4,
@@ -294,8 +363,8 @@
           "benchmarks": []
         }
       ],
-      "startTime": 1795861748443,
-      "endTime": 1795861748443.8867,
+      "startTime": 1795878898712,
+      "endTime": 1795878898714.148,
       "status": "passed",
       "message": "",
       "name": "${ROOT}/skips.test.ts"

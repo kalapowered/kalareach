@@ -135,6 +135,84 @@ fn a_declared_skip_and_a_todo_in_a_file_that_did_not_fail_are_ignored() {
     }
 }
 
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// that passed on a retry is held by both versions as `passed` with the failure message of the
+/// attempt that failed, and no field of the report counts the retries, so the reader reads it passed
+/// with no flag: this reader does not read the sign of a retried pass.
+#[test]
+fn a_test_that_passed_on_a_retry_reads_passed_with_no_flag_in_both_versions() {
+    for version in VERSIONS {
+        let root = tempfile::tempdir().expect("a root");
+        let root = std::fs::canonicalize(root.path()).expect("its canonical path");
+        let value = stored(version, &root);
+        let held = value["testResults"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .find(|file| {
+                file["name"]
+                    .as_str()
+                    .is_some_and(|name| name.ends_with("/retry.test.ts"))
+            })
+            .expect("the retry file");
+        let test = &held["assertionResults"][0];
+        assert_eq!(test["status"], "passed", "{version}");
+        assert!(
+            test["failureMessages"]
+                .as_array()
+                .is_some_and(|messages| !messages.is_empty()),
+            "{version}: the report keeps the failed attempt's message"
+        );
+        let report = vitest::parse(&value, &root).expect("readable");
+        let cases = of(&report, "retry.test.ts");
+        assert_eq!(
+            outcomes(&cases),
+            [(
+                "relay > passes on its second attempt".to_owned(),
+                Outcome::Passed
+            )],
+            "{version}"
+        );
+        assert!(!cases[0].flaky && cases[0].reason.is_none(), "{version}");
+        assert!(
+            report.errors.iter().all(|error| !error.contains("retry")),
+            "{version}: {:?}",
+            report.errors
+        );
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a file
+/// whose every test is declared skipped passes as a file, and its tests read ignored with the
+/// status in the reason; the file adds no error.
+#[test]
+fn a_file_whose_every_test_is_skipped_reads_ignored_and_adds_no_error() {
+    for version in VERSIONS {
+        let report = read(version);
+        let cases = of(&report, "all-skipped.test.ts");
+        assert_eq!(
+            outcomes(&cases),
+            [
+                ("retired > first".to_owned(), Outcome::Ignored),
+                ("retired > second".to_owned(), Outcome::Ignored),
+            ],
+            "{version}"
+        );
+        assert!(
+            cases.iter().all(|case| text_of(case).contains("skipped")),
+            "{version}"
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .all(|error| !error.contains("all-skipped")),
+            "{version}: {:?}",
+            report.errors
+        );
+    }
+}
+
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
 /// test whose suite's `beforeAll` threw is read from the report as it is, `skipped` in a file that
 /// failed, and reads not run, not ignored; the report holds the file's failure as an error, since
