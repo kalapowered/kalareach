@@ -245,8 +245,7 @@ impl Transport for Reader {
         &self,
         url: reqwest::Url,
     ) -> std::result::Result<TransportStream, TransportError> {
-        let failed =
-            |kind, cause: &'static str| TransportError::new_with_cause(kind, url.clone(), cause);
+        let failed = |kind, cause: Cause| TransportError::new_with_cause(kind, url.clone(), cause);
         if !matches!(url.scheme(), "http" | "https") {
             return Err(TransportError::new(
                 TransportErrorKind::UnsupportedUrlScheme,
@@ -259,7 +258,7 @@ impl Transport for Reader {
             if kr_transport::proxy::proxy_login_kind(&error).is_some() {
                 self.proxy_asked.store(true, Ordering::SeqCst);
             }
-            failed(TransportErrorKind::Other, "the channel did not answer")
+            failed(TransportErrorKind::Other, Cause::NoAnswer)
         })?;
         let status = answer.status();
         if status.as_u16() == 407 {
@@ -273,21 +272,71 @@ impl Transport for Reader {
             } else {
                 TransportErrorKind::Other
             };
-            return Err(failed(kind, "the channel answered with an error"));
+            return Err(failed(kind, Cause::Error));
         }
         let capped = !url.as_str().starts_with(self.targets.as_str());
         let mut seen = 0u64;
         Ok(Box::pin(answer.bytes_stream().map(move |part| {
-            let broken = |cause: &'static str| {
+            let broken = |cause: Cause| {
                 TransportError::new_with_cause(TransportErrorKind::Other, url.clone(), cause)
             };
-            let part = part.map_err(|_| broken("the answer stopped before its end"))?;
+            let part = part.map_err(|_| broken(Cause::Stopped))?;
             seen = seen.saturating_add(part.len() as u64);
             if capped && seen > METADATA_ANSWER {
-                return Err(broken("the answer is longer than allowed"));
+                return Err(broken(Cause::TooLong));
             }
             Ok(part)
         })))
+    }
+}
+
+/// What the transport hands the update library as the cause of a request that failed, so that
+/// [`failure`] can word it: the library's own text would quote what the channel sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// The request got no answer.
+    NoAnswer,
+    /// The channel answered with an error.
+    Error,
+    /// An answer stopped before its end.
+    Stopped,
+    /// An answer to a request for metadata is longer than metadata may be.
+    TooLong,
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NoAnswer => "the channel did not answer",
+            Self::Error => "the channel answered with an error",
+            Self::Stopped => "the answer stopped before its end",
+            Self::TooLong => "the answer is longer than allowed",
+        })
+    }
+}
+
+impl std::error::Error for Cause {}
+
+impl Cause {
+    /// The failure it comes to, in words that are this host's own. A channel that answers too much
+    /// of its metadata is at fault, and the next run meets the same answer.
+    fn failure(self) -> Failure {
+        match self {
+            Self::NoAnswer => Failure::Unreachable(Shown::said(
+                "the update channel could not be read: it did not answer",
+            )),
+            Self::Error => Failure::Unreachable(Shown::said(
+                "the update channel could not be read: it answered with an error",
+            )),
+            Self::Stopped => Failure::Unreachable(Shown::said(
+                "the update channel could not be read: its answer stopped before its end",
+            )),
+            Self::TooLong => Failure::Refused(Shown::said(
+                "the update channel's metadata is longer than this host reads, which is a fault \
+                 of the channel that the next run does not cure; kr host update --archive <file> \
+                 updates this host",
+            )),
+        }
     }
 }
 
@@ -347,6 +396,9 @@ fn failure(error: &tough::error::Error, proxy_asked: bool) -> Failure {
             while let Some(inner) = cause {
                 if let Some(found) = inner.downcast_ref::<tough::error::Error>() {
                     return failure(found, false);
+                }
+                if let Some(said) = inner.downcast_ref::<Cause>() {
+                    return said.failure();
                 }
                 cause = inner.source();
             }

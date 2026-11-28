@@ -281,6 +281,9 @@ struct Signed<'a> {
     platform: String,
     archive: &'a Assembled,
     claims_more: u64,
+    /// How many bytes of text the entry's `custom` words carry beyond the three the picker reads,
+    /// which makes the signed targets document that long.
+    padding: usize,
 }
 
 impl<'a> Signed<'a> {
@@ -294,6 +297,7 @@ impl<'a> Signed<'a> {
             platform: platform.to_owned(),
             archive: release,
             claims_more: 0,
+            padding: 0,
         }
     }
 }
@@ -324,6 +328,7 @@ fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &
             entry.release.clone(),
             entry.platform.clone(),
             entry.claims_more,
+            entry.padding,
         ));
     }
     let expires: jiff::Timestamp = expires.parse().expect("a time");
@@ -347,7 +352,7 @@ fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &
                             .snapshot_expires(expires)
                             .timestamp_version(version)
                             .timestamp_expires(expires);
-                        for (name, path, sequence, release, platform, claims_more) in &entries {
+                        for (name, path, sequence, release, platform, claims_more, padding) in &entries {
                             let mut target = tough::schema::Target::from_path(path)
                                 .await
                                 .expect("a target");
@@ -357,6 +362,11 @@ fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &
                                 ("sequence".to_owned(), Value::from(*sequence)),
                                 ("target".to_owned(), Value::from(platform.as_str())),
                             ]);
+                            if *padding > 0 {
+                                target
+                                    .custom
+                                    .insert("padding".to_owned(), Value::from("x".repeat(*padding)));
+                            }
                             editor.add_target(name.as_str(), target).expect("added");
                         }
                         let sources: Vec<Box<dyn tough::key_source::KeySource>> = keys()

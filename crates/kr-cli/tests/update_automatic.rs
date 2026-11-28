@@ -971,7 +971,8 @@ fn a_channel_that_cannot_be_reached_changes_nothing() {
     drop(server);
     let (output, _) = from_channel(&host, &[]);
     assert!(
-        words(&output).contains("could not be read"),
+        words(&output).contains("could not be read: it did not answer")
+            && !words(&output).contains("not a file it has"),
         "{}",
         words(&output)
     );
@@ -990,7 +991,7 @@ fn a_channel_that_stops_part_way_through_a_release_is_given_up_on() {
     server.serve(Serving::CutHalfway);
     let (output, _) = from_channel(&host, &[]);
     assert!(
-        words(&output).contains("could not be read"),
+        words(&output).contains("could not be read: its answer stopped before its end"),
         "{}",
         words(&output)
     );
@@ -1028,13 +1029,45 @@ fn metadata_longer_than_allowed_is_refused() {
     std::fs::write(&timestamp, padded).expect("written");
     let (output, _) = from_channel(&host, &[]);
     let said = words(&output);
-    assert!(
-        said.contains("could not be read") || said.contains("more than it signed"),
-        "{said}"
-    );
+    assert!(said.contains("longer than this host reads"), "{said}");
     assert!(!output.status.success());
     assert!(!server.asked_for_a_release());
     assert_not_admitted(&host, &two);
+}
+
+/// KR-REQ-26.09: a targets document that the channel honestly signs, with its length in the signed
+/// snapshot, and that is longer than an answer to a request for metadata may be, passes the update
+/// library, which takes the signed length for it, and is refused by this host's own cap. The
+/// words say that the channel is at fault, an automatic run ends with exit 1 and not as a skip, no
+/// release is asked for, and nothing of the channel is kept.
+#[test]
+fn a_signed_targets_document_longer_than_allowed_is_refused_and_nothing_is_kept() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let mut padded = Signed::honest(&two);
+    padded.padding = 70_000;
+    let (host, server) = channel_host_of(&[padded]);
+    for more in [&["--automatic"][..], &[][..]] {
+        let (output, _) = from_channel(&host, more);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{more:?}: {}",
+            words(&output)
+        );
+        assert!(
+            words(&output).contains("longer than this host reads"),
+            "{more:?}: {}",
+            words(&output)
+        );
+    }
+    assert!(!server.asked_for_a_release());
+    let kept: Vec<_> = std::fs::read_dir(host.store.root().join("channel"))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    assert!(kept.is_empty(), "nothing of the channel was kept: {kept:?}");
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+    assert!(automatic_log(&host).contains(" failed "));
 }
 
 /// What a read of the channel that ended without cleaning up left in the staging area is removed by
@@ -1265,6 +1298,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         platform: platform.to_owned(),
         archive: &two,
         claims_more: 0,
+        padding: 0,
     };
     let for_another_platform = Signed {
         file: "kalareach-another-platform-0.4.0+dddddddddddd.tar.gz".to_owned(),
@@ -1273,6 +1307,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         platform: "another-platform".to_owned(),
         archive: &two,
         claims_more: 0,
+        padding: 0,
     };
     let not_newer = Signed {
         file: format!("kalareach-{platform}-0.5.0+eeeeeeeeeeee.tar.gz"),
@@ -1281,6 +1316,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         platform: platform.to_owned(),
         archive: &two,
         claims_more: 0,
+        padding: 0,
     };
     let current = first();
     let already_current = Signed {
@@ -1290,6 +1326,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
         platform: platform.to_owned(),
         archive: &two,
         claims_more: 0,
+        padding: 0,
     };
     let host = installed();
     let files = host.scratch("channel");
@@ -1324,6 +1361,7 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
                 platform: platform.to_owned(),
                 archive: &two,
                 claims_more: 0,
+                padding: 0,
             },
         ],
         2,
@@ -1370,6 +1408,7 @@ fn an_archive_that_is_not_the_release_its_entry_lists_is_refused() {
         platform: platform.to_owned(),
         archive: &two,
         claims_more: 0,
+        padding: 0,
     };
     let cases = [
         (
