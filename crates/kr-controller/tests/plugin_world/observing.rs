@@ -929,13 +929,10 @@ impl Observing {
             .unwrap_or_default()
     }
 
-    /// Waits until the reason a binding's report gives contains `part`, and returns it.
-    ///
-    /// # Panics
-    ///
-    /// Panics, saying where the binding stands, when the report never says it.
-    pub async fn until_reason(&self, number: u8, part: &str) -> String {
-        let said = tokio::time::timeout(PATIENCE, async {
+    /// Waits until the reason a binding's report gives contains `part`, and returns it; none where
+    /// the patience runs out first.
+    async fn reason_with(&self, number: u8, part: &str) -> Option<String> {
+        tokio::time::timeout(PATIENCE, async {
             loop {
                 let reason = self.reason(number);
                 if reason.contains(part) {
@@ -944,12 +941,37 @@ impl Observing {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
-        .await;
-        match said {
-            Ok(reason) => reason,
-            Err(_) => panic!(
+        .await
+        .ok()
+    }
+
+    /// Waits until the reason a binding's report gives contains `part`, and returns it.
+    ///
+    /// # Panics
+    ///
+    /// Panics, saying where the binding stands, when the report never says it.
+    pub async fn until_reason(&self, number: u8, part: &str) -> String {
+        match self.reason_with(number, part).await {
+            Some(reason) => reason,
+            None => panic!(
                 "waited {PATIENCE:?} for the report to say {part:?}; it says {:?}, the binding is \
                  {:?}; {}",
+                self.reason(number),
+                self.broker().rich_disabled(binding(number)),
+                self.diagnostics(number)
+            ),
+        }
+    }
+
+    /// Waits as [`Self::until_reason`] does, and returns the reason as it stands where the report
+    /// never says `part`, with where the binding stands. A case asserts on what it returns, so that
+    /// a report that never says it fails the case at its own assertion, which a mutant that stops
+    /// the words from coming is then read as killed by.
+    pub async fn reason_once_it_says(&self, number: u8, part: &str) -> String {
+        match self.reason_with(number, part).await {
+            Some(reason) => reason,
+            None => format!(
+                "{:?}, the binding is {:?}; {}",
                 self.reason(number),
                 self.broker().rich_disabled(binding(number)),
                 self.diagnostics(number)
