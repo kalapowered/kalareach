@@ -97,19 +97,41 @@
 //!
 //! # What this does not establish
 //!
-//! It shows that nothing in the copy was written while the command ran, outside the declared
-//! outputs. It does not show what the command read: the copy holds the version, and a command can
-//! read anything else on the machine. It does not show a write through a shared mapping that the
-//! platform has not yet recorded when the result is recorded. Linux records a store through a
-//! mapping when the store faults: on a filesystem that tracks writes to a mapping (ext4, measured)
-//! at the first store to a clean page, and on tmpfs only when that store is the page's first
-//! access through the mapping. A page made writable before the record can take later stores with
-//! no new fault and no change of time, so a mapping made before the record is not shown. macOS
-//! records a store when the mapping is released, so a mapping released before the session ends is
-//! shown; a writable mapping released without a store counts as a write there, and the result
-//! attests no version. It does not show a write by a process that outlives the session after the
-//! record is taken, a root account that sets the system clock back, or a filesystem that does not
-//! keep what it reports.
+//! It shows what the platform records and reports of the copy while the command ran, outside the
+//! declared outputs, and the host does not look for what that leaves out. The reading of the copy
+//! when the result is recorded is separate and does not depend on it: a copy that holds anything
+//! but the version is recorded as a derived version by what it holds, whatever this record or the
+//! watcher showed. The record decides a copy that reads as the version, and a change that was put
+//! back leaves the same bytes at every moment the host reads, so no digest taken then shows it.
+//! These limits count, each as far as it is stated here:
+//!
+//! * What the command read. The copy holds the version, and a command can read anything else on
+//!   the machine, or copy the tree elsewhere, change the copy and test that.
+//! * A store through a shared mapping that the platform has not recorded when the result is
+//!   recorded. Linux records a store through a mapping when the store faults: on a filesystem that
+//!   tracks writes to a mapping (ext4, measured) at the first store to a clean page. XFS, Btrfs,
+//!   F2FS and ZFS are trusted for it without a measurement, and so is overlayfs, which reports
+//!   itself whatever its upper layer is, so one over tmpfs is not refused and a store there can
+//!   have the fault tmpfs has. tmpfs is refused, since a read through the mapping first leaves a
+//!   writable page that takes later stores with no fault and no change of time. A page made
+//!   writable before the record does the same on every filesystem; only a process outside the run
+//!   can have made such a mapping, since the copy is new, and the host does not look for one.
+//!   macOS records a store when the mapping is released, so a mapping released before the session
+//!   ends is shown; a writable mapping released without a store counts as a write there, and the
+//!   result attests no version. A mapping that a process which left the session still holds when
+//!   the result is recorded is not shown, and the host does not look for such a holder.
+//! * On macOS, for a suite that declares an output, a loss of file events that FSEvents does not
+//!   announce. A suite that declares none has no watcher, and the stamps alone decide it. The
+//!   section on declared outputs above says which changes only the watcher's reports show.
+//! * A write after the record is taken: by a process that outlives the session, or after an entry
+//!   was last read and before the whole result is recorded, since each entry is read once and a
+//!   derived version is read file by file and not as one snapshot of the tree. Such a write is a
+//!   change after the run, which is not what the result is about.
+//! * A system clock set back by an account allowed to set it, or a filesystem that does not keep
+//!   what it reports.
+//!
+//! On a filesystem this host refuses, the host also makes none of the directories above a declared
+//! output.
 
 use kr_protocol::ids::MaterialisationId;
 
@@ -395,25 +417,34 @@ mod unix {
     }
 
     /// Whether `kind`, a Linux filesystem's magic number, is one of the kept ones: ext2, ext3 and
-    /// ext4, XFS, Btrfs, tmpfs, overlayfs, F2FS and ZFS.
+    /// ext4, XFS, Btrfs, overlayfs, F2FS and ZFS. Of these only ext4 was measured for a store
+    /// through a shared mapping. tmpfs is refused in words of its own, because it keeps no change
+    /// time for a store through a mapping whose page was first read through the mapping.
     #[cfg(target_os = "linux")]
     fn known_type(kind: u64) -> Result<(), String> {
-        const KNOWN: [u64; 7] = [
+        const KNOWN: [u64; 6] = [
             0xEF53,
             0x5846_5342,
             0x9123_683E,
-            0x0102_1994,
             0x794C_7630,
             0xF2F5_2010,
             0x2FC1_2FC1,
         ];
         const NFS: u64 = 0x6969;
+        const TMPFS: u64 = 0x0102_1994;
         if KNOWN.contains(&kind) {
             Ok(())
         } else if kind == NFS {
             Err(
                 "the copy is on a network filesystem, whose change times this host does not \
                  trust"
+                    .to_owned(),
+            )
+        } else if kind == TMPFS {
+            Err(
+                "the copy is on tmpfs, which keeps no change time for a store through a shared \
+                 mapping whose page was first read through the mapping, so this host cannot \
+                 establish that nothing was written in it"
                     .to_owned(),
             )
         } else {
