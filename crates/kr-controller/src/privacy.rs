@@ -2132,12 +2132,17 @@ impl crate::service::Controller {
             return Err(refused(why.as_deref().unwrap_or(&copy.kind)));
         }
         let Some(runtime) = self.backup_runtime() else {
-            return Err(ControllerError::NotConfigured(format!(
-                "{} in this host's configuration document ({}) selects no storage service, so \
-                 there is nothing to ask for a deletion",
-                kr_protocol::hostinfo::configuration::STORAGE_ORIGIN.key,
-                kr_protocol::hostinfo::configuration::FILE_NAME,
-            )));
+            return Err(ControllerError::NotConfigured(
+                match self.storage_unreached_clause() {
+                    Some(clause) => clause,
+                    None => format!(
+                        "{} in this host's configuration document ({}) selects no storage service, \
+                         so there is nothing to ask for a deletion",
+                        kr_protocol::hostinfo::configuration::STORAGE_ORIGIN.key,
+                        kr_protocol::hostinfo::configuration::FILE_NAME,
+                    ),
+                },
+            ));
         };
         let controller = Arc::clone(self);
         let now_ms = kr_ipc::now_ms();
