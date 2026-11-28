@@ -180,11 +180,11 @@
           "member": "version",
           "absent": 1
         },
-        "version": 5,
+        "version": 6,
         "migrates_from": 1,
-        "reads_through": 6
+        "reads_through": 7
       },
-      "digest": "f010f0b1d243259cf1d6deebe6085573ecabebd4528424729b76028035cf4911",
+      "digest": "214b7f407ba609b6fb5aa3cd46b260aa764da901fbe670f773f4228440d704ef",
       "kept": [
         "ConfigurationDocument"
       ],
@@ -631,11 +631,11 @@
           "kind": "sqlite_table",
           "table": "schema_version"
         },
-        "version": 27,
+        "version": 28,
         "migrates_from": 1,
-        "reads_through": 28
+        "reads_through": 29
       },
-      "digest": "1a7ec7149e138b303110912c99ae87b5f8a153527f2a9491aac251b5ae1d9c36",
+      "digest": "7ad0defd89bd0ce67887d6a1d61c6aff9d4c06d9609cbfedd941785cae310144",
       "kept": [
         "SessionCreateParams",
         "ClosureRecord",
