@@ -333,16 +333,27 @@ async fn stub_controller_seeing(
     answer: std::result::Result<ParamsValue, ProtocolError>,
     authenticated_uid: u64,
 ) -> tokio::task::JoinHandle<()> {
-    stub_controller_hearing(endpoint, environment_id, answer, authenticated_uid, None).await
+    stub_controller_hearing(
+        endpoint,
+        environment_id,
+        answer,
+        authenticated_uid,
+        None,
+        None,
+    )
+    .await
 }
 
-/// [`stub_controller_seeing`], keeping the hello it was sent where the test can read it.
+/// [`stub_controller_seeing`], keeping the hello it was sent, and every control frame that follows
+/// it, where the test can read them. A test reads the frames after the stub's task has ended, which
+/// is when the helper that held its connection is gone and nothing more can arrive.
 async fn stub_controller_hearing(
     endpoint: kr_ipc::paths::Endpoint,
     environment_id: EnvironmentId,
     answer: std::result::Result<ParamsValue, ProtocolError>,
     authenticated_uid: u64,
     heard: Option<std::sync::Arc<std::sync::Mutex<Option<kr_protocol::local::LocalHello>>>>,
+    received: Option<std::sync::Arc<std::sync::Mutex<Vec<ControlFrame>>>>,
 ) -> tokio::task::JoinHandle<()> {
     let listener = kr_ipc::endpoint::Listener::bind(&endpoint).expect("binds the stub endpoint");
     tokio::spawn(async move {
@@ -371,6 +382,9 @@ async fn stub_controller_hearing(
             return;
         }
         while let Ok(frame) = reader.read_message::<ControlFrame>().await {
+            if let Some(received) = &received {
+                received.lock().expect("the record").push(frame.clone());
+            }
             match frame {
                 ControlFrame::Request(request) => {
                     let response = ControlFrame::Response(Response {
@@ -1197,17 +1211,19 @@ async fn a_daemon_that_did_not_authenticate_the_helper_as_its_own_user_is_refuse
 }
 
 /// KR-REQ-25.26, KR-ACC-021: what an invocation of one user asks is carried to a daemon that saw
-/// that user and to no other. A request written after the refusal of a daemon that saw another user
-/// is carried nowhere and no frame comes back, while the same request is carried to a daemon that
-/// saw the helper's own user and is answered.
+/// that user and to no other. The same request is carried to a daemon that saw the helper's own
+/// user, which is sent exactly that request and answers it. A request written after the refusal of a
+/// daemon that saw another user is sent to that daemon never: its stub is sent no frame, no frame
+/// comes back, and the helper ends of itself with a non-zero exit code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_is_carried_to_a_daemon_that_saw_this_user_and_to_none_that_saw_another() {
-    let request = BridgeFrame::Control(Box::new(ControlFrame::Request(Request {
+    let asked = ControlFrame::Request(Request {
         request_id: RequestId::new(7),
         method: Method::EnvironmentList.into(),
         method_version: MethodVersion::V1,
         params: ParamsValue::empty(),
-    })));
+    });
+    let request = BridgeFrame::Control(Box::new(asked.clone()));
     let served = ParamsValue::from_typed(&kr_protocol::hostinfo::EnvironmentListResult {
         environments: Vec::new(),
     })
@@ -1215,13 +1231,16 @@ async fn a_request_is_carried_to_a_daemon_that_saw_this_user_and_to_none_that_sa
 
     // The control: the daemon saw the helper's own user, so the request is carried and answered.
     let own = kr_ipc::testing::TempHost::create();
-    let own_stub = stub_controller_seeing(
+    let own_received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let own_stub = stub_controller_hearing(
         own.environment()
             .controller_endpoint()
             .expect("an endpoint"),
         own.environment_id(),
         Ok(served.clone()),
         u64::from(kr_ipc::paths::current_uid()),
+        None,
+        Some(std::sync::Arc::clone(&own_received)),
     )
     .await;
     let mut helper = Helper::start(&own);
@@ -1238,11 +1257,21 @@ async fn a_request_is_carried_to_a_daemon_that_saw_this_user_and_to_none_that_sa
         other => panic!("the daemon that saw this user is carried the request: {other:?}"),
     }
     drop(helper.finish());
-    own_stub.abort();
+    // The helper is gone, so its connection is closed and the stub's task ends once it has read
+    // everything the helper sent.
+    own_stub
+        .await
+        .expect("the stub of the own user's daemon ends");
+    assert_eq!(
+        *own_received.lock().expect("the record"),
+        vec![asked],
+        "the daemon that saw this user is sent exactly the request the invoker wrote"
+    );
 
     // Another user's daemon: refused, and the request that follows reaches nobody.
     let another = kr_ipc::testing::TempHost::create();
-    let other_stub = stub_controller_seeing(
+    let other_received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let other_stub = stub_controller_hearing(
         another
             .environment()
             .controller_endpoint()
@@ -1250,6 +1279,8 @@ async fn a_request_is_carried_to_a_daemon_that_saw_this_user_and_to_none_that_sa
         another.environment_id(),
         Ok(ParamsValue::empty()),
         u64::from(kr_ipc::paths::current_uid()) + 1,
+        None,
+        Some(std::sync::Arc::clone(&other_received)),
     )
     .await;
     let mut helper = Helper::start(&another);
@@ -1259,16 +1290,31 @@ async fn a_request_is_carried_to_a_daemon_that_saw_this_user_and_to_none_that_sa
         other => panic!("a daemon that saw another user is refused, not served: {other:?}"),
     }
     helper.write_bytes(&codec().encode_message(&request).expect("the frame encodes"));
+    // The helper's output ends when the helper does. It is not asked to end: its input stays open,
+    // so only a helper that ends of itself closes this read before the harness's watchdog does.
     let mut after = Vec::new();
-    let _ = helper.output.read_to_end(&mut after);
+    helper
+        .output
+        .read_to_end(&mut after)
+        .expect("the helper's output ends");
     assert!(
         after.is_empty(),
         "nothing comes back after the refusal: {} bytes",
         after.len()
     );
     let (code, _) = helper.finish();
-    assert_ne!(code, Some(0), "the helper ends as a refused one");
-    other_stub.abort();
+    assert!(
+        code.is_some_and(|code| code != 0),
+        "the helper ends of itself with a non-zero exit code, not by the watchdog: {code:?}"
+    );
+    other_stub
+        .await
+        .expect("the stub of the other user's daemon ends");
+    assert!(
+        other_received.lock().expect("the record").is_empty(),
+        "the daemon that saw another user is sent nothing: {:?}",
+        other_received.lock().expect("the record")
+    );
 }
 
 /// KR-REQ-03.14: an opening that may not start anything and finds no daemon says so in a frame. The
@@ -1315,6 +1361,7 @@ async fn the_helper_tells_the_destination_where_the_invocation_began() {
         Ok(ParamsValue::empty()),
         u64::from(kr_ipc::paths::current_uid()),
         Some(std::sync::Arc::clone(&heard)),
+        None,
     )
     .await;
     let mut helper = Helper::start(&tree);
