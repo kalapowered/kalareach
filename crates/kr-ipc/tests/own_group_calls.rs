@@ -62,7 +62,6 @@ mod source_scan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use source_scan::{Kind, ModDecl, Reading, Token, functions, parsed};
 
@@ -1174,26 +1173,25 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
     );
 }
 
-/// A new folder under the target's scratch folder that holds `files` (a path from the folder, and its
-/// text), canonical. Its name holds the process number and a counter, so that the files of an earlier
-/// run are never read; nothing is removed.
-fn tree(files: &[(&str, &str)]) -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "reach-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir(&folder).expect("a new scratch folder");
+/// A new private temporary folder that holds `files` (a path from the folder, and its text), with its
+/// canonical path. The crate's own helper makes the folder with a name that no earlier folder has
+/// (a name that is taken is left alone and another is tried) and removes, when it drops, only what
+/// it made; the caller keeps the helper alive while it reads the files.
+fn tree(files: &[(&str, &str)]) -> (kr_ipc::testing::PrivateTempDir, PathBuf) {
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
     for (name, text) in files {
-        let path = folder.join(name);
+        let path = scratch.path().join(name);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
         std::fs::write(&path, text).expect("a file");
     }
-    folder.canonicalize().expect("the scratch folder resolves")
+    let folder = scratch
+        .path()
+        .canonicalize()
+        .expect("the scratch folder resolves");
+    (scratch, folder)
 }
 
-/// What `scanned_files` reads in a scratch tree of `files`, each file by its path from the tree with
+/// What `scanned_files` reads in a private temporary tree of `files`, each file by its path from the tree with
 /// whether only a test build reads it; `roots` are the target roots and `directories` the folders
 /// that are read whole, both by their path from the tree.
 fn read_tree(
@@ -1201,7 +1199,7 @@ fn read_tree(
     roots: &[&str],
     directories: &[&str],
 ) -> Result<BTreeMap<String, bool>, String> {
-    let folder = tree(files);
+    let (_scratch, folder) = tree(files);
     let reach = Reach {
         directories: directories.iter().map(|name| folder.join(name)).collect(),
         scripts: Vec::new(),
@@ -1480,7 +1478,7 @@ fn a_file_is_read_as_product_code_unless_every_route_to_it_is_test_code() {
 fn an_entry_that_does_not_read_stops_the_walk_of_a_folder() {
     #[cfg(unix)]
     {
-        let folder = tree(&[("src/lib.rs", "")]);
+        let (_scratch, folder) = tree(&[("src/lib.rs", "")]);
         let broken = folder.join("src").join("dangling.txt");
         std::os::unix::fs::symlink(folder.join("absent"), &broken).expect("a link");
         let error = source_scan::rust_files(&folder.join("src")).expect_err("a dangling link");
