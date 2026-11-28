@@ -10,9 +10,10 @@
  * phones themselves, in `scripts/e2e-pairing-device.sh`.
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 import { screenshotPath } from './evidence'
+import { underPointer } from './hover'
 import { overrunning } from './layout'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
@@ -123,14 +124,6 @@ for (const surface of ['ios', 'android'] as const) {
       })
 
       test('gives a Cancel that waits for a stop no hover of its own', async ({ page }) => {
-        // The background once its transitions have ended, so that a hover that has begun and not
-        // finished is not read as no hover.
-        const background = (control: Locator): Promise<string> =>
-          control.evaluate(async (element) => {
-            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-            await Promise.all(element.getAnimations().map((animation) => animation.finished))
-            return getComputedStyle(element).backgroundColor
-          })
         await page.evaluate(() => {
           window.krTestHost?.setPairing({
             invitation: {
@@ -146,10 +139,8 @@ for (const surface of ['ios', 'android'] as const) {
         })
         const cancel = page.getByTestId('cancel-invitation')
         await expect(cancel).toBeVisible()
-        await page.mouse.move(0, 0)
-        const resting = await background(cancel)
-        await cancel.hover()
-        expect(await background(cancel), 'a Cancel that can be pressed answers a pointer').not.toBe(resting)
+        const enabled = await underPointer(page, cancel)
+        expect(enabled.hovered, 'a Cancel that can be pressed answers a pointer').not.toBe(enabled.resting)
 
         // The host holds the stop's answer, so the control stays inert.
         await page.evaluate(() => {
@@ -157,10 +148,31 @@ for (const surface of ['ios', 'android'] as const) {
         })
         await cancel.click()
         await expect(cancel).toHaveAttribute('aria-disabled', 'true')
-        await page.mouse.move(0, 0)
-        const inert = await background(cancel)
-        await cancel.hover()
-        expect(await background(cancel), 'a Cancel that waits answers no pointer').toBe(inert)
+        const inert = await underPointer(page, cancel)
+        expect(inert.hovered, 'a Cancel that waits answers no pointer').toBe(inert.resting)
+      })
+
+      test('gives a Done that waits for a stop no hover of its own', async ({ page }) => {
+        await page.evaluate(() => {
+          window.krTestHost?.setPairing({
+            state: {
+              state: 'paired',
+              host: { name: 'studio', owner: false, authority: 'view sessions', grant_expires_at_ms: null }
+            }
+          })
+        })
+        const done = page.getByTestId('pairing-done')
+        await expect(done).toBeVisible()
+        const enabled = await underPointer(page, done)
+        expect(enabled.hovered, 'a Done that can be pressed answers a pointer').not.toBe(enabled.resting)
+
+        await page.evaluate(() => {
+          window.krTestHost?.holdStop()
+        })
+        await done.click()
+        await expect(done).toHaveAttribute('aria-disabled', 'true')
+        const inert = await underPointer(page, done)
+        expect(inert.hovered, 'a Done that waits answers no pointer').toBe(inert.resting)
       })
     })
   }

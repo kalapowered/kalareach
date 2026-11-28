@@ -15,6 +15,7 @@ import { Buffer } from 'node:buffer'
 import { expect, test, type Page } from '@playwright/test'
 
 import { screenshotPath } from './evidence'
+import { underPointer } from './hover'
 import { overrunning } from './layout'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
@@ -143,6 +144,21 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(line).toHaveText('Cancelled. The host released 12 bytes.')
         await expect(page.getByRole('button', { name: /^Remove/ })).toBeVisible()
         await fits(page, surface)
+      })
+
+      test('gives a cancel that waits for the host no hover of its own', async ({ page }) => {
+        await pickFile(page)
+        const cancel = page.getByRole('button', { name: /^Cancel sending/ })
+        const enabled = await underPointer(page, cancel)
+        expect(enabled.hovered, 'a cancel that can be pressed answers a pointer').not.toBe(enabled.resting)
+
+        await page.evaluate(() => {
+          window.krTestHost?.pairedUploads.holdCancels()
+        })
+        await cancel.click()
+        await expect(cancel).toHaveAttribute('aria-disabled', 'true')
+        const inert = await underPointer(page, cancel)
+        expect(inert.hovered, 'a cancel that waits answers no pointer').toBe(inert.resting)
       })
 
       test('wraps the longest refusal inside the card and says what to do', async ({ page }) => {

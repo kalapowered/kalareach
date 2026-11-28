@@ -11,8 +11,9 @@
  * rather than the person having to look for it. Nothing spins: while native code works, one status
  * line says what it is doing, and while the page waits for a person the countdown is the only thing
  * that changes. While a stop waits for its answer, one line at the foot of the column says so, and
- * says after ten seconds that the stop has not been confirmed; the control that asked for the stop
- * is inert until the answer comes.
+ * says after ten seconds that the stop has not been confirmed; every control that asks for a stop is
+ * inert until the answer comes. While a stop waits, the line is empty only at the entry after a stop
+ * that began on another screen, where the entry itself shows that the stop has taken effect.
  */
 
 import {

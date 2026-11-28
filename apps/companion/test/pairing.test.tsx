@@ -1595,23 +1595,21 @@ describe('stopping an attempt', () => {
       const { controls } = start()
       await settle()
       const stop = controls.holdStop()
+      const newer = {
+        mode: 'direct',
+        origin_host: null,
+        names_another_origin: false,
+        rights: ['session.view'],
+        authority: 'view sessions',
+        grant_expires_at_ms: null,
+        expires_at_ms: IN_FIVE_MINUTES
+      } as const
       attempt(controls, WAITING_FOR_THE_HOST)
       fireEvent.click(screen.getByTestId('stop-waiting'))
       // The attempt has ended and the screen is idle again, with the invitation that a newer intake
       // holds on it, while the stop's own answer is still on its way.
       act(() => {
-        controls.setPairing({
-          state: { state: 'idle' },
-          invitation: {
-            mode: 'direct',
-            origin_host: null,
-            names_another_origin: false,
-            rights: ['session.view'],
-            authority: 'view sessions',
-            grant_expires_at_ms: null,
-            expires_at_ms: IN_FIVE_MINUTES
-          }
-        })
+        controls.setPairing({ state: { state: 'idle' }, invitation: newer })
       })
       expect(screen.queryByTestId('cancel-invitation')).toHaveAttribute('aria-disabled', 'true')
       expect(screen.queryByTestId('cancel-invitation')).toHaveAccessibleDescription(STOPPING_LINE)
@@ -1621,12 +1619,16 @@ describe('stopping an attempt', () => {
       expect(screen.queryByTestId('cancel-invitation')).toHaveAccessibleDescription(LATE_LINE)
       fireEvent.click(screen.getByTestId('cancel-invitation'))
       expect(controls.stops.count).toBe(1)
+      // The stop's answer leaves the newer invitation where it is. The fake's answer clears the
+      // invitation that the stop itself took away, so the newer one is published again with it.
       act(() => {
         stop.answer()
+        controls.setPairing({ invitation: newer })
       })
       await settle()
       expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
-      expect(screen.queryByTestId('cancel-invitation')).toBeNull()
+      expect(screen.queryByTestId('cancel-invitation')).toHaveAttribute('aria-disabled', 'false')
+      expect(screen.queryByTestId('cancel-invitation')).not.toHaveAccessibleDescription()
     } finally {
       vi.useRealTimers()
     }
