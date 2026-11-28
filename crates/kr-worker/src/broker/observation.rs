@@ -55,7 +55,9 @@ use kr_protocol::ids::{
 };
 use tokio::time::Instant;
 
-use super::window::{Anchor, Batch, Held, NoRestore, Restorable, Stream, Windows};
+use super::window::{
+    Anchor, Batch, Broken, Held, NoRestore, Progress, ReplayStep, Restorable, Stream, Windows,
+};
 use super::{Broker, PackageIdentity};
 
 /// What one entry costs beyond its bytes, so a lane of empty entries is still bounded.
@@ -1447,6 +1449,24 @@ impl ObservationLane {
     ) -> Result<Restorable, NoRestore> {
         self.windows()
             .restore_of(binding, package_digest, generation)
+    }
+
+    /// Returns where a replay of a binding's held state starts.
+    #[must_use]
+    pub fn replay_start(&self, binding: BrokerBindingId) -> Progress {
+        self.windows().replay_start(binding)
+    }
+
+    /// Returns the next pieces of a replay of a binding's held state, and moves `progress` past
+    /// them: see [`Windows::replay_step`]. Fails where the window can no longer vouch for the
+    /// replay, and the binding then takes the fresh-instance path.
+    pub fn replay_step(
+        &self,
+        binding: BrokerBindingId,
+        progress: &mut Progress,
+        limit: u64,
+    ) -> Result<ReplayStep, Broken> {
+        self.windows().replay_step(binding, progress, limit)
     }
 
     /// Drops the state held for a binding and its anchors: the next recovery starts from the

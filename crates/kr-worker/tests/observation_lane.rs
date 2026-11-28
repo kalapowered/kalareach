@@ -22,7 +22,7 @@ use kr_worker::broker::observation::{
     Entry, NativeFrame, ObservationLane, ObservationPrivacy, Outage, Tally,
 };
 use kr_worker::broker::window::{
-    Cursor, FIXED_BYTES, Held, Hole, NoRestore, Stream, WINDOWS_BYTES,
+    Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
 };
 use kr_worker::privacy::{PrivacyGeneration, PrivacySubsystem};
 
@@ -1219,5 +1219,140 @@ fn kr_req_24_24_a_state_dropped_for_room_takes_its_anchors_with_it() {
     assert!(
         lane.restore_of(a, Digest256::from_bytes([7; 32]), 3)
             .is_ok()
+    );
+}
+
+/// The sequence number, source and piece of each piece a replay step sends.
+fn sent(step: &kr_worker::broker::window::ReplayStep) -> Vec<(u64, Stream, usize)> {
+    step.pieces
+        .iter()
+        .map(|piece| (piece.entry.seq(), piece.stream, piece.piece))
+        .collect()
+}
+
+/// KR-REQ-24.24: a span the state's through is inside of continues from the piece after it, once
+/// each, and never sends the piece the state covers again. The span stays in the window, since the
+/// rest of it is still owed; what lies after it is sent in its turn.
+#[test]
+fn kr_req_24_24_a_replay_continues_a_span_after_the_piece_the_state_covers() {
+    let binding = binding_of(65);
+    let lane = ready_lane(binding);
+    // Two pieces: a full one and a short one.
+    let long = offer_span(&lane, &[binding], 256 * 1024 + 4096);
+    let handles = lane
+        .window_of(binding)
+        .and_then(|window| window.kept.into_iter().next())
+        .map(|(_, _, handles)| handles)
+        .expect("the span is held");
+    assert_eq!(handles.len(), 2);
+    let epoch = lane.privacy_epoch();
+    assert!(lane.hold(binding, held_at(None, Some(handles[0].clone()), 10), epoch));
+    assert_eq!(
+        kept_seqs(&lane, binding),
+        vec![long.seq()],
+        "the rest of the span is still owed"
+    );
+
+    let mut progress = lane.replay_start(binding);
+    assert_eq!(
+        progress.terminal,
+        Some(Place {
+            seq: long.seq(),
+            piece: 0
+        })
+    );
+    let after = offer_news(&lane, &[binding], 100);
+    let step = lane
+        .replay_step(binding, &mut progress, u64::MAX)
+        .expect("the window holds everything above the state");
+    assert_eq!(
+        sent(&step),
+        vec![
+            (long.seq(), Stream::Terminal, 1),
+            (after.seq(), Stream::Native, 0)
+        ],
+        "the first piece is not sent again, the second once"
+    );
+    assert_eq!(step.pieces[0].handle, handles[1]);
+    assert!(step.complete);
+    let again = lane
+        .replay_step(binding, &mut progress, u64::MAX)
+        .expect("nothing was lost");
+    assert!(
+        again.pieces.is_empty() && again.complete,
+        "nothing is sent twice"
+    );
+}
+
+/// KR-REQ-24.24: a replay sends the entries above what the state covers of each source, in the order
+/// the lane produced them whichever source they came from, a few at a time, and each once.
+#[test]
+fn kr_req_24_24_a_replay_sends_both_sources_in_order_a_step_at_a_time() {
+    let binding = binding_of(66);
+    let lane = ready_lane(binding);
+    let first = offer_news(&lane, &[binding], 100);
+    let terminal = offer_span(&lane, &[binding], 100);
+    let second = offer_news(&lane, &[binding], 100);
+    let last = offer_span(&lane, &[binding], 100);
+    let epoch = lane.privacy_epoch();
+    let covered = handle_of(&lane, binding, first.seq());
+    assert!(lane.hold(binding, held_at(Some(covered), None, 10), epoch));
+
+    let mut progress = lane.replay_start(binding);
+    let mut order = Vec::new();
+    let mut steps = 0;
+    loop {
+        let step = lane
+            .replay_step(binding, &mut progress, 1)
+            .expect("nothing was lost");
+        steps += 1;
+        assert!(step.pieces.len() <= 1, "a step of one byte sends one piece");
+        order.extend(sent(&step));
+        if step.complete {
+            break;
+        }
+        assert!(steps < 10, "the replay makes progress");
+    }
+    assert_eq!(
+        order,
+        vec![
+            (terminal.seq(), Stream::Terminal, 0),
+            (second.seq(), Stream::Native, 0),
+            (last.seq(), Stream::Terminal, 0)
+        ],
+        "the frame the state covers is not sent, and the rest in the order produced"
+    );
+}
+
+/// KR-REQ-24.24: a replay ends where the window lost an entry above what the state covers, after it
+/// began as well as before: what the component was offered is then no prefix the window can vouch
+/// for, and the binding takes the fresh-instance path.
+#[test]
+fn kr_req_24_24_a_replay_ends_where_the_window_lost_something_above_the_state() {
+    let binding = binding_of(67);
+    let lane = ready_lane(binding);
+    let frame = offer_news(&lane, &[binding], 100);
+    let epoch = lane.privacy_epoch();
+    let covered = handle_of(&lane, binding, frame.seq());
+    assert!(lane.hold(binding, held_at(Some(covered), None, 10), epoch));
+    offer_span(&lane, &[binding], MEBIBYTE);
+    let mut progress = lane.replay_start(binding);
+    let step = lane
+        .replay_step(binding, &mut progress, 256 * 1024)
+        .expect("nothing was lost yet");
+    assert_eq!(
+        step.pieces.len(),
+        1,
+        "a step of one piece's size sends one piece"
+    );
+    assert!(!step.complete);
+
+    // Events arrive faster than the replay sends them: the window gives up its oldest span.
+    for _ in 0..4 {
+        offer_span(&lane, &[binding], MEBIBYTE);
+    }
+    assert_eq!(
+        lane.replay_step(binding, &mut progress, u64::MAX).err(),
+        Some(Broken)
     );
 }

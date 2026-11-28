@@ -170,6 +170,73 @@ pub enum NoRestore {
     Hole,
 }
 
+/// One piece of an entry that a replay sends next.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    /// The entry the piece belongs to, sharing its payload with the lane's.
+    pub entry: Entry,
+    /// The source.
+    pub stream: Stream,
+    /// Which piece of the entry it is, counted from nought: a frame is one piece.
+    pub piece: usize,
+    /// The handle the piece went out under at first offer, which a replay uses again.
+    pub handle: SourceEventHandle,
+}
+
+impl Piece {
+    /// The payload bytes of this piece.
+    #[must_use]
+    pub fn payload_len(&self) -> u64 {
+        match &self.entry.source {
+            Source::Native(frame) => frame.bytes.len() as u64,
+            Source::Terminal(bytes) => (bytes.len() as u64)
+                .saturating_sub((self.piece as u64) * PIECE_BYTES as u64)
+                .min(PIECE_BYTES as u64),
+        }
+    }
+}
+
+/// How far a replay has got: the last piece of each source it has sent, or where the held state
+/// ends where it has sent none of the source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The last upstream frame sent or covered.
+    pub native: Option<Place>,
+    /// The last piece of terminal output sent or covered.
+    pub terminal: Option<Place>,
+}
+
+impl Progress {
+    fn of(&self, stream: Stream) -> Option<Place> {
+        match stream {
+            Stream::Native => self.native,
+            Stream::Terminal => self.terminal,
+        }
+    }
+
+    fn set(&mut self, stream: Stream, place: Place) {
+        match stream {
+            Stream::Native => self.native = Some(place),
+            Stream::Terminal => self.terminal = Some(place),
+        }
+    }
+}
+
+/// What the next step of a replay sends.
+#[derive(Clone, Debug)]
+pub struct ReplayStep {
+    /// The pieces to send, in the order they were produced: by sequence number, and in a span by
+    /// piece. One source's order against the other's is the lane's own sequence.
+    pub pieces: Vec<Piece>,
+    /// Whether nothing is left above what the pieces and the progress cover.
+    pub complete: bool,
+}
+
+/// The replay cannot go on: the window lost, or evicted, an entry above what the held state covers,
+/// or holds no window or state for the binding at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Broken;
+
 /// What a binding's window does not hold of one source: entries that were lost, evicted, too large
 /// or made in privacy mode, bounded by the sequence numbers of the first and the last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -714,6 +781,88 @@ impl Windows {
             return Err(NoRestore::Hole);
         }
         Ok(restorable)
+    }
+
+    /// Returns where a replay of a binding's held state starts: after what the state covers.
+    #[must_use]
+    pub fn replay_start(&self, binding: BrokerBindingId) -> Progress {
+        let anchor = |stream| {
+            self.per
+                .get(&binding)
+                .and_then(|window| window.anchor(stream))
+                .map(|anchor| anchor.place)
+        };
+        Progress {
+            native: anchor(Stream::Native),
+            terminal: anchor(Stream::Terminal),
+        }
+    }
+
+    /// Returns the next pieces of a replay of a binding's held state, in the order they were
+    /// produced, at least one and not more than `limit` payload bytes where more than one, and moves
+    /// `progress` past them. A span the state's through is inside of continues from the piece after
+    /// it, and never sends one the state covers again.
+    ///
+    /// The replay ends where the window lost or evicted an entry above what the state covers,
+    /// whenever that was, even an entry the replay had sent: the account of what the component was
+    /// offered is then not a prefix the window can vouch for.
+    pub fn replay_step(
+        &self,
+        binding: BrokerBindingId,
+        progress: &mut Progress,
+        limit: u64,
+    ) -> Result<ReplayStep, Broken> {
+        let window = self.per.get(&binding).ok_or(Broken)?;
+        if !self.held.contains_key(&binding)
+            || window.lost_above(Stream::Native)
+            || window.lost_above(Stream::Terminal)
+        {
+            return Err(Broken);
+        }
+        let mut due: Vec<Piece> = Vec::new();
+        for kept in &window.kept {
+            let stream = kept.stream();
+            for (piece, handle) in kept.handles.iter().enumerate() {
+                let place = Place {
+                    seq: kept.entry.seq(),
+                    piece,
+                };
+                if progress.of(stream).is_none_or(|sent| place > sent) {
+                    due.push(Piece {
+                        entry: kept.entry.clone(),
+                        stream,
+                        piece,
+                        handle: handle.clone(),
+                    });
+                }
+            }
+        }
+        due.sort_by_key(|piece| (piece.entry.seq(), piece.piece));
+        let mut taken = 0u64;
+        let mut count = 0;
+        for piece in &due {
+            let len = piece.payload_len();
+            if count > 0 && taken.saturating_add(len) > limit {
+                break;
+            }
+            taken = taken.saturating_add(len);
+            count += 1;
+        }
+        let complete = count == due.len();
+        due.truncate(count);
+        for piece in &due {
+            progress.set(
+                piece.stream,
+                Place {
+                    seq: piece.entry.seq(),
+                    piece: piece.piece,
+                },
+            );
+        }
+        Ok(ReplayStep {
+            pieces: due,
+            complete,
+        })
     }
 
     /// Starts a binding's component afresh at `floor`: the state held for it, its anchors, and
