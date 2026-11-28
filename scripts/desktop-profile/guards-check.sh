@@ -479,7 +479,55 @@ BAD
     check "the folder under test is clean" test "$rc" = 0
 }
 
-CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_binding c_bounded c_scan"
+c_leg_run_no_session() {
+    begin || return
+    RUN=$C/run; BIN=$C/bin
+    mkdir -p "$RUN" "$BIN"
+    : >"$BIN/kr-controller"; : >"$BIN/kr-worker"; : >"$BIN/kr"
+    cat >"$DP_STUBS/daemon" <<'DAEMON_STUB'
+#!/bin/sh
+echo $$ >"$DP_STUB_DIR/daemon-pid"
+printf 'daemon %s\n' "$*" >>"$DP_STUB_LOG"
+n=0
+while [ ! -e "$DP_STUB_DIR/stop" ] && [ "$n" -lt 60 ]; do sleep 1; n=$((n + 1)); done
+DAEMON_STUB
+    cat >"$DP_STUBS/kr" <<'KR_STUB'
+#!/bin/sh
+printf 'kr %s\n' "$*" >>"$DP_STUB_LOG"
+case "$1" in new) echo "no desktop to bind" >&2; exit 1 ;; esac
+exit 0
+KR_STUB
+    chmod +x "$DP_STUBS/daemon" "$DP_STUBS/kr"
+    answer ps "$DP_STUBS/daemon --runtime-dir $RUN/r --state-dir $RUN/s"
+    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
+    : >"$DP_STUB_DIR/stop"
+    dpid=$(cat "$DP_STUB_DIR/daemon-pid" 2>/dev/null)
+    check "a session that cannot be made ends the leg with status 4" test "$rc" = 4
+    check "the stop is named" has "STOP session not created" "$out"
+    check "the session was asked for as a desktop-bound, invisible, native-shell session" has "kr new --shell-mode native_compat --invisible --desktop" "$(calls)"
+    check "the daemon was started under its own program" has "daemon --runtime-dir $RUN/r --state-dir $RUN/s --secret-store file" "$(calls)"
+    check "the daemon's end was asked for by its number" has "kill -TERM $dpid" "$(calls)"
+    check "and forced after the wait, by the same number" has "kill -KILL $dpid" "$(calls)"
+    check "no session was closed" lacks "kr close" "$(calls)"
+    check "no picture, window or browser program ran" lacks "screencapture" "$(calls)"
+    check "no window list was asked for" lacks "peekaboo" "$(calls)"
+    check "no browser script ran" lacks "playwright_node" "$(calls)"
+    check "the stop is in the evidence" test -s "$RUN/evidence/stop.txt"
+}
+
+c_leg_run_marked() {
+    begin || return
+    RUN=$C/run; BIN=$C/bin
+    mkdir -p "$RUN" "$BIN"
+    : >"$BIN/kr-manager-stand-in.installation"
+    out=$(DP_RUN=$RUN DP_BIN=$BIN "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
+    check "a marked installation ends the leg with status 4" test "$rc" = 4
+    check "the stop is named" has "STOP MARKED INSTALLATION ON THE RUNNER" "$out"
+    check "no program ran" is_empty_file "$DP_STUB_LOG"
+    check "nothing was made in the run folder" test ! -e "$RUN/r"
+}
+
+CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_scan"
 
 # guard tag = the case that must notice its removal
 ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png"

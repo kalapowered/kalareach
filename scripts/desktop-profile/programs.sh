@@ -9,10 +9,11 @@
 #   TRUSTED     the interpreters that run the folder's own helpers, and plain system tools. They are
 #               never substituted: the check needs the real Python to run bounded.py.
 
-DP_TARGETS="KR PS KILL PEEKABOO PLAYWRIGHT_NODE SCREENCAPTURE PLUTIL LSOF"
+DP_TARGETS="KR DAEMON PS KILL PEEKABOO PLAYWRIGHT_NODE SCREENCAPTURE PLUTIL LSOF"
 
 if [ -n "${DP_STUBS:-}" ]; then
     KR=$DP_STUBS/kr
+    DAEMON=$DP_STUBS/daemon
     PS=$DP_STUBS/ps
     KILL=$DP_STUBS/kill
     PEEKABOO=$DP_STUBS/peekaboo
@@ -22,6 +23,7 @@ if [ -n "${DP_STUBS:-}" ]; then
     LSOF=$DP_STUBS/lsof
 else
     KR=${DP_BIN:-}/kr
+    DAEMON=${DP_BIN:-}/kr-controller
     PS=/bin/ps
     KILL=/bin/kill
     PEEKABOO=${DP_PEEKABOO:-}
@@ -31,7 +33,10 @@ else
     LSOF=/usr/sbin/lsof
 fi
 
+WORKER=${DP_BIN:-}/kr-worker
 PY=/usr/bin/python3
+BASH_BIN=/bin/bash
+GIT=/usr/bin/git
 ENV=/usr/bin/env
 CURL=/usr/bin/curl
 SHASUM=/usr/bin/shasum

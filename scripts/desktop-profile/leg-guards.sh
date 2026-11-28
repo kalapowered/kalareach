@@ -58,9 +58,13 @@ guard_receipt() {
     dp_kr list --json 2>/dev/null | "$PY" -I "$DP_DIR/receipt.py" "$1"
 }
 
-# The window list for the process $1 shows a window.
+# The window list for the process $1 shows a window. The raw list is also written to the file $2
+# when one is named.
 guard_window() {
-    dp_run 60 "$PEEKABOO" window list --pid "$1" --json --no-remote 2>/dev/null | "$PY" -I "$DP_DIR/windows.py"
+    local raw
+    raw=$(dp_run 60 "$PEEKABOO" window list --pid "$1" --json --no-remote 2>/dev/null)
+    [ -z "${2:-}" ] || printf '%s\n' "$raw" >"$2"
+    printf '%s\n' "$raw" | "$PY" -I "$DP_DIR/windows.py"
 }
 
 # A worker of the session is a child of the daemon $1 (the worker program is $2).
