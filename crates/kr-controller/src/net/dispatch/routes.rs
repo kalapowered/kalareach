@@ -1254,12 +1254,15 @@ impl RemoteConnection {
             // What a device may ask for is a version inside its grant, and what it is told is the
             // materialisation without the host path of its directory.
             DeviceWrite::Materialisation => {
-                let mutation = &self.check_materialisation(mutation).await?;
+                let turned = &self.check_materialisation(mutation).await?;
+                // The route holds the request as the device sent it, as every check of a repeat
+                // before dispatch compares it, and the effect and its record hold the request
+                // with the host's own version number.
                 if let Err(refusal) = self.claim_route(mutation, None, validated, own_claim) {
                     return Err(refusal.into_error());
                 }
                 let controller = Arc::clone(&self.controller);
-                let mutation = mutation.clone();
+                let mutation = turned.clone();
                 let request_id = mutation.request_id;
                 let method = entry.method;
                 let carried = crate::authority::AdmittedMutation {
@@ -1292,7 +1295,7 @@ impl RemoteConnection {
             // it the owner. This replaces the refusal these three were given whatever the host
             // and the grant.
             DeviceWrite::WorkingTree => {
-                let mutation = &self
+                let turned = &self
                     .check_working_tree_mutation(
                         entry.method,
                         mutation,
@@ -1300,11 +1303,12 @@ impl RemoteConnection {
                         super::narrowing::Earlier::Nothing,
                     )
                     .await?;
+                // As for a materialisation, the route holds the request the device sent.
                 if let Err(refusal) = self.claim_route(mutation, None, validated, own_claim) {
                     return Err(refusal.into_error());
                 }
                 let controller = Arc::clone(&self.controller);
-                let mutation = mutation.clone();
+                let mutation = turned.clone();
                 let request_id = mutation.request_id;
                 let method = entry.method;
                 let carried = crate::authority::AdmittedMutation {

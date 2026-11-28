@@ -7250,6 +7250,97 @@ async fn a_device_whose_history_starts_at_a_moment_is_shown_a_version_as_the_hos
     recorded.stop().await;
 }
 
+/// KR-REQ-10.49: the route of an action holds the request as the device sent it, so that a repeat,
+/// whose request the checks before dispatch compare with the route as the device sent it, is the
+/// same request however its version number turns back. A materialisation by a shown number leaves a
+/// route whose digest is that of the device's own request, not that of the request with the host's
+/// number in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn the_route_of_a_materialisation_by_a_shown_number_holds_the_request_the_device_sent() {
+    use kr_protocol::changeset::{ChangesetMaterializeResult, VersionRef};
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::ids::ChangeSetVersion;
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let service = recorded.host.controller().changesets().service().clone();
+    let change_set_id = captured_into(&mut recorded, Nullable::null())
+        .await
+        .version
+        .change_set_id;
+    for _ in 0..2 {
+        captured_into(&mut recorded, Nullable::some(change_set_id)).await;
+    }
+    let dates: Vec<u64> = (1..=3)
+        .map(|number| {
+            service
+                .record(change_set_id, Some(ChangeSetVersion::new(number)))
+                .expect("the version is recorded")
+                .captured_at_ms
+                .get()
+        })
+        .collect();
+    assert!(dates[0] < dates[1] && dates[1] < dates[2], "{dates:?}");
+    let bound = kr_protocol::scalars::TimestampMs::new(dates[1]);
+    let offset = recorded
+        .host
+        .controller()
+        .attention()
+        .change_set_offset(change_set_id, bound.get())
+        .expect("the host draws the offset of this change set and bound");
+    let (device, record, _session) = recorded
+        .paired(|grant| grant.history.lower_bound_ms = Nullable::some(bound))
+        .await;
+
+    let shown = VersionRef {
+        change_set_id,
+        version: ChangeSetVersion::new(2 + offset),
+    };
+    let params = materialise_of(shown);
+    let target = kr_protocol::envelope::ActionTarget::environment(env);
+    let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
+    let one = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
+    one.claim();
+    let window = one.action_window_id();
+    let _: ChangesetMaterializeResult = typed(
+        &one.mutate_in(
+            window,
+            Method::ChangesetMaterialize,
+            action,
+            target.clone(),
+            &params,
+        )
+        .await
+        .expect("the device has the version written out by the number it was shown"),
+    );
+    let (_, frame) = one.mutation_frame_for(Method::ChangesetMaterialize, action, target, &params);
+    let ControlFrame::Mutation(sent) = frame else {
+        panic!("the frame is a mutation");
+    };
+    let routed = recorded
+        .host
+        .controller()
+        .devices()
+        .action_route(&record.principal(), action)
+        .expect("the routes are readable")
+        .expect("the first attempt claimed the route of its action");
+    assert_eq!(
+        routed.payload_digest,
+        Some(
+            kr_protocol::digest::mutation_digest(&sent, &record.principal())
+                .expect("the request has a digest")
+        ),
+        "the route holds the request as the device sent it"
+    );
+    one.close();
+    recorded.stop().await;
+}
+
 /// The owner captures a version into `change_set_id`, or into a new change set that nothing pins
 /// when none is named.
 async fn captured_into(
