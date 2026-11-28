@@ -450,6 +450,24 @@ mod tests {
         assert_ne!(token, secret.turn_token("turn|a|b", 41, 5_001));
     }
 
+    /// KR-REQ-10.49: the offset of a change set and the token of a turn's version have fixed values
+    /// under a known secret. The form of the subject each is drawn from moves every number a device
+    /// is shown, and a number a device holds would then name nothing.
+    #[test]
+    fn the_offset_of_a_change_set_and_the_token_of_a_turn_are_pinned_under_a_known_secret() {
+        let secret = KeySecret::from_bytes([7; SECRET_BYTES]);
+        let change_set =
+            kr_protocol::ids::ChangeSetId::new(kr_protocol::scalars::Uuid::from_bytes([1; 16]));
+        assert_eq!(
+            secret.change_set_offset(change_set, 5_000),
+            1_346_602_187_949_280_368
+        );
+        assert_eq!(
+            secret.turn_token("turn|a|b", 41, 5_000),
+            1_189_409_670_267_365_497
+        );
+    }
+
     /// KR-REQ-10.49: the offset of a domain is the same whenever it is asked for under one secret,
     /// one subject and one bound, another for any other, and always in the range no sequence's
     /// position reaches.
