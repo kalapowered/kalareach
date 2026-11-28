@@ -1155,17 +1155,18 @@ mod tests {
     }
 
     /// KR-REQ-10.49: an answer is put in the numbers a device is shown on a thread that may block,
-    /// because the first number it is shown for a change set reads the change-set store. The
-    /// source here blocks the thread it runs on, which a thread of the runtime may not do.
+    /// because the first number it is shown for a change set reads the change-set store. The test
+    /// runs the runtime on its own thread, and the source of the numbers says which thread it was
+    /// asked on: not that one.
     #[tokio::test(flavor = "current_thread")]
     async fn an_answer_is_put_in_a_devices_numbers_on_a_thread_that_may_block() {
-        let (opened, gate) = tokio::sync::oneshot::channel::<()>();
-        opened.send(()).expect("the gate is open");
-        let gate = std::sync::Mutex::new(Some(gate));
-        let numbers = VersionNumbers::from_source(Some(Box::new(move |_| {
-            let gate = gate.lock().ok()?.take()?;
-            gate.blocking_recv().ok()?;
-            Some((1, 5))
+        let asked_on = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let numbers = VersionNumbers::from_source(Some(Box::new({
+            let asked_on = std::sync::Arc::clone(&asked_on);
+            move |_| {
+                *asked_on.lock().ok()? = Some(std::thread::current().id());
+                Some((1, 5))
+            }
         })));
         let answer = ControlFrame::Response(Response {
             request_id: RequestId::new(7),
@@ -1192,6 +1193,13 @@ mod tests {
                 })
             ),
             "the answer was put in the device's numbers: {shown:?}"
+        );
+        let asked = *asked_on.lock().expect("the source was not poisoned");
+        assert!(asked.is_some(), "the source of the numbers was asked");
+        assert_ne!(
+            asked,
+            Some(std::thread::current().id()),
+            "the source was asked on the thread that runs the runtime"
         );
     }
 
