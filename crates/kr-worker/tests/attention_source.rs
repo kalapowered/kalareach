@@ -548,6 +548,128 @@ async fn a_page_carries_each_source_after_its_cursor_up_to_its_head() {
     assert!(short.questions.records[0].sequence < short.questions.head);
 }
 
+/// KR-REQ-24.20: a store that refuses the acknowledgement does not fail the request. The page
+/// answers with the other sources as read and no receipts slice, the journal is neither faulted
+/// nor given a gap, and the next request tries the write again and gets the slice.
+#[tokio::test]
+async fn a_failed_acknowledgement_gives_a_page_without_receipts_and_the_next_request_tries_again() {
+    let host = host().await;
+    ask(&host, "r-1", "which branch?");
+    notify(&host, "the build finished");
+    let health = Arc::clone(
+        host.service
+            .runtime()
+            .session()
+            .journal_mut()
+            .expect("the session has a journal")
+            .health(),
+    );
+    let opened = health.faults_opened();
+    // One row in the receipt outbox for the request to name, and a store that refuses to record
+    // the position the consumer has reached.
+    let store = rusqlite::Connection::open(&host.journal_path).expect("opens the journal");
+    store
+        .execute_batch(
+            "INSERT INTO outbox (event_id, stream, source, actor_id, action_id, subject_revision,
+                                 content, detail, recorded_at_ms)
+             VALUES (randomblob(16), 'receipts', 'receipts', 'local:0', randomblob(16), 1,
+                     'metadata', 'accepted', 1000);
+             CREATE TRIGGER refuse_the_cursor BEFORE INSERT ON outbox_cursors
+             BEGIN SELECT RAISE(ABORT, 'this store refused the cursor'); END;
+             CREATE TRIGGER refuse_the_cursor_again BEFORE UPDATE ON outbox_cursors
+             BEGIN SELECT RAISE(ABORT, 'this store refused the cursor'); END;",
+        )
+        .expect("the store will refuse the cursor");
+    let head: i64 = store
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'outbox'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the outbox has a head");
+    let head = u64::try_from(head).expect("a head is not negative");
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+    let request = || AttentionSourcesRequest {
+        receipts_after: U64::new(head),
+        ..sources(0, 0, 0)
+    };
+
+    let refused = page(&mut link, request()).await;
+    assert!(
+        refused.receipts.0.is_none(),
+        "no slice is answered for a cursor the journal could not record"
+    );
+    assert_eq!(
+        question_texts(&refused).len(),
+        1,
+        "the question is delivered"
+    );
+    assert_eq!(host_texts(&refused).len(), 1, "the host event is delivered");
+    assert_eq!(health.faults_opened(), opened, "no fault is noted");
+    assert!(health.is_healthy());
+    let gaps: i64 = store
+        .query_row("SELECT COUNT(*) FROM journal_gaps", [], |row| row.get(0))
+        .expect("counts");
+    assert_eq!(gaps, 0, "and no gap is written");
+
+    store
+        .execute_batch("DROP TRIGGER refuse_the_cursor; DROP TRIGGER refuse_the_cursor_again;")
+        .expect("the store takes the cursor now");
+    let again = page(&mut link, request()).await;
+    let slice = again.receipts.0.expect("the slice returns");
+    assert_eq!((slice.head.get(), slice.recorded.get()), (head, head));
+    assert_eq!(health.faults_opened(), opened);
+}
+
+/// KR-REQ-24.20, regression cover: the acknowledgement is made by the page's own task, off the
+/// connection's dispatch path, so a wait for the session's lock does not stop a text request on
+/// the same connection. Maintenance holds that lock while it prunes, and here its prune is stopped
+/// at the commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_request_is_answered_while_the_acknowledgement_waits_for_the_session() {
+    let host = host().await;
+    ask(&host, "r-1", "which branch?");
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+    let first = page(&mut link, sources(0, 0, 0)).await;
+    let record = first.questions.records[0].sequence.get();
+
+    let (reached, release) = {
+        let mut session = host.service.runtime().session();
+        session
+            .journal_mut()
+            .expect("the session has a journal")
+            .stall_next_prune()
+    };
+    let service = Arc::clone(&host.service);
+    let pass = tokio::task::spawn_blocking(move || service.maintain_now());
+    tokio::time::timeout(Duration::from_secs(30), reached)
+        .await
+        .expect("the prune reaches its commit")
+        .expect("the stop fires");
+
+    let request = AttentionSourcesRequest {
+        recorded_generation: link.named(),
+        ..sources(0, 0, 0)
+    };
+    link.send(&ControlFrame::AttentionSources(request))
+        .await
+        .expect("writes the page request");
+    let answered = tokio::time::timeout(
+        Duration::from_secs(20),
+        text(&mut link, texts(&[(AttentionSource::Questions, record)])),
+    )
+    .await
+    .expect("the text request is answered while the page waits for the session");
+    assert_eq!(answered.texts.len(), 1);
+
+    release.send(()).expect("lets the prune go");
+    pass.await.expect("maintenance ends");
+    match within(&mut link, Duration::from_secs(20)).await {
+        Answer::Page(page) => assert!(page.receipts.0.is_some(), "the page follows"),
+        other => panic!("expected the page, got {other:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The held request
 // ---------------------------------------------------------------------------------------------
@@ -1153,7 +1275,7 @@ async fn text_from_before_a_privacy_transition_is_never_served_again() {
 
     // The session's journal, read on its own, says the same.
     let journal = Journal::open_read_only(&host.journal_path).expect("reads the journal");
-    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20)
+    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20, true)
         .expect("reads the page");
     assert_eq!(question_texts(&closed), question_texts(&reopened));
     assert_eq!(host_texts(&closed), host_texts(&reopened));
@@ -1211,7 +1333,7 @@ async fn a_question_resolved_after_a_privacy_transition_serves_no_earlier_text()
 
     // The session's journal, read on its own as a closed session's is, says the same.
     let journal = Journal::open_read_only(&host.journal_path).expect("reads the journal");
-    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20)
+    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20, true)
         .expect("reads the page");
     assert_eq!(question_texts(&closed), question_texts(&answered));
     let from_journal = kr_worker::attention_source::texts(
@@ -1265,8 +1387,9 @@ async fn an_answer_fits_the_frame_the_connection_can_receive() {
     // A page read without a budget is cut, not refused: records come off its end until its frame
     // fits, the records nearest the cursor stay, and only a frame too small for one record refuses.
     let journal = Journal::open_read_only(&host.journal_path).expect("reads the journal");
-    let mut whole = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, usize::MAX)
-        .expect("reads the page");
+    let mut whole =
+        kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, usize::MAX, true)
+            .expect("reads the page");
     assert_eq!(whole.host_events.records.len(), 40);
     assert!(kr_worker::attention_source::fit(&mut whole, 8 * 1024));
     assert!(!whole.host_events.records.is_empty() && whole.host_events.records.len() < 40);
@@ -1277,7 +1400,7 @@ async fn an_answer_fits_the_frame_the_connection_can_receive() {
         ))) <= 8 * 1024
     );
     let mut cramped_page =
-        kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, usize::MAX)
+        kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, usize::MAX, true)
             .expect("reads the page");
     assert!(!kr_worker::attention_source::fit(&mut cramped_page, 300));
 
@@ -1349,7 +1472,7 @@ async fn a_session_that_never_changed_privacy_mode_serves_its_text_and_a_lost_re
     assert_eq!(host_texts(&live), vec![Some(said("the build finished"))]);
 
     let journal = Journal::open_read_only(&host.journal_path).expect("reads the journal");
-    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20)
+    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20, true)
         .expect("reads the page");
     assert_eq!(question_texts(&closed), question_texts(&live));
     assert_eq!(host_texts(&closed), host_texts(&live));
@@ -1400,7 +1523,7 @@ async fn a_fingerprint_is_the_same_across_privacy_transitions() {
     assert_eq!(host_texts(&answered)[..2], [None, None]);
 
     let journal = Journal::open_read_only(&host.journal_path).expect("reads the journal");
-    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20)
+    let closed = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20, true)
         .expect("reads the page");
     assert_eq!(
         closed.host_events.records[0].fingerprint.0,
@@ -1414,6 +1537,7 @@ async fn a_fingerprint_is_the_same_across_privacy_transitions() {
         },
         0,
         1 << 20,
+        true,
     )
     .expect("reads the page");
     assert_ne!(
@@ -1905,7 +2029,7 @@ async fn a_journal_is_brought_forward_to_the_privacy_record_it_needs() {
     let journal = Journal::open(&never).expect("migrates");
     let record = journal.read_privacy().expect("reads").expect("a record");
     assert_eq!((record.enabled, record.host_events_head), (false, 0));
-    let served = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20)
+    let served = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20, true)
         .expect("reads the page");
     assert_eq!(host_texts(&served), vec![Some(said("held from before"))]);
     drop(journal);
@@ -1923,7 +2047,7 @@ async fn a_journal_is_brought_forward_to_the_privacy_record_it_needs() {
     let journal = Journal::open(&changed).expect("migrates");
     let record = journal.read_privacy().expect("reads").expect("a record");
     assert_eq!((record.generation, record.host_events_head), (2, 1));
-    let withheld = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20)
+    let withheld = kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, 1 << 20, true)
         .expect("reads the page");
     assert_eq!(host_texts(&withheld), vec![None]);
 }

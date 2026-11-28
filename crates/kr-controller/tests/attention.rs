@@ -5186,6 +5186,7 @@ mod session_work {
             },
             0,
             1 << 20,
+            true,
         )
         .expect("the journal gives a page");
         let events = kr_controller::attention::events_of(first.session_id, &page);

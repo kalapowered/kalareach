@@ -366,6 +366,7 @@ struct AskedPage {
     questions_after: u64,
     approvals_after: u64,
     host_events_after: u64,
+    receipts_after: u64,
     max_records: u64,
     max_bytes: usize,
 }
@@ -376,6 +377,7 @@ impl AskedPage {
             questions_after: request.questions_after.get(),
             approvals_after: request.approvals_after.get(),
             host_events_after: request.host_events_after.get(),
+            receipts_after: request.receipts_after.get(),
             max_records: request.max_records.get(),
             max_bytes,
         }
@@ -6127,13 +6129,17 @@ impl WorkerService {
         request: &kr_protocol::attention::AttentionSourcesRequest,
         built_at_boot_ms: u64,
         max_bytes: usize,
+        acknowledged: bool,
     ) -> Result<kr_protocol::attention::AttentionSourcePage> {
         self.with_attention_reader(|reader| {
             let asked = AskedPage::of(request, max_bytes);
             // Taken before the journal is read, so a commit that lands while it is being read
-            // leaves a version that no later look matches.
+            // leaves a version that no later look matches. A page kept was read after a recorded
+            // acknowledgement, so a request whose acknowledgement failed never takes it and never
+            // leaves one: its page has no receipts slice, and the next request tries again.
             let version = reader.journal.data_version().ok();
-            if let (Some(version), Some(kept)) = (version, reader.empty.as_ref())
+            if let (true, Some(version), Some(kept)) =
+                (acknowledged, version, reader.empty.as_ref())
                 && kept.version == version
                 && kept.asked == asked
             {
@@ -6150,12 +6156,19 @@ impl WorkerService {
                 request,
                 built_at_boot_ms,
                 max_bytes,
+                acknowledged,
             )?;
             reader.empty = version
                 .filter(|_| {
-                    page.questions.records.is_empty()
+                    acknowledged
+                        && page.questions.records.is_empty()
                         && page.approvals.records.is_empty()
                         && page.host_events.records.is_empty()
+                        && page
+                            .receipts
+                            .0
+                            .as_ref()
+                            .is_some_and(|slice| slice.records.is_empty())
                 })
                 .map(|version| EmptyPage {
                     version,
@@ -6300,6 +6313,18 @@ impl WorkerService {
         let deadline = self.on_the_beat(std::time::Duration::from_millis(bound));
         let recorded = request.recorded_generation.0.map(U64::get);
         let mut generation: Option<Option<U64>> = None;
+        // The cursor the request names for the receipts is recorded once, here and not in
+        // `attention_sources`: that handler runs on the connection's dispatch path, and a wait
+        // for the session's lock there would stop the text requests that continue beside this
+        // task. The write goes off the executor, since maintenance holds that lock while it
+        // collects. A failed write does not fail the request: the page answers with no receipts
+        // slice, and the next request tries the write again.
+        let acknowledged = off_the_executor(|| {
+            self.runtime
+                .session()
+                .acknowledge_receipts(request.receipts_after.get())
+        })
+        .is_ok();
         loop {
             if replaced(cancelled) {
                 return None;
@@ -6310,10 +6335,14 @@ impl WorkerService {
                 .as_ref()
                 .map(|changes| changes.notified());
             let built_at = self.shared_clock.boot_elapsed_ms();
-            let mut page = match self.read_attention_page(&request, built_at, pending.max_bytes) {
-                Ok(page) => page,
-                Err(error) => return Some(failure(request.request_id, &error.to_protocol_error())),
-            };
+            let mut page =
+                match self.read_attention_page(&request, built_at, pending.max_bytes, acknowledged)
+                {
+                    Ok(page) => page,
+                    Err(error) => {
+                        return Some(failure(request.request_id, &error.to_protocol_error()));
+                    }
+                };
             page.output_floor =
                 Nullable::some(U64::new(self.runtime.session().oldest_retained_cursor()));
             let started = *generation.get_or_insert(page.privacy_generation.0);

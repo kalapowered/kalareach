@@ -132,6 +132,11 @@ pub fn serves(privacy: Option<&PrivacyRecord>, source: AttentionSource, sequence
 /// leaves out is read by the next request. A page with records to carry always carries one, so the
 /// reading moves on; a caller whose frame cannot hold even that is told so by measuring the page.
 ///
+/// `acknowledged` says whether the journal recorded the cursor the request names for the receipt
+/// outbox. A page for which it did not has no receipts slice, and carries the other sources as
+/// read: the daemon takes the missing slice as "absent", moves no receipt cursor, and asks again.
+/// A closed journal is read with nothing to record, and passes `true`.
+///
 /// # Errors
 ///
 /// Returns [`WorkerError::JournalUnavailable`] when a source cannot be read. A page is never
@@ -141,6 +146,7 @@ pub fn page(
     request: &AttentionSourcesRequest,
     built_at_boot_ms: u64,
     max_bytes: usize,
+    acknowledged: bool,
 ) -> Result<AttentionSourcePage> {
     let limit = usize::try_from(
         request
@@ -155,6 +161,11 @@ pub fn page(
     let approvals = journal.broker_approvals_after(request.approvals_after.get(), limit)?;
     let host_events_head = journal.host_events_head()?;
     let host_events = journal.host_events_after(request.host_events_after.get(), limit)?;
+    let receipts = if acknowledged {
+        Nullable::some(journal.receipt_page(request.receipts_after.get(), limit)?)
+    } else {
+        Nullable::null()
+    };
     let privacy = journal.read_privacy()?;
     let key = request.fingerprint_key.expose();
 
@@ -173,7 +184,7 @@ pub fn page(
             head: U64::new(host_events_head),
             records: Vec::new(),
         },
-        receipts: Nullable::null(),
+        receipts,
         privacy_generation: Nullable(privacy.map(|privacy| U64::new(privacy.generation))),
         // The journal does not hold the output; a live worker fills this in from its session.
         output_floor: Nullable::null(),

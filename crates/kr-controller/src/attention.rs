@@ -3219,7 +3219,7 @@ impl AttentionModule {
                 // A journal read after the closure: no worker is left to answer for a generation.
                 recorded_generation: Nullable::null(),
             };
-            let page = kr_worker::attention_source::page(journal, &request, 0, usize::MAX)
+            let page = kr_worker::attention_source::page(journal, &request, 0, usize::MAX, true)
                 .map_err(|_| Unfinished::Journal)?;
             let events = events_of(session_id, &page);
             let done = cursors.reached_by(&page);

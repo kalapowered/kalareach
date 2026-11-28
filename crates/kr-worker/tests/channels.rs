@@ -425,6 +425,7 @@ fn approvals_page(
         },
         0,
         usize::MAX,
+        true,
     )
     .expect("a page")
     .approvals

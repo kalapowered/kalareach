@@ -29,6 +29,10 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::error::{Result, WorkerError};
 
+mod receipt_page;
+
+pub use receipt_page::RECEIPT_SCAN_ROWS;
+
 /// How long de-duplication records are retained, in milliseconds.
 pub const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 

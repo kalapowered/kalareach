@@ -785,6 +785,308 @@ fn only_the_row_named_attention_is_read_or_moved_by_the_acknowledgement() {
     std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
 }
 
+fn action(number: u8) -> ActionId {
+    kr_worker::journal::action_id_from([number; 16])
+}
+
+/// Takes `number`'s action to `unknown`: accepted, marked as dispatching, and then resolved by the
+/// restart that finds the marker without an outcome.
+fn left_unknown(journal: &mut Journal, number: u8) {
+    journal
+        .accept(&submission(number, number))
+        .expect("accepts");
+    journal
+        .mark_dispatching(actor(), action(number), TimestampMs::new(2_000))
+        .expect("marks");
+    journal
+        .resolve_unfinished_dispatches(TimestampMs::new(3_000))
+        .expect("resolves");
+}
+
+/// Takes a channel's action to `unknown` and ends it there, as the worker settles it on its own.
+fn left_at_a_channel_end(journal: &mut Journal, number: u8) {
+    journal
+        .accept(&submission(number, number))
+        .expect("accepts");
+    journal
+        .mark_dispatching(actor(), action(number), TimestampMs::new(2_000))
+        .expect("marks");
+    journal
+        .settle_channel_end(
+            actor(),
+            action(number),
+            kr_protocol::error::ProtocolError::new(ErrorCode::OutcomeUnknown, "a channel"),
+            kr_protocol::broker::ActionProvenance::TerminalInput,
+            TimestampMs::new(3_000),
+        )
+        .expect("ends at the channel");
+}
+
+/// Takes away what a journal that did not hold the receipt would not have: the receipt, its
+/// events and its result, as an earlier build's prune removed them.
+fn take_the_receipt_group_of(store: &rusqlite::Connection, number: u8) {
+    for table in ["results", "receipt_events", "receipts"] {
+        store
+            .execute(
+                &format!("DELETE FROM {table} WHERE action_id = ?1"),
+                [vec![number; 16]],
+            )
+            .expect("removes the group");
+    }
+}
+
+/// Reads the whole outbox from the start, page by page as the daemon does: the ranges the pages
+/// state and the records they carry.
+fn read_through(
+    journal: &Journal,
+) -> (
+    Vec<(u64, u64)>,
+    Vec<kr_protocol::attention::AttentionReceiptRecord>,
+) {
+    let (mut stated, mut records, mut after) = (Vec::new(), Vec::new(), 0);
+    loop {
+        let page = journal.receipt_page(after, 256).expect("reads");
+        stated.extend(
+            page.missing
+                .0
+                .map(|range| (range.from.get(), range.to.get())),
+        );
+        records.extend(page.records);
+        if page.through.get() >= page.head.get() {
+            return (stated, records);
+        }
+        assert!(page.through.get() > after, "every page moves on");
+        after = page.through.get();
+    }
+}
+
+#[test]
+fn a_result_row_is_read_with_its_own_receipt_and_a_row_that_lost_it_is_a_hole() {
+    // KR-REQ-24.20: a row that tells of a result carries the method and the occurrence of the
+    // receipt that was written with it, and a row whose receipt group is gone is unreadable: a
+    // range in `missing`, never a record with no method.
+    let path = journal_path("receipt-page");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    left_unknown(&mut journal, 1);
+    left_at_a_channel_end(&mut journal, 2);
+    let page = journal.receipt_page(0, 256).expect("reads");
+    assert_eq!(
+        page.missing.0, None,
+        "everything the consumer was owed is here"
+    );
+    assert_eq!(page.records.len(), 2, "one unknown and one channel end");
+    let [ordinary, channel] = [&page.records[0], &page.records[1]];
+    assert_eq!(ordinary.state, ReceiptState::Unknown);
+    assert!(!ordinary.channel_end);
+    assert_eq!(ordinary.action_id, action(1));
+    assert!(ordinary.method.0.is_some() && ordinary.method_version.0.is_some());
+    // The occurrence is where the action began in the journal's own order, and the channel's is
+    // its own.
+    assert_eq!(ordinary.occurrence.get(), 1);
+    assert!(
+        channel.channel_end,
+        "the journal's own definition of a channel end"
+    );
+    assert!(channel.occurrence.get() > ordinary.occurrence.get());
+    assert_eq!(page.through.get(), page.head.get());
+
+    // The ordinary row loses its group, and its identity is used again by a channel's action: the
+    // old row is unreadable, and the newer receipt cannot stand in for it.
+    take_the_receipt_group_of(&store, 1);
+    left_at_a_channel_end(&mut journal, 1);
+    let page = journal.receipt_page(0, 256).expect("reads");
+    let missing = page.missing.0.expect("the old row is a hole");
+    let old_row = ordinary.cursor.get();
+    assert_eq!(
+        (missing.from.get(), missing.to.get()),
+        (old_row, old_row + 1)
+    );
+    assert!(
+        page.records
+            .iter()
+            .all(|record| record.cursor.get() != old_row),
+        "no record stands for the row whose receipt is gone"
+    );
+    // The reverse: a channel result whose group is gone, and a newer ordinary receipt under the
+    // same identity, gives no wrong item either.
+    take_the_receipt_group_of(&store, 2);
+    left_unknown(&mut journal, 2);
+    let (stated, records) = read_through(&journal);
+    let channel_row = channel.cursor.get();
+    assert!(
+        stated
+            .iter()
+            .any(|&(from, to)| from <= channel_row && channel_row < to),
+        "the channel's old row is stated as a hole: {stated:?}"
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.cursor.get() != channel_row),
+        "an older channel result is not read through a newer receipt"
+    );
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+/// Writes `count` rows that tell of an `unknown` result and have no receipt, each beside an event
+/// of its own, so that the journal's two orders stay aligned for the rows that follow.
+fn unreadable_rows(store: &rusqlite::Connection, count: u32) {
+    let series = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count})"
+    );
+    store
+        .execute_batch(&format!(
+            "{series}
+             INSERT INTO receipt_events (actor_id, action_id, revision, state, recorded_at_ms)
+             SELECT 'local:0', randomblob(16), 1, 'rejected', 1000 FROM n;
+             {series}
+             INSERT INTO outbox (event_id, stream, source, actor_id, action_id, subject_revision,
+                                 content, detail, recorded_at_ms)
+             SELECT randomblob(16), 'receipts', 'receipts', 'local:0', randomblob(16), 1,
+                    'metadata', 'unknown', 1000 FROM n;"
+        ))
+        .expect("writes the rows");
+}
+
+#[test]
+fn a_run_of_unreadable_rows_longer_than_the_window_reaches_the_reader_in_ranges() {
+    // KR-REQ-24.20: runs of 1,023, 1,024 and 1,025 rows that cannot be read, then a result that
+    // can. A run inside the window is one range; a run that fills it states the part examined and
+    // never certifies past it, and the result arrives on a later page and is never skipped.
+    for (count, ranges) in [
+        (1_023_u32, vec![(1_u64, 1_024_u64)]),
+        (1_024, vec![(1, 1_025)]),
+        (1_025, vec![(1, 1_025), (1_025, 1_026)]),
+    ] {
+        let path = journal_path("window");
+        let mut journal = Journal::open(&path).expect("opens");
+        let store = rusqlite::Connection::open(&path).expect("the same database");
+        unreadable_rows(&store, count);
+        left_unknown(&mut journal, 1);
+        let mut stated = Vec::new();
+        let mut cursors = Vec::new();
+        let mut after = 0;
+        loop {
+            let page = journal.receipt_page(after, 256).expect("reads");
+            if let Some(range) = page.missing.0 {
+                assert!(
+                    range.to.get() - 1 <= page.through.get(),
+                    "a page never certifies less than it states"
+                );
+                stated.push((range.from.get(), range.to.get()));
+            }
+            cursors.extend(page.records.iter().map(|record| record.cursor.get()));
+            if page.through.get() >= page.head.get() {
+                break;
+            }
+            assert!(page.through.get() > after, "every page moves on");
+            after = page.through.get();
+        }
+        assert_eq!(stated, ranges, "{count} unreadable rows");
+        assert_eq!(
+            cursors,
+            vec![u64::from(count) + 3],
+            "the result after {count} unreadable rows is read once"
+        );
+        drop(store);
+        drop(journal);
+        std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+    }
+}
+
+#[test]
+fn a_request_above_the_head_reports_where_the_journal_stands_and_writes_nothing() {
+    // KR-REQ-24.20: a journal behind the engine, as a replaced copy is, answers with its own head
+    // and the position it recorded, and a row above the head that it writes later is read once
+    // the engine's cursor is back under it.
+    let path = journal_path("above-the-head");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    left_unknown(&mut journal, 1);
+    let head = journal.receipt_page(0, 256).expect("reads").head.get();
+    journal.acknowledge_receipts(head).expect("acknowledges");
+    journal
+        .acknowledge_receipts(head + 50)
+        .expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((head, head)));
+    let page = journal.receipt_page(head + 50, 256).expect("reads");
+    assert_eq!(page.head.get(), head);
+    assert_eq!(page.recorded.get(), head, "where the journal itself stands");
+    assert_eq!(page.through.get(), head);
+    assert!(page.records.is_empty() && page.missing.0.is_none());
+    left_unknown(&mut journal, 2);
+    let page = journal.receipt_page(head, 256).expect("reads");
+    assert_eq!(page.records.len(), 1, "the new row is read");
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+#[test]
+fn what_the_consumer_was_owed_decides_which_holes_are_stated() {
+    // KR-REQ-24.20: rows that expired before the first read are a gap for a consumer that was
+    // registered when the journal was made; a journal with no row owes nothing below what it
+    // holds at the first request; a hole above an established cursor is stated, and so are a
+    // trailing hole and an emptied outbox that keeps its head.
+    let path = journal_path("owed");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    left_unknown(&mut journal, 1);
+    left_unknown(&mut journal, 2);
+    let head = journal.receipt_page(0, 256).expect("reads").head.get();
+    // The first two rows expired before the first read of a journal that holds its consumer
+    // from creation: the daemon was away longer than a row is held.
+    store
+        .execute("DELETE FROM outbox WHERE cursor <= 2", [])
+        .expect("two rows expire");
+    let page = journal.receipt_page(0, 256).expect("reads");
+    let missing = page.missing.0.expect("a gap");
+    assert_eq!((missing.from.get(), missing.to.get()), (1, 3));
+    // A journal with no row owes the consumer nothing below what it holds.
+    store
+        .execute(
+            "DELETE FROM outbox_cursors WHERE consumer = 'attention'",
+            [],
+        )
+        .expect("no row");
+    assert!(
+        journal
+            .receipt_page(0, 256)
+            .expect("reads")
+            .missing
+            .0
+            .is_none()
+    );
+    // Once the engine has read, every hole above its cursor is stated, with or without a row.
+    let page = journal.receipt_page(1, 256).expect("reads");
+    let missing = page.missing.0.expect("a gap above an established cursor");
+    assert_eq!((missing.from.get(), missing.to.get()), (2, 3));
+    // A trailing hole, and an emptied outbox that keeps the cursor it reached.
+    store
+        .execute(
+            "DELETE FROM outbox WHERE cursor > ?1",
+            [i64::try_from(head - 1).expect("fits")],
+        )
+        .expect("the newest row expires");
+    let page = journal.receipt_page(head - 2, 256).expect("reads");
+    let missing = page.missing.0.expect("a trailing hole");
+    assert_eq!(missing.to.get(), head + 1);
+    store.execute("DELETE FROM outbox", []).expect("empty");
+    let page = journal.receipt_page(2, 256).expect("reads");
+    assert_eq!(page.head.get(), head, "the head outlives the rows");
+    let missing = page
+        .missing
+        .0
+        .expect("everything above the cursor is a hole");
+    assert_eq!((missing.from.get(), missing.to.get()), (3, head + 1));
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn no_terminal_body_and_no_provider_key_reaches_the_control_log() {
     // KR-REQ-24.21. The check is a search of the journal's own bytes after a session has produced

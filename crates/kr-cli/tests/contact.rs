@@ -1862,6 +1862,7 @@ fn inbox(
         },
         0,
         usize::MAX,
+        true,
     )
     .expect("the session's sources read");
     store
