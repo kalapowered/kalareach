@@ -997,17 +997,54 @@ impl BackupStore {
     /// This build's schema is version 8's with one rule replaced: the rule that decides which
     /// generation's objects are deleted also admits a generation whose production was cancelled
     /// after a service acknowledged ciphertext of it and before a descriptor was published. No
-    /// table, column, index or row changes shape. What the store holds is compared with this
-    /// build's schema inside the transaction, so a version-8 store holding anything else is
-    /// refused and left as it was found. What it recorded is kept.
+    /// table, column, index or row changes shape.
+    ///
+    /// Under the write lock the step reads the version again, since another process may have
+    /// brought the store forward since it was read, and takes a store that already records this
+    /// build's version as it is. Before it replaces anything it compares what the store holds with
+    /// version 8's schema, so a version-8 store that lacks the rule it replaces, or holds another
+    /// text under that name, is refused and left as it was found: replacing the rule first would
+    /// leave nothing to show that it differed. What the store holds is compared with this build's
+    /// schema once more before the transaction is kept. What it recorded is kept.
     ///
     /// Remove this step with [`VERSION_WITHOUT_CIPHERTEXT_RELEASE`].
     fn migrate_from_version_8(&mut self) -> Result<()> {
         let expected = definition_this_build_writes()?;
+        let source = definition_of_version_8()?;
         let transaction = self
             .connection
             .writing()
             .map_err(ControllerError::registry)?;
+        let version: i64 = transaction
+            .read_one(sql!("SELECT version FROM schema_version"), [], |row| {
+                row.get(0)
+            })
+            .map_err(ControllerError::registry)?;
+        let found = read_definition(&transaction)?;
+        if version == SCHEMA_VERSION {
+            // Dropping the transaction ends it without a write: nothing is left to bring forward.
+            return if found == expected {
+                Ok(())
+            } else {
+                Err(ControllerError::RegistryUnavailable {
+                    detail: first_difference(&found, &expected),
+                })
+            };
+        }
+        if version != VERSION_WITHOUT_CIPHERTEXT_RELEASE {
+            return Err(ControllerError::RegistryUnavailable {
+                detail: format!(
+                    "this backup store is at schema version {version}, which the step from \
+                     version {VERSION_WITHOUT_CIPHERTEXT_RELEASE} does not bring forward"
+                ),
+            });
+        }
+        if found != source {
+            // Dropping the transaction rolls it back, so the store stays at version 8.
+            return Err(ControllerError::RegistryUnavailable {
+                detail: first_difference(&found, &source),
+            });
+        }
         transaction
             .run_script(DROP_RELEASE_RULE)
             .map_err(ControllerError::registry)?;
@@ -1029,6 +1066,24 @@ impl BackupStore {
         }
         transaction.commit().map_err(ControllerError::registry)
     }
+}
+
+/// The schema of version 8, as a database made from nothing holds it: this build's, with version
+/// 8's rule for which generation's objects are deleted in place of the one this build writes.
+///
+/// The step from version 8 compares a store with it before it replaces that rule.
+fn definition_of_version_8() -> Result<Vec<(String, String)>> {
+    let fresh = Database::in_memory().map_err(ControllerError::registry)?;
+    fresh
+        .run_script(DEFINITION)
+        .map_err(ControllerError::registry)?;
+    fresh
+        .run_script(DROP_RELEASE_RULE)
+        .map_err(ControllerError::registry)?;
+    fresh
+        .run_script(RELEASE_RULE_8)
+        .map_err(ControllerError::registry)?;
+    read_definition(&fresh)
 }
 
 /// The schema of version 9, as a database made from nothing holds it: this build's, with the rule
@@ -1382,11 +1437,12 @@ const RELEASE_RULE: Statement = if WRITES_VERSION_9 {
 };
 const RELEASE_RULE_8: Statement = sql!(release_rule!());
 
-/// Version 9's rule, and the statement that removes the rule of version 8 in its place.
+/// Version 9's rule, and the statement that removes the rule of version 8 in its place. The
+/// statement names a rule that has to be there: the step from version 8 has compared the store
+/// with version 8's schema before it runs it.
 const RELEASE_RULE_9: Statement = sql!(release_rule_9!());
-const DROP_RELEASE_RULE: Statement = sql!(
-    "DROP TRIGGER IF EXISTS only_an_object_of_a_generation_no_publication_can_name_is_deleted;"
-);
+const DROP_RELEASE_RULE: Statement =
+    sql!("DROP TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted;");
 
 /// What an earlier store gains: the setup record and the fingerprints of what generations were
 /// made from.
@@ -5102,7 +5158,9 @@ fn key_id(bytes: &[u8]) -> Result<KeyId> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackupStore, Reads, sql};
+    use super::{
+        BackupStore, DROP_RELEASE_RULE, RELEASE_RULE_8, Reads, SCHEMA_VERSION, read_definition, sql,
+    };
 
     /// SQLite runs the delete rules for a delete that conflict resolution causes only when
     /// recursive triggers are on. Nothing here resolves a conflict that way, and this is what makes
@@ -5116,5 +5174,75 @@ mod tests {
             .read_one(sql!("PRAGMA recursive_triggers"), [], |row| row.get(0))
             .expect("a read of the setting");
         assert_eq!(recursive, 1, "recursive triggers are on for this store");
+    }
+
+    fn version_of(store: &BackupStore) -> i64 {
+        store
+            .connection
+            .read_one(sql!("SELECT version FROM schema_version"), [], |row| {
+                row.get(0)
+            })
+            .expect("the version")
+    }
+
+    /// A process that read version 8 before another one brought the store forward finds the new
+    /// version when it takes the write lock, and takes the store as it is: it neither refuses a
+    /// schema that is no longer version 8's nor writes anything.
+    #[test]
+    #[ignore = "runs once this build writes version 9"]
+    fn the_step_from_version_8_takes_a_store_another_process_already_brought_forward_as_it_is() {
+        let root = tempfile::tempdir().expect("a disposable directory on the internal disk");
+        let mut store =
+            BackupStore::in_memory(&root.path().join("backup")).expect("a backup store");
+        let before = read_definition(&store.connection).expect("the schema");
+        assert_eq!(version_of(&store), SCHEMA_VERSION);
+
+        let taken = store.migrate_from_version_8();
+
+        assert!(
+            taken.is_ok(),
+            "a store at the version this build writes is taken as it is: {taken:?}"
+        );
+        assert_eq!(version_of(&store), SCHEMA_VERSION);
+        assert_eq!(
+            read_definition(&store.connection).expect("the schema"),
+            before
+        );
+    }
+
+    /// The step from version 8 brings forward a store that records 8 and nothing else: one that
+    /// records another version when the step takes the write lock is refused and keeps its version,
+    /// whatever schema it holds. This store holds version 8's schema, so only its version is wrong.
+    #[test]
+    #[ignore = "runs once this build writes version 9"]
+    fn the_step_from_version_8_leaves_a_store_at_any_other_version_as_it_found_it() {
+        let root = tempfile::tempdir().expect("a disposable directory on the internal disk");
+        let mut store =
+            BackupStore::in_memory(&root.path().join("backup")).expect("a backup store");
+        store
+            .connection
+            .run_script(DROP_RELEASE_RULE)
+            .expect("the rule of this build is removed");
+        store
+            .connection
+            .run_script(RELEASE_RULE_8)
+            .expect("the rule of version 8 is put in its place");
+        store
+            .connection
+            .run(sql!("UPDATE schema_version SET version = ?1"), [10_i64])
+            .expect("the version is moved");
+        let before = read_definition(&store.connection).expect("the schema");
+
+        let stepped = store.migrate_from_version_8();
+
+        assert!(
+            stepped.is_err(),
+            "a store that records version 10 is not brought forward: {stepped:?}"
+        );
+        assert_eq!(version_of(&store), 10);
+        assert_eq!(
+            read_definition(&store.connection).expect("the schema"),
+            before
+        );
     }
 }

@@ -2079,7 +2079,7 @@ fn an_upload_finishing_after_privacy_mode_stops_does_not_enqueue_publication_and
                     && !artifact.deletable
             ),
         "privacy mode shows what the service holds rather than deleting the evidence of it, and \
-         offers no deletion of ciphertext no archive was published from"
+         offers no deletion at a host that has no setup"
     );
 }
 
@@ -6733,6 +6733,70 @@ fn a_version_8_store_holding_a_rule_this_build_never_wrote_is_refused_and_left_a
         schema_text(&connection),
         held,
         "the step left the store as it found it"
+    );
+}
+
+/// Makes a store at version 8, changes it with `change`, and opens it: the open is refused, the
+/// refusal names `object`, and the store is left at version 8 with the schema `change` gave it.
+fn a_changed_version_8_store_is_refused_and_left(change: &str, object: &str) {
+    let (_root, state) = state_directory();
+    a_store_with_an_upload_in_flight(&state);
+    as_version_8(&state);
+    let connection =
+        rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+    connection
+        .execute_batch(change)
+        .expect("the version-8 store is changed");
+    let held = schema_text(&connection);
+    drop(connection);
+
+    let message = match BackupStore::open(&state) {
+        Ok(_) => panic!("a version-8 store whose deletion rule was changed was opened"),
+        Err(refusal) => refusal.to_string(),
+    };
+    assert!(
+        message.contains(object),
+        "the refusal names the rule that is not version 8's: {message}"
+    );
+    let connection =
+        rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+    assert_eq!(schema_version(&connection), 8);
+    assert_eq!(
+        schema_text(&connection),
+        held,
+        "the step left the store as it found it"
+    );
+}
+
+/// A store at version 8 that has no rule for which generation's objects are deleted is refused and
+/// left: the step that replaces that rule does not write one over a store that never had it.
+#[test]
+#[ignore = "runs once this build writes version 9"]
+fn a_version_8_store_without_the_rule_for_which_objects_are_deleted_is_refused_and_left_at_version_8()
+ {
+    a_changed_version_8_store_is_refused_and_left(
+        "DROP TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted;",
+        "only_an_object_of_a_generation_no_publication_can_name_is_deleted",
+    );
+}
+
+/// A store at version 8 whose rule of that name admits more than version 8's is refused and left:
+/// the step that replaces the rule does not write the rule of version 9 over one it did not read.
+#[test]
+#[ignore = "runs once this build writes version 9"]
+fn a_version_8_store_whose_rule_for_which_objects_are_deleted_is_another_text_is_refused_and_left_at_version_8()
+ {
+    a_changed_version_8_store_is_refused_and_left(
+        "DROP TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted;
+         CREATE TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted
+         BEFORE INSERT ON releases
+         WHEN NOT EXISTS (SELECT 1 FROM generations
+                           WHERE archive_id = NEW.archive_id
+                             AND backup_generation = NEW.backup_generation)
+         BEGIN
+             SELECT RAISE(ABORT, 'a generation this host admitted is deleted');
+         END;",
+        "only_an_object_of_a_generation_no_publication_can_name_is_deleted",
     );
 }
 
