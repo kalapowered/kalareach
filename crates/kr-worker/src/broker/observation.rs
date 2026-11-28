@@ -55,7 +55,7 @@ use kr_protocol::ids::{
 };
 use tokio::time::Instant;
 
-use super::window::{Batch, Stream, Windows};
+use super::window::{Anchor, Batch, Held, NoRestore, Restorable, Stream, Windows};
 use super::{Broker, PackageIdentity};
 
 /// What one entry costs beyond its bytes, so a lane of empty entries is still bounded.
@@ -412,6 +412,12 @@ struct Inner {
     /// How many connections to the plugin runtime the link has made: the one it holds now is this
     /// one. A component is registered on a connection and holds only what it was handed on it.
     connection: u64,
+    /// The bindings whose component was handed something made in privacy mode, or while it stood,
+    /// and the connection it was handed on. No state is taken from such a component until it starts
+    /// again. A mark belongs to the binding and the connection and not to a view: a binding that is
+    /// unbound and registered again on the same connection can be reached by a call that was
+    /// started before it was unbound, and that call finds the mark.
+    marks: BTreeMap<BrokerBindingId, u64>,
 }
 
 impl Inner {
@@ -857,9 +863,26 @@ impl ObservationLane {
 
     /// Makes a binding ready to be offered anything, its component registered afresh on
     /// `connection`, which [`Self::connection`] returned before the registration began.
+    ///
+    /// A component registered on a connection holds only what it was handed on it, and a component
+    /// handed something made in privacy mode is marked when it is handed it ([`Self::expose`]),
+    /// before the registration has ended or after. So a mark made on an earlier connection goes,
+    /// since the component it described went with that connection, and a mark made on this one
+    /// stays, whenever in the registration it was made: the component may already hold what it was
+    /// handed.
+    ///
+    /// The component starts from the live point: what the window holds of older entries is not owed
+    /// to it.
     pub fn set_ready(&self, binding: BrokerBindingId, connection: u64) {
         let mut inner = self.inner();
         let next = inner.next_seq;
+        if inner
+            .marks
+            .get(&binding)
+            .is_some_and(|made| *made < connection)
+        {
+            inner.marks.remove(&binding);
+        }
         let view = inner.views.entry(binding).or_default();
         view.ready = true;
         view.connection = connection;
@@ -868,6 +891,9 @@ impl ObservationLane {
         view.snapshot_retry = None;
         view.ready_from = next;
         drop(inner);
+        if self.is_capturing() {
+            self.windows().start_over(binding, next);
+        }
         self.wake.notify_one();
     }
 
@@ -898,6 +924,13 @@ impl ObservationLane {
     ) {
         let mut inner = self.inner();
         let next = inner.next_seq;
+        if inner
+            .marks
+            .get(&binding)
+            .is_some_and(|made| *made < connection)
+        {
+            inner.marks.remove(&binding);
+        }
         let view = inner.views.entry(binding).or_default();
         view.ready = true;
         view.rebuild_owed = true;
@@ -911,6 +944,11 @@ impl ObservationLane {
         view.outage.decode_queued = decode_queued;
         view.outage.decode_full = decode_full;
         drop(inner);
+        // A fresh instance is built from the broker's records at `next`: no state held for the
+        // binding, and nothing the window holds below it, is of any use to it.
+        if self.is_capturing() {
+            self.windows().start_over(binding, next);
+        }
         self.wake.notify_one();
     }
 
@@ -1023,17 +1061,26 @@ impl ObservationLane {
         }
     }
 
-    /// Forgets a binding's view.
+    /// Forgets a binding's view, its window and the state held for it. Its mark stays: see
+    /// [`Self::forget_unwanted`].
     pub fn forget(&self, binding: BrokerBindingId) {
         self.inner().views.remove(&binding);
         self.windows().forget(binding);
     }
 
-    /// Forgets the view of every binding that is not in `wanted`: a binding that ended while the plugin runtime was lost is not unbound by anything else.
+    /// Forgets the view, the window and the held state of every binding that is not in `wanted`: a
+    /// binding that ended while the plugin runtime was lost is not unbound by anything else.
+    ///
+    /// A mark made on an earlier connection of a binding that is not wanted goes with it. One made
+    /// on this connection stays, for the binding may be registered again on it.
     pub fn forget_unwanted(&self, wanted: &std::collections::BTreeSet<BrokerBindingId>) {
-        self.inner()
-            .views
-            .retain(|binding, _| wanted.contains(binding));
+        let mut inner = self.inner();
+        let connection = inner.connection;
+        inner
+            .marks
+            .retain(|binding, made| wanted.contains(binding) || *made >= connection);
+        inner.views.retain(|binding, _| wanted.contains(binding));
+        drop(inner);
         self.windows().retain(wanted);
     }
 
@@ -1122,16 +1169,32 @@ impl ObservationLane {
             .min()
     }
 
-    /// Marks the connection to the plugin runtime ([`Self::words_withheld`]) when a component on it
-    /// is about to be handed something made in privacy mode, or while it stood. It is made before
-    /// the hand-over, so that an answer that does not come back cannot leave the component holding
-    /// it with the runtime's words kept. The pump may have read what it needed before the link made
-    /// the connection, so that privacy mode having stood on it is not the only way a component on
-    /// it can be handed something made in privacy mode.
-    pub fn expose(&self, made_in_privacy: bool) {
-        if made_in_privacy || self.private.load(Ordering::Acquire) {
-            self.inner().words_tainted = true;
+    /// Marks that a component is about to be handed something made in privacy mode, or while it
+    /// stood, before the hand-over, so that an answer that does not come back cannot leave the
+    /// component holding it unmarked. The connection the component is on is marked too
+    /// ([`Self::words_withheld`]): the pump may have read what it needed before the link made that
+    /// connection, so that privacy mode having stood on it is not the only way it can be handed
+    /// something made in privacy mode.
+    ///
+    /// The call writes only to the per-binding marks and gives the binding no view. The mark carries
+    /// the connection the lane holds when it is made, so a caller that holds an older connection
+    /// stamps the newer one. A hand-over that comes before the component is registered is marked
+    /// too, and the mark stays when the binding's view is forgotten ([`Self::forget`]).
+    pub fn expose(&self, binding: BrokerBindingId, made_in_privacy: bool) {
+        if !(made_in_privacy || self.private.load(Ordering::Acquire)) {
+            return;
         }
+        let mut inner = self.inner();
+        inner.words_tainted = true;
+        let connection = inner.connection;
+        inner.marks.insert(binding, connection);
+    }
+
+    /// Returns true when the binding's component was handed something made in privacy mode, or while
+    /// it stood, on the connection it is registered on.
+    #[must_use]
+    pub fn is_marked(&self, binding: BrokerBindingId) -> bool {
+        self.inner().marks.contains_key(&binding)
     }
 
     /// Returns the number privacy mode's changes have reached.
@@ -1353,6 +1416,51 @@ impl ObservationLane {
         }
     }
 
+    /// Holds a binding's state, taken with the cursor it carries while privacy mode stood at
+    /// `epoch`, and trims the window to what the state covers. Nothing is held on a session that
+    /// cannot replay, nothing under privacy mode, nothing asked for before a change of it, and
+    /// nothing from a component that was handed something made in it. Returns false where nothing
+    /// was held: the state held before then stays, and nothing is trimmed.
+    pub fn hold(&self, binding: BrokerBindingId, held: Held, epoch: u64) -> bool {
+        let inner = self.inner();
+        // Read under the lock the fence takes, so that a fence is either before this or after it.
+        if !self.is_capturing()
+            || self.is_private()
+            || self.privacy_epoch() != epoch
+            || inner.marks.contains_key(&binding)
+            || !inner.views.contains_key(&binding)
+        {
+            return false;
+        }
+        self.windows().hold(binding, held)
+    }
+
+    /// Returns the state held for a binding and where it is restored at, where it was taken under
+    /// this package and this generation and the window holds every entry above it with no hole. A
+    /// state that cannot be completed is dropped, and its anchors with it. The state stays held
+    /// otherwise: a second loss of the runtime, during a replay, finds it.
+    pub fn restore_of(
+        &self,
+        binding: BrokerBindingId,
+        package_digest: kr_protocol::scalars::Digest256,
+        generation: u64,
+    ) -> Result<Restorable, NoRestore> {
+        self.windows()
+            .restore_of(binding, package_digest, generation)
+    }
+
+    /// Drops the state held for a binding and its anchors: the next recovery starts from the
+    /// baseline, and the next checkpoint starts a line of its own.
+    pub fn dispose_held(&self, binding: BrokerBindingId) {
+        self.windows().dispose_held(binding);
+    }
+
+    /// Returns how many states are held, and their bytes.
+    #[must_use]
+    pub fn states_held(&self) -> (usize, u64) {
+        self.windows().states()
+    }
+
     /// Returns what a binding's window holds now, for the reader and for the cases that look at it.
     #[must_use]
     pub fn window_of(&self, binding: BrokerBindingId) -> Option<WindowView> {
@@ -1365,6 +1473,8 @@ impl ObservationLane {
                 .collect(),
             holes: window.holes().to_vec(),
             charged: window.charged(),
+            native_anchor: window.anchor(Stream::Native).cloned(),
+            terminal_anchor: window.anchor(Stream::Terminal).cloned(),
         })
     }
 
@@ -1492,6 +1602,10 @@ pub struct WindowView {
     pub holes: Vec<super::window::Hole>,
     /// What the window is charged.
     pub charged: u64,
+    /// The last upstream frame the state held for the binding covers.
+    pub native_anchor: Option<Anchor>,
+    /// The last piece of terminal output the state held for the binding covers.
+    pub terminal_anchor: Option<Anchor>,
 }
 
 /// The observation lane's part in privacy mode.

@@ -26,12 +26,24 @@
 //!
 //! An entry is charged its payload, [`EVENT_ENVELOPE_BYTES`] and [`HANDLE_BYTES`] for each handle;
 //! the holes and the cursors of a binding are charged a fixed [`FIXED_BYTES`].
+//!
+//! # State held for a component that starts again
+//!
+//! A component's own state, taken with what it had consumed of each source, is held beside the
+//! window ([`Windows::hold`]), its own [`HELD_BYTES`] apart from the windows' budget. The window
+//! keeps an [`Anchor`] for the last event of each source the held state covers, apart from payloads,
+//! and deletes the payloads at or below it: a held state that is later dropped for room, or by a
+//! privacy change, takes its anchors with it, and the binding then starts from the baseline. A
+//! state is restorable ([`Windows::restore_of`]) only while the window holds every entry above its
+//! anchors and has no hole above them, source by source: nothing orders one source's events against
+//! the other's, so each has a through of its own.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kr_protocol::ids::{BrokerBindingId, SourceEventHandle};
+use kr_protocol::scalars::Digest256;
 
 use super::observation::{Entry, PIECE_BYTES, Source, Tally};
 use crate::plugin_observation::EVENT_ENVELOPE_BYTES;
@@ -56,6 +68,9 @@ pub const HANDLE_BYTES: u64 = 64;
 /// What a binding's holes and cursors are charged, however many there are.
 pub const FIXED_BYTES: u64 = 4 * 1024;
 
+/// The most state the worker holds for all its bindings together, apart from the windows.
+pub const HELD_BYTES: u64 = 8 * 1024 * 1024;
+
 /// The most holes a binding keeps. Past it the two oldest of one source are merged.
 pub const MAX_HOLES: usize = 64;
 
@@ -69,12 +84,90 @@ pub enum Stream {
 }
 
 impl Stream {
+    const fn index(self) -> usize {
+        match self {
+            Self::Native => 0,
+            Self::Terminal => 1,
+        }
+    }
+
     const fn budget(self) -> u64 {
         match self {
             Self::Native => NATIVE_BYTES,
             Self::Terminal => TERMINAL_BYTES,
         }
     }
+}
+
+/// Where an event stands: the sequence number of its entry and the piece of it, counted from nought.
+/// The two are ordered, and a span's pieces are the ones the entry's handles name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place {
+    /// The sequence number of the entry.
+    pub seq: u64,
+    /// The piece of it.
+    pub piece: usize,
+}
+
+/// The last event of one source that a held state covers, apart from the payloads of everything up
+/// to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Anchor {
+    /// Where the event stands.
+    pub place: Place,
+    /// How many pieces its entry has: a through on a piece but the last leaves the rest of the span
+    /// to be replayed.
+    pub pieces: usize,
+    /// The handle the event went out under.
+    pub handle: SourceEventHandle,
+}
+
+/// What a component had consumed of each source when its state was taken, by the handles the worker
+/// gave the events.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cursor {
+    /// The last upstream frame consumed, where one was.
+    pub native: Option<SourceEventHandle>,
+    /// The last piece of terminal output consumed, where one was.
+    pub terminal: Option<SourceEventHandle>,
+    /// Whether what was consumed is a prefix of what the component was offered.
+    pub clean: bool,
+}
+
+/// A component's state, held to be restored after the plugin runtime was lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// The package digest it was taken under.
+    pub package_digest: Digest256,
+    /// The source generation of the instance the component was registered in: state is never
+    /// restored into another generation.
+    pub generation: u64,
+    /// The state, as the component returned it.
+    pub state: Vec<u8>,
+    /// What the component had consumed when it returned it.
+    pub cursor: Cursor,
+}
+
+/// A held state and the positions it is restored at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restorable {
+    /// The state.
+    pub state: Vec<u8>,
+    /// The last upstream frame the state covers.
+    pub native: Option<SourceEventHandle>,
+    /// The last piece of terminal output the state covers.
+    pub terminal: Option<SourceEventHandle>,
+}
+
+/// Why no held state is restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRestore {
+    /// None is held: it was never taken, or was dropped for room or by a privacy change.
+    NoState,
+    /// It was taken under another package or another source generation.
+    Changed,
+    /// The window lost, or evicted, something above what the state covers.
+    Hole,
 }
 
 /// What a binding's window does not hold of one source: entries that were lost, evicted, too large
@@ -218,6 +311,10 @@ pub struct Window {
     native_bytes: u64,
     terminal_bytes: u64,
     native_frames: usize,
+    /// The last event of each source the held state covers, by source.
+    anchors: [Option<Anchor>; 2],
+    /// The oldest entry the binding's component was ever owed: nothing older is recorded.
+    floor: u64,
 }
 
 impl Window {
@@ -238,6 +335,89 @@ impl Window {
     #[must_use]
     pub fn holes(&self) -> &[Hole] {
         &self.holes
+    }
+
+    /// Returns the anchor of `stream`, where the held state covers an event of it.
+    #[must_use]
+    pub fn anchor(&self, stream: Stream) -> Option<&Anchor> {
+        self.anchors[stream.index()].as_ref()
+    }
+
+    /// Returns where the event `handle` names stands, and how many pieces its entry has: among the
+    /// entries held, or as the anchor of its source, which stays after the payloads are gone.
+    fn place_of(&self, stream: Stream, handle: &SourceEventHandle) -> Option<(Place, usize)> {
+        self.kept
+            .iter()
+            .filter(|kept| kept.stream() == stream)
+            .find_map(|kept| {
+                kept.handles
+                    .iter()
+                    .position(|held| held == handle)
+                    .map(|piece| {
+                        (
+                            Place {
+                                seq: kept.entry.seq(),
+                                piece,
+                            },
+                            kept.handles.len(),
+                        )
+                    })
+            })
+            .or_else(|| {
+                self.anchor(stream)
+                    .filter(|anchor| &anchor.handle == handle)
+                    .map(|anchor| (anchor.place, anchor.pieces))
+            })
+    }
+
+    /// Deletes what `gone` names and charges what is left.
+    fn drop_kept(&mut self, gone: impl Fn(&Kept) -> bool) {
+        self.kept.retain(|kept| !gone(kept));
+        self.native_bytes = 0;
+        self.terminal_bytes = 0;
+        self.native_frames = 0;
+        for kept in &self.kept {
+            match kept.stream() {
+                Stream::Native => {
+                    self.native_bytes = self.native_bytes.saturating_add(kept.charge);
+                    self.native_frames += 1;
+                }
+                Stream::Terminal => {
+                    self.terminal_bytes = self.terminal_bytes.saturating_add(kept.charge);
+                }
+            }
+        }
+    }
+
+    /// Sets the anchor of its source and deletes what it covers: the payloads of every entry of the
+    /// source at or below it (a span the through is inside of keeps its payload, and the pieces
+    /// after the through are replayed), and the holes wholly at or below it, which are part of the
+    /// state's own history.
+    fn trim(&mut self, stream: Stream, anchor: Anchor) {
+        let place = anchor.place;
+        self.drop_kept(|kept| {
+            kept.stream() == stream
+                && (kept.entry.seq() < place.seq
+                    || (kept.entry.seq() == place.seq && place.piece + 1 >= kept.handles.len()))
+        });
+        self.holes
+            .retain(|hole| hole.stream != stream || hole.last_seq > place.seq);
+        self.anchors[stream.index()] = Some(anchor);
+    }
+
+    /// Returns true when a hole stands above what the held state covers of `stream`, or the state
+    /// covers nothing of it and a hole stands at all. A hole that bounds the entry the through is
+    /// inside of, or a later one, stops it: entries inside the interval may be the ones missing.
+    fn lost_above(&self, stream: Stream) -> bool {
+        let anchor = self.anchor(stream);
+        self.holes.iter().any(|hole| {
+            hole.stream == stream
+                && anchor.is_none_or(|anchor| {
+                    hole.last_seq > anchor.place.seq
+                        || (hole.last_seq == anchor.place.seq
+                            && anchor.place.piece + 1 < anchor.pieces)
+                })
+        })
     }
 
     fn record(&mut self, hole: Hole) {
@@ -342,11 +522,15 @@ impl Window {
     }
 }
 
-/// The windows of every binding, and the batches in flight that are charged beside them.
+/// The windows of every binding, the state held for each, and the batches in flight that are
+/// charged beside the windows.
 #[derive(Debug, Default)]
 pub struct Windows {
     per: BTreeMap<BrokerBindingId, Window>,
     batch: Arc<AtomicU64>,
+    held: BTreeMap<BrokerBindingId, Held>,
+    held_order: VecDeque<BrokerBindingId>,
+    held_bytes: u64,
 }
 
 impl Windows {
@@ -397,6 +581,10 @@ impl Windows {
     ) {
         let kept = Kept::new(entry, handles);
         let window = self.per.entry(binding).or_default();
+        // Older than anything the component was owed: nothing reads it.
+        if entry.seq() < window.floor {
+            return;
+        }
         if !recordable || kept.charge > kept.stream().budget() {
             window.record(Hole::of_entry(&kept));
             return;
@@ -408,10 +596,136 @@ impl Windows {
 
     /// Records what the lane lost of `stream` for `binding` as a hole.
     pub fn lose(&mut self, binding: BrokerBindingId, stream: Stream, loss: Tally) {
-        self.per
-            .entry(binding)
-            .or_default()
-            .record(Hole::of_loss(stream, loss));
+        let hole = Hole::of_loss(stream, loss);
+        let window = self.per.entry(binding).or_default();
+        if hole.last_seq < window.floor {
+            return;
+        }
+        window.record(hole);
+    }
+
+    /// The bytes and the number of the states held.
+    #[must_use]
+    pub fn states(&self) -> (usize, u64) {
+        (self.held.len(), self.held_bytes)
+    }
+
+    /// Drops the state held for a binding, and its anchors where `clear_anchors` says.
+    fn drop_held_of(&mut self, binding: BrokerBindingId, clear_anchors: bool) {
+        if let Some(held) = self.held.remove(&binding) {
+            self.held_bytes = self.held_bytes.saturating_sub(held.state.len() as u64);
+        }
+        self.held_order.retain(|queued| *queued != binding);
+        if clear_anchors && let Some(window) = self.per.get_mut(&binding) {
+            window.anchors = [None, None];
+        }
+    }
+
+    /// Drops the state held for a binding, and with it the anchors: the payloads below them are
+    /// gone, so nothing is restored from the window until a later checkpoint starts a new line.
+    pub fn dispose_held(&mut self, binding: BrokerBindingId) {
+        self.drop_held_of(binding, true);
+    }
+
+    /// Holds a binding's state, taken with the cursor it carries, and trims the window to it.
+    ///
+    /// Returns false, and changes nothing, where the state is larger than [`HELD_BYTES`], the
+    /// cursor is not a prefix, a handle of it is not one the window holds or anchors, or it stands
+    /// below what the state held now covers: the state held before stays, with the payloads it
+    /// needs. Where it is held, the states of other bindings that no longer fit are dropped, the
+    /// oldest first, and their anchors with them.
+    pub fn hold(&mut self, binding: BrokerBindingId, held: Held) -> bool {
+        let size = held.state.len() as u64;
+        if size > HELD_BYTES || !held.cursor.clean {
+            return false;
+        }
+        let window = self.per.entry(binding).or_default();
+        let mut anchors: [Option<Anchor>; 2] = [None, None];
+        for (stream, handle) in [
+            (Stream::Native, held.cursor.native.as_ref()),
+            (Stream::Terminal, held.cursor.terminal.as_ref()),
+        ] {
+            let old = window.anchor(stream);
+            anchors[stream.index()] = match handle {
+                // The state covers nothing of this source: the held one cannot have covered more.
+                None if old.is_some() => return false,
+                None => None,
+                Some(handle) => {
+                    let Some((place, pieces)) = window.place_of(stream, handle) else {
+                        return false;
+                    };
+                    if old.is_some_and(|old| place < old.place) {
+                        return false;
+                    }
+                    Some(Anchor {
+                        place,
+                        pieces,
+                        handle: handle.clone(),
+                    })
+                }
+            };
+        }
+        for (stream, anchor) in [Stream::Native, Stream::Terminal].into_iter().zip(anchors) {
+            if let Some(anchor) = anchor {
+                window.trim(stream, anchor);
+            }
+        }
+        self.drop_held_of(binding, false);
+        while self.held_bytes.saturating_add(size) > HELD_BYTES {
+            let Some(oldest) = self.held_order.front().copied() else {
+                break;
+            };
+            self.drop_held_of(oldest, true);
+        }
+        self.held_bytes = self.held_bytes.saturating_add(size);
+        self.held_order.push_back(binding);
+        self.held.insert(binding, held);
+        true
+    }
+
+    /// Returns the state held for a binding and where it is restored at, if it was taken under this
+    /// package and this generation and the window holds everything above it. A state that fails
+    /// either test is dropped, and its anchors: it can never be completed.
+    ///
+    /// The state stays held: a second loss of the runtime during a replay finds it.
+    pub fn restore_of(
+        &mut self,
+        binding: BrokerBindingId,
+        package_digest: Digest256,
+        generation: u64,
+    ) -> Result<Restorable, NoRestore> {
+        let Some(held) = self.held.get(&binding) else {
+            return Err(NoRestore::NoState);
+        };
+        if held.package_digest != package_digest || held.generation != generation {
+            self.drop_held_of(binding, true);
+            return Err(NoRestore::Changed);
+        }
+        let restorable = Restorable {
+            state: held.state.clone(),
+            native: held.cursor.native.clone(),
+            terminal: held.cursor.terminal.clone(),
+        };
+        let lost = self.per.get(&binding).is_none_or(|window| {
+            window.lost_above(Stream::Native) || window.lost_above(Stream::Terminal)
+        });
+        if lost {
+            self.drop_held_of(binding, true);
+            return Err(NoRestore::Hole);
+        }
+        Ok(restorable)
+    }
+
+    /// Starts a binding's component afresh at `floor`: the state held for it, its anchors, and
+    /// everything the window holds below `floor` are of no use to a component built from the
+    /// broker's records at that point, and nothing older is recorded from now on.
+    pub fn start_over(&mut self, binding: BrokerBindingId, floor: u64) {
+        self.drop_held_of(binding, false);
+        let window = self.per.entry(binding).or_default();
+        window.anchors = [None, None];
+        window.floor = window.floor.max(floor);
+        window.drop_kept(|kept| kept.entry.seq() < floor);
+        window.holes.retain(|hole| hole.last_seq >= floor);
     }
 
     /// Evicts until the windows and the batches in flight are inside [`WINDOWS_BYTES`]: terminal
@@ -441,17 +755,28 @@ impl Windows {
         }
     }
 
-    /// Drops the window of a binding.
+    /// Drops the window of a binding, and the state held for it.
     pub fn forget(&mut self, binding: BrokerBindingId) {
+        self.drop_held_of(binding, false);
         self.per.remove(&binding);
     }
 
-    /// Keeps the windows of the bindings in `wanted` and drops the rest.
+    /// Keeps the windows and the held states of the bindings in `wanted` and drops the rest.
     pub fn retain(&mut self, wanted: &std::collections::BTreeSet<BrokerBindingId>) {
+        let gone: Vec<BrokerBindingId> = self
+            .held
+            .keys()
+            .filter(|binding| !wanted.contains(binding))
+            .copied()
+            .collect();
+        for binding in gone {
+            self.drop_held_of(binding, false);
+        }
         self.per.retain(|binding, _| wanted.contains(binding));
     }
 
-    /// Empties every window and returns how many entries and bytes it held.
+    /// Empties every window and every held state, and returns how many entries and states, and
+    /// how many bytes, they held.
     pub fn clear(&mut self) -> (u64, u64) {
         let mut records = 0u64;
         let mut bytes = 0u64;
@@ -465,7 +790,12 @@ impl Windows {
                     .fold(0, u64::saturating_add),
             );
         }
+        records = records.saturating_add(self.held.len() as u64);
+        bytes = bytes.saturating_add(self.held_bytes);
         self.per.clear();
+        self.held.clear();
+        self.held_order.clear();
+        self.held_bytes = 0;
         (records, bytes)
     }
 }

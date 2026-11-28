@@ -320,7 +320,7 @@ impl Broker {
         // The connection's words are withheld before the hand-over, not after the answer: a call
         // that is written and then times out may still have been read, and a request made in
         // privacy mode stays made in it.
-        self.observation.expose(request.private);
+        self.observation.expose(request.binding_id, request.private);
         let called = client
             .encode(
                 BindingId::new(request.binding_id.get()),

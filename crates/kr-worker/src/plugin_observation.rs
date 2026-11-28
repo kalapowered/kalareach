@@ -338,7 +338,7 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
         }
         // The connection's words are withheld before the hand-over, not after the answer: a
         // delivery that is written and then times out may still be observed.
-        lane.expose(entry.private);
+        lane.expose(binding, entry.private);
         match &entry.source {
             Source::Native(frame) => {
                 deliver_frame(
@@ -441,7 +441,7 @@ async fn rebuild(
             }
             // The connection's words are withheld before the hand-over, not after the answer, and
             // for the privacy state the request was recorded in.
-            lane.expose(given.private);
+            lane.expose(binding, given.private);
             let answer = client.deliver(service_id(binding), &given.event).await;
             if !current(broker, &client) {
                 return;

@@ -21,7 +21,9 @@ use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
     Entry, NativeFrame, ObservationLane, ObservationPrivacy, Outage, Tally,
 };
-use kr_worker::broker::window::{FIXED_BYTES, Hole, Stream, WINDOWS_BYTES};
+use kr_worker::broker::window::{
+    Cursor, FIXED_BYTES, Held, Hole, NoRestore, Stream, WINDOWS_BYTES,
+};
 use kr_worker::privacy::{PrivacyGeneration, PrivacySubsystem};
 
 /// A span of terminal output of `bytes` bytes.
@@ -216,13 +218,13 @@ fn kr_req_24_27_the_runtimes_words_are_withheld_for_the_life_of_a_connection_pri
     // Handing a component something made in privacy mode taints the connection it goes on, however
     // the pump and the link interleaved: the pump may have read what it needed before the link made
     // this connection, and hands the entry over after.
-    lane.expose(true);
+    lane.expose(binding_of(1), true);
     assert!(
         lane.words_withheld(),
         "private content reached a connection that was not withheld"
     );
     lane.began_connection();
-    lane.expose(false);
+    lane.expose(binding_of(1), false);
     assert!(
         !lane.words_withheld(),
         "a hand-over of something not made in privacy mode, with it off, withholds nothing"
@@ -990,4 +992,232 @@ fn kr_req_24_24_a_batch_in_flight_is_charged_beside_the_windows_and_never_evicte
     drop(batch);
     assert_eq!(privacy.outstanding(), Ok(0));
     assert_eq!(lane.batches_in_flight(), 0);
+}
+
+/// A state of `bytes` bytes, taken under the package and generation the cases restore into, with
+/// what the component had consumed of each source.
+fn held_at(
+    native: Option<SourceEventHandle>,
+    terminal: Option<SourceEventHandle>,
+    bytes: usize,
+) -> Held {
+    Held {
+        package_digest: Digest256::from_bytes([7; 32]),
+        generation: 3,
+        state: vec![1; bytes],
+        cursor: Cursor {
+            native,
+            terminal,
+            clean: true,
+        },
+    }
+}
+
+/// The handle the first piece of the entry `seq` went out under.
+fn handle_of(lane: &ObservationLane, binding: BrokerBindingId, seq: u64) -> SourceEventHandle {
+    lane.window_of(binding)
+        .and_then(|window| {
+            window
+                .kept
+                .into_iter()
+                .find(|(held, ..)| *held == seq)
+                .and_then(|(_, _, handles)| handles.into_iter().next())
+        })
+        .expect("the window holds the entry")
+}
+
+/// A lane of a session that can replay, with `binding` registered and ready.
+fn ready_lane(binding: BrokerBindingId) -> ObservationLane {
+    let lane = replaying_lane();
+    lane.set_ready(binding, lane.connection());
+    lane
+}
+
+/// KR-REQ-24.24: two checkpoints with an unchanged upstream position and only terminal output between
+/// them are no false gap. The first trims the frame it covers, and its anchor stays, so that the
+/// second still finds the position it names.
+#[test]
+fn kr_req_24_24_a_second_checkpoint_at_the_same_position_finds_its_anchor() {
+    let binding = binding_of(60);
+    let lane = ready_lane(binding);
+    let frame = offer_news(&lane, &[binding], 100);
+    let first_span = offer_span(&lane, &[binding], 100);
+    let at = handle_of(&lane, binding, frame.seq());
+    let epoch = lane.privacy_epoch();
+
+    assert!(lane.hold(binding, held_at(Some(at.clone()), None, 10), epoch));
+    assert_eq!(
+        kept_seqs(&lane, binding),
+        vec![first_span.seq()],
+        "what the state covers is trimmed"
+    );
+    let view = lane.window_of(binding).expect("a window");
+    assert_eq!(view.native_anchor.expect("an anchor").handle, at);
+
+    let second_span = offer_span(&lane, &[binding], 100);
+    assert!(
+        lane.hold(binding, held_at(Some(at), None, 12), epoch),
+        "the position the frame had is still known after its payload went"
+    );
+    assert_eq!(
+        kept_seqs(&lane, binding),
+        vec![first_span.seq(), second_span.seq()]
+    );
+    assert!(holes_of(&lane, binding).is_empty(), "a trim is no hole");
+    let restorable = lane
+        .restore_of(binding, Digest256::from_bytes([7; 32]), 3)
+        .expect("the window holds everything above the position");
+    assert_eq!(
+        restorable.state.len(),
+        12,
+        "the newer state is the held one"
+    );
+}
+
+/// KR-REQ-24.24: a checkpoint that is not held trims nothing: privacy mode changed after it was
+/// asked for, the component was handed something made in privacy mode, the cursor is not a prefix
+/// or names an event the window never held. The state held before stays.
+#[test]
+fn kr_req_24_24_a_checkpoint_that_is_not_held_trims_nothing() {
+    let binding = binding_of(61);
+    let lane = ready_lane(binding);
+    let frame = offer_news(&lane, &[binding], 100);
+    let later = offer_news(&lane, &[binding], 100);
+    let at = handle_of(&lane, binding, frame.seq());
+    let epoch = lane.privacy_epoch();
+
+    lane.set_private(true);
+    lane.set_private(false);
+    assert!(
+        !lane.hold(binding, held_at(Some(at.clone()), None, 10), epoch),
+        "asked for before a change of privacy mode"
+    );
+    assert_eq!(kept_seqs(&lane, binding), vec![frame.seq(), later.seq()]);
+    assert!(lane.window_of(binding).unwrap().native_anchor.is_none());
+
+    let epoch = lane.privacy_epoch();
+    let not_a_prefix = Held {
+        cursor: Cursor {
+            clean: false,
+            ..held_at(Some(at.clone()), None, 10).cursor
+        },
+        ..held_at(None, None, 10)
+    };
+    assert!(!lane.hold(binding, not_a_prefix, epoch));
+    let never_offered = SourceEventHandle::new("src-never").unwrap();
+    assert!(!lane.hold(binding, held_at(Some(never_offered), None, 10), epoch));
+    assert_eq!(kept_seqs(&lane, binding), vec![frame.seq(), later.seq()]);
+
+    assert!(lane.hold(binding, held_at(Some(at.clone()), None, 10), epoch));
+    assert_eq!(kept_seqs(&lane, binding), vec![later.seq()]);
+
+    // Handed something made in privacy mode: no state is taken from it until it starts again, and
+    // the state held before stays with what it needs.
+    let third = offer_news(&lane, &[binding], 100);
+    lane.expose(binding, true);
+    let newer = handle_of(&lane, binding, later.seq());
+    assert!(!lane.hold(binding, held_at(Some(newer), None, 20), epoch));
+    assert_eq!(kept_seqs(&lane, binding), vec![later.seq(), third.seq()]);
+    assert_eq!(
+        lane.restore_of(binding, Digest256::from_bytes([7; 32]), 3)
+            .expect("the first state stays")
+            .state
+            .len(),
+        10
+    );
+}
+
+/// KR-REQ-24.24: what the window evicts above what a state covers is a hole, and the state can no
+/// longer be completed: it is dropped with its anchors. What is trimmed at or below is no hole. A
+/// state taken under another package or generation is dropped too.
+#[test]
+fn kr_req_24_24_an_eviction_above_the_position_ends_the_state_and_a_trim_does_not() {
+    let binding = binding_of(62);
+    let lane = ready_lane(binding);
+    let frame = offer_news(&lane, &[binding], 100);
+    let at = handle_of(&lane, binding, frame.seq());
+    let epoch = lane.privacy_epoch();
+    assert!(lane.hold(binding, held_at(Some(at), None, 10), epoch));
+    assert!(holes_of(&lane, binding).is_empty(), "a trim is no hole");
+
+    offer_span(&lane, &[binding], MEBIBYTE);
+    offer_span(&lane, &[binding], MEBIBYTE);
+    assert!(
+        lane.restore_of(binding, Digest256::from_bytes([7; 32]), 3)
+            .is_ok(),
+        "everything above the position is still held"
+    );
+    offer_span(&lane, &[binding], MEBIBYTE);
+    offer_span(&lane, &[binding], MEBIBYTE);
+    assert_eq!(holes_of(&lane, binding).len(), 1, "the oldest span went");
+    assert_eq!(
+        lane.restore_of(binding, Digest256::from_bytes([7; 32]), 3),
+        Err(NoRestore::Hole)
+    );
+    assert_eq!(lane.states_held(), (0, 0));
+    assert!(lane.window_of(binding).unwrap().native_anchor.is_none());
+
+    // Another generation of the source: the state is not this component's to restore.
+    let again = offer_news(&lane, &[binding], 100);
+    let at = handle_of(&lane, binding, again.seq());
+    assert!(lane.hold(binding, held_at(Some(at), None, 10), epoch));
+    assert_eq!(
+        lane.restore_of(binding, Digest256::from_bytes([7; 32]), 4),
+        Err(NoRestore::Changed)
+    );
+    assert_eq!(lane.states_held(), (0, 0));
+}
+
+/// KR-REQ-24.24: a state held for one binding that no longer fits when another binding's is held
+/// is dropped, oldest first, and its anchors with it: its next recovery starts from the baseline,
+/// and its next checkpoint starts a line of its own that can be restored.
+#[test]
+fn kr_req_24_24_a_state_dropped_for_room_takes_its_anchors_with_it() {
+    let (a, b) = (binding_of(63), binding_of(64));
+    let lane = replaying_lane();
+    lane.set_ready(a, lane.connection());
+    lane.set_ready(b, lane.connection());
+    let first = offer_news(&lane, &[a, b], 100);
+    let epoch = lane.privacy_epoch();
+    let five = 5 * MEBIBYTE;
+    assert!(lane.hold(
+        a,
+        held_at(Some(handle_of(&lane, a, first.seq())), None, five),
+        epoch
+    ));
+    assert!(lane.window_of(a).unwrap().native_anchor.is_some());
+    assert!(lane.hold(
+        b,
+        held_at(Some(handle_of(&lane, b, first.seq())), None, five),
+        epoch
+    ));
+
+    assert_eq!(
+        lane.restore_of(a, Digest256::from_bytes([7; 32]), 3),
+        Err(NoRestore::NoState)
+    );
+    assert!(lane.window_of(a).unwrap().native_anchor.is_none());
+    assert_eq!(lane.states_held(), (1, five as u64));
+    assert!(
+        lane.restore_of(b, Digest256::from_bytes([7; 32]), 3)
+            .is_ok(),
+        "the binding whose state fits keeps it"
+    );
+
+    // The old position no longer maps for the first binding; a later one does.
+    assert!(!lane.hold(
+        a,
+        held_at(Some(SourceEventHandle::new("src-old").unwrap()), None, 10),
+        epoch
+    ));
+    let next = offer_news(&lane, &[a], 100);
+    assert!(lane.hold(
+        a,
+        held_at(Some(handle_of(&lane, a, next.seq())), None, 10),
+        epoch
+    ));
+    assert!(
+        lane.restore_of(a, Digest256::from_bytes([7; 32]), 3)
+            .is_ok()
+    );
 }
