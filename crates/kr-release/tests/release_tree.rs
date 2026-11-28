@@ -242,9 +242,12 @@ fn drain(mut pipe: impl std::io::Read + Send + 'static) -> Read {
     receiver
 }
 
+/// How the runner reads whether a program has ended: the answer, or why none can be had.
+type State<'a> = &'a dyn Fn(rustix::process::Pid) -> Result<bool, rustix::io::Errno>;
+
 /// Whether the program has ended, without collecting it. An ended program that nobody has
 /// collected still owns its identifier, and with it the identifier of the group it leads.
-fn has_ended(program: rustix::process::Pid, step: &str) -> bool {
+fn program_state(program: rustix::process::Pid) -> Result<bool, rustix::io::Errno> {
     use rustix::io::Errno;
     use rustix::process::{WaitId, WaitIdOptions, waitid};
     loop {
@@ -252,9 +255,9 @@ fn has_ended(program: rustix::process::Pid, step: &str) -> bool {
             WaitId::Pid(program),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
-            Ok(state) => return state.is_some(),
+            Ok(state) => return Ok(state.is_some()),
             Err(Errno::INTR) => {}
-            Err(error) => panic!("{step}: the state of the program: {error}"),
+            Err(error) => return Err(error),
         }
     }
 }
@@ -343,6 +346,18 @@ fn end_group(
 /// descendant still holds after the program has ended, fails the step, and the failure comes back
 /// naming it once the group is ended. This is the one bounded runner of this file.
 fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
+    run_step(command, bound, step, &program_state, true)
+}
+
+/// [`bounded_result`] with the two things a case of the runner's own failure paths replaces: how the
+/// program's state is read, and whether a group is signalled at all.
+fn run_step(
+    command: &mut Command,
+    bound: Duration,
+    step: &str,
+    state: State,
+    _signalling: bool,
+) -> Result<Output, String> {
     use std::os::unix::process::CommandExt as _;
     let mut child = command
         .process_group(0)
@@ -366,8 +381,12 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
     let deadline = Instant::now() + bound;
     let mut ended = None;
     let failure = 'wait: loop {
-        if ended.is_none() && has_ended(group, step) {
-            ended = Some(Instant::now());
+        if ended.is_none() {
+            match state(group) {
+                Ok(true) => ended = Some(Instant::now()),
+                Ok(false) => {}
+                Err(error) => panic!("{step}: the state of the program: {error}"),
+            }
         }
         for (receiver, bytes) in &mut streams {
             if bytes.is_none()
@@ -1688,6 +1707,154 @@ fn a_step_that_ends_cleanly_leaves_no_descendant_to_write_late() {
     assert!(
         !late.exists(),
         "a descendant of the step that ended at 0 was still running after the step returned"
+    );
+}
+
+/// Runs `command` as the step `name` under [`run_step`] on a thread of its own and gives back what
+/// it returned. A panic of the runner comes back as a failure of its own, so that a case that holds
+/// the runner to a returned failure fails at its own assertion.
+fn run_apart(
+    mut command: Command,
+    name: &'static str,
+    bound: Duration,
+    state: impl Fn(rustix::process::Pid) -> Result<bool, rustix::io::Errno> + Send + 'static,
+    signalling: bool,
+) -> mpsc::Receiver<Result<(), String>> {
+    let (sender, outcome) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_step(&mut command, bound, name, &state, signalling)
+        }));
+        let _ = sender.send(match run {
+            Ok(run) => run.map(|_| ()),
+            Err(_) => Err(format!("{name}: the runner panicked")),
+        });
+    });
+    outcome
+}
+
+/// Whether `path` exists within `within`.
+fn appears(path: &Path, within: Duration) -> bool {
+    let by = Instant::now() + within;
+    while !path.exists() {
+        if Instant::now() >= by {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// A step whose program's state cannot be read no longer has a number that is known to name its own
+/// group, so the runner signals no group: it ends the program through its own handle, collects it
+/// within a bound, and returns the failure instead of panicking before the program is ended. What
+/// the program started is left alone, and the case sees it write a file two seconds on. This case
+/// ends a process, so it runs only in a process namespace of its own and elsewhere passes after a
+/// line that says it did not run.
+#[test]
+fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_failure() {
+    const CASE: &str =
+        "a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_failure";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let directory = tempfile::tempdir().expect("a directory");
+    let ready = directory.path().join("ready");
+    let late = directory.path().join("late");
+    // The descendant holds no output and writes `late` after two seconds. The program is `sleep`
+    // in place of the shell, so ending it through its handle ends nothing else.
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "-c",
+            r#"( sleep 2; echo late > "$1" ) >/dev/null 2>&1 & touch "$2"; exec sleep 1000000"#,
+            "bash",
+        ])
+        .args([&late, &ready]);
+    // The state of the program cannot be read once the descendant is started.
+    let outcome = run_apart(
+        command,
+        "the unreadable step",
+        STEP_BOUND,
+        move |_| {
+            if ready.exists() {
+                Err(rustix::io::Errno::CHILD)
+            } else {
+                Ok(false)
+            }
+        },
+        true,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        appears(&late, Duration::from_secs(10)),
+        "what the step started was ended although the state of its program could not be read"
+    );
+    assert!(
+        run.is_err(),
+        "a step whose state could not be read was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the unreadable step")
+            && message.contains("the state of the program could not be read"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("its group was not signalled"),
+        "{message}"
+    );
+}
+
+/// A step run where no group may be signalled fails at its bound like any other and ends its
+/// program through its handle alone: a descendant that holds the output past the grace writes its
+/// file, and the failure says that no group was signalled. This is the form in which a step runs
+/// outside a process namespace of its own, so this case shows it inside one. It ends a process, so
+/// it runs only there and elsewhere passes after a line that says it did not run.
+#[test]
+fn a_step_run_without_signalling_a_group_leaves_what_it_started_and_says_so() {
+    const CASE: &str = "a_step_run_without_signalling_a_group_leaves_what_it_started_and_says_so";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let directory = tempfile::tempdir().expect("a directory");
+    let late = directory.path().join("late");
+    // The program ends at once. A descendant holds the output for twelve seconds, past the grace,
+    // and then writes `late` and ends, which closes the output.
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", r#"( sleep 12; echo late > "$1" ) & exit 0"#, "bash"])
+        .arg(&late);
+    let outcome = run_apart(
+        command,
+        "the unsignalled step",
+        STEP_BOUND,
+        program_state,
+        false,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        appears(&late, Duration::from_secs(5)),
+        "what the step started was ended although no group was to be signalled"
+    );
+    assert!(
+        run.is_err(),
+        "a step whose descendant held its output was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the unsignalled step") && message.contains("still held its output"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("its group was not signalled"),
+        "{message}"
     );
 }
 
