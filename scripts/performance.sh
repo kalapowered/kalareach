@@ -139,26 +139,24 @@ echo
 # they recorded is appended to the files of the directory that the caller named as soon as each
 # measurement ends, so that a run that a time-out or a cancel cuts keeps the records of every
 # measurement that had ended. The exit trap appends what the cut one had recorded when the script
-# ends of its own accord or by TERM or INT, and so does the end of the survivor check, before the
-# run root goes. KILL runs no trap, and HUP may not run it under a newer bash, which can end the
-# script first: the cut measurement's records then stay in the run root.
+# ends of its own accord or by TERM, and so does the end of the survivor check, before the run
+# root goes. INT and HUP have traps of their own that end the script, so the exit trap runs for
+# them under every bash: a newer bash can end the script on HUP before it runs the exit trap. KILL
+# runs no trap: the cut measurement's records then stay in the run root.
 #
-# The run root is made under the temporary variable as it is written. A written value that holds a
-# backslash or is relative is a mistake that the readers pass over, but this line does not: the run
-# root, and so the children's evidence directory, then stand where their readers refuse them, and
-# each measurement fails with the reader's words and records nothing. A relative value is read from
-# the repository root, where this script runs, and ends it at once where no such folder is there.
-# Where the caller names an evidence directory under another root, a value that names the top of a
-# file system still gets a run root under it, where the account can write there, and the children's
-# readers accept that folder, so their records wait in it until they are copied, and a KILL leaves
-# them there. Where no evidence directory is named, the reader refuses such a value before the run
-# root is made.
+# The run root is a directory that the reader makes for this run, in the temporary folder as the
+# reader reads and checks it. The reader runs in a subshell with the variable not set, so that it
+# makes a directory of its own and the caller's value stays as it is. A temporary folder that the
+# reader refuses (a relative one, or one that is no temporary root) ends this script here, with the
+# reader's words and before anything is made or started. The reader says that the run keeps its
+# evidence in the directory it made: that line names the run root, and, where the caller named no
+# directory, the line before it names the caller's.
 # Nothing is written outside the run root and the caller's directory.
 # shellcheck source=scripts/lib/artifacts-dir.sh
 . "$root/scripts/lib/artifacts-dir.sh"
 kr_artifacts_dir
 evidence="$kr_artifacts"
-run_root="$(mktemp -d "${TMPDIR:-/tmp}/kalareach-run.XXXXXX")"
+run_root="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || exit 1
 export TMPDIR="$run_root"
 run_evidence="$run_root/evidence"
 export KR_TEST_ARTIFACTS_DIR="$run_evidence"
@@ -184,12 +182,15 @@ keep_evidence() {
   done
 }
 trap keep_evidence EXIT
+# The exit trap runs for INT and HUP through these, whatever the shell's version does with the
+# signal by itself.
+trap 'exit 130' INT
+trap 'exit 129' HUP
 
 survivors() {
-  # By the root's own name, which mktemp made unique to this run, rather than by its whole path.
-  # Where TMPDIR ends in a slash, as it does on macOS, the path mktemp returns holds `//`, while a
-  # process that resolved its paths carries the physical path (/private/var/... on macOS) with
-  # single slashes, and neither form contains the other.
+  # By the root's own name, which the reader made unique to this run, rather than by its whole path:
+  # a process that resolved its paths carries the physical path (/private/var/... on macOS), which
+  # may not be the form this script holds.
   local name
   name="$(basename "$run_root")"
   pgrep -u "$(id -u)" -f "${name//./\\.}" 2>/dev/null | grep -v "^$$\$" || true

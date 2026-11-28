@@ -1,8 +1,9 @@
 //! Where `scripts/performance.sh` leaves the records of its measurements.
 //!
-//! The script gives its suites a temporary folder of its own, the run root, and the suites read the
-//! evidence directory through their own reader, which accepts a folder inside that temporary folder
-//! and inside `/tmp`. A directory that the caller named under the caller's own temporary folder is
+//! The script gives its suites a temporary folder of its own, the run root, which the shell reader
+//! makes for it, and the suites read the evidence directory through their own reader, which accepts
+//! a folder inside that temporary folder and inside `/tmp`. A directory that the caller named under
+//! the caller's own temporary folder is
 //! outside both, so the suites record under the run root and the script appends what they recorded
 //! to the caller's directory before the run root goes. Where no directory is named, the script
 //! makes one under the caller's temporary folder and says where it is.
@@ -14,10 +15,13 @@
 //!
 //! A run that a time-out or a cancel ends keeps what its measurements had recorded: each record
 //! reaches the caller's directory as soon as its measurement ends, and the script's exit trap
-//! appends what is left when the script ends of its own accord or by TERM or INT; KILL runs no
-//! trap, and HUP may not run it under a newer bash. These checks end a run inside a measurement, by
-//! TERM, which runs the trap, and by KILL, which does not, with a stand-in measurement that stops
-//! after it has recorded.
+//! appends what is left when the script ends of its own accord or by TERM, INT or HUP (the last two
+//! by traps of their own, so that a newer bash cannot end the script first); KILL runs no trap.
+//! These checks end a run inside a measurement, by TERM, INT and HUP, which run the trap, and by
+//! KILL, which does not, with a stand-in measurement that stops after it has recorded. A check that
+//! ends a run signals the process group of the script it started, by the script's own process
+//! number from its handle, so it runs where no other process of the machine is in reach: on the
+//! build host, in a process namespace of its own.
 //!
 //! Unix only: the script is a Unix shell script.
 
@@ -222,9 +226,44 @@ fn records_stand_at_the_place_the_script_prints_when_no_directory_is_named() {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|name| name.starts_with("kalareach-run."))
+        .filter(|name| name.starts_with("kr-test-artifacts."))
         .collect();
-    assert!(left.is_empty(), "the run root is left: {left:?}");
+    assert_eq!(
+        left,
+        [Path::new(place)
+            .file_name()
+            .expect("the place has a name")
+            .to_string_lossy()
+            .into_owned()],
+        "the run root is left beside the place of the records"
+    );
+}
+
+/// A temporary folder that the reader refuses ends the run with the reader's words, before a build
+/// or a measurement starts: the run root is made through the reader, which reads the folder as it
+/// reads every other one. The caller's directory is named under `/tmp`, which stays a root where the
+/// temporary folder is a relative one that no root holds.
+#[test]
+fn a_temporary_folder_the_reader_refuses_ends_the_run_with_the_readers_words() {
+    let temporary = tempfile::tempdir_in("/tmp").expect("a temporary folder");
+    let evidence = temporary.path().join("evidence");
+    std::fs::create_dir_all(&evidence).expect("the named directory");
+    let output = script(temporary.path(), Some(&evidence))
+        .env("TMPDIR", "a-folder-the-reader-refuses")
+        .output()
+        .expect("the script runs");
+    let words = String::from_utf8_lossy(&output.stderr);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{printed}\n{words}");
+    assert!(
+        words.contains("kr-artifacts: no directory of this run's own can be made for its evidence")
+            && words.contains("a-folder-the-reader-refuses"),
+        "the script does not end with the reader's words: {words}"
+    );
+    assert!(
+        !printed.contains("building the release profile"),
+        "the run went on past the refusal: {printed}"
+    );
 }
 
 /// A directory that the caller named under the caller's temporary folder, with a section in it
@@ -258,6 +297,40 @@ fn a_run_ended_by_a_signal_inside_a_measurement_keeps_what_the_measurement_recor
     let mut run = Held::start(temporary.path(), &evidence, 1);
     run.wait_until_held();
     run.end_by("TERM");
+    assert_eq!(
+        sections(&evidence.join("performance.md")),
+        1,
+        "the section that the first measurement recorded is in the caller's directory"
+    );
+}
+
+/// A run that INT cuts in the middle of a measurement keeps what that measurement had recorded,
+/// whatever the shell does with the signal where the script has no trap of its own for it. It
+/// signals a process group, so it runs only where nothing else is in reach.
+#[test]
+fn a_run_ended_by_int_inside_a_measurement_keeps_what_the_measurement_recorded() {
+    let temporary = tempfile::tempdir().expect("a temporary folder");
+    let evidence = temporary.path().join("evidence");
+    std::fs::create_dir_all(&evidence).expect("the named directory");
+    let mut run = Held::start(temporary.path(), &evidence, 1);
+    run.wait_until_held();
+    run.end_by("INT");
+    assert_eq!(
+        sections(&evidence.join("performance.md")),
+        1,
+        "the section that the first measurement recorded is in the caller's directory"
+    );
+}
+
+/// The same for HUP, which a newer bash can answer by ending the script before its exit trap runs.
+#[test]
+fn a_run_ended_by_hup_inside_a_measurement_keeps_what_the_measurement_recorded() {
+    let temporary = tempfile::tempdir().expect("a temporary folder");
+    let evidence = temporary.path().join("evidence");
+    std::fs::create_dir_all(&evidence).expect("the named directory");
+    let mut run = Held::start(temporary.path(), &evidence, 1);
+    run.wait_until_held();
+    run.end_by("HUP");
     assert_eq!(
         sections(&evidence.join("performance.md")),
         1,
