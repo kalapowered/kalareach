@@ -24,7 +24,7 @@
 //! the upstream waits on last, since the broker's records can rebuild it. An in-flight batch is
 //! never evicted: its bytes are held by the pump whatever the window keeps.
 //!
-//! An entry is charged its payload, [`EVENT_ENVELOPE_BYTES`] and [`HANDLE_BYTES`] for each handle;
+//! An entry is charged its payload, the pump's `EVENT_ENVELOPE_BYTES` and [`HANDLE_BYTES`] for each handle;
 //! the holes and the cursors of a binding are charged a fixed [`FIXED_BYTES`].
 //!
 //! # State held for a component that starts again
@@ -279,7 +279,7 @@ impl Hole {
 
     fn of_entry(kept: &Kept) -> Self {
         Self {
-            stream: kept.stream(),
+            stream: kept.stream_kept(),
             first_seq: kept.entry.seq(),
             last_seq: kept.entry.seq(),
             events: 1,
@@ -322,7 +322,7 @@ impl Kept {
 
     /// The source it came from.
     #[must_use]
-    pub fn stream(&self) -> Stream {
+    pub fn stream_kept(&self) -> Stream {
         stream_of(&self.entry)
     }
 
@@ -418,7 +418,7 @@ impl Window {
     fn place_of(&self, stream: Stream, handle: &SourceEventHandle) -> Option<(Place, usize)> {
         self.kept
             .iter()
-            .filter(|kept| kept.stream() == stream)
+            .filter(|kept| kept.stream_kept() == stream)
             .find_map(|kept| {
                 kept.handles
                     .iter()
@@ -447,7 +447,7 @@ impl Window {
         self.terminal_bytes = 0;
         self.native_frames = 0;
         for kept in &self.kept {
-            match kept.stream() {
+            match kept.stream_kept() {
                 Stream::Native => {
                     self.native_bytes = self.native_bytes.saturating_add(kept.charge);
                     self.native_frames += 1;
@@ -466,7 +466,7 @@ impl Window {
     fn trim(&mut self, stream: Stream, anchor: Anchor) {
         let place = anchor.place;
         self.drop_kept(|kept| {
-            kept.stream() == stream
+            kept.stream_kept() == stream
                 && (kept.entry.seq() < place.seq
                     || (kept.entry.seq() == place.seq && place.piece + 1 >= kept.handles.len()))
         });
@@ -531,7 +531,7 @@ impl Window {
     }
 
     fn insert(&mut self, kept: Kept) {
-        match kept.stream() {
+        match kept.stream_kept() {
             Stream::Native => {
                 self.native_bytes = self.native_bytes.saturating_add(kept.charge);
                 self.native_frames += 1;
@@ -549,10 +549,14 @@ impl Window {
         let at = self
             .kept
             .iter()
-            .position(|kept| kept.stream() == stream && !kept.entry.is_authoritative())
+            .position(|kept| kept.stream_kept() == stream && !kept.entry.is_authoritative())
             .or_else(|| {
                 requests
-                    .then(|| self.kept.iter().position(|kept| kept.stream() == stream))
+                    .then(|| {
+                        self.kept
+                            .iter()
+                            .position(|kept| kept.stream_kept() == stream)
+                    })
                     .flatten()
             })?;
         let kept = self.kept.remove(at)?;
@@ -582,10 +586,10 @@ impl Window {
     fn oldest(&self, stream: Stream, requests: bool) -> Option<u64> {
         self.kept
             .iter()
-            .find(|kept| kept.stream() == stream && !kept.entry.is_authoritative())
+            .find(|kept| kept.stream_kept() == stream && !kept.entry.is_authoritative())
             .or_else(|| {
                 requests
-                    .then(|| self.kept.iter().find(|kept| kept.stream() == stream))
+                    .then(|| self.kept.iter().find(|kept| kept.stream_kept() == stream))
                     .flatten()
             })
             .map(|kept| kept.entry.seq())
@@ -607,13 +611,13 @@ impl Windows {
     /// The bytes every window is charged, and the batches in flight.
     #[must_use]
     pub fn total(&self) -> u64 {
-        self.windows()
+        self.charged_to_windows()
             .saturating_add(self.batch.load(Ordering::Acquire))
     }
 
     /// The bytes every window is charged.
     #[must_use]
-    pub fn windows(&self) -> u64 {
+    pub fn charged_to_windows(&self) -> u64 {
         self.per
             .values()
             .map(Window::charged)
@@ -655,7 +659,7 @@ impl Windows {
         if entry.seq() < window.floor {
             return;
         }
-        if !recordable || kept.charge > kept.stream().budget() {
+        if !recordable || kept.charge > kept.stream_kept().budget() {
             window.record(Hole::of_entry(&kept));
             return;
         }
@@ -824,7 +828,7 @@ impl Windows {
         }
         let mut due: Vec<Piece> = Vec::new();
         for kept in &window.kept {
-            let stream = kept.stream();
+            let stream = kept.stream_kept();
             for (piece, handle) in kept.handles.iter().enumerate() {
                 let place = Place {
                     seq: kept.entry.seq(),

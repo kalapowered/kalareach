@@ -999,7 +999,7 @@ impl ObservationLane {
         view.ready_from = next;
         drop(inner);
         if self.is_capturing() {
-            self.windows().start_over(binding, next);
+            self.window_table().start_over(binding, next);
         }
         self.wake.notify_one();
     }
@@ -1061,7 +1061,7 @@ impl ObservationLane {
         // A fresh instance is built from the broker's records at `next`: no state held for the
         // binding, and nothing the window holds below it, is of any use to it.
         if self.is_capturing() {
-            self.windows().start_over(binding, next);
+            self.window_table().start_over(binding, next);
         }
         self.wake.notify_one();
     }
@@ -1190,7 +1190,7 @@ impl ObservationLane {
     /// [`Self::forget_unwanted`].
     pub fn forget(&self, binding: BrokerBindingId) {
         self.inner().views.remove(&binding);
-        self.windows().forget(binding);
+        self.window_table().forget(binding);
     }
 
     /// Forgets the view, the window and the held state of every binding that is not in `wanted`: a
@@ -1206,7 +1206,7 @@ impl ObservationLane {
             .retain(|binding, made| wanted.contains(binding) || *made >= connection);
         inner.views.retain(|binding, _| wanted.contains(binding));
         drop(inner);
-        self.windows().retain(wanted);
+        self.window_table().retain(wanted);
     }
 
     /// Returns a copy of a binding's view.
@@ -1461,7 +1461,7 @@ impl ObservationLane {
 
     // -- the windows --------------------------------------------------------------------------
 
-    fn windows(&self) -> std::sync::MutexGuard<'_, Windows> {
+    fn window_table(&self) -> std::sync::MutexGuard<'_, Windows> {
         self.windows
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1508,7 +1508,7 @@ impl ObservationLane {
     pub fn session_changed(&self, four: bool) {
         let capturing = four && self.writer_open();
         if self.capturing.swap(capturing, Ordering::AcqRel) && !capturing {
-            self.windows().clear();
+            self.window_table().clear();
         }
     }
 
@@ -1535,7 +1535,7 @@ impl ObservationLane {
         }
         let handles = super::window::mint(entry, fresh)?;
         let recordable = !entry.private && !self.is_private();
-        self.windows()
+        self.window_table()
             .capture(binding, entry, handles.clone(), recordable);
         Some(handles)
     }
@@ -1544,7 +1544,7 @@ impl ObservationLane {
     /// numbers of the entries the loss counts. Records nothing where the session cannot replay.
     pub fn lose_to_window(&self, binding: BrokerBindingId, stream: Stream, loss: Tally) {
         if self.is_capturing() && loss.events > 0 {
-            self.windows().lose(binding, stream, loss);
+            self.window_table().lose(binding, stream, loss);
         }
     }
 
@@ -1564,7 +1564,7 @@ impl ObservationLane {
         {
             return false;
         }
-        self.windows().hold(binding, held)
+        self.window_table().hold(binding, held)
     }
 
     /// Returns the state held for a binding and where it is restored at, where it was taken under
@@ -1577,14 +1577,14 @@ impl ObservationLane {
         package_digest: kr_protocol::scalars::Digest256,
         generation: u64,
     ) -> Result<Restorable, NoRestore> {
-        self.windows()
+        self.window_table()
             .restore_of(binding, package_digest, generation)
     }
 
     /// Returns where a replay of a binding's held state starts.
     #[must_use]
     pub fn replay_start(&self, binding: BrokerBindingId) -> Progress {
-        self.windows().replay_start(binding)
+        self.window_table().replay_start(binding)
     }
 
     /// Returns the next pieces of a replay of a binding's held state, and moves `progress` past
@@ -1596,30 +1596,30 @@ impl ObservationLane {
         progress: &mut Progress,
         limit: u64,
     ) -> Result<ReplayStep, Broken> {
-        self.windows().replay_step(binding, progress, limit)
+        self.window_table().replay_step(binding, progress, limit)
     }
 
     /// Drops the state held for a binding and its anchors: the next recovery starts from the
     /// baseline, and the next checkpoint starts a line of its own.
     pub fn dispose_held(&self, binding: BrokerBindingId) {
-        self.windows().dispose_held(binding);
+        self.window_table().dispose_held(binding);
     }
 
     /// Returns how many states are held, and their bytes.
     #[must_use]
     pub fn states_held(&self) -> (usize, u64) {
-        self.windows().states()
+        self.window_table().states()
     }
 
     /// Returns what a binding's window holds now, for the reader and for the cases that look at it.
     #[must_use]
     pub fn window_of(&self, binding: BrokerBindingId) -> Option<WindowView> {
-        let windows = self.windows();
+        let windows = self.window_table();
         let window = windows.of(binding)?;
         Some(WindowView {
             kept: window
                 .kept()
-                .map(|kept| (kept.entry.seq(), kept.stream(), kept.handles.clone()))
+                .map(|kept| (kept.entry.seq(), kept.stream_kept(), kept.handles.clone()))
                 .collect(),
             holes: window.holes().to_vec(),
             charged: window.charged(),
@@ -1631,8 +1631,8 @@ impl ObservationLane {
     /// Returns the bytes every window is charged, and the batches in flight beside them.
     #[must_use]
     pub fn window_bytes(&self) -> (u64, u64) {
-        let windows = self.windows();
-        (windows.windows(), windows.batch_bytes())
+        let windows = self.window_table();
+        (windows.charged_to_windows(), windows.batch_bytes())
     }
 
     /// Charges a batch of `bytes` that the pump holds in flight, beside the windows, until the
@@ -1640,7 +1640,7 @@ impl ObservationLane {
     /// windows give way, never the batch.
     #[must_use]
     pub fn begin_batch(&self, bytes: u64) -> Batch {
-        let mut windows = self.windows();
+        let mut windows = self.window_table();
         let batch = Batch::new(windows.batch_counter(), bytes);
         windows.fit_total();
         batch
@@ -1649,13 +1649,13 @@ impl ObservationLane {
     /// Empties every window, which privacy mode does when it is turned on, and returns how many
     /// entries and bytes they held.
     pub fn remove_windows(&self) -> (u64, u64) {
-        self.windows().clear()
+        self.window_table().clear()
     }
 
     /// Returns the bytes of the batches the pump holds in flight.
     #[must_use]
     pub fn batches_in_flight(&self) -> u64 {
-        self.windows().batch_bytes()
+        self.window_table().batch_bytes()
     }
 
     // -- checkpoints and replays --------------------------------------------------------------
@@ -1778,7 +1778,7 @@ impl ObservationLane {
         {
             inner.marks.remove(&binding);
         }
-        let start = self.windows().replay_start(binding);
+        let start = self.window_table().replay_start(binding);
         let epoch = self.privacy_epoch();
         let view = inner.views.entry(binding).or_default();
         // A replay that a loss of the runtime interrupted: what was passed over meanwhile is still
@@ -1869,10 +1869,9 @@ impl ObservationLane {
     fn proved(&self, binding: BrokerBindingId, replay: &Replay) -> bool {
         replay.done_at.is_some()
             && (replay.sent.frames + replay.sent.pieces == 0
-                || replay
-                    .consumed
-                    .as_ref()
-                    .is_some_and(|cursor| self.windows().proves(binding, &replay.last, cursor)))
+                || replay.consumed.as_ref().is_some_and(|cursor| {
+                    self.window_table().proves(binding, &replay.last, cursor)
+                }))
     }
 
     /// Returns true when the host's report covers the last piece the replay sent of each source.
@@ -1928,7 +1927,7 @@ impl ObservationLane {
         if !self.proved(binding, replay) {
             return Finish::Unproved;
         }
-        if self.windows().more_above(binding, &replay.progress) {
+        if self.window_table().more_above(binding, &replay.progress) {
             if let Some(replay) = view.replay.as_mut() {
                 replay.done_at = None;
             }
@@ -1956,7 +1955,7 @@ impl ObservationLane {
         view.outage.not_restored = Some(why);
         inner.resets.insert(binding);
         drop(inner);
-        self.windows().dispose_held(binding);
+        self.window_table().dispose_held(binding);
         self.link_wake.notify_one();
         self.wake.notify_one();
     }

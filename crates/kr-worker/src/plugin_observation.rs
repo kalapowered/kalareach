@@ -533,7 +533,7 @@ async fn rebuild(
 
 /// The event a replay sends for one piece of the window: the frame, or the piece of the span, under
 /// the handle it first went out under.
-fn event_of(piece: &Piece) -> ScopedSourceEvent {
+fn event_for_replay(piece: &Piece) -> ScopedSourceEvent {
     match &piece.entry.source {
         Source::Native(frame) => ScopedSourceEvent::new(
             piece.handle.clone(),
@@ -669,7 +669,7 @@ async fn replay(broker: &Broker, lane: &ObservationLane, binding: BrokerBindingI
             lane.abandon_replay(binding, NotRestored::Interrupted);
             return true;
         }
-        let event = event_of(piece);
+        let event = event_for_replay(piece);
         let cost = event.queue_bytes();
         if cost > free {
             room = false;
