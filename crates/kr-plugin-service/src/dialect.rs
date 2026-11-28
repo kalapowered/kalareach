@@ -3,9 +3,10 @@
 //! The client's own vocabulary is that of `/3`. Over a `/4` connection each request is turned into
 //! its `/4` frame as it is written, and each frame into the `/3` frame it comes to as it is read,
 //! so everything above the connection reads the same answers and notices whichever protocol the
-//! host speaks. A `/4` member the client has no use for is read and dropped: the position a
-//! checkpoint states, the report of what an instance consumed, the events a gap lost and the
-//! generation of a fault. A notice that names a registration the host refused or removed is dropped
+//! host speaks, and what the fourth protocol adds travels beside the frame of `/3`: the position a
+//! checkpoint states and the record a restore leaves, the position a restore is given, the report
+//! of what an instance consumed, and a fault's event and generation. The events a gap lost are
+//! dropped. A notice that names a registration the host refused or removed is dropped
 //! too, since it belongs to an attempt the host did not keep. A notice of a registration whose
 //! answer has not been read is kept, since the host can write it before the answer, unless the
 //! answer to a removal written since has been read. Once its answer is read, a notice is kept only if
@@ -17,9 +18,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kr_protocol::scalars::Uuid;
 
+use crate::notices::{Beyond, ConsumedReport};
 use crate::protocol::{CallValue, Frame, Notice, Request, RequestBody, ResponseBody};
 use crate::protocol4::{
-    BindingRegistration4, CallValue4, Frame4, Notice4, Request4, RequestBody4, ResponseBody4,
+    BindingRegistration4, CallValue4, Consumed, Frame4, Notice4, RecordState, Request4,
+    RequestBody4, ResponseBody4, Through,
 };
 
 /// The next registration number. One counter for the life of the process: a registration of a
@@ -55,6 +58,11 @@ struct Held {
     removing: HashMap<u64, Removal>,
     /// The number of the latest registration written, which orders every request against a removal.
     latest: u64,
+    /// The restores written whose answers have not been read, by the request that carries each.
+    restoring: HashMap<u64, Uuid>,
+    /// How many restores the host has answered for each binding, in the order the answers were
+    /// read.
+    restores: HashMap<Uuid, u32>,
 }
 
 /// A registration written and not yet answered.
@@ -118,6 +126,22 @@ impl Registrations {
         }
     }
 
+    /// Notes that request `request_id` restores a binding's state.
+    fn restore(&self, request_id: u64, binding_id: Uuid) {
+        if let Ok(mut held) = self.0.lock() {
+            held.restoring.insert(request_id, binding_id);
+        }
+    }
+
+    /// How many restores the host has answered for the binding so far.
+    fn restores_of(&self, binding_id: Uuid) -> u32 {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|held| held.restores.get(&binding_id).copied())
+            .unwrap_or(0)
+    }
+
     /// Settles what the host's answer to request `reply_to` decides about registrations.
     ///
     /// A registration answered as registered is the binding's, unless a removal written after it
@@ -129,7 +153,19 @@ impl Registrations {
         let Ok(mut held) = self.0.lock() else {
             return;
         };
-        if let Some(attempt) = held.trying.remove(&reply_to) {
+        if let Some(binding_id) = held.restoring.remove(&reply_to) {
+            // A restore the host took in carries the record it set or left. Nothing else does.
+            if matches!(
+                body,
+                ResponseBody4::Called {
+                    record: Some(_),
+                    ..
+                }
+            ) {
+                let taken = held.restores.entry(binding_id).or_insert(0);
+                *taken = taken.saturating_add(1);
+            }
+        } else if let Some(attempt) = held.trying.remove(&reply_to) {
             if !attempt.ended
                 && matches!(
                     body,
@@ -194,6 +230,7 @@ pub(crate) fn request_of(
     request: Request,
     registrations: &Registrations,
     minting: bool,
+    through: Option<Through>,
 ) -> Request4 {
     let Request { request_id, body } = request;
     let body = match body {
@@ -226,18 +263,25 @@ pub(crate) fn request_of(
             binding_id,
             deadline_ms,
         },
-        // The client holds no position for a state it restores, so the host sets no record from it.
+        // A restore carries the position of the state where the caller holds one: the host sets its
+        // record of what the instance consumed from it, and a restore without one leaves the record
+        // where it was and no longer clean.
         RequestBody::Restore {
             binding_id,
             state,
             deadline_ms,
-        } => RequestBody4::Restore {
-            binding_id,
-            registration: registrations.of(binding_id).unwrap_or(0),
-            state,
-            through: None,
-            deadline_ms,
-        },
+        } => {
+            if minting {
+                registrations.restore(request_id, binding_id);
+            }
+            RequestBody4::Restore {
+                binding_id,
+                registration: registrations.of(binding_id).unwrap_or(0),
+                state,
+                through,
+                deadline_ms,
+            }
+        }
         RequestBody::Unbind { binding_id } => {
             if minting {
                 registrations.removal(request_id, binding_id);
@@ -262,19 +306,124 @@ pub(crate) fn request_of(
     Request4 { request_id, body }
 }
 
-/// Turns a frame of `/4` into the frame of `/3` it comes to, or into nothing when it is a notice
-/// the client has no use for or one of a registration it gave up.
-pub(crate) fn frame_of(frame: Frame4, registrations: &Registrations) -> Option<Frame> {
+/// What the fourth protocol adds to an answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Added {
+    /// What a checkpoint says the instance has consumed, where the host's writer is open.
+    pub(crate) consumed: Option<Consumed>,
+    /// For the answer to a restore: whether the host set its record of what the instance consumed.
+    pub(crate) record: Option<RecordState>,
+}
+
+/// What one frame read from the host comes to, in the words of `/3` and what the fourth protocol
+/// adds to them.
+#[derive(Debug)]
+pub(crate) enum Read {
+    /// The answer to a request.
+    Answer {
+        /// The request it answers.
+        reply_to: u64,
+        /// The answer, in the words of `/3`.
+        body: ResponseBody,
+        /// What the fourth protocol adds to it.
+        added: Added,
+    },
+    /// A notice, in the words of `/3`, and what the fourth protocol adds to it.
+    Notice {
+        /// The notice.
+        notice: Notice,
+        /// What is added to it.
+        beyond: Beyond,
+    },
+    /// What an instance has consumed.
+    Consumed(ConsumedReport),
+}
+
+impl Read {
+    /// A frame of `/3`, which adds nothing.
+    pub(crate) fn of_three(frame: Frame) -> Self {
+        match frame {
+            Frame::Response { reply_to, body } => Self::Answer {
+                reply_to,
+                body,
+                added: Added::default(),
+            },
+            Frame::Notice(notice) => Self::Notice {
+                notice,
+                beyond: Beyond::default(),
+            },
+        }
+    }
+}
+
+/// Turns a frame of `/4` into what it comes to, or into nothing when it is a notice of a
+/// registration the client gave up.
+pub(crate) fn frame_of(frame: Frame4, registrations: &Registrations) -> Option<Read> {
     match frame {
         Frame4::Response { reply_to, body } => {
+            let added = added_of(&body);
             registrations.settled(reply_to, &body);
-            Some(Frame::Response {
+            Some(Read::Answer {
                 reply_to,
                 body: response_of(body),
+                added,
             })
         }
-        Frame4::Notice(notice) => notice_of(notice, registrations).map(Frame::Notice),
+        Frame4::Notice(notice) => read_of(notice, registrations),
     }
+}
+
+/// What an answer adds to its `/3` form.
+fn added_of(body: &ResponseBody4) -> Added {
+    match body {
+        ResponseBody4::Called { value, record, .. } => Added {
+            consumed: match value {
+                Some(CallValue4::Checkpointed(checkpointed)) => checkpointed.consumed.clone(),
+                _ => None,
+            },
+            record: *record,
+        },
+        _ => Added::default(),
+    }
+}
+
+/// What a notice comes to, for a reader of the fourth protocol: the notice of `/3` and what the
+/// fourth adds to it, or what an instance has consumed, stamped with how many restores of its
+/// binding the host had answered when the report was read.
+fn read_of(notice: Notice4, registrations: &Registrations) -> Option<Read> {
+    if let Notice4::Consumed {
+        binding_id,
+        registration,
+        generation,
+        clean,
+        native,
+        terminal,
+    } = &notice
+    {
+        return registrations
+            .is_current(*binding_id, *registration)
+            .then(|| {
+                Read::Consumed(ConsumedReport {
+                    binding_id: *binding_id,
+                    generation: *generation,
+                    clean: *clean,
+                    native: native.clone(),
+                    terminal: terminal.clone(),
+                    restores: registrations.restores_of(*binding_id),
+                })
+            });
+    }
+    let beyond = match &notice {
+        Notice4::Fault {
+            event, generation, ..
+        } => Beyond {
+            event: event.clone(),
+            generation: *generation,
+            ..Beyond::default()
+        },
+        _ => Beyond::default(),
+    };
+    notice_of(notice, registrations).map(|notice| Read::Notice { notice, beyond })
 }
 
 fn response_of(body: ResponseBody4) -> ResponseBody {
@@ -378,8 +527,7 @@ fn notice_of(notice: Notice4, registrations: &Registrations) -> Option<Notice> {
         Notice4::Disabled {
             binding_id, reason, ..
         } => Some(Notice::Disabled { binding_id, reason }),
-        // What the instance consumed is for a caller that restores by position, which this client is
-        // not.
+        // What the instance consumed is not a notice of `/3`: `read_of` hands it on beside them.
         Notice4::Consumed { .. } => None,
     }
 }
@@ -571,7 +719,7 @@ mod tests {
             },
         };
         let RequestBody4::Restore { registration, .. } =
-            request_of(request, &registrations, true).body
+            request_of(request, &registrations, true, None).body
         else {
             panic!("a restore is a restore");
         };
@@ -686,46 +834,200 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_report_of_what_was_consumed_is_not_passed_on() {
-        let registrations = Registrations::default();
-        let current = register(&registrations, 1);
-        registrations.settled(1, &registered(current));
-        let report = Notice4::Consumed {
-            binding_id: binding(),
-            registration: current,
-            generation: 0,
-            clean: true,
-            native: None,
-            terminal: None,
-        };
-        assert!(notice_of(report, &registrations).is_none());
+    fn handle(number: u32) -> kr_protocol::ids::SourceEventHandle {
+        kr_protocol::ids::SourceEventHandle::new(format!("src-{number}")).expect("a handle")
     }
 
-    #[test]
-    fn a_restore_carries_the_registration_of_its_binding_and_no_position() {
-        let registrations = Registrations::default();
-        let current = register(&registrations, 1);
+    fn live(registrations: &Registrations) -> u64 {
+        let current = register(registrations, 1);
         registrations.settled(1, &registered(current));
-        let request = Request {
-            request_id: 9,
+        current
+    }
+
+    fn consumed_notice(registration: u64) -> Notice4 {
+        Notice4::Consumed {
+            binding_id: binding(),
+            registration,
+            generation: 1,
+            clean: true,
+            native: Some(handle(3)),
+            terminal: Some(handle(4)),
+        }
+    }
+
+    fn restore_request(request_id: u64) -> Request {
+        Request {
+            request_id,
             body: RequestBody::Restore {
                 binding_id: binding(),
                 state: vec![1, 2, 3],
                 deadline_ms: 50,
             },
+        }
+    }
+
+    #[test]
+    fn kr_req_24_24_a_checkpoints_answer_carries_what_the_instance_consumed_and_a_restores_its_record()
+     {
+        let registrations = Registrations::default();
+        let current = live(&registrations);
+        let consumed = Consumed {
+            registration: current,
+            generation: 1,
+            clean: true,
+            native: Some(handle(5)),
+            terminal: None,
         };
+        let checkpointed = ResponseBody4::Called {
+            value: Some(CallValue4::Checkpointed(Box::new(
+                crate::protocol4::Checkpointed {
+                    state: vec![9],
+                    consumed: Some(consumed.clone()),
+                },
+            ))),
+            fault: None,
+            document: None,
+            record: None,
+        };
+        let Some(Read::Answer { body, added, .. }) = frame_of(
+            Frame4::Response {
+                reply_to: 20,
+                body: checkpointed,
+            },
+            &registrations,
+        ) else {
+            panic!("an answer is read as one");
+        };
+        assert_eq!(added.consumed, Some(consumed));
+        assert!(matches!(
+            body,
+            ResponseBody::Called {
+                value: Some(CallValue::State(state)),
+                ..
+            } if state == vec![9]
+        ));
+
+        let restored = ResponseBody4::Called {
+            value: None,
+            fault: None,
+            document: None,
+            record: Some(RecordState::Set),
+        };
+        let Some(Read::Answer { added, .. }) = frame_of(
+            Frame4::Response {
+                reply_to: 21,
+                body: restored,
+            },
+            &registrations,
+        ) else {
+            panic!("an answer is read as one");
+        };
+        assert_eq!(added.record, Some(RecordState::Set));
+        assert_eq!(added.consumed, None);
+    }
+
+    #[test]
+    fn kr_req_24_24_a_report_of_what_was_consumed_is_passed_on_with_the_restores_taken_in() {
+        let registrations = Registrations::default();
+        let current = live(&registrations);
+        let report = |restores| ConsumedReport {
+            binding_id: binding(),
+            generation: 1,
+            clean: true,
+            native: Some(handle(3)),
+            terminal: Some(handle(4)),
+            restores,
+        };
+        assert!(matches!(
+            frame_of(Frame4::Notice(consumed_notice(current)), &registrations),
+            Some(Read::Consumed(read)) if read == report(0)
+        ));
+
+        // A restore the host answered with a record is taken in; one it refused is not.
+        request_of(restore_request(30), &registrations, true, None);
+        request_of(restore_request(31), &registrations, true, None);
+        for (reply_to, body) in [
+            (
+                30,
+                ResponseBody4::Called {
+                    value: None,
+                    fault: None,
+                    document: None,
+                    record: Some(RecordState::NotSet),
+                },
+            ),
+            (31, refused()),
+        ] {
+            frame_of(Frame4::Response { reply_to, body }, &registrations);
+        }
+        assert!(matches!(
+            frame_of(Frame4::Notice(consumed_notice(current)), &registrations),
+            Some(Read::Consumed(read)) if read == report(1)
+        ));
+
+        // A report of a registration the binding no longer runs under is nobody's.
+        assert!(
+            frame_of(
+                Frame4::Notice(consumed_notice(current + 100)),
+                &registrations
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn kr_req_24_24_a_fault_carries_the_event_that_trapped_and_the_generation_after_it() {
+        let registrations = Registrations::default();
+        let current = live(&registrations);
+        let fault = Notice4::Fault {
+            binding_id: binding(),
+            registration: current,
+            call: "observe".to_owned(),
+            detail: "trapped".to_owned(),
+            faults_in_window: 1,
+            event: Some(handle(8)),
+            generation: 3,
+        };
+        let Some(Read::Notice { notice, beyond }) = frame_of(Frame4::Notice(fault), &registrations)
+        else {
+            panic!("a fault is read as a notice");
+        };
+        assert!(matches!(notice, Notice::Fault { .. }));
+        assert_eq!(beyond.event, Some(handle(8)));
+        assert_eq!(beyond.generation, 3);
+    }
+
+    #[test]
+    fn a_restore_carries_the_registration_of_its_binding_and_the_position_it_is_given() {
+        let registrations = Registrations::default();
+        let current = live(&registrations);
         let RequestBody4::Restore {
             registration,
             through,
             state,
             ..
-        } = request_of(request, &registrations, true).body
+        } = request_of(restore_request(9), &registrations, true, None).body
         else {
             panic!("a restore is a restore");
         };
         assert_eq!(registration, current);
         assert_eq!(through, None);
         assert_eq!(state, vec![1, 2, 3]);
+
+        let position = Through {
+            native: Some(handle(1)),
+            terminal: Some(handle(2)),
+        };
+        let RequestBody4::Restore { through, .. } = request_of(
+            restore_request(10),
+            &registrations,
+            true,
+            Some(position.clone()),
+        )
+        .body
+        else {
+            panic!("a restore is a restore");
+        };
+        assert_eq!(through, Some(position));
     }
 }

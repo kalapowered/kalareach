@@ -42,18 +42,18 @@ use tokio::sync::oneshot;
 
 use kr_plugin_sdk::identity::PluginIdentity;
 
-use crate::dialect::{self, Registrations};
+use crate::dialect::{self, Added, Read, Registrations};
 use crate::error::{ServiceError, ServiceResult};
 #[cfg(feature = "testing")]
 use crate::hold::{Hold, HoldHandle};
 use crate::launcher::{self, LaunchError};
-use crate::notices::{self, MAX_NOTICE_BYTES, NoticeSink, NoticeStream, Offered};
+use crate::notices::{self, Delivery, MAX_NOTICE_BYTES, NoticeSink, NoticeStream, Offered};
 use crate::protocol::{
     BindingRegistration, CallValue, ComponentSource, DecodeCall, EncodeCall, Frame, HostDescriptor,
     HostHealth, HostProtocol, Notice, PrepareActionCall, Request, RequestBody, ResponseBody,
     WireDecoded, WireEncoded, WireNamedArgument, WirePlan, WireRequestSnapshot, WireToken,
 };
-use crate::protocol4::{Frame4, HostDescriptor4};
+use crate::protocol4::{Consumed, Frame4, HostDescriptor4, RecordState, Through};
 use crate::vocabulary::{
     Admission, AttachmentFact, BindingFacts, BindingId, COMPILE_DEADLINE_MS, MAX_NODE_BYTES,
     ScopedSourceEvent, wire_attachments, wire_event, wire_facts,
@@ -366,7 +366,7 @@ pub enum Handoff {
 }
 
 /// One request's answer, on its way back to whoever asked.
-type Answer = oneshot::Sender<ResponseBody>;
+type Answer = oneshot::Sender<(ResponseBody, Added)>;
 
 /// What one client shuts down when its connection ends.
 ///
@@ -404,12 +404,12 @@ struct Waiter {
 
 impl Waiter {
     /// Acts on the answer, and hands it to the caller if the caller still waits.
-    fn answered(self, body: ResponseBody) {
+    fn answered(self, body: ResponseBody, added: Added) {
         if let Some(settle) = self.settle {
             settle.answered(&body);
         }
         if let Some(caller) = self.caller {
-            let _delivered = caller.send(body);
+            let _delivered = caller.send((body, added));
         }
     }
 }
@@ -611,30 +611,37 @@ impl Dialect {
     }
 
     /// Writes one request as a frame of this protocol.
+    ///
+    /// `through` is the position a restore's state covers, which only the fourth protocol carries.
     async fn write(
         &self,
         writer: &mut FrameWriter,
         request: Request,
+        through: Option<Through>,
     ) -> Result<(), kr_ipc::IpcError> {
         match self {
             Self::Three => writer.write_message(&request).await,
             Self::Four(registrations) => {
                 writer
-                    .write_message(&dialect::request_of(request, registrations, true))
+                    .write_message(&dialect::request_of(request, registrations, true, through))
                     .await
             }
         }
     }
 
-    /// Reads the next frame, in the words of `/3`. A frame the client has no use for is skipped.
-    async fn read(&self, reader: &mut FrameReader) -> Result<Frame, kr_ipc::IpcError> {
+    /// Reads the next frame, in the words of `/3` and what the fourth protocol adds to them. A
+    /// frame the client has no use for is skipped.
+    async fn read(&self, reader: &mut FrameReader) -> Result<Read, kr_ipc::IpcError> {
         loop {
             match self {
-                Self::Three => return reader.read_message_without_schema().await,
+                Self::Three => {
+                    let frame: Frame = reader.read_message_without_schema().await?;
+                    return Ok(Read::of_three(frame));
+                }
                 Self::Four(registrations) => {
                     let frame: Frame4 = reader.read_message_without_schema().await?;
-                    if let Some(frame) = dialect::frame_of(frame, registrations) {
-                        return Ok(frame);
+                    if let Some(read) = dialect::frame_of(frame, registrations) {
+                        return Ok(read);
                     }
                 }
             }
@@ -649,7 +656,7 @@ impl Dialect {
                 kr_cbor::to_canonical_vec(&request).is_ok_and(|bytes| bytes.len() <= limit)
             }
             Self::Four(registrations) => {
-                kr_cbor::to_canonical_vec(&dialect::request_of(request, registrations, false))
+                kr_cbor::to_canonical_vec(&dialect::request_of(request, registrations, false, None))
                     .is_ok_and(|bytes| bytes.len() <= limit)
             }
         }
@@ -1182,6 +1189,35 @@ impl PluginClient {
         .await
     }
 
+    /// Restores a binding from a checkpoint, and says which events the state covers.
+    ///
+    /// Over the fourth protocol the host, whose writer is open, sets its record of what the
+    /// instance consumed from `through`, and the answer says whether it did
+    /// ([`Called::record`]). Over the third protocol, or with no position, the state is restored
+    /// plainly.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's refusal or [`ServiceError::Unavailable`].
+    pub async fn restore_through(
+        &self,
+        binding_id: BindingId,
+        state: Vec<u8>,
+        through: Option<Through>,
+        deadline: core::time::Duration,
+    ) -> ServiceResult<Called> {
+        self.call_through(
+            RequestBody::Restore {
+                binding_id: binding_id.get(),
+                state,
+                deadline_ms: millis(deadline),
+            },
+            deadline,
+            through,
+        )
+        .await
+    }
+
     /// Removes a binding.
     ///
     /// Any answer from the host means the binding is gone: it has been removed, or the host took it
@@ -1247,6 +1283,13 @@ impl PluginClient {
     /// Waits for the next notice a binding produced.
     pub async fn notice(&self) -> Option<Notice> {
         self.notices.lock().await.recv().await
+    }
+
+    /// Waits for the next notice a binding produced, with what the fourth protocol adds to it, or
+    /// for what an instance has consumed. Over the third protocol nothing is added and nothing is
+    /// consumed.
+    pub async fn delivery(&self) -> Option<Delivery> {
+        self.notices.lock().await.recv_four().await
     }
 
     /// Asks a binding's component to turn an invoked control into a proposed effect.
@@ -1415,11 +1458,25 @@ impl PluginClient {
         body: RequestBody,
         deadline: core::time::Duration,
     ) -> ServiceResult<Called> {
+        self.call_through(body, deadline, None).await
+    }
+
+    async fn call_through(
+        &self,
+        body: RequestBody,
+        deadline: core::time::Duration,
+        through: Option<Through>,
+    ) -> ServiceResult<Called> {
         // The component's own deadline plus the round trip, rather than a fixed figure: a caller
         // that allowed ten milliseconds for a component did not mean to wait five seconds for the
         // answer when the host stops answering.
-        let answered = self
-            .request_within(body, deadline.saturating_add(ROUND_TRIP_ALLOWANCE))
+        let (answered, added) = self
+            .request_full(
+                body,
+                deadline.saturating_add(ROUND_TRIP_ALLOWANCE),
+                None,
+                through,
+            )
             .await?;
         match answered {
             ResponseBody::Called {
@@ -1434,6 +1491,8 @@ impl PluginClient {
                     encoded: None,
                     fault,
                     document,
+                    consumed: added.consumed,
+                    record: added.record,
                 };
                 match value {
                     Some(CallValue::State(state)) => called.state = Some(state),
@@ -1509,6 +1568,20 @@ impl PluginClient {
         deadline: core::time::Duration,
         settle: Option<Settle>,
     ) -> ServiceResult<ResponseBody> {
+        let (answer, _added) = self.request_full(body, deadline, settle, None).await?;
+        Ok(answer)
+    }
+
+    /// Sends one request as [`Self::request_settling`] does, and returns what the fourth protocol
+    /// adds to its answer. `through` is the position a restore's state covers, written only over
+    /// the fourth protocol.
+    async fn request_full(
+        &self,
+        body: RequestBody,
+        deadline: core::time::Duration,
+        settle: Option<Settle>,
+        through: Option<Through>,
+    ) -> ServiceResult<(ResponseBody, Added)> {
         if self.pending.is_closed() {
             return Err(ServiceError::Unavailable {
                 detail: "the plugin host closed the connection".to_owned(),
@@ -1560,7 +1633,7 @@ impl PluginClient {
                 };
                 let written = self
                     .dialect
-                    .write(&mut writer, Request { request_id, body })
+                    .write(&mut writer, Request { request_id, body }, through)
                     .await;
                 frame.finished(written.is_ok());
                 if written.is_ok() {
@@ -1587,7 +1660,7 @@ impl PluginClient {
                 })?;
             }
             match reply.await {
-                Ok(body) => Ok(body),
+                Ok(answered) => Ok(answered),
                 // The reader dropped the sender, which means the connection is gone.
                 Err(_closed) => Err(ServiceError::Unavailable {
                     detail: "the plugin host closed the connection".to_owned(),
@@ -1641,6 +1714,12 @@ pub struct Called {
     /// The notices that carry that document name the same number, so a caller can tell which
     /// document belongs to which call, and nothing here means the call drew nothing.
     pub document: Option<u64>,
+    /// For a checkpoint over the fourth protocol: what the instance has consumed, where the host's
+    /// writer is open.
+    pub consumed: Option<Consumed>,
+    /// For the answer to a restore over the fourth protocol: whether the host set its record of
+    /// what the instance consumed.
+    pub record: Option<RecordState>,
 }
 
 impl Called {
@@ -1679,30 +1758,35 @@ async fn read_frames(
 ) {
     let _account = ClearsWhenTheReaderEnds(Arc::clone(&pending));
     loop {
-        let frame: Frame = match dialect.read(&mut reader).await {
-            Ok(frame) => frame,
+        let read = match dialect.read(&mut reader).await {
+            Ok(read) => read,
             // The connection is gone, or the host sent something this protocol does not admit.
             // Either way every caller waiting on it is told now: an answer that cannot arrive is
             // not something to make each of them wait out its own deadline for.
             Err(_error) => break,
         };
-        match frame {
-            Frame::Response { reply_to, body } => {
+        let offered = match read {
+            Read::Answer {
+                reply_to,
+                body,
+                added,
+            } => {
                 // No await between taking the waiter and acting on its answer: a task is stopped
                 // only at an await, so the guard above never empties the account between the two.
                 if let Some(waiter) = pending.take(reply_to) {
-                    waiter.answered(body);
+                    waiter.answered(body, added);
                 }
+                continue;
             }
-            Frame::Notice(notice) => {
-                // A queue that cannot hold what must arrive is a connection this worker cannot
-                // trust to tell it when a binding stops working, so it ends here rather than
-                // carrying on with a partial account.
-                match notices.send(notice) {
-                    Offered::Kept | Offered::Dropped | Offered::Withheld => {}
-                    Offered::Overflowed | Offered::Closed => break,
-                }
-            }
+            // A queue that cannot hold what must arrive is a connection this worker cannot trust
+            // to tell it when a binding stops working, so it ends here rather than carrying on
+            // with a partial account.
+            Read::Notice { notice, beyond } => notices.send_with(notice, beyond),
+            Read::Consumed(report) => notices.send_consumed(report),
+        };
+        match offered {
+            Offered::Kept | Offered::Dropped | Offered::Withheld => {}
+            Offered::Overflowed | Offered::Closed => break,
         }
     }
     pending.close();
@@ -1745,7 +1829,7 @@ async fn write_offered(
                 drop(owned);
                 return Err(kr_ipc::IpcError::PeerClosed);
             }
-            let written = dialect.write(&mut owned, request).await;
+            let written = dialect.write(&mut owned, request, None).await;
             if written.is_ok() && !pending.is_closed() {
                 *held = Some(owned);
             }
@@ -1884,6 +1968,8 @@ mod tests {
             encoded: None,
             fault: None,
             document: Some(1),
+            consumed: None,
+            record: None,
         };
         assert!(answered.answered());
         let refused = Called {
@@ -1893,6 +1979,8 @@ mod tests {
             encoded: None,
             fault: Some("refused: not mine".to_owned()),
             document: None,
+            consumed: None,
+            record: None,
         };
         assert!(!refused.answered());
     }
