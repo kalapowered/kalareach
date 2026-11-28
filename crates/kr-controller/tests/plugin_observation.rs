@@ -2930,6 +2930,46 @@ async fn kr_req_24_24_a_state_taken_from_another_execution_of_the_source_is_not_
     assert!(!reason.contains("restored from a checkpoint"), "{reason}");
 }
 
+/// KR-REQ-24.24: a state held for a component is not restored into an execution the source reached
+/// while the component was being registered. The runtime is lost and the replacement's registration
+/// is queued behind the compile gate, so the link has already read what the broker wants; then the
+/// instance moves to another conversation and the registration goes on. The state was taken from
+/// the execution the instance left, so the component starts again with no state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_state_is_not_restored_into_an_execution_reached_during_the_registration() {
+    let Some(world) = with_a_state_held(
+        vec![Spec::semantic_only(1)],
+        &[notification("one"), notification("two")],
+    )
+    .await
+    else {
+        return;
+    };
+
+    lose_the_runtime(&world).await;
+    world
+        .broker()
+        .advance_binding(
+            instance(),
+            Some(kr_protocol::ids::AgentThreadId::new("thread-5").expect("a thread")),
+            kr_protocol::scalars::TimestampMs::new(5),
+        )
+        .expect("the instance moves to a conversation");
+    world.let_the_compiles_go();
+    until_started_again(&world, 1).await;
+
+    let account = world.account(1).await.expect("the component answers");
+    assert_eq!(account.restores, 0, "{account:?}");
+    assert_eq!(account.binds, 1, "{account:?}");
+    assert_eq!(account.observes, 0, "{account:?}");
+    let reason = world.reason(1);
+    assert!(
+        reason.contains("with no state or history from before the loss"),
+        "{reason}"
+    );
+    assert!(!reason.contains("restored from a checkpoint"), "{reason}");
+}
+
 /// KR-REQ-24.24: events that arrive while a replay runs fill the window past what it holds, and the
 /// replay ends where the window no longer holds what the component was owed.
 ///
