@@ -73,6 +73,7 @@ pub mod lifetimes;
 pub mod methods;
 pub mod owner;
 pub mod pairing;
+pub mod platform_proxy;
 pub mod proxy;
 pub mod proxy_login;
 mod reconnects;
