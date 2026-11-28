@@ -145,6 +145,12 @@ the performance suite that run `scripts/performance.sh` as a caller does need a 
 exists, that the account can write, where programs can run, and that is not itself inside `/tmp`.
 They use no other folder and never skip.
 
+The change set suite (`kr-changeset`) and the controller's `automation` suite make their copies of
+a project under `TMPDIR`, and the host attests no version for a copy on tmpfs, which keeps no change
+time for a store through a shared mapping. On a Linux host where `/tmp` is a tmpfs, set `TMPDIR` to
+a writable folder on a disk filesystem for these suites, or every case that expects an attestation
+fails.
+
 The cases that drive a managed shell package are left out of an ordinary test run, because they
 need the packages the setup built. This group runs them, then qualifies the packages against the
 startup customisations people run: `fetch-shell-stacks.sh` fetches the pinned customisations, a

@@ -618,8 +618,9 @@ A test result is what this host observed, and nothing a caller reports.
   session closes in any way but the suite's own end before the node is settled, the node's answer
   says how the session closed. A node settled as cancelled stays cancelled, whatever the suite does
   afterwards. The node succeeds only when the suite exited with status zero, the copy still holds
-  exactly the version, and nothing outside the suite's declared outputs was written in the copy
-  while the suite ran. If the suite exited with a non-zero exit status or was stopped by a signal,
+  exactly the version, and the host saw nothing outside the suite's declared outputs written in the
+  copy while the suite ran, as far as the platform records and reports it and within the limits
+  stated below. If the suite exited with a non-zero exit status or was stopped by a signal,
   the node will fail, once the host has recorded what it observed. If the suite exited with status
   zero against a copy that was changed, that cannot be read back, that had something written in it
   and put back, or that this host could not bind to the run, it attests no version, so the node is
@@ -627,10 +628,14 @@ A test result is what this host observed, and nothing a caller reports.
   the bounds of a capture and the rules for what a version may hold, that is stored as a version of
   its own, which is a reading and not an attestation. When the copy cannot be read back, or a file
   outside the declared outputs that the reading found has a modification time in a later millisecond
-  than the closure of the session, no version is stored, whatever else the copy holds, so that a
-  file written after the run ended, which the run did not use, never becomes the newest version of
-  the change set (the files a reading did store stay in the content store); a change after the
-  closure that leaves no such time, such as a deletion, cannot be told from a change the suite made.
+  than the closure of the session, no version is stored, whatever else the copy holds. The host takes
+  a later time for a later write, because it cannot tell which times the suite itself set, so that a
+  file written after the run ended never becomes the newest version of the change set, and a suite
+  that dates a file of its own change later stores no version either (the files a reading did store
+  stay in the content store); a change after the closure that leaves no such time, such as a
+  deletion, cannot be told from a change the suite made. A change the version cannot hold, such as a
+  mode bit other than the executable bit or an extended attribute, is no difference to that reading,
+  and only the record decides it.
 * **The result is bound to its run.** Reading the copy when it is made and again when the suite has
   ended is not enough. A suite that changes a file, tests the change and puts the file back, bytes
   and modification time included, leaves a copy that reads as the version. So the host also records,
@@ -657,32 +662,43 @@ A test result is what this host observed, and nothing a caller reports.
   shows that nothing in the copy was written while the suite ran, as far as the platform records and
   reports it; the host does not look for what they leave out. It does not decide what the result
   says about a copy that holds something other than the version: the host reads every file at the
-  end, hashes it and compares it with the version, and a copy that differs is recorded as a derived
-  version by what it holds, whatever the record or the watcher showed. The exceptions are a file
-  dated later than the closure of the session and a copy that cannot be read completely, which
-  store no version, as said above. What the record is for is the copy that reads as the version, and
+  end, hashes it and compares it with the version, and a copy that differs in what a version holds,
+  outside the declared outputs, is recorded as a derived version by what it holds, whatever the
+  record or the watcher showed. The exceptions are a file dated later than the closure of the
+  session and a copy that cannot be read completely, which store no version, as said above, and a
+  derived version that cannot be stored, which leaves the node unknown. A difference that a version
+  cannot hold shows only in the record. What the record is for is the copy that reads as the version, and
   a change that was put back leaves the same bytes at every moment the host reads, so no digest
   taken then could show it. These limits count, each as far as it is stated here:
   * What the suite read. A suite can read anything else on the machine, or copy the tree somewhere
     else, change the copy and test that.
   * A store through a shared mapping that the platform has not recorded when the result is recorded.
     Linux records a store through a mapping when the store faults, at the first store to a clean
-    page on a filesystem that tracks writes to a mapping. That was measured on ext4. XFS, Btrfs,
-    F2FS and ZFS are trusted for it without a measurement, and so is overlayfs: one whose upper
-    layer is on tmpfs reports itself as overlayfs, so it is not refused, and a store there can have
-    the fault tmpfs has. A page made writable before the record can take later stores with no new
+    page on a filesystem that tracks writes to a mapping. That was measured on ext4. ext2 and ext3,
+    which report the same type as ext4, XFS, Btrfs, F2FS and ZFS are trusted for it without a
+    measurement, and so is overlayfs: one whose upper layer is on tmpfs reports itself as
+    overlayfs, so it is not refused, and a store there can have the fault tmpfs has. A page made writable before the record can take later stores with no new
     fault and no change of time, on every one of them; only a process that is not part of the run
     can have made such a mapping, since the copy is new, but the host does not look for one. macOS
     records a store when the mapping is released, so a mapping released before the session ends is
     shown, and a writable mapping released without a store counts as a write there, and the result
     attests no version. A mapping that a process which left the session still holds when the result
-    is recorded is not shown, and the host does not look for such a holder.
+    is recorded is not shown, and the host does not look for such a holder. Both rules were
+    measured with a mapping that was writable from the start; nobody measured a mapping that was
+    made writable later with `mprotect`.
   * On macOS, for a suite that declares an output, a loss that FSEvents does not announce. A suite
     that declares none has no watcher, and the stamps alone decide it. The declared outputs below
     say which changes only the watcher's reports show: a name made and removed beside an output, a
-    parent's mode, owner, flags, access list, times and extended attributes that are changed and put
-    back or left changed, a parent inside a parent moved away and back, the copy moved away and back
-    where it is a parent, and a report that arrives after the host's marker.
+    parent's mode, owner, flags, access list and times that are changed and put back or left
+    changed, a change of a parent's Finder information that is put back, a parent inside a parent
+    moved away and back, the copy moved away and back where it is a parent, and a report that
+    arrives after the host's marker.
+  * On macOS, for a suite that declares an output, an extended attribute of a parent that the suite
+    changes and puts back. It is not seen whatever FSEvents reports, because a report that a
+    parent's attributes changed is no write and the comparison at the end finds the old value
+    again. An attribute that the listing call leaves out, such as the compression attributes, is
+    not compared at all, so a change of it is not seen whether it is put back or not. An attribute
+    that the call lists and the suite leaves changed is seen by the comparison, with no report.
   * A write after the record is taken: by a process that outlives the session, or after an entry was
     read at the end and before the whole result is recorded (each entry is read once, and a derived
     version is read file by file, not as one snapshot of the tree). Such a write is a change after
