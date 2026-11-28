@@ -1,0 +1,105 @@
+name: Desktop profile on macOS
+
+# Runs the browsers half of the desktop profile on a hosted macOS runner: one desktop-bound
+# session whose shell starts a headed Chromium and a headed Firefox, read and photographed from
+# outside the session. A push to the proof branch is the only trigger, and nothing here lands. A
+# push of a commit the branch already has starts no run: the next proof is a new commit or a
+# re-run of this run. No secret, no cache, no stored credential; the logs and the artifact are
+# public, so they name no machine and no path of a person's computer.
+#
+# The simulator, the Parallels guest, the shipped service-manager path and Camoufox are not
+# covered; the run's report says so.
+
+on:
+  push:
+    branches: ["proof/desktop-profile-macos"]
+
+permissions:
+  contents: read
+
+jobs:
+  guards:
+    name: guards
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out the scripts
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts/desktop-profile
+          persist-credentials: false
+
+      - name: Scan and cases, against recording stubs
+        timeout-minutes: 8
+        run: bash scripts/desktop-profile/guards-check.sh cases
+
+      - name: Every guard removed in turn
+        timeout-minutes: 8
+        run: bash scripts/desktop-profile/guards-check.sh rows
+
+  desktop-profile:
+    name: desktop-profile
+    needs: guards
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      DP_RUN: /private/tmp/dp-run
+      DP_BIN: /private/tmp/dp-bin
+      DP_TOOLS: /private/tmp/dp-tools
+      DP_PW: /private/tmp/dp-pw
+      PLAYWRIGHT_BROWSERS_PATH: /private/tmp/dp-browsers
+    steps:
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: The runner's facts
+        timeout-minutes: 5
+        run: bash scripts/desktop-profile/leg-facts.sh
+
+      # The grant gate comes before the build: with no grant the leg stops here, with named words.
+      - name: The screen-reading program and its grants
+        timeout-minutes: 10
+        run: |
+          mkdir "$DP_TOOLS"
+          bash scripts/desktop-profile/leg-peekaboo.sh
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 10
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Install Node
+        timeout-minutes: 5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          package-manager-cache: false
+
+      - name: Build the programs
+        timeout-minutes: 60
+        run: bash scripts/desktop-profile/leg-build.sh
+
+      - name: Install the browsers
+        timeout-minutes: 15
+        run: bash scripts/desktop-profile/leg-playwright.sh
+
+      - name: The browsers in a desktop-bound session
+        timeout-minutes: 40
+        run: |
+          mkdir "$DP_RUN"
+          DP_NODE=$(command -v node) bash scripts/desktop-profile/leg-run.sh
+
+      - name: Keep the evidence
+        if: always()
+        timeout-minutes: 10
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-profile-evidence
+          path: /private/tmp/dp-run/evidence
+          retention-days: 14
+          if-no-files-found: warn
