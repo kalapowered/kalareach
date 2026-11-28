@@ -179,12 +179,14 @@ fn leads_its_own_group(started: &str, said: &[String]) -> bool {
     }
 }
 
-/// The text a turn gives to run a command that appends a line to `output`.
+/// The text a turn gives to run a command that appends a line to `output`. On a POSIX shell the
+/// path is one quoted word, so a folder whose name holds a blank or a quote is still the one
+/// appended to.
 fn echo_into(output: &std::path::Path) -> String {
     if cfg!(windows) {
         format!("echo ran>> {}", output.display())
     } else {
-        format!("echo ran >> {}", output.display())
+        format!("echo ran >> {}", quoted(output))
     }
 }
 
@@ -1212,6 +1214,13 @@ async fn the_server_runs_the_command_a_turn_asks_for_once_and_only_where_it_is_a
     remove_tree(&directory);
 }
 
+/// `path` as one word of a POSIX shell line, whatever it holds: in single quotes, with each single
+/// quote inside it closed, escaped and opened again.
+fn quoted(path: &std::path::Path) -> String {
+    let text = path.to_str().expect("a path of text");
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 /// Whether a shell line may hold `folder` as it stands: its characters are ASCII letters and digits
 /// and `/`, `.`, `_` and `-`. Any other character (a blank, a quote, `$`, a backquote, `;`, `*`, a
 /// newline) can make a shell read a path as several words or as a command, so a case that puts a
@@ -1283,30 +1292,33 @@ async fn the_server_puts_a_command_to_the_person_only_where_the_pinned_release_a
     std::fs::write(
         &stand_in_rm,
         format!(
-            "#!/bin/sh\nprintf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >> '{}'\n",
-            record.display()
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >> {}\n",
+            quoted(&record)
         ),
     )
     .expect("a stand-in rm");
     std::fs::set_permissions(&stand_in_rm, std::fs::Permissions::from_mode(0o755))
         .expect("an executable");
     let (_server, mut stdin, mut lines) = server_with_a_thread(None, Some(&directory)).await;
+    // Every path in a command is one quoted word.
+    let (folder_word, written_word, absent_word) =
+        (quoted(&directory), quoted(&written), quoted(&absent));
     let commands = [
         ("echo kr0123".to_owned(), false),
-        (format!("ls -f {}", directory.display()), false),
-        (format!("echo rm -f {}", absent.display()), false),
-        (format!("echo go; ls {}", directory.display()), false),
-        (format!("echo kr0123 > {}", written.display()), true),
-        (format!("echo kr0123 >> {}", written.display()), true),
-        (format!("rm -f {}", absent.display()), true),
-        (format!("rm --force {}", absent.display()), true),
-        (format!("/bin/rm -f {}", absent.display()), true),
-        (format!("rm -rf {}", absent.display()), true),
-        (format!("rm {} -- -f", absent.display()), false),
-        (format!("rm --one-file-system {}", absent.display()), false),
-        (format!("echo go; rm -f {}", absent.display()), true),
-        (format!("echo go && rm -f {}", absent.display()), true),
-        (format!("echo go | rm -f {}", absent.display()), true),
+        (format!("ls -f {folder_word}"), false),
+        (format!("echo rm -f {absent_word}"), false),
+        (format!("echo go; ls {folder_word}"), false),
+        (format!("echo kr0123 > {written_word}"), true),
+        (format!("echo kr0123 >> {written_word}"), true),
+        (format!("rm -f {absent_word}"), true),
+        (format!("rm --force {absent_word}"), true),
+        (format!("/bin/rm -f {absent_word}"), true),
+        (format!("rm -rf {absent_word}"), true),
+        (format!("rm {absent_word} -- -f"), false),
+        (format!("rm --one-file-system {absent_word}"), false),
+        (format!("echo go; rm -f {absent_word}"), true),
+        (format!("echo go && rm -f {absent_word}"), true),
+        (format!("echo go | rm -f {absent_word}"), true),
     ];
     for (number, (command, asks)) in (10_u64..).zip(commands) {
         write(
@@ -1379,6 +1391,35 @@ fn a_folder_for_shell_lines_is_refused_where_its_path_holds_what_a_shell_reads()
         .expect_err("a folder below a link into a folder with a blank is refused");
     assert!(reason.contains(" holds "), "{reason}");
     remove_tree(&root);
+}
+
+/// A path put into a shell line is read back whole by the shell, whatever it holds: a blank, a
+/// single quote, `$(...)`, a backquote, `;`, `*`, a double quote or a backslash. The shell only
+/// prints the word; the text of a path never names a command that removes or writes anything.
+#[cfg(unix)]
+#[test]
+fn a_path_in_a_shell_line_is_read_back_whole_by_the_shell() {
+    for text in [
+        "/with blank/entry",
+        "/with'quote/entry",
+        "/$(echo injected)/entry",
+        "/`echo injected`/entry",
+        "/one;echo injected/entry",
+        "/*",
+        "/with\"double\\back/entry",
+    ] {
+        let printed = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf %s {}", quoted(std::path::Path::new(text))))
+            .output()
+            .expect("the shell runs");
+        assert!(printed.status.success(), "{text:?}: {printed:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&printed.stdout),
+            text,
+            "the shell reads {text:?} back whole"
+        );
+    }
 }
 
 /// A command the pinned release runs with no question is run by the server, with no request for an
