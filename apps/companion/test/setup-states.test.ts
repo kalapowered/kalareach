@@ -243,9 +243,10 @@ describe('the time a listed result is dated with', () => {
     }
   })
 
-  it('says a moment ago where the host gave a time that is not one', () => {
+  // Not "a moment ago": that reads as a result from just now, which a time nobody can read is not.
+  it('says the time cannot be shown where the host gave a time that is not one', () => {
     const undated = { ...record('desktop.screen_capture', 'qualified_available'), observed_at_ms: 'never' }
-    expect(checkedAt(undated, sameDay, 'UTC')).toBe('Checked a moment ago')
+    expect(checkedAt(undated, sameDay, 'UTC')).toBe('Checked at a time that cannot be shown')
   })
 })
 

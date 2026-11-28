@@ -591,7 +591,6 @@ describe('the route each check has on this desktop', () => {
     expect(stamps).toHaveLength(1)
     expect(stamps[0]?.textContent ?? '').toMatch(CHECKED)
     expect(
-
       within(card)
         .getAllByTestId('setup-disclosed-reason-desktop.screen_capture')
         .map((reason) => reason.textContent)

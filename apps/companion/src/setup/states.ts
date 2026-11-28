@@ -229,6 +229,9 @@ export function momentOf(
  * The line that dates a retained result, wherever the page lists one: when the check that produced
  * it ran, in the reader's own clock. An answer that no check produced has no time and gets none.
  *
+ * A time that cannot be read is said so, and never as "a moment ago", which reads as a result from
+ * just now.
+ *
  * `now` and `zone` are the reader's own and are given only by a case that needs a clock that does
  * not move.
  */
@@ -239,7 +242,7 @@ export function checkedAt(
 ): string | null {
   if (record.evidence_source !== 'disclosed_probe') return null
   const moment = momentOf(record.observed_at_ms, now, zone)
-  return moment === A_MOMENT_AGO ? `Checked ${moment}` : `Checked at ${moment}`
+  return `Checked at ${moment === A_MOMENT_AGO ? 'a time that cannot be shown' : moment}`
 }
 
 /** What produced an answer, in words. */
