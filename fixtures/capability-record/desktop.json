@@ -1,0 +1,188 @@
+{
+  "records": {
+    "a-qualified-available": {
+      "cbor": "aa657374617465737175616c69666965645f617661696c61626c65677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964f66776657273696f6e01686964656e74697479a56662696e617279f666736368656d61f6677061636b616765f66770726f66696c65f66776657273696f6ef6687265766973696f6e026a6361706162696c697479766465736b746f702e646973706c61795f7365727665726c696e76616c69646174696f6e82726465736b746f705f67656e65726174696f6e6e776f726b65725f70726f66696c656e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6ef66f65766964656e63655f736f757263656e706c6174666f726d5f7175657279",
+      "json": {
+        "capability": "desktop.display_server",
+        "disabled_reason": null,
+        "evidence_source": "platform_query",
+        "identity": {
+          "binary": null,
+          "package": null,
+          "profile": null,
+          "schema": null,
+          "version": null
+        },
+        "invalidation": [
+          "desktop_generation",
+          "worker_profile"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "qualified_available",
+        "subject": {
+          "application": null,
+          "desktop_session_id": null,
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    },
+    "b-missing-installation": {
+      "cbor": "aa657374617465746d697373696e675f696e7374616c6c6174696f6e677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964f66776657273696f6e01686964656e74697479a56662696e617279f666736368656d61f6677061636b616765f66770726f66696c65f66776657273696f6ef6687265766973696f6e026a6361706162696c697479781a6465736b746f702e6170706c69636174696f6e5f6c61756e63686c696e76616c69646174696f6e83726465736b746f705f67656e65726174696f6e6e776f726b65725f70726f66696c656f62696e6172795f6964656e746974796e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e78486e6f20696e7374616c6c6564206c61756e63686572206f6e207468697320686f73742073746172747320616e206170706c69636174696f6e206f6e2074686973206465736b746f706f65766964656e63655f736f757263656e706c6174666f726d5f7175657279",
+      "json": {
+        "capability": "desktop.application_launch",
+        "disabled_reason": "no installed launcher on this host starts an application on this desktop",
+        "evidence_source": "platform_query",
+        "identity": {
+          "binary": null,
+          "package": null,
+          "profile": null,
+          "schema": null,
+          "version": null
+        },
+        "invalidation": [
+          "desktop_generation",
+          "worker_profile",
+          "binary_identity"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "missing_installation",
+        "subject": {
+          "application": null,
+          "desktop_session_id": null,
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    },
+    "c-permission-required-populated": {
+      "cbor": "aa657374617465737065726d697373696f6e5f7265717569726564677375626a656374a5687465726d696e616c637a73686a73657373696f6e5f696450040404040404040404040404040404046b6170706c69636174696f6e65436f6465786e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964696465736b746f702d316776657273696f6e1b0020000000000001686964656e74697479a56662696e617279772f7573722f7362696e2f73637265656e6361707475726566736368656d616671756172747a677061636b616765716b616c6172656163682f6465736b746f706770726f66696c656d6465736b746f705f626f756e646776657273696f6e7823313233342062797465732c206469676573742030313233343536373839616263646566687265766973696f6e1b00200000000000016a6361706162696c697479766465736b746f702e73637265656e5f636170747572656c696e76616c69646174696f6e866e776f726b65725f70726f66696c656d6f735f7065726d697373696f6e726465736b746f705f67656e65726174696f6e6f62696e6172795f6964656e746974796e7061636b6167655f736368656d617062696e64696e675f6964656e746974796e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e782b7468652073637265656e2d7265636f7264696e67207065726d697373696f6e206973206e6f742068656c646f65766964656e63655f736f757263656f646973636c6f7365645f70726f6265",
+      "json": {
+        "capability": "desktop.screen_capture",
+        "disabled_reason": "the screen-recording permission is not held",
+        "evidence_source": "disclosed_probe",
+        "identity": {
+          "binary": "/usr/sbin/screencapture",
+          "package": "kalareach/desktop",
+          "profile": "desktop_bound",
+          "schema": "quartz",
+          "version": "1234 bytes, digest 0123456789abcdef"
+        },
+        "invalidation": [
+          "worker_profile",
+          "os_permission",
+          "desktop_generation",
+          "binary_identity",
+          "package_schema",
+          "binding_identity"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "9007199254740993",
+        "state": "permission_required",
+        "subject": {
+          "application": "Codex",
+          "desktop_session_id": "desktop-1",
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": "04040404-0404-0404-0404-040404040404",
+          "terminal": "zsh"
+        },
+        "version": "9007199254740993"
+      }
+    },
+    "d-incompatible": {
+      "cbor": "aa6573746174656c696e636f6d70617469626c65677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964f66776657273696f6e01686964656e74697479a56662696e617279f666736368656d61f6677061636b616765f66770726f66696c65f66776657273696f6ef6687265766973696f6e026a6361706162696c697479776465736b746f702e696e7075745f696e6a656374696f6e6c696e76616c69646174696f6e827062696e64696e675f6964656e746974796e7061636b6167655f736368656d616e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e782774686520696e7374616c6c65642076657273696f6e2063616e6e6f7420737570706f72742069746f65766964656e63655f736f75726365781b7369676e65645f636f6d7061746962696c6974795f7265636f7264",
+      "json": {
+        "capability": "desktop.input_injection",
+        "disabled_reason": "the installed version cannot support it",
+        "evidence_source": "signed_compatibility_record",
+        "identity": {
+          "binary": null,
+          "package": null,
+          "profile": null,
+          "schema": null,
+          "version": null
+        },
+        "invalidation": [
+          "binding_identity",
+          "package_schema"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "incompatible",
+        "subject": {
+          "application": null,
+          "desktop_session_id": null,
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    },
+    "e-temporarily-unavailable-in-reverse-order": {
+      "cbor": "aa6573746174657774656d706f726172696c795f756e617661696c61626c65677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964f66776657273696f6e01686964656e74697479a56662696e617279f666736368656d61f6677061636b616765f66770726f66696c65f66776657273696f6ef6687265766973696f6e026a6361706162696c697479756465736b746f702e6163636573736962696c6974796c696e76616c69646174696f6e826e776f726b65725f70726f66696c65726465736b746f705f67656e65726174696f6e6e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e784b746865206465736b746f70206973206c6f636b65643b207468652073657373696f6e20616e64207468652070726f636573736573206974206f776e732061726520756e61666665637465646f65766964656e63655f736f757263656e706c6174666f726d5f7175657279",
+      "json": {
+        "capability": "desktop.accessibility",
+        "disabled_reason": "the desktop is locked; the session and the processes it owns are unaffected",
+        "evidence_source": "platform_query",
+        "identity": {
+          "binary": null,
+          "package": null,
+          "profile": null,
+          "schema": null,
+          "version": null
+        },
+        "invalidation": [
+          "worker_profile",
+          "desktop_generation"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "temporarily_unavailable",
+        "subject": {
+          "application": null,
+          "desktop_session_id": null,
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    },
+    "f-not-tested": {
+      "cbor": "aa6573746174656a6e6f745f746573746564677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964f66776657273696f6e01686964656e74697479a56662696e617279f666736368656d61f6677061636b616765f66770726f66696c65f66776657273696f6ef6687265766973696f6e026a6361706162696c697479781a6465736b746f702e6170706c69636174696f6e5f6c61756e63686c696e76616c69646174696f6e81726465736b746f705f67656e65726174696f6e6e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e782f6e6f7420636865636b65643a206e6f7468696e6720686173207374617274656420616e206170706c69636174696f6e6f65766964656e63655f736f757263656a6e6f745f70726f626564",
+      "json": {
+        "capability": "desktop.application_launch",
+        "disabled_reason": "not checked: nothing has started an application",
+        "evidence_source": "not_probed",
+        "identity": {
+          "binary": null,
+          "package": null,
+          "profile": null,
+          "schema": null,
+          "version": null
+        },
+        "invalidation": [
+          "desktop_generation"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "not_tested",
+        "subject": {
+          "application": null,
+          "desktop_session_id": null,
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    }
+  }
+}
