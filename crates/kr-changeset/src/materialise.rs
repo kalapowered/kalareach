@@ -12,8 +12,13 @@
 //! or cannot be established. So recording one **re-reads the materialisation** and compares it with
 //! the version, and settles the record [`crate::binding`] took of it before the command started:
 //!
-//! * identical, and nothing outside the declared outputs was written while the command ran — the
-//!   result attests the input version;
+//! * a file outside the declared outputs that is dated after the end of the run the caller
+//!   reported — the result says [`TestedSource::Indeterminate`], attests nothing and records no
+//!   derived version, whatever else the copy holds: a file written after the run ended is a file
+//!   the run did not use, and a stray later write must not become the newest version of the change
+//!   set;
+//! * identical, and this host saw nothing outside the declared outputs written while the command
+//!   ran — the result attests the input version;
 //! * identical, but something was written while the command ran and put back, or this host could
 //!   not establish that nothing was — the result says [`TestedSource::Indeterminate`] and attests
 //!   nothing;
@@ -31,9 +36,12 @@
 //! when the result is recorded is compared with the version, and the copy is bound to the run by
 //! the record [`crate::binding`] takes of it before the command starts and after it ends. A run
 //! that changed a file, tested the change and put the file back leaves a change time later than
-//! the one recorded, and its result attests nothing. What is still not established is what the
-//! command read: a command can read anything on the machine, and the copy holds the version's
-//! source and nothing else.
+//! the one recorded, and its result attests nothing. That record is what the platform keeps and
+//! reports, and the host does not look for what it leaves out; the module documentation of
+//! [`crate::binding`] lists those limits. A copy that holds something other than the version is
+//! recorded as a derived version by what it holds, and neither the record nor a watcher decides
+//! that. What is still not established is what the command read: a command can read anything on
+//! the machine, and the copy holds the version's source and nothing else.
 //!
 //! The grant and the secret rules apply to the re-read as well as to the capture: a run that wrote
 //! a credential into its own copy does not get it stored in a derived version.
@@ -69,7 +77,11 @@ pub fn limitations() -> Vec<String> {
         "a run that writes in this directory outside the paths its suite declares as output \
          changes what a result about it can attest: this host records the change time of every \
          file and directory before the command starts and again when it has ended, and a result \
-         attests the version only when nothing was written in between"
+         attests the version only when it saw nothing written in between. It sees what the \
+         platform records and reports, so a write that the platform does not record, such as a \
+         store through a shared mapping on a filesystem that keeps no time for it, a loss of \
+         file events that the platform does not announce, or a write after the record was \
+         taken, is not shown"
             .to_owned(),
     ]
 }
@@ -1313,8 +1325,8 @@ pub struct Recorded {
 /// The run is declared to write `outputs`: those paths are left out of the comparison with the
 /// version, and the result records a reference to each beside the outputs the report names.
 /// `binding` is the record of the copy taken before the command started ([`crate::binding`]): a
-/// result attests the version only when the copy still holds exactly the version **and** nothing
-/// outside the outputs was written while the command ran.
+/// result attests the version only when the copy still holds exactly the version **and** this host
+/// saw nothing outside the outputs written while the command ran.
 ///
 /// # Errors
 ///
@@ -1355,9 +1367,10 @@ pub fn record_result(
                  same paths, the same content, the same modes, and every file still the object this \
                  host wrote, of the same length, last written at the same instant. This host also \
                  recorded the change time of every file and directory of it before the command \
-                 started and again when it had ended, and nothing outside the declared outputs was \
-                 written in between. That binds the result to the run; it does not say what the \
-                 command read, which can be anything on the machine"
+                 started and again when it had ended, and saw nothing outside the declared outputs \
+                 written in between, as far as the platform records and reports it. That binds the \
+                 result to the run within the limits the automation document states; it does \
+                 not say what the command read, which can be anything on the machine"
                     .to_owned(),
             ),
             Bound::Disturbed(what) => (
