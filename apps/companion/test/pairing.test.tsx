@@ -1631,4 +1631,57 @@ describe('stopping an attempt', () => {
       vi.useRealTimers()
     }
   })
+
+  it('empties the line at the entry after a stop that began elsewhere, and keeps it after one that began at a pasted invitation', async () => {
+    const { controls } = start()
+    await screen.findByLabelText('Pairing code')
+    const pasted = (): void => {
+      act(() => {
+        controls.setPairing({
+          invitation: {
+            mode: 'direct',
+            origin_host: null,
+            names_another_origin: false,
+            rights: ['session.view'],
+            authority: 'view sessions',
+            grant_expires_at_ms: null,
+            expires_at_ms: IN_FIVE_MINUTES
+          }
+        })
+      })
+    }
+    // From a screen that waits for the host, the entry is the sign that the stop has taken effect.
+    const first = controls.holdStop()
+    attempt(controls, WAITING_FOR_THE_HOST)
+    fireEvent.click(await screen.findByTestId('stop-waiting'))
+    expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+    act(() => {
+      controls.setPairing({ state: { state: 'idle' }, invitation: null })
+    })
+    expect(screen.queryByTestId('stop-waiting')).toBeNull()
+    expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+    act(() => {
+      first.answer()
+    })
+    await settle()
+    expect(controls.stops.count).toBe(1)
+    // From a pasted invitation, which is idle already, the entry is no such sign: the native stop
+    // takes the invitation away first, and the answer is still to come.
+    const second = controls.holdStop()
+    pasted()
+    fireEvent.click(await screen.findByTestId('cancel-invitation'))
+    expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+    act(() => {
+      controls.setPairing({ invitation: null })
+    })
+    expect(screen.queryByTestId('cancel-invitation')).toBeNull()
+    expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+    act(() => {
+      second.answer()
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+    })
+    expect(controls.stops.count).toBe(2)
+  })
 })
