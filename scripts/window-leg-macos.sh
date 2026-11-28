@@ -82,7 +82,9 @@ check() {
 
 # A decision that a named, known fault of the release decides. It prints under a name of its own, with
 # the finding, and does not fail the leg; it waits only `known_deadline` seconds, since it is expected
-# not to hold. When it does hold, the finding is gone and its mark can be removed.
+# not to hold. When it does hold, the finding is gone and its mark can be removed. The finding starts no
+# session at all, so a decision that fails counts as the finding only where the session list then answers
+# with no session; a list that does not answer, or that holds a session, is a failure of the leg.
 finding=profile-command-split-at-space
 finding_tag=host/v0.1.0+7c68ef8cf3c0
 known_deadline="${KR_WINDOW_KNOWN_DEADLINE:-30}"
@@ -97,10 +99,14 @@ known_red() {
     if "$@"; then
         echo "check=known-red-$name ok=1 finding=$finding"
         echo "::warning::the finding is gone: remove the known-red mark ($finding, $name)"
-    else
+    elif sessions_are 0; then
         echo "check=known-red-$name ok=0 finding=$finding"
         echo "::warning::known red $name ($finding)"
         known_reds=$((known_reds + 1))
+    else
+        say "$name failed, and the session list does not answer with no session: not the finding"
+        echo "check=$name ok=0"
+        failed=1
     fi
     deadline=$saved
 }
@@ -121,7 +127,13 @@ terminal_pid() { pgrep -x -u "$(id -u)" Terminal | head -1; }
 # Terminal's window count. An answer that is not a number is a failure, never a count.
 windows() { local n; n=$(ax 'count windows') && [[ $n =~ ^[0-9]+$ ]] && printf '%s\n' "$n"; }
 has_window() { [ "$(windows)" -ge 1 ] 2> /dev/null; }
-windows_are() { [ "$(windows)" = "$1" ]; }
+# A count that cannot be read is never equal to anything, an empty expectation included.
+windows_are() { local n; n=$(windows) || return 1; [ "$n" = "$1" ]; }
+# The tabs of the front window: its tab group's radio buttons. A window of one tab has no tab group, so
+# the statement fails there, and an answer that is not a number is a failure, never a count of zero.
+tab_statement='count of radio buttons of tab group 1 of window 1'
+tabs() { local n; n=$(ax "$tab_statement") && [[ $n =~ ^[0-9]+$ ]] && printf '%s\n' "$n"; }
+tabs_are() { [ "$(tabs)" = "$1" ]; }
 # The process numbers of Terminal's `login` children (one for each window's or tab's shell), as sorted text.
 login_pids() { local t; t=$(terminal_pid); [ -n "$t" ] && pgrep -x -P "$t" login | sort; }
 # A login that is not in `$1` (an earlier `login_pids`) and has a child: the shell of the window just opened.
@@ -217,12 +229,14 @@ keeps_and_differs() {
     [ -z "$(comm -23 <(printf '%s\n' "$1") <(printf '%s\n' "$now"))" ] && [ "$(printf '%s\n' "$now" | uniq | wc -l | tr -d ' ')" = "$2" ]
 }
 closed() { [ "$(krc status "$1" --json 2> /dev/null | jq -r '.state')" = closed ]; }
-# The application's windows and the validated session list, printed beside the decisions they go with.
+# The application's windows and the validated session list, printed beside the decisions they go with;
+# with `tabs` as `$2`, also the raw answer of the front window's tab count.
 observe() {
-    local w s
+    local w s t=
     w=$(windows) || w=unreadable
     s=$(listed) && s=$(jq -c '[.sessions[] | {id: .session_id, state: .state, attachments: .attachments}]' <<< "$s") || s=unreadable
-    say "$1: windows=$w sessions=$s"
+    if [ "${2:-}" = tabs ]; then t=" tabs=$(ax "$tab_statement" | tr '\n' ' ')"; fi
+    say "$1: windows=$w sessions=$s$t"
 }
 # helpers end
 
@@ -287,6 +301,7 @@ session_check() { if [ -n "$known" ]; then known_red "$@"; else check "$@"; fi; 
 
 windows_pass() {
     local p=$1 known=${2:-} count first second final id logins_before windows_before
+    local first_status second_status final_status
     check "$p-no-entry-before-install" entry_gone
     check "$p-profile-install" install_ok
     entry > "$work/entry-after-install-$p.xml"
@@ -309,11 +324,14 @@ windows_pass() {
 
     # A window of the profile: one more window, and one live session with one attachment.
     windows_before="$(windows)"
+    check "$p-windows-read-before-window-one" test -n "$windows_before"
     check "$p-window-one-menu" choose "New Window" KalaReach
     session_check "$p-window-one" wait_for "one live session with one attachment" sessions_are 1
     check "$p-window-one-adds-a-window" wait_for "one more window" windows_are $((windows_before + 1))
     check "$p-daemon-answers-after-window-one" daemon_answers
     first="$(ids)"
+    first_status=$?
+    check "$p-window-one-session-ids-read" test "$first_status" -eq 0
     observe "$p-window-one"
     shot "$p-window-one"
 
@@ -322,6 +340,7 @@ windows_pass() {
     check "$p-session-list-read-before-other-profile" test -n "$count"
     logins_before="$(login_pids)"
     windows_before="$(windows)"
+    check "$p-windows-read-before-other-profile" test -n "$windows_before"
     check "$p-other-profile-menu" choose "New Window" Basic
     check "$p-other-profile-window" wait_for "the other profile's own window" windows_are $((windows_before + 1))
     check "$p-other-profile-window-shell" wait_for "that window's own shell" new_login_has_a_child "$logins_before"
@@ -329,17 +348,22 @@ windows_pass() {
     check "$p-other-profile-adds-no-session" sessions_are "$count"
     observe "$p-other-profile-window"
 
-    # A tab: two sessions, the first kept, and no more windows.
+    # A tab: two tabs in the front window (the Basic window's), two sessions, the first kept, and no more windows.
     windows_before="$(windows)"
+    check "$p-windows-read-before-tab" test -n "$windows_before"
     check "$p-tab-menu" choose "New Tab" KalaReach
+    check "$p-tab-opens-a-tab" wait_for "two tabs in the front window" tabs_are 2
     session_check "$p-tab-two" wait_for "two live sessions" sessions_are 2
     session_check "$p-tab-keeps-first-and-differs" keeps_and_differs "$first" 2
     check "$p-tab-adds-no-window" windows_are "$windows_before"
     second="$(ids)"
-    observe "$p-tab"
+    second_status=$?
+    check "$p-tab-session-ids-read" test "$second_status" -eq 0
+    observe "$p-tab" tabs
 
     # A second window of the profile: three sessions, the first two kept, one more window.
     windows_before="$(windows)"
+    check "$p-windows-read-before-window-three" test -n "$windows_before"
     check "$p-window-three-menu" choose "New Window" KalaReach
     session_check "$p-window-three" wait_for "three live sessions" sessions_are 3
     session_check "$p-window-three-keeps-and-differs" keeps_and_differs "$second" 3
@@ -352,6 +376,8 @@ windows_pass() {
 
     # Close each session, quit Terminal, take the profile out.
     final="$(ids)"
+    final_status=$?
+    check "$p-closing-session-ids-read" test "$final_status" -eq 0
     [ -n "$known" ] || check "$p-three-sessions-to-close" test "$(printf '%s\n' "$final" | grep -c .)" = 3
     for id in $final; do
         krc close "$id" > /dev/null
@@ -375,42 +401,58 @@ break_the_entry() {
     defaults export com.apple.Terminal - | plutil -replace 'Window Settings.KalaReach.CommandString' -string "$broken" -o - - | defaults import com.apple.Terminal - || return 1
     [ "$(command_of CommandString)" = "$broken" ]
 }
-# helpers end
 
 # The first pass, in the release's default store. A path with a space, in the release of the finding,
 # is what the known red is about; anywhere else every decision of the pass is a gate, as in the second.
-known_pass=
-finding_holds_for "$store" "$tag" && known_pass=1
-if [ -n "$known_pass" ]; then
-    say "first pass: the default store, $store, where the known red $finding applies to $tag"
-else
-    say "first pass: the default store, $store, every decision gates"
-fi
-windows_pass default-store "$known_pass"
+first_pass() {
+    local mark=
+    finding_holds_for "$store" "$tag" && mark=1
+    if [ -n "$mark" ]; then
+        say "first pass: the default store, $store, where the known red $finding applies to $tag"
+    else
+        say "first pass: the default store, $store, every decision gates"
+    fi
+    windows_pass default-store "$mark"
+}
+# The second pass has no mark: every decision of it is a gate.
+second_pass() {
+    say "second pass: a store with no space in its path, $store"
+    windows_pass plain-store
+}
+
+# The runner's own entry broken on purpose: a window through it must start no session.
+# A negative has no event to wait for: the window's command ends at once, so a session that was to
+# start has had `mutant_wait` seconds to appear.
+mutant_wait="${KR_WINDOW_MUTANT_WAIT:-20}"
+mutant_phase() {
+    local windows_before
+    check mutant-entry-written break_the_entry
+    open -a Terminal
+    check mutant-startup-window wait_for "a Terminal window" has_window
+    windows_before="$(windows)"
+    check mutant-windows-read-before-window test -n "$windows_before"
+    check mutant-menu choose "New Window" KalaReach
+    check mutant-window wait_for "the broken profile's window" windows_are $((windows_before + 1))
+    sleep "$mutant_wait"
+    shot mutant-window
+    check mutant-command-without-new-detected sessions_are 0
+    observe mutant-window
+    check mutant-shell-files-unchanged unchanged
+    check mutant-profiles-unchanged profiles_unchanged
+}
+# helpers end
+
+first_pass
 
 # The second pass, in a store with no space in its path, installed from the same unpacked release.
 plain="$work/store"
 install_plain_store() { [ "${plain// }" = "$plain" ] && "$work/kalareach-$target-$release/bin/kr" host install --store "$plain"; }
 check plain-store-installed install_plain_store || { say "no second store, nothing more to do"; exit 1; }
 store="$plain"
-say "second pass: a store with no space in its path, $store"
-windows_pass plain-store
+second_pass
 
-# 5. The runner's own entry broken on purpose: a window through it must start no session.
-check mutant-entry-written break_the_entry
-open -a Terminal
-check mutant-startup-window wait_for "a Terminal window" has_window
-windows_before="$(windows)"
-check mutant-menu choose "New Window" KalaReach
-check mutant-window wait_for "the broken profile's window" windows_are $((windows_before + 1))
-# A negative has no event to wait for: the window's command ends at once, so a session that was to
-# start has had this long to appear.
-sleep 20
-shot mutant-window
-check mutant-command-without-new-detected sessions_are 0
-observe mutant-window
-check mutant-shell-files-unchanged unchanged
-check mutant-profiles-unchanged profiles_unchanged
+# 5. The runner's own entry broken on purpose.
+mutant_phase
 
 say "done, $([ "$failed" -eq 0 ] && echo 'every check held' || echo 'a check failed'); known reds: $known_reds ($finding)"
 exit "$failed"
