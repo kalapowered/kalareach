@@ -1977,10 +1977,15 @@ fn closed_session_in(
     session_id
 }
 
-/// KR-REQ-20.14, 20.15, 20.18, KR-REQ-24.16 and KR-ACC-033, end to end: a host is set up through
-/// `kr` at a terminal, its daemon makes a backup of the session that closed on it, and a fresh
-/// host, with a state directory of its own and nothing but the kit that was printed, restores the
-/// session's output and the configuration as readable files.
+/// KR-REQ-18.05, 20.14, 20.15, 20.18, KR-REQ-24.16 and KR-ACC-033, end to end: a host is set up
+/// through `kr` at a terminal, its daemon makes a backup of the session that closed on it, and a
+/// fresh host, with a state directory of its own and nothing but the kit that was printed, restores
+/// the session's output and the configuration as readable files.
+///
+/// On Windows it shows setup at a console and a restore by file and digest: the kit is shown at a
+/// console window, and the restore names the kit with `--kit-file` and confirms the plan by its
+/// digest. A restore at a Windows console never asks a question, so no restore dialogue at a
+/// console is shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fresh_host_restores_the_session_a_set_up_host_backed_up_from_the_kit_setup_printed() {
     let output = b"the output this session wrote\r\n";
