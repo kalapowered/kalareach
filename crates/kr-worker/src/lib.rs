@@ -68,6 +68,7 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod environment;
 pub mod error;
+pub mod external;
 pub mod fence;
 pub mod history;
 pub mod history_filter;

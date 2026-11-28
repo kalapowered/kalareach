@@ -1640,6 +1640,63 @@ impl Session {
             })
     }
 
+    /// Makes room for a program to be started outside the session's job, and writes the record that
+    /// says one was, before the program exists.
+    ///
+    /// The write is made here and waited for, under the session's lock: the program is not created
+    /// until the record is on disk, so a program that runs is never one the stored record said
+    /// nothing of.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::SessionClosed`] for a session that is closing, and why no record can
+    /// be written or no room is left.
+    pub fn begin_external(&mut self) -> Result<()> {
+        if !self.state().accepts_input() {
+            return Err(WorkerError::SessionClosed);
+        }
+        let owned = self
+            .owned
+            .as_mut()
+            .ok_or_else(|| WorkerError::ResourceUnavailable {
+                detail: "this session records no processes".to_owned(),
+            })?;
+        owned
+            .begin_external()
+            .map_err(|detail| WorkerError::QuotaExceeded { detail })?;
+        let record = owned.record();
+        let session_id = self.config.session_id;
+        let journal = self
+            .journal
+            .as_mut()
+            .ok_or_else(|| WorkerError::JournalUnavailable {
+                detail: "this session keeps no record of its processes on disk".to_owned(),
+            })?;
+        journal.record_owned(session_id, &record)?;
+        if let Some(writer) = self.owned_writer.as_ref() {
+            writer.submit(record);
+        }
+        Ok(())
+    }
+
+    /// Records a program the worker started outside the session's job. The closure lists it while
+    /// it runs; nothing stops it.
+    pub fn add_external(
+        &mut self,
+        identity: kr_protocol::identity::ProcessStartIdentity,
+        name: &str,
+    ) {
+        if let Some(owned) = self.owned.as_mut() {
+            owned.add_external(identity, name);
+        }
+    }
+
+    /// Returns the profile this session's worker runs under.
+    #[must_use]
+    pub const fn worker_profile(&self) -> kr_protocol::identity::WorkerProfile {
+        self.config.worker_profile
+    }
+
     /// Reads what runs below a server the worker started for the session, and returns the
     /// processes recorded below it that have not been read as ended, the ones read earlier
     /// included. The record is handed to the thread that keeps it up to date.

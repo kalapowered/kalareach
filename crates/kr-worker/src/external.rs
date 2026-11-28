@@ -1,0 +1,199 @@
+//! Starting a program outside the session's job at the local owner's request.
+//!
+//! A browser or a simulator a person wants to keep after the session ends is not one of the
+//! session's processes, so the closure never ends it. The owner asks the session's worker to start
+//! it, the worker starts it in no job of its own, and the closure lists it for as long as it runs.
+//!
+//! * **Only the person at this machine asks.** The registry takes the local socket alone and the
+//!   command refuses to run inside a session. This module is the worker's own check: the kernel is
+//!   asked who the caller is, and a caller that is inside the session, or whose place the kernel
+//!   would not establish, is refused. The caller's own word about what it is decides nothing.
+//! * **Only where a job holds the session and a desktop is shared.** A worker that is not bound to
+//!   the person's desktop refuses, as does a worker on a platform whose sessions no job holds.
+//! * **It holds nothing of the session.** The program is created suspended, in no job of the
+//!   worker's, with the null device for its standard streams, the only handles it inherits, and an
+//!   environment that holds no variable the worker's own `KR_` names. The kernel is asked that the
+//!   session's job does not hold it, and a record that says a program was started is written
+//!   before it runs.
+
+use kr_protocol::identity::WorkerProfile;
+use kr_protocol::session_external::{
+    MAX_EXTERNAL_ARGUMENT_BYTES, MAX_EXTERNAL_ARGUMENTS, MAX_EXTERNAL_PROGRAM_BYTES,
+    SessionExternalStartParams,
+};
+
+use crate::error::{Result, WorkerError};
+use crate::questions::binding::Binding;
+
+/// Admits the caller of a start: one the kernel found outside the session, and nobody else.
+///
+/// `binding` is what the worker established about the process on the other end of the connection
+/// before it read the request. A caller inside the session could otherwise start a replacement for
+/// itself that the session's job does not hold, which is the escape the job exists to prevent.
+///
+/// # Errors
+///
+/// Returns `PERMISSION_DENIED` for a caller inside the session, for one whose place the kernel did
+/// not establish, and for a request that was never bound.
+pub fn admit_caller(binding: Option<&Binding>) -> Result<()> {
+    match binding {
+        Some(Binding::Unbound(_)) => Ok(()),
+        Some(Binding::Verified(_)) => Err(WorkerError::PermissionDenied {
+            detail: "this request comes from inside the session, and only the person at this \
+                     machine, outside it, starts a program that outlives the session"
+                .to_owned(),
+        }),
+        Some(Binding::Undetermined(why)) => Err(WorkerError::PermissionDenied {
+            detail: format!(
+                "whether this request comes from inside the session could not be established \
+                 ({why}), so no program is started"
+            ),
+        }),
+        None => Err(WorkerError::PermissionDenied {
+            detail: "this request was not bound to the session before it was read".to_owned(),
+        }),
+    }
+}
+
+/// Admits the request: this worker can start the program where it runs, and what was asked is
+/// within the bounds.
+///
+/// # Errors
+///
+/// Returns `UNSUPPORTED_CAPABILITY` where the worker cannot hold the program outside a job, and
+/// `INVALID_ARGUMENT` for a program that is not an absolute path or an argument over its bound.
+pub fn admit_request(params: &SessionExternalStartParams, profile: WorkerProfile) -> Result<()> {
+    if !cfg!(windows) {
+        return Err(WorkerError::Unsupported {
+            detail: "a program is started outside a session's job only by a worker on Windows, \
+                     where a job holds the session"
+                .to_owned(),
+        });
+    }
+    if profile != WorkerProfile::DesktopBound {
+        return Err(WorkerError::Unsupported {
+            detail: "this worker is not bound to the person's desktop, so a program it started \
+                     would run on a desktop nobody sees"
+                .to_owned(),
+        });
+    }
+    if params.program.len() > MAX_EXTERNAL_PROGRAM_BYTES
+        || !std::path::Path::new(&params.program).is_absolute()
+    {
+        return Err(WorkerError::InvalidArgument(format!(
+            "the program is an absolute path of at most {MAX_EXTERNAL_PROGRAM_BYTES} bytes"
+        )));
+    }
+    if params.arguments.len() > MAX_EXTERNAL_ARGUMENTS
+        || params
+            .arguments
+            .iter()
+            .any(|argument| argument.len() > MAX_EXTERNAL_ARGUMENT_BYTES)
+    {
+        return Err(WorkerError::InvalidArgument(format!(
+            "at most {MAX_EXTERNAL_ARGUMENTS} arguments of at most {MAX_EXTERNAL_ARGUMENT_BYTES} \
+             bytes each"
+        )));
+    }
+    Ok(())
+}
+
+/// The base name of the program's executable, which is all the record keeps of it.
+#[must_use]
+pub fn base_name(program: &str) -> String {
+    std::path::Path::new(program)
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+/// Starts the program outside the session's job and records it, and answers who it is.
+///
+/// # Errors
+///
+/// Returns why nothing was started: the session is closing, the record could not be written, the
+/// room is used, or the program could not be created or was held by the session's job. Where no
+/// job holds a session the request is refused before it gets here, and refused again here.
+#[cfg(windows)]
+pub fn start(
+    session: &mut crate::session::Session,
+    params: &SessionExternalStartParams,
+) -> Result<kr_protocol::session_external::SessionExternalStartResult> {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    use crate::windows::launch::{Environment, OutsideSpec, Variable, start_outside};
+
+    let root = session
+        .root_identity()
+        .ok_or_else(|| WorkerError::ResourceUnavailable {
+            detail: "this session's root shell is not running, so no job holds it".to_owned(),
+        })?;
+    let job = crate::windows::job::holding(u32::try_from(root.pid.get()).unwrap_or_default())
+        .ok_or_else(|| WorkerError::ResourceUnavailable {
+            detail: "the session's job is not held by this worker".to_owned(),
+        })?;
+    let program = std::path::Path::new(&params.program);
+    let directory = program
+        .parent()
+        .ok_or_else(|| WorkerError::InvalidArgument("the program has no folder".to_owned()))?;
+    let variables: Vec<Variable> = std::env::vars_os()
+        .filter(|(name, _)| {
+            !name
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("KR_")
+        })
+        .map(|(name, value)| (name.encode_wide().collect(), value.encode_wide().collect()))
+        .collect();
+    let environment =
+        Environment::from_variables(variables).map_err(WorkerError::InvalidArgument)?;
+
+    // The record that says a program was started is on disk before the program runs.
+    session.begin_external()?;
+    let name = base_name(&params.program);
+    let mut identity = None;
+    let outside = start_outside(
+        &OutsideSpec {
+            program,
+            arguments: &params.arguments,
+            directory,
+            environment: &environment,
+            session: &job,
+        },
+        |outside| {
+            let found = kr_ipc::identity::process_start_identity(outside.id())
+                .map_err(|error| format!("its start could not be read: {error}"))?;
+            session.add_external(found.clone(), &name);
+            identity = Some(found);
+            Ok(())
+        },
+    )
+    .map_err(|error| WorkerError::ResourceUnavailable {
+        detail: format!("the program was not started: {error}"),
+    })?;
+    drop(outside);
+    let process = identity.ok_or_else(|| WorkerError::ResourceUnavailable {
+        detail: "the program was started and its identity was not read".to_owned(),
+    })?;
+    Ok(kr_protocol::session_external::SessionExternalStartResult {
+        session_id: params.session_id,
+        process,
+        name,
+    })
+}
+
+/// Where no job holds a session, nothing is started.
+///
+/// # Errors
+///
+/// Always returns `UNSUPPORTED_CAPABILITY`.
+#[cfg(not(windows))]
+pub fn start(
+    _session: &mut crate::session::Session,
+    _params: &SessionExternalStartParams,
+) -> Result<kr_protocol::session_external::SessionExternalStartResult> {
+    Err(WorkerError::Unsupported {
+        detail: "a program is started outside a session's job only by a worker on Windows, where \
+                 a job holds the session"
+            .to_owned(),
+    })
+}

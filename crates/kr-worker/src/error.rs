@@ -151,6 +151,13 @@ pub enum WorkerError {
         /// What cannot be proved, and what would settle it.
         detail: String,
     },
+    /// This worker cannot do what was asked where it runs: the platform or the worker's profile
+    /// lacks what it needs.
+    #[error("{detail}")]
+    Unsupported {
+        /// What is missing.
+        detail: String,
+    },
     /// The caller holds no authority over what it named.
     #[error("{detail}")]
     PermissionDenied {
@@ -229,7 +236,9 @@ impl WorkerError {
             }
             Self::LeaseLost => ErrorCode::LeaseLost,
             Self::InputIncompatible { .. } => ErrorCode::InputIncompatible,
-            Self::PresentationUnsupported { .. } => ErrorCode::UnsupportedCapability,
+            Self::PresentationUnsupported { .. } | Self::Unsupported { .. } => {
+                ErrorCode::UnsupportedCapability
+            }
             Self::NotGeometryOwner => ErrorCode::GeometryNotOwner,
             Self::SessionClosed => ErrorCode::SessionClosed,
             Self::IdConflict { .. } => ErrorCode::IdConflict,

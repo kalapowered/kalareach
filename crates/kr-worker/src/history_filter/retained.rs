@@ -188,7 +188,8 @@ pub const fn result_content(method: Method) -> ResultContent {
         Method::GrantCreate
         | Method::VoiceDelegate
         | Method::ShellLaunchCommandsSave
-        | Method::ShellLaunchCommandsRemove => Owner,
+        | Method::ShellLaunchCommandsRemove
+        | Method::SessionExternalStart => Owner,
         Method::EnvironmentEnrol
         | Method::EnvironmentForget
         | Method::EnvironmentRefresh
