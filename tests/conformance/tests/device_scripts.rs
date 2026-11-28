@@ -597,10 +597,17 @@ fn run_with(
         &tools,
         "python3",
         &record,
-        "case \"$1\" in\n\
-         */android-network-config.py | */pairing-android.py) exit 0 ;;\n\
-         esac\n\
-         exec /usr/bin/python3 \"$@\"",
+        // A call of the pairing driver also records the mark that the script left in its run's folder for the
+        // driver to read, if it left one.
+        &format!(
+            "case \"$1\" in\n\
+             */android-network-config.py | */pairing-android.py)\n\
+             for mark in \"$TMPDIR\"/kr-pairing-device.*/read-only-emulator; do [ -f \"$mark\" ] && echo \"mark $(cat \"$mark\")\" >>\"{}\"; done\n\
+             exit 0 ;;\n\
+             esac\n\
+             exec /usr/bin/python3 \"$@\"",
+            record.display()
+        ),
     );
     // The store script's checker only filters the text it is given, and its device run reads three
     // fields of the record of a bundle that holds.
@@ -2083,4 +2090,55 @@ fn the_files_leg_compares_a_pictures_name_on_ios_and_not_on_android() {
         "{}",
         android.output
     );
+}
+
+/// The files leg clears the media rows of the device its driver is given, so the script starts that emulator
+/// read-only, so that nothing cleared outlives the run, and leaves the driver the mark that says so, naming
+/// the serial it started. No other leg of the script does either.
+#[test]
+fn the_files_leg_starts_its_emulator_read_only_and_marks_it_for_the_driver() {
+    let on_a_device_of_its_own = &Setup {
+        boots_as: Some(KALAREACH),
+        ..Setup::default()
+    };
+    let files = run_with(
+        pairing_script(),
+        &[KALAREACH],
+        None,
+        &[("KR_PAIRING_LEG", "files")],
+        on_a_device_of_its_own,
+    );
+    assert!(
+        files.calling_contains("emulator", "-read-only"),
+        "{}",
+        files.calls.join("\n")
+    );
+    assert!(
+        files
+            .calls
+            .iter()
+            .any(|call| call.starts_with("mark emulator-")),
+        "the driver was left no mark\n{}",
+        files.calls.join("\n")
+    );
+    for leg in ["", "sessions"] {
+        let other = run_with(
+            pairing_script(),
+            &[KALAREACH],
+            None,
+            &[("KR_PAIRING_LEG", leg)],
+            on_a_device_of_its_own,
+        );
+        assert_eq!(other.started().len(), 1, "{leg:?}: {:?}", other.started());
+        assert!(
+            !other.calling_contains("emulator", "-read-only"),
+            "{leg:?}: {}",
+            other.calls.join("\n")
+        );
+        assert!(
+            !other.calls.iter().any(|call| call.starts_with("mark ")),
+            "{leg:?}: {}",
+            other.calls.join("\n")
+        );
+    }
 }

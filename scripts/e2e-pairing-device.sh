@@ -830,6 +830,9 @@ run_android() {
         return 3
     fi
     emulator_checked=1
+    # The files leg's driver clears the media rows of the device it is given, and does so only on the emulator
+    # this script says it started read-only: the serial, in a file of the run's own.
+    [ "${#read_only[@]}" -eq 0 ] || printf '%s\n' "$serial" >"$harness/read-only-emulator"
 
     # The camera starts at its first view of the wall's picture. The emulator's camera is a frame of
     # 1280 by 960 pixels and a host's direct invitation is a dense code, so the driver moves the

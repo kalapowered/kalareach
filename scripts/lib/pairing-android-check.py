@@ -16,7 +16,9 @@ same table, read from that file, so that neither can change without the other.
 
 import importlib.util
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -183,6 +185,76 @@ class PickLeg(unittest.TestCase):
         line = "  mCurrentFocus=Window{a1b2c3 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}"
         self.assertEqual(pairing.focus_of(line), "com.google.android.documentsui/com.android.documentsui.picker.PickActivity")
         self.assertEqual(pairing.focus_of("  mCurrentFocus=null"), "")
+
+
+class FakePhone:
+    """A device that answers `getprop` as told and records every call: what a guard must not reach is shown
+    by what the record holds."""
+
+    def __init__(self, properties: dict[str, str], serial: str = "emulator-5594"):
+        self.properties, self.serial, self.calls = properties, serial, []
+
+    def run(self, *arguments, **_):
+        self.calls.append(arguments)
+        answer = self.properties.get(arguments[-1], "") if arguments[:2] == ("shell", "getprop") else ""
+        return subprocess.CompletedProcess(arguments, 0, stdout=answer.encode(), stderr=b"")
+
+
+class FilesLegGuards(unittest.TestCase):
+    """What the files leg checks before it changes a device's library, and before it says the library is its own."""
+
+    FILES = {
+        "picture": ("leg-test-picture.png", 27817, "digest-1"),
+        "file": ("leg-test-file.txt", 1720, "digest-2"),
+    }
+
+    @staticmethod
+    def row(name, size):
+        return {"id": 1, "name": name, "size": size, "media_type": 1, "folder": "/"}
+
+    def test_the_library_is_the_legs_only_when_both_files_are_listed_with_their_sizes(self):
+        picture = self.row("leg-test-picture.png", 27817)
+        file = self.row("leg-test-file.txt", 1720)
+        self.assertTrue(pairing.library_is_the_legs([picture, file], self.FILES))
+        self.assertTrue(pairing.library_is_the_legs([file, picture], self.FILES))
+        # The picture alone is not the leg's two files.
+        self.assertFalse(pairing.library_is_the_legs([picture], self.FILES))
+        self.assertFalse(pairing.library_is_the_legs([file], self.FILES))
+        self.assertFalse(pairing.library_is_the_legs([], self.FILES))
+        # Nor are the two with another row, a file of the right name and the wrong size, or a name twice.
+        self.assertFalse(pairing.library_is_the_legs([picture, file, self.row("ui.xml", 7840)], self.FILES))
+        self.assertFalse(pairing.library_is_the_legs([picture, self.row("leg-test-file.txt", 0)], self.FILES))
+        self.assertFalse(pairing.library_is_the_legs([picture, picture], self.FILES))
+
+    def test_a_library_is_cleared_only_on_an_emulator_that_the_script_started_read_only(self):
+        serial = "emulator-5594"
+        # An emulator, and the script's mark names its serial: cleared.
+        self.assertIsNone(pairing.refusal_to_clear(["1\n", ""], serial + "\n", serial))
+        self.assertIsNone(pairing.refusal_to_clear(["", "1"], serial, serial))
+        # A device that does not say it is an emulator is refused, whatever the mark says.
+        for says in (["", ""], ["0", "0"], [" ", "2"]):
+            self.assertIn("emulator", pairing.refusal_to_clear(says, serial, serial) or "")
+        # An emulator that the script did not mark, or marked under another serial, is refused.
+        for mark in ("", "emulator-5554\n"):
+            self.assertIn("read-only", pairing.refusal_to_clear(["1", "1"], mark, serial) or "")
+
+    def test_the_library_is_not_read_or_cleared_on_a_device_the_guard_refuses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            (run / pairing.READ_ONLY_MARK).write_text("emulator-5594\n")
+            # A phone: it answers neither property. The mark of the script is no reason to clear it.
+            phone = FakePhone({})
+            with self.assertRaises(SystemExit):
+                pairing.put_the_legs_files_on(phone, run / "pick", run / "shots", run)
+            self.assertTrue(phone.calls)
+            self.assertTrue(all(call[:2] == ("shell", "getprop") for call in phone.calls), phone.calls)
+            # An emulator the script left no mark for.
+            (run / pairing.READ_ONLY_MARK).unlink()
+            emulator = FakePhone({"ro.boot.qemu": "1"})
+            with self.assertRaises(SystemExit):
+                pairing.put_the_legs_files_on(emulator, run / "pick", run / "shots", run)
+            self.assertTrue(emulator.calls)
+            self.assertTrue(all(call[:2] == ("shell", "getprop") for call in emulator.calls), emulator.calls)
 
 
 if __name__ == "__main__":

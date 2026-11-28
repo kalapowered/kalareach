@@ -1724,15 +1724,53 @@ def media_table(phone: Phone) -> str:
     return phone.run("shell", *MEDIA_QUERY).stdout.decode("utf-8", "replace").replace("\r", "")
 
 
-def put_the_legs_files_on(phone: Phone, pick: Path, shots: Path) -> None:
+# The file the script writes into the run's folder, holding the serial of the emulator it started with `-read-only`.
+READ_ONLY_MARK = "read-only-emulator"
+# The properties that say a device is an emulator: each holds 1 on one.
+EMULATOR_PROPERTIES = ("ro.boot.qemu", "ro.kernel.qemu")
+
+
+def refusal_to_clear(says: list[str], mark: str, serial: str) -> str | None:
+    """Why the library of the device on `serial` must not be cleared, or None when it may be.
+
+    Clearing deletes every image, audio, video and document row of the device, which on a phone that is a
+    person's. It is done only on an emulator, and only on the one this run's script started read-only, so
+    that what is cleared does not outlive the run. Two conditions, each enough to refuse: the device does not
+    say that it is an emulator (`says` holds what each of `EMULATOR_PROPERTIES` answered), or the script's
+    mark does not name this device's serial (`mark` is the mark's text, empty when there is none)."""
+    if not any(answer.strip() == "1" for answer in says):
+        return "the device does not say that it is an emulator"
+    if mark.strip() != serial:
+        return "the script did not say that it started this emulator read-only"
+    return None
+
+
+def library_is_the_legs(listed: list[dict], files: dict[str, tuple[str, int, str]]) -> bool:
+    """Whether the rows a picker lists are exactly the leg's two files, each with the size the leg made.
+
+    A library that holds only the picture, or the picture and another row, or a file of the right name and
+    the wrong size, is not the leg's."""
+    wanted = sorted((name, size) for name, size, _ in files.values())
+    return sorted((each["name"], each["size"]) for each in listed) == wanted
+
+
+def put_the_legs_files_on(phone: Phone, pick: Path, shots: Path, directory: Path) -> None:
     """Leaves the emulator's library holding the leg's own picture and file and nothing else a picker lists.
 
     The emulator runs read-only (the script starts it so for this leg), so nothing cleared or put here
-    outlives the run. The files table is listed before and after, into the screenshot folder, so that the
-    README can say how it is known that a picker's list shows only the leg's own."""
+    outlives the run; before the first row is deleted, the device is checked to be an emulator and to be
+    the one the script started so (`refusal_to_clear`). The files table is listed before and after, into
+    the screenshot folder, so that the README can say how it is known that a picker's list shows only
+    the leg's own."""
+    refusal = refusal_to_clear(
+        [phone.run("shell", "getprop", name).stdout.decode("utf-8", "replace") for name in EMULATOR_PROPERTIES],
+        read(directory, READ_ONLY_MARK),
+        phone.serial,
+    )
+    if refusal is not None:
+        raise SystemExit(f"nothing was cleared or put on {phone.serial}: {refusal}")
     files = the_legs_files(pick)
     names = tuple(name for name, _, _ in files.values())
-    picture, size, _ = files["picture"]
     before = media_table(phone)
     (shots / "android-library-before.txt").write_text(before)
     rows = library_rows(before)
@@ -1756,13 +1794,12 @@ def put_the_legs_files_on(phone: Phone, pick: Path, shots: Path) -> None:
     while time.monotonic() < end:
         after = media_table(phone)
         listed = library_rows_a_picker_lists(library_rows(after))
-        ours = next((each for each in listed if each["name"] == picture), None)
-        if ours is not None and ours["size"] == size and not not_the_legs(listed, names):
+        if library_is_the_legs(listed, files):
             break
         time.sleep(1)
     else:
         (shots / "android-library-after.txt").write_text(after)
-        raise SystemExit(f"the library does not hold the leg's picture and nothing else a picker lists: {after[-600:]!r}")
+        raise SystemExit(f"the library does not hold the leg's picture and file and nothing else a picker lists: {after[-600:]!r}")
     (shots / "android-library-after.txt").write_text(after)
     say(f"the library holds the leg's own picture and file and no other row that a picker lists ({len(listed)} rows: {', '.join(each['name'] for each in listed)})")
 
@@ -1841,7 +1878,7 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     shots.mkdir(parents=True, exist_ok=True)
     pick = directory / "pick"
     made = the_legs_files(pick)
-    put_the_legs_files_on(phone, pick, shots)
+    put_the_legs_files_on(phone, pick, shots, directory)
 
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
     phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
