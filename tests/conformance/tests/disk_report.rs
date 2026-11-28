@@ -655,8 +655,10 @@ fn the_reports_own_directory_comes_with_no_line_that_says_a_named_variable_is_no
 
 /// A temporary folder with a line feed in its name makes a directory whose path the reader prints
 /// with a line feed in it, and the report cannot take that path from the reader's lines: what follows
-/// the last line feed names a folder that the reader did not make. The report says the reader's words
-/// and keeps no directory of its own.
+/// the last line feed names a folder that the reader did not make. The report keeps no directory of
+/// its own and says so in one line of its own that names the temporary folder quoted, so that the line
+/// feed shows. None of the reader's lines is printed: the one that says the report keeps its evidence
+/// in the directory the reader made would be false, since the report keeps nothing there.
 #[test]
 fn the_reports_own_directory_is_refused_where_the_temporary_folder_has_a_line_feed_in_its_name() {
     let state = tempfile::tempdir_in("/tmp").expect("a state directory");
@@ -675,7 +677,13 @@ fn the_reports_own_directory_is_refused_where_the_temporary_folder_has_a_line_fe
         "the report keeps a directory that the reader's lines cannot name: {text}"
     );
     assert!(
-        text.contains("this run keeps its evidence in ") && text.contains("holds a line feed"),
+        !text.contains("is not set") && !text.contains("keeps its evidence in"),
+        "the report prints the reader's line about the evidence directory, which is false here: {text}"
+    );
+    assert!(
+        text.contains("disk-report: the temporary folder $'")
+            && text.contains("a\\nb'")
+            && text.contains("holds a line feed"),
         "the report does not say why it made no directory: {text}"
     );
 }

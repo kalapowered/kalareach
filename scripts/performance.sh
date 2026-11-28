@@ -170,7 +170,9 @@ echo
 # The reader's words are one line and then the run root, so a line feed after the first one means
 # that the temporary folder's name holds one: what follows the last line feed would then name a
 # folder that the reader did not make, which this script would remove and make others by. That ends
-# the run too, in the reader's words and one of the script's own, before anything is removed or made.
+# the run too, before this script removes or makes anything, with one line of its own that names
+# the temporary folder quoted, so that the line feed shows. The reader's lines of this second read
+# are not printed then: the one about the evidence directory would be false, as the run stops.
 # Nothing is written outside the run root and the caller's directory.
 # shellcheck source=scripts/lib/artifacts-dir.sh
 . "$root/scripts/lib/artifacts-dir.sh"
@@ -182,8 +184,7 @@ made="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir 2>&1 && printf '%s' "$kr_a
 }
 case "${made#*$'\n'}" in
   *$'\n'*)
-    printf '%s\n' "$made" >&2
-    echo "performance: the temporary folder's name holds a line feed, so the run root cannot be told from the reader's words" >&2
+    printf 'performance: the temporary folder %q resolves to a path whose name holds a line feed, so the run root cannot be taken from what the reader prints\n' "${TMPDIR:-/tmp}" >&2
     exit 1
     ;;
 esac

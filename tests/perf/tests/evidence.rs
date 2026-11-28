@@ -315,14 +315,17 @@ fn a_temporary_folder_the_reader_refuses_ends_the_run_with_the_readers_words() {
     );
 }
 
-/// A temporary folder with a line feed in its name ends the run in the reader's words, before a build
-/// or a measurement starts. The reader makes the run root there and prints it with a line feed in it,
-/// and the script takes the run root from what the reader printed, after its last line feed: that
-/// would be a path that the reader did not make (`b/kr-test-artifacts.XXXXXX` for `a<LF>b`), which
-/// the script would then remove and make others by. The script starts with its current folder inside
-/// the case's own temporary folder.
+/// A temporary folder with a line feed in its name ends the run with one line of the script's own,
+/// before a build or a measurement starts. The reader makes the run root there and prints it with a
+/// line feed in it, and the script takes the run root from what the reader printed, after its last
+/// line feed: that would be a path that the reader did not make (`b/kr-test-artifacts.XXXXXX` for
+/// `a<LF>b`), which the script would then remove and make others by. The script's line names the
+/// temporary folder quoted, so that the line feed shows, and none of the reader's lines is printed:
+/// the one that says the run keeps its evidence in the directory it made would be false, since the
+/// run stops and keeps nothing there, and the caller named its own directory. The script starts with
+/// its current folder inside the case's own temporary folder.
 #[test]
-fn a_temporary_folder_with_a_line_feed_in_its_name_ends_the_run_with_the_readers_words() {
+fn a_temporary_folder_with_a_line_feed_in_its_name_ends_the_run_with_one_line_of_the_scripts_own() {
     let temporary = tempfile::tempdir_in("/tmp").expect("a temporary folder");
     let evidence = temporary.path().join("evidence");
     std::fs::create_dir_all(&evidence).expect("the named directory");
@@ -341,8 +344,15 @@ fn a_temporary_folder_with_a_line_feed_in_its_name_ends_the_run_with_the_readers
     );
     assert!(!output.status.success(), "{printed}\n{words}");
     assert!(
-        words.contains("this run keeps its evidence in ") && words.contains("holds a line feed"),
-        "the script does not end with the reader's words and its own: {words}"
+        !words.contains("is not set") && !words.contains("keeps its evidence in"),
+        "the script prints the reader's line about the evidence directory, which is false here: {words}"
+    );
+    assert!(
+        words.lines().count() == 1
+            && words.contains("performance: the temporary folder $'")
+            && words.contains("a\\nb'")
+            && words.contains("holds a line feed"),
+        "the script does not end with one line of its own that shows the line feed: {words}"
     );
 }
 
