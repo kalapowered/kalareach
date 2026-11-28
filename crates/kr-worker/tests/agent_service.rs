@@ -693,7 +693,7 @@ async fn receipt(
     receipt_by(
         client,
         action_id,
-        std::time::Instant::now() + LIVENESS_DEADLINE,
+        tokio::time::Instant::now() + LIVENESS_DEADLINE,
     )
     .await
 }
@@ -703,7 +703,7 @@ async fn receipt(
 async fn receipt_by(
     client: &mut Client<impl Codec>,
     action_id: ActionId,
-    deadline: std::time::Instant,
+    deadline: tokio::time::Instant,
 ) -> kr_protocol::receipt::Receipt {
     let outcome = until_not_refused_as_transient("the receipt read", deadline, async || {
         receipt_answer(client, action_id).await
@@ -759,17 +759,24 @@ const TRANSIENT_SPAN_SHOWN: std::time::Duration = std::time::Duration::from_secs
 /// under a backoff with jitter (`RetryCategory::Transient`). Every refusal of the read with this
 /// code is asked again, whatever caused it: the take's bound, the store's bound or a store fault.
 /// The pause between two asks is drawn from the upper half of a ceiling that doubles from 20 ms to
-/// 250 ms, so it is never under 10 ms or over 250 ms. Any other answer, an error that is not this
-/// one included, is returned at once and is the caller's to judge.
+/// 250 ms, so it is 10 ms to 250 ms, and it is cut short where it would end after the deadline.
+/// Any other answer, an error that is not this one included, is returned at once and is the
+/// caller's to judge.
 ///
-/// `deadline` holds for each ask. It is the suite's hung-test bound or a bound the caller keeps.
-/// No ask starts once it has come, an ask not answered by it is given up there, and an answer that
-/// comes after it does not pass. The wait then fails, and its text gives the count of the refusals,
-/// the span they covered and what the last one said. A read that is answered after a span of
-/// refusals above [`TRANSIENT_SPAN_SHOWN`] offers one line with the same to the log.
+/// `deadline` is a point on the runtime's clock that holds for each ask and each pause, not a time
+/// left that is worked out first and started later. It is the suite's hung-test bound or a bound
+/// the caller keeps. No ask starts once it has come, an ask not answered by it is given up there,
+/// no pause ends after it, and an answer that comes after it does not pass. The wait then fails,
+/// and its text gives the count of the refusals, the span they covered and what the last one said.
+/// A read that is answered after a span of refusals above [`TRANSIENT_SPAN_SHOWN`] offers one line
+/// with the same to the log.
+///
+/// A read is given up only where it yields: a timeout cancels a future at its next await and
+/// cannot stop a read that blocks its thread. The answer of such a read is judged late once it
+/// returns, and the deadline then holds for no more than that.
 async fn until_not_refused_as_transient(
     what: &str,
-    deadline: std::time::Instant,
+    deadline: tokio::time::Instant,
     read: impl AsyncFnMut() -> Outcome,
 ) -> Outcome {
     match try_until_not_refused_as_transient(what, deadline, read).await {
@@ -782,27 +789,27 @@ async fn until_not_refused_as_transient(
 /// the failure itself.
 async fn try_until_not_refused_as_transient(
     what: &str,
-    deadline: std::time::Instant,
+    deadline: tokio::time::Instant,
     mut read: impl AsyncFnMut() -> Outcome,
 ) -> Result<Outcome, String> {
     use std::hash::BuildHasher;
 
     let mut refusals = 0_u32;
-    let mut first_ask: Option<std::time::Instant> = None;
+    let mut first_ask: Option<tokio::time::Instant> = None;
     let mut last_refusal = String::from("none");
     let mut ceiling = TRANSIENT_PAUSE_FIRST;
     loop {
         // No ask starts once the deadline has come, the first one included.
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
+        if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "{what}: the deadline came before the read was asked ({})",
                 account_of_refusals(refusals, first_ask, &last_refusal)
             ));
         }
-        let asked = std::time::Instant::now();
-        // An ask that is not answered by the deadline is given up there.
-        let Ok(outcome) = tokio::time::timeout(left, read()).await else {
+        let asked = tokio::time::Instant::now();
+        // An ask that is not answered by the deadline is given up there. The timer is set to the
+        // deadline itself, so a delay before it is set cannot move the point it ends at.
+        let Ok(outcome) = tokio::time::timeout_at(deadline, read()).await else {
             return Err(format!(
                 "{what}: no answer came by the deadline ({})",
                 account_of_refusals(refusals, first_ask, &last_refusal)
@@ -810,10 +817,7 @@ async fn try_until_not_refused_as_transient(
         };
         if !refused_by_the_store(&outcome) {
             // An answer that comes after the deadline does not pass, whatever it says.
-            if deadline
-                .saturating_duration_since(std::time::Instant::now())
-                .is_zero()
-            {
+            if tokio::time::Instant::now() >= deadline {
                 return Err(format!(
                     "{what}: the answer came after the deadline ({})",
                     account_of_refusals(refusals, first_ask, &last_refusal)
@@ -845,7 +849,10 @@ async fn try_until_not_refused_as_transient(
             std::collections::hash_map::RandomState::new().hash_one(refusals)
                 % u64::try_from(half.as_nanos()).expect("a pause fits"),
         );
-        tokio::time::sleep((half + jitter).min(left)).await;
+        let pause = half + jitter;
+        // The pause is counted from the time the answer came, not from the time that was left
+        // before the read, and it ends no later than the deadline.
+        tokio::time::sleep_until((tokio::time::Instant::now() + pause).min(deadline)).await;
         ceiling = (ceiling * 2).min(TRANSIENT_PAUSE_CEILING);
     }
 }
@@ -854,7 +861,7 @@ async fn try_until_not_refused_as_transient(
 /// said.
 fn account_of_refusals(
     refusals: u32,
-    first_ask: Option<std::time::Instant>,
+    first_ask: Option<tokio::time::Instant>,
     last_refusal: &str,
 ) -> String {
     format!(
@@ -939,7 +946,7 @@ async fn a_receipt_read_the_worker_answers_with_another_error_is_not_asked_again
     let mut answered = false;
     let outcome = until_not_refused_as_transient(
         "the receipt read",
-        std::time::Instant::now() + common::LIVENESS_DEADLINE,
+        tokio::time::Instant::now() + common::LIVENESS_DEADLINE,
         async || {
             assert!(
                 !answered,
@@ -982,7 +989,7 @@ fn an_answer() -> Outcome {
 async fn a_read_is_not_asked_once_its_deadline_has_come() {
     let mut asks = 0_u32;
     let outcome =
-        try_until_not_refused_as_transient("the probe", std::time::Instant::now(), async || {
+        try_until_not_refused_as_transient("the probe", tokio::time::Instant::now(), async || {
             asks += 1;
             an_answer()
         })
@@ -999,13 +1006,14 @@ async fn a_read_is_not_asked_once_its_deadline_has_come() {
 
 /// A read that is not answered by the deadline is given up there, not waited for: the first ask is
 /// refused as transient and the second would answer long after the deadline, which is one second
-/// ahead here and is the only wait the case makes. The failure says how many refusals came, over
-/// what span, and what the last one said.
-#[tokio::test]
+/// ahead here. The runtime's clock is paused, so it moves only when every task waits and the case
+/// waits for no real time: a loaded host cannot move the deadline across the case. The failure says
+/// how many refusals came, over what span, and what the last one said.
+#[tokio::test(start_paused = true)]
 async fn a_read_that_is_not_answered_by_its_deadline_is_given_up_there() {
     let mut asks = 0_u32;
     let mut run_to_its_end = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
     let outcome = try_until_not_refused_as_transient("the probe", deadline, async || {
         asks += 1;
         if asks == 1 {
@@ -1044,13 +1052,16 @@ async fn a_read_that_is_not_answered_by_its_deadline_is_given_up_there() {
     );
 }
 
-/// An answer that comes after the deadline does not pass, whatever it says. The read holds its
-/// thread past the deadline, so the answer is there when the wait looks, and late.
-#[tokio::test]
+/// An answer that comes after the deadline does not pass, whatever it says. The runtime's clock is
+/// paused and the read moves it to 0.7 s, past the deadline at 0.5 s, and then answers. A timeout
+/// polls its future before its timer, so an answer that is ready when the timer has expired is the
+/// wait's to judge, and it is late. The clock is the case's own, so no host delay can change which
+/// of the two comes first.
+#[tokio::test(start_paused = true)]
 async fn an_answer_that_comes_after_its_deadline_does_not_pass() {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
     let outcome = try_until_not_refused_as_transient("the probe", deadline, async || {
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        tokio::time::advance(std::time::Duration::from_millis(700)).await;
         an_answer()
     })
     .await;
@@ -1060,6 +1071,40 @@ async fn an_answer_that_comes_after_its_deadline_does_not_pass() {
     assert!(
         failure.starts_with("the probe: the answer came after the deadline"),
         "{failure}"
+    );
+}
+
+/// A transient answer that uses up the time that is left is not followed by a pause that goes past
+/// the deadline: the pause ends there and the wait fails there. The read takes 99 ms of the 100 ms
+/// that are left and is refused as transient. The first pause is 10 to 20 ms, so a pause counted
+/// from the time that was left before the read ends 9 to 19 ms past the deadline. The clock is the
+/// runtime's own and paused, so the case waits for no real time and no host delay moves it.
+#[tokio::test(start_paused = true)]
+async fn a_transient_answer_that_uses_the_time_left_is_not_followed_by_a_pause_past_the_deadline() {
+    let mut asks = 0_u32;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+    let outcome = try_until_not_refused_as_transient("the probe", deadline, async || {
+        asks += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(99)).await;
+        Outcome::Error(kr_protocol::error::ProtocolError::new(
+            ErrorCode::StorageUnavailable,
+            "the probe's session did not answer",
+        ))
+    })
+    .await;
+    let ended = tokio::time::Instant::now();
+    assert_eq!(asks, 1, "a read was asked again after its deadline");
+    let Err(failure) = outcome else {
+        panic!("a wait that had no time left ended with an answer: {outcome:?}");
+    };
+    assert!(
+        failure.starts_with("the probe: the deadline came before the read was asked"),
+        "{failure}"
+    );
+    let past = ended.saturating_duration_since(deadline);
+    assert!(
+        past < std::time::Duration::from_millis(5),
+        "the wait went on {past:?} past its deadline"
     );
 }
 
@@ -3139,7 +3184,7 @@ async fn until_receipt(
     action_id: ActionId,
     state: ReceiptState,
 ) -> kr_protocol::receipt::Receipt {
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     loop {
         // A read the worker refuses as transient is asked again inside this wait's own bound, not
         // in a second bound of its own.
@@ -5227,7 +5272,7 @@ async fn receipt_of_the_actor(
 ) -> kr_protocol::receipt::Receipt {
     let outcome = until_not_refused_as_transient(
         "the forwarded receipt read",
-        std::time::Instant::now() + LIVENESS_DEADLINE,
+        tokio::time::Instant::now() + LIVENESS_DEADLINE,
         async || forwarded_receipt_answer(daemon, envelope, action_id).await,
     )
     .await;
