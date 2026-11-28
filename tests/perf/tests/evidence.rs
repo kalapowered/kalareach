@@ -17,8 +17,9 @@
 //! reaches the caller's directory as soon as its measurement ends, and the script's exit trap
 //! appends what is left when the script ends of its own accord or by TERM, INT or HUP (the last two
 //! by traps of their own: the HUP trap stops a newer bash from ending the script before the exit
-//! trap runs, while INT ran the exit trap on every bash that was measured, trap or none, so the
-//! INT case holds the behaviour and no case holds the INT trap); KILL runs no trap.
+//! trap runs, while INT to the child's whole group ran the exit trap on every bash that was
+//! measured, trap or none, and only bash 5.3.9 was measured with the INT trap, so the INT case
+//! holds the behaviour for an INT to the group and no case holds the INT trap); KILL runs no trap.
 //! These checks end a run inside a measurement, by TERM, INT and HUP, which run the trap, and by
 //! KILL, which does not, with a stand-in measurement that stops after it has recorded. A check that
 //! ends a run signals only the process group that its own child leads: the child starts as the
@@ -443,7 +444,7 @@ fn a_run_ended_by_a_signal_inside_a_measurement_keeps_what_the_measurement_recor
 
 /// A run that INT cuts in the middle of a measurement keeps what that measurement had recorded,
 /// whatever the shell does with the signal where the script has no trap of its own for it. It
-/// signals a process group, so it runs only where nothing else is in reach.
+/// signals only the process group that its own child leads, so it runs wherever the suite runs.
 #[test]
 fn a_run_ended_by_int_inside_a_measurement_keeps_what_the_measurement_recorded() {
     let temporary = tempfile::tempdir().expect("a temporary folder");
