@@ -6931,3 +6931,317 @@ async fn a_rollback_to_a_release_that_lists_the_store_of_binding_revisions_state
         "the host is on the release before"
     );
 }
+
+/* -------------------------------------------------------------------------- */
+/* A backup generation whose ciphertext only a storage service holds           */
+/* -------------------------------------------------------------------------- */
+
+/// The archive of the generation these cases seed.
+fn the_seeded_archive() -> kr_protocol::ids::ArchiveId {
+    kr_protocol::ids::ArchiveId::new(Uuid::from_bytes([0x11; 16]))
+}
+
+/// Makes the backup store beside `state` hold one generation whose production was cancelled after
+/// the storage service acknowledged its ciphertext and before a descriptor was published, and
+/// returns the identifier of every object of that generation. The daemon of the host is stopped
+/// while this runs.
+fn seed_a_generation_cancelled_with_ciphertext_at_the_service(state: &Path) -> Vec<String> {
+    use kr_controller::backup::BackupService;
+    use kr_crypto::backup::{
+        ArchivePlan, ArchiveRecipients, CollectionKind, KeyRotation, ObjectSource, seal_archive,
+        stage_object,
+    };
+    use kr_crypto::keys::{AuthorisationKeyPair, StoredEnvelopeKeyPair};
+    use kr_protocol::ids::{BackupGeneration, BackupObjectId, DeviceId};
+    use kr_protocol::scalars::TimestampMs;
+
+    let writer = AuthorisationKeyPair::generate().expect("a writer key");
+    let sender = StoredEnvelopeKeyPair::generate().expect("a producer key");
+    let device = StoredEnvelopeKeyPair::generate().expect("a device key");
+    let objects = [stage_object(
+        &ObjectSource {
+            object_id: BackupObjectId::new(Uuid::from_bytes([0x21; 16])),
+            filename: "member.cbor",
+            plaintext: b"one",
+        },
+        KeyRotation::INITIAL,
+    )
+    .expect("a staged object")];
+    let mut recipients = ArchiveRecipients::new(CollectionKind::Owned);
+    assert!(recipients.add(*device.public()));
+    let sealed = seal_archive(
+        &writer,
+        &sender,
+        &recipients,
+        &ArchivePlan {
+            archive_id: the_seeded_archive(),
+            backup_generation: BackupGeneration::new(1),
+            owner_device_id: DeviceId::new(Uuid::from_bytes([0x33; 16])),
+            manifest_object_id: BackupObjectId::new(Uuid::from_bytes([0xe1; 16])),
+            created_at_ms: TimestampMs::new(1_700_000_000_000),
+        },
+        &objects,
+    )
+    .expect("a sealed archive");
+    let service = BackupService::open(state).expect("the backup store opens");
+    service
+        .reconcile(TimestampMs::new(4_000))
+        .expect("the startup reconciliation");
+    service
+        .enrol_writer(writer.key_id(), the_seeded_archive(), TimestampMs::new(1))
+        .expect("the writer is enrolled");
+    service
+        .admit(&sealed, &objects, writer.key_id(), TimestampMs::new(5_000))
+        .expect("the generation is admitted");
+    let held = service
+        .objects(the_seeded_archive(), BackupGeneration::new(1))
+        .expect("a read")
+        .iter()
+        .map(|object| object.object_id.to_string())
+        .collect();
+    drop(service);
+    rusqlite::Connection::open(state.join("backup.sqlite"))
+        .expect("the backup store")
+        .execute_batch(
+            "UPDATE outbox SET status = 'terminal', outcome = 'cancelled', settled_at_ms = 5200;
+             UPDATE generations SET production = 'cancelled', remote = 'objects';",
+        )
+        .expect("the production was cancelled with its ciphertext at the service");
+    held
+}
+
+/// Writes the configuration document that selects the storage service at `origin`, and keeps a
+/// sign-in for it in the host's own secrets directory, as a finished browser sign-in leaves one.
+async fn select_the_storage_service_at(host: &Host, origin: &str) {
+    use kr_client::services::account::{AccountToken, IssuedGrant, RefreshToken};
+    use kr_controller::account::{HostAccount, Service};
+    use kr_controller::config::Outbound;
+    use kr_protocol::service::GatewayOrigin;
+
+    let environment = host.tree.environment();
+    let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
+    document.revision = 1;
+    document.storage.origin = Nullable::some(origin.to_owned());
+    let path = kr_worker::config::document_path(&environment);
+    std::fs::create_dir_all(path.parent().expect("the document has a directory"))
+        .expect("the state directory");
+    kr_ipc::paths::write_owner_only_file(
+        &path,
+        kr_protocol::hostinfo::configuration::contents(&document).as_bytes(),
+    )
+    .expect("the configuration document");
+
+    let store =
+        kr_crypto::store::open_store_in(&environment.secrets_dir()).expect("the secret store");
+    let account = HostAccount::new(
+        Arc::from(store.store),
+        host.tree.environment_id(),
+        environment.runtime_root(),
+        Ok(Service::at_origin(
+            &GatewayOrigin::new(origin).expect("the service's origin"),
+            Vec::new(),
+            Outbound::Closed("this suite only keeps the grant it seeds".to_owned()),
+        )),
+        None,
+    );
+    account
+        .keep_for_test(IssuedGrant {
+            access_token: AccountToken::new(kr_service_stand_in::TOKEN).expect("a token"),
+            expires_in_seconds: 3600,
+            refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),
+            scopes: ["openid", "voice", "backup.write"]
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect(),
+            subject: "account-1".to_owned(),
+        })
+        .await;
+}
+
+/// The rows of one table of the backup store beside the daemon's state.
+fn backup_store_rows(host: &Host, table: &str) -> i64 {
+    rusqlite::Connection::open_with_flags(
+        host.tree.environment().state_dir().join("backup.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("opens the backup store")
+    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .expect("counts the rows")
+}
+
+/// The version the backup store beside the daemon's state records.
+fn backup_store_version_of(host: &Host) -> i64 {
+    rusqlite::Connection::open_with_flags(
+        host.tree.environment().state_dir().join("backup.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("opens the backup store")
+    .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+    .expect("reads the backup store's version")
+}
+
+/// A host on the release before, updated to this release, whose store holds a generation that was
+/// cancelled with its ciphertext at a storage service (a stand-in the case serves), and whose
+/// daemon of this release has asked the service to delete that generation and has been told that
+/// every object is deleted. Returns the host, the stand-in and the objects the generation held.
+async fn an_updated_host_that_deleted_a_cancelled_generation()
+-> (Updated, kr_service_stand_in::Served, Vec<String>) {
+    use kr_protocol::privacy::{
+        PrivacyReport, PrivacyRetainedDeleteParams, PrivacyRetainedDeleteResult,
+        PrivacyStatusParams,
+    };
+
+    let mut updated = Updated::new().await;
+    let served = kr_service_stand_in::serve().await;
+    assert!(
+        updated.host.stop_the_daemon().await,
+        "the daemon of this release stops while the store is written"
+    );
+    let environment = updated.host.tree.environment();
+    let objects =
+        seed_a_generation_cancelled_with_ciphertext_at_the_service(environment.state_dir());
+    assert!(!objects.is_empty(), "the generation holds objects");
+    for object in &objects {
+        served.web().put_object(
+            &the_seeded_archive().to_string(),
+            object,
+            kr_service_stand_in::ACCOUNT,
+            b"ciphertext".to_vec(),
+        );
+    }
+    select_the_storage_service_at(&updated.host, served.origin()).await;
+    let controller = updated.host.store.stable(Program::Controller);
+    updated.host.start_daemon(&controller).await;
+
+    let endpoint = updated
+        .host
+        .tree
+        .environment()
+        .controller_endpoint()
+        .expect("an endpoint");
+    let mut client = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("reaches the daemon");
+    let report: PrivacyReport = client
+        .request(Method::PrivacyStatus, &PrivacyStatusParams {})
+        .await
+        .expect("the call reaches the daemon")
+        .expect("the daemon reports privacy mode")
+        .to_typed()
+        .expect("this release reads the report");
+    let reference = format!("{} generation 1", the_seeded_archive());
+    let copy = report
+        .exported
+        .iter()
+        .find(|copy| copy.reference == reference)
+        .unwrap_or_else(|| panic!("{reference} is listed: {:?}", report.exported));
+    assert!(
+        copy.deletable,
+        "a generation cancelled with its ciphertext at the service is listed as deletable: {copy:?}"
+    );
+    let result: PrivacyRetainedDeleteResult = client
+        .mutate(
+            Method::PrivacyRetainedDelete,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(updated.host.tree.environment_id()),
+            &PrivacyRetainedDeleteParams { reference },
+        )
+        .await
+        .expect("the call reaches the daemon")
+        .expect("the daemon asks the deletion")
+        .to_typed()
+        .expect("this release reads the result");
+    assert!(
+        result.deleted,
+        "the service confirmed every object: {result:?}"
+    );
+    (updated, served, objects)
+}
+
+/// KR-REQ-24.29, KR-ACC-033: the daemon of this release asks the storage service to delete the
+/// ciphertext of a generation whose production was cancelled after the service took it and before a
+/// descriptor was published, which the release before could not ask. The service deletes every
+/// object, the store records the deletion, and the store the update brought to this release's
+/// version holds nothing else that changed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs once this build writes version 9"]
+async fn the_daemon_of_this_release_deletes_a_cancelled_generation_a_service_holds_only_ciphertext_of()
+ {
+    let (updated, served, objects) = an_updated_host_that_deleted_a_cancelled_generation().await;
+    let host = &updated.host;
+    assert_eq!(
+        served.web().requests_to("/api/storage/object/delete"),
+        objects.len(),
+        "the daemon asked the service to delete each object once"
+    );
+    for object in &objects {
+        assert_eq!(
+            served
+                .web()
+                .stored(&the_seeded_archive().to_string(), object),
+            None,
+            "the service no longer holds {object}"
+        );
+    }
+    assert_eq!(
+        backup_store_rows(host, "releases"),
+        i64::try_from(objects.len()).expect("a small count"),
+        "the store recorded one deletion for each object"
+    );
+    assert_eq!(
+        backup_store_version_of(host),
+        kr_controller::backup::store::SCHEMA_VERSION,
+        "the store records the version this release writes"
+    );
+    host.close(&updated.kr_now(), &updated.display);
+    host.worker_ended(&updated.worker).await;
+}
+
+/// KR-REQ-24.29, KR-ACC-033: the release before starts over the backup store that the daemon of this
+/// release wrote at version 9 and asked a deletion in, reads it as it finds it, and leaves the
+/// deletion rows and the version as they were.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs once the release before this one reads the backup store at schema version 9"]
+async fn the_release_before_starts_over_the_backup_store_this_release_wrote_at_version_9() {
+    let (updated, _served, objects) = an_updated_host_that_deleted_a_cancelled_generation().await;
+    let host = &updated.host;
+    let deletions = i64::try_from(objects.len()).expect("a small count");
+    assert_eq!(backup_store_rows(host, "releases"), deletions);
+    host.close(&updated.kr_now(), &updated.display);
+    host.worker_ended(&updated.worker).await;
+    assert!(
+        host.stop_the_daemon().await,
+        "the daemon of this release is stopped through its own door"
+    );
+
+    updated.puts_the_stores_back_for_the_release_before();
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "kr host rollback: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(updated.one.name().clone()),
+        "the host is on the release before"
+    );
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", updated.one.name()),
+        "the daemon of the release before started over the store"
+    );
+    assert_eq!(
+        backup_store_version_of(host),
+        kr_controller::backup::store::SCHEMA_VERSION,
+        "the release before read the store as it found it: its version is not written back"
+    );
+    assert_eq!(
+        backup_store_rows(host, "releases"),
+        deletions,
+        "and the deletion rows are as they were"
+    );
+}
