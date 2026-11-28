@@ -542,11 +542,13 @@ pub async fn read(
     };
     let name = TargetName::new(entry.as_str())
         .map_err(|_| refused("the update channel names a release this host cannot read"))?;
+    // The entry the library serves for the name, and not the first one any role lists: its signed
+    // length is the one the library holds the stream to.
     let signed = repository
-        .all_targets()
-        .find(|(listed, _)| listed.raw() == entry)
-        .map(|(_, target)| target)
-        .ok_or_else(|| refused("the update channel lists a release it does not serve"))?;
+        .targets()
+        .signed
+        .find_target(&name, false)
+        .map_err(|_| refused("the update channel lists a release it does not serve"))?;
     let length = signed.length;
     let (release, sequence) = offered(&entry, &signed.custom)
         .ok_or_else(|| refused("the update channel lists a release it does not serve"))?;
@@ -641,12 +643,9 @@ async fn download(
     loop {
         match tokio::time::timeout(idle, stream.next()).await {
             Ok(Some(Ok(part))) => {
+                // A stream that goes past the signed length ends in the library's own refusal
+                // before it reaches here, so only a stream that is short is left to this loop.
                 written = written.saturating_add(part.len() as u64);
-                if written > length {
-                    return Err(Failure::Refused(Shown::said(
-                        "the update channel served more than it signed",
-                    )));
-                }
                 file.write_all(&part).map_err(|error| unwritten(&error))?;
             }
             Ok(Some(Err(error))) => return Err(failure(&error, false)),
