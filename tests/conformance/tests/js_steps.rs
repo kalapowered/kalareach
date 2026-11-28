@@ -180,6 +180,17 @@ fn a_covers_component_with_two_stars_is_refused() {
             "{pattern}: {refusal:?}"
         );
     }
+    // Each pattern that must be read is parsed on its own, so a refusal fails an assertion here and
+    // names the pattern, and not the helper that reads the plan.
+    for pattern in [
+        "apps/companion/src/*.test.ts",
+        "apps/companion/**",
+        "apps/*/x",
+    ] {
+        let extra = format!("covers = ['{pattern}']\n");
+        let result = Plan::parse(&step(&extra), &repository());
+        assert!(result.is_ok(), "{pattern}: {:?}", result.err());
+    }
     let (_, _, covers) =
         read("covers = ['apps/companion/src/*.test.ts', 'apps/companion/**', 'apps/*/x']\n");
     assert_eq!(covers.len(), 3);
