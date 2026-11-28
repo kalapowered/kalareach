@@ -1203,11 +1203,19 @@ mod tests {
             }
         }
         let mut scanned = 0;
+        let mut protocol = 0;
+        let mut device = 0;
         for answer in &answers {
             if answer.evidence != CapabilityEvidenceSource::NotProbed {
                 continue;
             }
             let said = answer.reason.as_ref().expect("a reason").as_str();
+            if said.contains("so no per-use permission stands in the way") {
+                protocol += 1;
+            }
+            if said.contains("which need their own permission") {
+                device += 1;
+            }
             // "Nothing here has ..." says that no check was ever made, which is untrue where a
             // withdrawal took a result the platform's answer now stands in for.
             for claim in [
@@ -1221,6 +1229,16 @@ mod tests {
             scanned += 1;
         }
         assert!(scanned >= 20, "the scan read {scanned} sentences");
+        // The scan keeps its reach: a later change to the names or to the routes must not let it
+        // skip the two sentences that only a qualified tool reaches.
+        assert!(
+            protocol > 0,
+            "the scan read no sentence of a tool built for the compositor's protocols"
+        );
+        assert!(
+            device > 0,
+            "the scan read no sentence of a tool that goes through its own service"
+        );
     }
 
     /// KR-REQ-03.26, the part about selecting a Windows desktop: whatever facility the host has,
