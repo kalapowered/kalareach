@@ -130,16 +130,19 @@ export interface DescriptionSetupState {
 
 /**
  * Reads the host's description setup, writes the two settings and the fetch, and follows a fetch
- * that is running until it ends, or until the host answers that it is not running. It follows only
- * while `shown` is true: the descriptions card and the summary of the setup show the state, and a
- * step that shows neither asks the host nothing.
+ * that is running until it ends, or until the host answers that it is not running. The first read
+ * begins as the screen opens, whichever step is shown. After that it follows only while `shown` is
+ * true: the descriptions card and the summary of the setup show the state, and on a step that shows
+ * neither no read of its own begins. A write that began earlier still starts the read that follows
+ * it, after a change of step as before it.
  *
  * Every write is followed by a read, because what a person is told is the host's answer and not the
  * request that was made. A write's own answer counts as the host's word when it carries the setup as
- * it stands and says that no fetch runs: it is shown at once, and the one read that follows it, if
- * refused, does not take it away. An answer that says the fetch still runs, or carries no setup,
- * confirms nothing, and the card stays as it was until a read answers. A read that answers after a
- * newer one began, or after the screen has gone, changes nothing. A press on any control is ignored
+ * it stands and says that no fetch runs: it is shown at once, every read that began before it is
+ * made older, and the one read that follows that write, if refused, does not take it away. The next
+ * press ends that cover. An answer that says the fetch still runs, or carries no setup, confirms
+ * nothing, and the card stays as it was until a read answers. A read that answers after a newer one
+ * began, or after the screen has gone, changes nothing. A press on any control is ignored
  * while a write is waiting for the host, because the card does not yet show what that write did. No
  * control is disabled while the host answers, so a person on the keyboard or with a screen reader
  * is not made to leave the control they pressed.
