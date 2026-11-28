@@ -1270,8 +1270,13 @@ async fn the_doctor_of_a_host_following(
     write_document(&machine.environment(), document);
     let controller = start_following(&machine, settings).await;
     let (mut client, _serving) = local_client(&controller, &machine).await;
+    the_doctor_now(&mut client).await
+}
+
+/// What `kr doctor` says now, to a client of the daemon.
+async fn the_doctor_now(client: &mut LocalClient) -> Vec<kr_protocol::hostinfo::DoctorCheck> {
     let doctor: kr_protocol::hostinfo::HostDoctorResult =
-        net_support::pairing::read(&mut client, Method::HostDoctor, &())
+        net_support::pairing::read(client, Method::HostDoctor, &())
             .await
             .expect("the host's diagnostics");
     doctor.checks
@@ -1334,5 +1339,348 @@ async fn the_doctor_says_which_proxy_a_host_follows_and_whether_its_route_is_clo
             "this host reaches its services through the proxy set in this Mac's network settings"
         ),
         "{proxy:?}"
+    );
+}
+
+/// A document that follows the platform, as `revision` of the owner's file.
+fn following_at(revision: u64) -> ConfigurationDocument {
+    let mut document = following();
+    document.revision = revision;
+    document
+}
+
+/// A document that selects nothing about a proxy, as `revision` of the owner's file.
+fn silent_at(revision: u64) -> ConfigurationDocument {
+    let mut document = ConfigurationDocument::empty();
+    document.revision = revision;
+    document
+}
+
+/// The status and detail of the check `id`, for an assertion that names both.
+fn status_and_detail(
+    checks: &[kr_protocol::hostinfo::DoctorCheck],
+    id: &str,
+) -> (DoctorStatus, String) {
+    let check = check_named(checks, id);
+    (check.status, check.detail().to_owned())
+}
+
+/// KR-REQ-10.02: a machine's proxy setting that changes after the daemon started changes nothing
+/// the daemon does; `kr doctor` reads it again, tells the route in force first and what the next
+/// start would do after it, and warns where the next start would close or open every route; a
+/// change of the setting alone never makes the network check warn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_the_machines_setting_after_the_start_is_told_against_the_route_in_force() {
+    use kr_controller::config::{PROXY_CHECK_ID, ROUTE_CHECK_ID};
+
+    let named: kr_transport::config::ProxyUrl = "http://127.0.0.1:3128".parse().expect("a proxy");
+    let machine = TempHost::create();
+    write_document(&machine.environment(), &following());
+    let settings = ScriptedSettings::https_proxy("127.0.0.1", 3128);
+    let controller = start_following(&machine, &settings).await;
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let in_force = "this host reaches its services through the proxy set in this Mac's network \
+                    settings, because network.platform_proxy is true and network.proxy_url names \
+                    none";
+
+    // The setting is what it was at the start.
+    let checks = the_doctor_now(&mut client).await;
+    assert_eq!(settings.reads(), 2, "the doctor reads the machine again");
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!((status, detail.as_str()), (DoctorStatus::Ok, in_force));
+    assert_eq!(
+        status_and_detail(&checks, "configuration-network").0,
+        DoctorStatus::Ok
+    );
+
+    // A script is set now, a setting the next start would refuse.
+    settings.set(ScriptedSettings::pac_raw());
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!(status, DoctorStatus::Warning, "{detail}");
+    assert!(
+        detail.starts_with(in_force)
+            && detail.contains(&format!(
+                "; {PAC_REASON}; the next start closes every route to a service until the \
+                 setting changes, and this host keeps the route above until then"
+            )),
+        "{detail}"
+    );
+    assert_eq!(
+        status_and_detail(&checks, ROUTE_CHECK_ID).0,
+        DoctorStatus::Ok,
+        "the route in force is open"
+    );
+    let (status, detail) = status_and_detail(&checks, "configuration-network");
+    assert_eq!(
+        status,
+        DoctorStatus::Ok,
+        "a platform-only change is no document change: {detail}"
+    );
+    assert_eq!(
+        controller.started_outbound().expect("a route"),
+        Outbound::Through(named.clone()),
+        "the route in force does not move"
+    );
+
+    // The machine cannot be read just now.
+    settings.set(Raw::Unreadable(Source::MacOs));
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!(status, DoctorStatus::Warning, "{detail}");
+    assert!(
+        detail.starts_with(in_force)
+            && detail.ends_with(
+                "; this host could not read this Mac's network settings just now; it keeps the \
+                 route above"
+            ),
+        "{detail}"
+    );
+    assert_eq!(
+        status_and_detail(&checks, "configuration-network").0,
+        DoctorStatus::Ok
+    );
+
+    // The proxy is another one, then none.
+    for raw in [
+        ScriptedSettings::https_proxy_raw("127.0.0.1", 3129),
+        ScriptedSettings::direct_raw(),
+    ] {
+        settings.set(raw);
+        let checks = the_doctor_now(&mut client).await;
+        let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+        assert_eq!(status, DoctorStatus::Warning, "{detail}");
+        assert!(
+            detail.starts_with(in_force)
+                && detail.ends_with(
+                    "; what is now set in this Mac's network settings differs from what was set \
+                     when this host started; this host keeps the route above until it starts \
+                     again"
+                ),
+            "{detail}"
+        );
+        assert_eq!(
+            status_and_detail(&checks, "configuration-network").0,
+            DoctorStatus::Ok
+        );
+    }
+
+    // The setting is what it was at the start again: nothing to tell.
+    settings.set(ScriptedSettings::https_proxy_raw("127.0.0.1", 3128));
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!((status, detail.as_str()), (DoctorStatus::Ok, in_force));
+    assert_eq!(settings.reads(), 7, "every doctor answer reads it once");
+}
+
+/// KR-REQ-10.02: a host whose route is closed says, when the setting is put right on the machine,
+/// that the next start opens every route, and that the route in force stays closed until then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_route_stays_closed_when_the_machines_setting_is_put_right_until_the_next_start() {
+    use kr_controller::config::{PROXY_CHECK_ID, ROUTE_CHECK_ID};
+
+    let machine = TempHost::create();
+    write_document(&machine.environment(), &following());
+    let settings = ScriptedSettings::pac();
+    let controller = start_following(&machine, &settings).await;
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let closed_in_force = format!(
+        "this host's route to its services was closed when it started: {PAC_REASON}; it sends no \
+         request to a service until it starts again with a setting it can use"
+    );
+
+    for raw in [
+        ScriptedSettings::direct_raw(),
+        ScriptedSettings::https_proxy_raw("127.0.0.1", 3128),
+    ] {
+        settings.set(raw);
+        let checks = the_doctor_now(&mut client).await;
+        let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+        assert_eq!(status, DoctorStatus::Warning, "{detail}");
+        assert!(
+            detail.starts_with(&closed_in_force)
+                && detail.ends_with(
+                    "; what is now set in this Mac's network settings can be followed; every \
+                     route to a service opens at the next start"
+                ),
+            "{detail}"
+        );
+        assert_eq!(
+            status_and_detail(&checks, ROUTE_CHECK_ID).0,
+            DoctorStatus::Warning,
+            "the route in force is still closed"
+        );
+        assert_eq!(
+            status_and_detail(&checks, "configuration-network").0,
+            DoctorStatus::Ok,
+            "a platform-only change is no document change"
+        );
+        assert!(
+            matches!(
+                controller.started_outbound().expect("a route"),
+                Outbound::Closed(_)
+            ),
+            "the route in force does not move"
+        );
+    }
+
+    // The machine cannot be read just now.
+    settings.set(Raw::Unreadable(Source::MacOs));
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!(status, DoctorStatus::Warning, "{detail}");
+    assert!(
+        detail.starts_with(&closed_in_force)
+            && detail.ends_with(
+                "; this host could not read this Mac's network settings just now; it keeps the \
+                 route above"
+            ),
+        "{detail}"
+    );
+}
+
+/// KR-REQ-10.02: an edit of the document's proxy inputs after the start is told as what the next
+/// start does with the document and the machine's setting now, and the machine is not blamed for
+/// the edit; an edit puts the document change in the network check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_of_the_proxy_inputs_after_the_start_is_told_as_what_the_next_start_does() {
+    use kr_controller::config::PROXY_CHECK_ID;
+
+    // Started over a document that follows no proxy, on a machine that names one.
+    let machine = TempHost::create();
+    write_document(&machine.environment(), &silent_at(1));
+    let settings = ScriptedSettings::https_proxy("127.0.0.1", 3128);
+    let controller = start_following(&machine, &settings).await;
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    assert_eq!(
+        settings.reads(),
+        0,
+        "a key that is off reads nothing for the route"
+    );
+
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!(status, DoctorStatus::Ok, "{detail}");
+    assert!(
+        detail.ends_with(
+            "a proxy is set in this Mac's network settings, and this host does not use it, \
+             because network.platform_proxy is not true"
+        ),
+        "{detail}"
+    );
+    assert_eq!(
+        status_and_detail(&checks, "configuration-network").0,
+        DoctorStatus::Ok
+    );
+
+    // The owner turns the key on: the next start goes through the proxy; not a platform change.
+    write_document(&machine.environment(), &following_at(2));
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!(status, DoctorStatus::Ok, "{detail}");
+    assert!(
+        detail.contains(
+            "the configuration document now makes this host follow this Mac's network settings, \
+             so the next start sends its requests to a service through the proxy set there"
+        ) && !detail.contains("differs"),
+        "{detail}"
+    );
+    assert_eq!(
+        status_and_detail(&checks, "configuration-network").0,
+        DoctorStatus::Warning,
+        "an edit is a document change"
+    );
+
+    // The machine now names a script: the next start closes, and the edit is the cause told.
+    settings.set(ScriptedSettings::pac_raw());
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, PROXY_CHECK_ID);
+    assert_eq!(status, DoctorStatus::Warning, "{detail}");
+    assert!(
+        detail.contains(&format!(
+            "the configuration document now makes this host follow this Mac's network \
+             settings, and {PAC_REASON}, so the next start closes every route to a service until \
+             the setting or the document changes"
+        )) && !detail.contains("differs"),
+        "{detail}"
+    );
+}
+
+/// KR-REQ-10.02: a host that started over a document it could not use and finds it usable now says
+/// that what the document selects is read again at the next start, and, where the document now
+/// follows the platform, that whether every route opens depends on the setting it follows, which
+/// only the proxy check can say; where the document follows nothing, every route opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_started_over_an_unusable_document_does_not_promise_what_a_setting_may_close() {
+    use kr_controller::config::{PROXY_CHECK_ID, ROUTE_CHECK_ID};
+
+    let machine = TempHost::create();
+    net_support::write_unusable_document(&machine);
+    let settings = ScriptedSettings::pac();
+    let controller = start_following(&machine, &settings).await;
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    assert!(
+        controller.startup().unusable.is_some(),
+        "the host started over a document it could not use"
+    );
+
+    // Still unusable: the host says so and promises nothing.
+    let checks = the_doctor_now(&mut client).await;
+    assert_eq!(
+        status_and_detail(&checks, ROUTE_CHECK_ID).0,
+        DoctorStatus::Warning
+    );
+    let (_, detail) = status_and_detail(&checks, "configuration-network");
+    assert!(
+        detail.contains("this host started over a configuration document it could not use")
+            && !detail.contains("can be used now")
+            && !detail.contains("now lets every route"),
+        "{detail}"
+    );
+
+    // Put right with the key on: what it selects is read again, and the setting decides the rest.
+    for raw in [
+        ScriptedSettings::pac_raw(),
+        Raw::Unreadable(Source::MacOs),
+        ScriptedSettings::direct_raw(),
+        ScriptedSettings::https_proxy_raw("127.0.0.1", 3128),
+    ] {
+        settings.set(raw);
+        write_document(&machine.environment(), &following_at(2));
+        let checks = the_doctor_now(&mut client).await;
+        let (status, detail) = status_and_detail(&checks, "configuration-network");
+        assert_eq!(status, DoctorStatus::Warning, "{detail}");
+        assert!(
+            detail.contains(
+                "the configuration document can be used now, so what it selects is read again at \
+                 the next start; whether every route a proxy governs opens then depends on the \
+                 proxy setting it follows, which the configuration-proxy check says"
+            ) && !detail.contains("every route a proxy governs open at the next start")
+                && !detail.contains("now lets every route"),
+            "{detail}"
+        );
+        assert_eq!(
+            status_and_detail(&checks, ROUTE_CHECK_ID).0,
+            DoctorStatus::Warning,
+            "the route in force is still closed"
+        );
+    }
+    let proxy = status_and_detail(&the_doctor_now(&mut client).await, PROXY_CHECK_ID);
+    assert!(
+        proxy.1.contains("the configuration document now makes this host follow this Mac's network settings, so the next start sends"),
+        "{proxy:?}"
+    );
+
+    // Put right with the key off: every route a proxy governs opens, as before.
+    write_document(&machine.environment(), &silent_at(3));
+    let checks = the_doctor_now(&mut client).await;
+    let (status, detail) = status_and_detail(&checks, "configuration-network");
+    assert_eq!(status, DoctorStatus::Warning, "{detail}");
+    assert!(
+        detail.contains(
+            "the configuration document can be used now, so what it selects and every route a \
+             proxy governs open at the next start"
+        ) && !detail.contains("depends on the proxy setting"),
+        "{detail}"
     );
 }
