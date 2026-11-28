@@ -181,6 +181,8 @@ interface Scenario {
   readonly state: 'on one line' | 'wrapped'
   /** The words' block is cut to two lines by a rule of the place, and its text is longer than that. */
   readonly cut?: boolean
+  /** The block shows all of its text, however many lines that takes: no rule of the place cuts it. */
+  readonly whole?: boolean
   readonly url: string
   readonly width: number
   readonly height: number
@@ -287,6 +289,29 @@ const SCENARIOS: readonly Scenario[] = [
     line: phoneLine
   },
   {
+    // The slow try's sentence is the application's own and shows whole, where a host's own words are
+    // cut to two lines: the block that holds it has no cut, and the dot stays on the first line. 320
+    // points is the narrowest width the page supports. In the font these cases were measured in, the
+    // sentence needs two lines there, so a cut at two lines would not show in this case; the
+    // slow-try spec widens the face until the sentence needs three, and holds that cut.
+    place: "the phone's connection line, with a slow try still running",
+    root: '.m-topbar',
+    state: 'wrapped',
+    whole: true,
+    url: '/harness.html?surface=ios&tab=sessions',
+    width: 320,
+    height: 844,
+    ratios: [LARGEST],
+    prepare: async (page) => {
+      await setConnected(page, false, 'the relay closed this connection')
+      await page.evaluate(() => {
+        window.krTestHost?.setStillReaching('paired')
+      })
+      await expect(phoneLine(page)).toContainText('still trying to reach the host you chose')
+    },
+    line: phoneLine
+  },
+  {
     place: "a paired host's row, in contact",
     root: 'li.divided-row span.small.muted',
     state: 'on one line',
@@ -343,6 +368,14 @@ test.describe('the status dot', () => {
             `${note}: the block is ${dot.boxHeight.toFixed(2)} px high against two lines of ${dot.pitch.toFixed(2)} px`
           ).toBeLessThanOrEqual(1)
         }
+        if (scenario.whole === true) {
+          // Every line of the text shows: none lies beyond the block's box, which is as high as its lines.
+          expect.soft(dot.hidden, `${note}: no line of the text lies beyond the block`).toBe(0)
+          expect.soft(
+            Math.abs(dot.boxHeight - dot.lines * dot.pitch),
+            `${note}: the block is ${dot.boxHeight.toFixed(2)} px high against ${dot.lines} lines of ${dot.pitch.toFixed(2)} px`
+          ).toBeLessThanOrEqual(1)
+        }
         // A line of the words after the first starts under the first line's words, never under the dot.
         const first = dot.starts[0]
         for (const [index, start] of dot.starts.entries()) {
@@ -389,7 +422,7 @@ test.describe('the status dot', () => {
   }) => {
     // The browser replaces a background in forced colours, so a dot that is only a background would
     // vanish and leave its gap; the words say the state, so every dot may be the same ring, in
-    // contact or not. Every scenario is read: four have a dot that is in contact and three have
+    // contact or not. Every scenario is read: four have a dot that is in contact and four have
     // one that is not.
     await page.emulateMedia({ forcedColors: 'active' })
     const seen = new Set<boolean>()
