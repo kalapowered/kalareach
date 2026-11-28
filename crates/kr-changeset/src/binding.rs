@@ -99,30 +99,45 @@
 //!
 //! It shows what the platform records and reports of the copy while the command ran, outside the
 //! declared outputs, and the host does not look for what that leaves out. The reading of the copy
-//! when the result is recorded is separate and does not depend on it: a copy that holds anything
-//! but the version is recorded as a derived version by what it holds, whatever this record or the
-//! watcher showed. The record decides a copy that reads as the version, and a change that was put
-//! back leaves the same bytes at every moment the host reads, so no digest taken then shows it.
-//! These limits count, each as far as it is stated here:
+//! when the result is recorded is separate and does not depend on it: a copy that differs in what a
+//! version holds, outside the declared outputs, and that is read completely, is recorded as a
+//! derived version by what it holds, whatever this record or the watcher showed. The exceptions
+//! are a file dated after the end of the run and a copy that cannot be read completely, which
+//! record no version, and a derived version that cannot be stored, which leaves the result
+//! unrecorded; a difference that a version cannot hold, such as a mode bit other than the
+//! executable bit or an extended attribute, shows only in this record. The record decides a copy
+//! that reads as the version, and a change that was put back leaves the same bytes at every moment
+//! the host reads, so no digest taken then shows it. These limits count, each as far as it is
+//! stated here:
 //!
 //! * What the command read. The copy holds the version, and a command can read anything else on
 //!   the machine, or copy the tree elsewhere, change the copy and test that.
 //! * A store through a shared mapping that the platform has not recorded when the result is
 //!   recorded. Linux records a store through a mapping when the store faults: on a filesystem that
-//!   tracks writes to a mapping (ext4, measured) at the first store to a clean page. XFS, Btrfs,
-//!   F2FS and ZFS are trusted for it without a measurement, and so is overlayfs, which reports
-//!   itself whatever its upper layer is, so one over tmpfs is not refused and a store there can
-//!   have the fault tmpfs has. tmpfs is refused, since a read through the mapping first leaves a
-//!   writable page that takes later stores with no fault and no change of time. A page made
-//!   writable before the record does the same on every filesystem; only a process outside the run
-//!   can have made such a mapping, since the copy is new, and the host does not look for one.
-//!   macOS records a store when the mapping is released, so a mapping released before the session
-//!   ends is shown; a writable mapping released without a store counts as a write there, and the
-//!   result attests no version. A mapping that a process which left the session still holds when
-//!   the result is recorded is not shown, and the host does not look for such a holder.
+//!   tracks writes to a mapping (ext4, measured) at the first store to a clean page. ext2 and
+//!   ext3, which report the same type as ext4, XFS, Btrfs, F2FS and ZFS are trusted for it without
+//!   a measurement, and so is overlayfs, which reports itself whatever its upper layer is, so one
+//!   over tmpfs is not refused and a store there can have the fault tmpfs has. tmpfs is refused,
+//!   since a read through the mapping first leaves a writable page that takes later stores with no
+//!   fault and no change of time. A page made writable before the record does the same on every
+//!   filesystem; only a process outside the run can have made such a mapping, since the copy is
+//!   new, and the host does not look for one. macOS records a store when the mapping is released,
+//!   so a mapping released before the session ends is shown; a writable mapping released without a
+//!   store counts as a write there, and the result attests no version. A mapping that a process
+//!   which left the session still holds when the result is recorded is not shown, and the host
+//!   does not look for such a holder. Both rules were measured with a mapping that was writable
+//!   from the start; nobody measured a mapping made writable later with `mprotect`.
 //! * On macOS, for a suite that declares an output, a loss of file events that FSEvents does not
 //!   announce. A suite that declares none has no watcher, and the stamps alone decide it. The
-//!   section on declared outputs above says which changes only the watcher's reports show.
+//!   section on declared outputs above says which changes only the watcher's reports show,
+//!   among them a change of a parent's Finder information that is put back.
+//! * On macOS, for a suite that declares an output, an extended attribute of a parent that the
+//!   suite changes and puts back. It is not seen whatever FSEvents reports, because a report that
+//!   a parent's attributes changed is no write and the comparison at the end finds the old value
+//!   again. An attribute that the listing call leaves out, such as the compression attributes, is
+//!   not compared at all, so a change of it is not seen whether it is put back or not. An
+//!   attribute that the call lists and the suite leaves changed is seen by the comparison, with no
+//!   report.
 //! * A write after the record is taken: by a process that outlives the session, or after an entry
 //!   was last read and before the whole result is recorded, since each entry is read once and a
 //!   derived version is read file by file and not as one snapshot of the tree. Such a write is a

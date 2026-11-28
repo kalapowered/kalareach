@@ -14,9 +14,10 @@
 //!
 //! * a file outside the declared outputs that is dated after the end of the run the caller
 //!   reported — the result says [`TestedSource::Indeterminate`], attests nothing and records no
-//!   derived version, whatever else the copy holds: a file written after the run ended is a file
-//!   the run did not use, and a stray later write must not become the newest version of the change
-//!   set;
+//!   derived version, whatever else the copy holds. This host takes a later date for a later write,
+//!   because it cannot tell which dates the command itself set, so that a stray write after the run
+//!   must not become the newest version of the change set, and a command that dates a file of its
+//!   own change later records no version either;
 //! * identical, and this host saw nothing outside the declared outputs written while the command
 //!   ran — the result attests the input version;
 //! * identical, but something was written while the command ran and put back, or this host could
@@ -38,10 +39,14 @@
 //! that changed a file, tested the change and put the file back leaves a change time later than
 //! the one recorded, and its result attests nothing. That record is what the platform keeps and
 //! reports, and the host does not look for what it leaves out; the module documentation of
-//! [`crate::binding`] lists those limits. A copy that holds something other than the version is
-//! recorded as a derived version by what it holds, and neither the record nor a watcher decides
-//! that. What is still not established is what the command read: a command can read anything on
-//! the machine, and the copy holds the version's source and nothing else.
+//! [`crate::binding`] lists those limits. A copy that differs in what a version holds, outside the
+//! declared outputs, and that is read completely is recorded as a derived version by what it holds,
+//! and neither the record nor a watcher decides that. The exceptions are the file dated after the
+//! end of the run and the copy that cannot be read completely, which record none, and a derived
+//! version that cannot be stored, which leaves the result unrecorded; a difference that a version
+//! cannot hold, such as a mode bit other than the executable bit or an extended attribute, shows
+//! only in the record. What is still not established is what the command read: a command can read
+//! anything on the machine, and the copy holds the version's source and nothing else.
 //!
 //! The grant and the secret rules apply to the re-read as well as to the capture: a run that wrote
 //! a credential into its own copy does not get it stored in a derived version.
@@ -1344,8 +1349,9 @@ pub fn record_result(
         version: row.version,
     };
     let record = service.record(row.change_set_id, Some(row.version))?;
-    // Evidence this host can check against the caller's own report: a file written after the run
-    // ended is a file the run did not use, so a result about it would be about something else.
+    // Evidence this host can check against the caller's own report: a file dated after the run
+    // ended is taken for a write after it, since the host cannot tell which dates the command set,
+    // so a result about that copy would be about something else.
     let written_after =
         latest_write(&observed).is_some_and(|written| written > report.receipt.ended_at_ms.get());
     let (tested_source, tested_version, derived, attestation) = match state {
