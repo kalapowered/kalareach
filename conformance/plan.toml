@@ -2608,6 +2608,33 @@ kind = 'nowhere'
 why = '''each of these cases shows a fault that is still open: a close stops late while a storage call stands still, so each fails until the close's bounded stop is built, and the entry goes when the cases lose their `ignore`'''
 
 [[ignored_run]]
+package = 'kr-controller'
+target = '--test backup'
+cases = [
+    'a_new_store_the_build_writes_is_the_pinned_schema_at_version_9',
+    'a_store_of_an_earlier_version_is_brought_to_the_pinned_schema_at_version_9_and_keeps_what_it_recorded',
+]
+[ignored_run.runs]
+kind = 'nowhere'
+why = '''they show the store this build writes at version 9, which the build that raises the backup store to 9 writes; they fail until then, and the entry goes when the cases lose their `ignore`'''
+
+[[ignored_run]]
+package = 'kr-cli'
+target = '--test upgrade'
+cases = ['the_daemon_of_this_release_deletes_a_cancelled_generation_a_service_holds_only_ciphertext_of']
+[ignored_run.runs]
+kind = 'nowhere'
+why = '''it needs the backup store at version 9, which the build that raises it writes; it fails until then, and the entry goes when the case loses its `ignore`'''
+
+[[ignored_run]]
+package = 'kr-cli'
+target = '--test upgrade'
+cases = ['the_release_before_starts_over_the_backup_store_this_release_wrote_at_version_9']
+[ignored_run.runs]
+kind = 'nowhere'
+why = '''the release before this one lists the backup store at version 8 and reads no later one, so it cannot start over a store at 9; the entry goes when the release before reads version 9 and the case loses its `ignore`'''
+
+[[ignored_run]]
 package = 'kr-cli'
 target = '--test startup'
 cases = [
