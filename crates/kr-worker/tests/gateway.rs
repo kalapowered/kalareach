@@ -594,8 +594,12 @@ fn kr_req_11_31_a_disabled_component_stops_rich_meaning_and_no_native_recording(
     assert_eq!(refusal.code(), ErrorCode::UnsupportedCapability);
 }
 
-/// KR-REQ-11.32 and KR-REQ-11.36: only an authenticated worker-launched native connection uses
-/// the forwarding path, and nothing can relabel itself native to reach it.
+/// KR-REQ-11.32, KR-REQ-11.36 and KR-REQ-12.24: only an authenticated worker-launched native
+/// connection uses the forwarding path, and nothing can relabel itself native to reach it.
+///
+/// For 12.24 this shows that a wrong credential or a wrong process gets no native connection to a
+/// launched instance. It does not show that a program the host only observed running gets none;
+/// the broker's case for an observed instance shows that.
 #[test]
 fn kr_req_11_32_only_the_launch_binding_and_the_private_exchange_open_a_native_connection() {
     let broker = gateway(None);
@@ -2121,11 +2125,15 @@ fn kr_req_11_25_a_tables_digest_names_the_semantics_it_declares() {
     assert_eq!(refusal.code(), ErrorCode::PermissionDenied);
 }
 
-/// KR-REQ-11.33 and KR-REQ-12.08: a table that declares no answer member answers nothing.
+/// KR-REQ-11.33, KR-REQ-12.08 and KR-REQ-12.24: a table that declares no answer member answers
+/// nothing.
 ///
 /// The decision goes in the member the connector's own table names. A table that names none
 /// describes no way to answer its requests, and saying so at admission is what keeps the refusal
 /// in front of the claim and the marker rather than behind them.
+///
+/// For 12.24 this shows the pinned installed table deciding whether an answer can be sent. It does
+/// not show that every connector's installed version was qualified.
 #[tokio::test]
 async fn kr_req_11_33_a_table_that_names_no_answer_member_refuses_before_anything_is_marked() {
     // An installation whose table says nothing about where a decision goes.

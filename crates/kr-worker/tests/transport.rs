@@ -1895,8 +1895,13 @@ async fn kr_req_11_32_the_read_loop_carries_what_arrives_on_the_socket() {
     drained.abort();
 }
 
-/// KR-REQ-12.08 and KR-REQ-12.12: each operation is encoded as the method its own table names,
-/// with the turn it acts on, and an operation the table names nothing for is refused at admission.
+/// KR-REQ-12.08, KR-REQ-12.12 and KR-REQ-12.24: each operation is encoded as the method its own
+/// table names, with the turn it acts on, and an operation the table names nothing for is refused
+/// at admission.
+///
+/// For 12.24 this shows the pinned installed table deciding the action: a steer the table names no
+/// method for and a cancel the build lists as unsupported are each refused as an unsupported
+/// capability. It does not show that every connector's installed version was qualified.
 #[tokio::test]
 async fn kr_req_12_08_each_operation_encodes_as_the_method_its_table_names_with_its_turn() {
     let broker = broker();
