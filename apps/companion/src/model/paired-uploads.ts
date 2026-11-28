@@ -266,6 +266,20 @@ export interface Reconciler<Read = unknown> {
   readonly apply: (found: Read) => void
 }
 
+/** A promise that is kept until `wake` is called, and then comes true. */
+interface Wake {
+  readonly woken: Promise<void>
+  readonly wake: () => void
+}
+
+function wakeable(): Wake {
+  let wake: () => void = () => undefined
+  const woken = new Promise<void>((resolve) => {
+    wake = resolve
+  })
+  return { woken, wake }
+}
+
 interface Reconciliation {
   readonly cycle: number
   readonly state: 'pending' | 'done' | 'failed'
@@ -285,6 +299,8 @@ export class PairedUploads {
   #reading: { readonly cycle: number; readonly list: Promise<readonly OpenUpload[] | null> } | null = null
   /** How many times the store was reset: a call that began in an earlier cycle changes nothing. */
   #cycle = 0
+  /** Comes true when the store is reset, so that a call that waits for the application stops waiting then. */
+  #cycleEnd = wakeable()
   /** How many reads of the application's list have begun. */
   #reads = 0
   /** The end of the last turn of each session: a turn starts when the one before it has settled. */
@@ -341,6 +357,8 @@ export class PairedUploads {
   reset(): number {
     const rows = this.#rows.size
     this.#cycle += 1
+    this.#cycleEnd.wake()
+    this.#cycleEnd = wakeable()
     this.#rows.clear()
     this.#cancelledEarly.clear()
     this.#turns = new Map()
@@ -361,6 +379,7 @@ export class PairedUploads {
   send(input: Sending, bind: Bind): Promise<AttachmentHandle> {
     const { key, sessionId, subject, file } = input
     const still = this.guard()
+    const { woken: reset } = this.#cycleEnd
     // The person cancelled the file while the page was still reading it: it is never handed over.
     if (this.#cancelledEarly.delete(key)) return Promise.reject(new Error(CANCELLED_BEFORE_SENT))
     this.#put({
@@ -374,7 +393,15 @@ export class PairedUploads {
       awaited: true
     })
     this.#poll()
-    return this.#port.attachmentUploadBytes(file, subject, key).then(
+    // The application keeps an upload for the account that started it and may give no answer while
+    // another account is signed in: the call ends with `ResetError` at the reset, not when it answers.
+    const answer = Promise.race([
+      this.#port.attachmentUploadBytes(file, subject, key),
+      reset.then((): never => {
+        throw new ResetError()
+      })
+    ])
+    return answer.then(
       async (handle) => {
         // A cancel that was asked, or whose answer is still to come, and found the file published:
         // the file was sent, and the row says so.

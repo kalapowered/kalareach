@@ -156,7 +156,7 @@ describe('files picked on the phone, when the account changes before their turn'
     if (input === undefined) throw new Error('no file input')
     const uploads = app.uploads
     if (uploads === null) throw new Error('the store was not read')
-    return { controls, person, input, uploads }
+    return { port, controls, person, input, uploads }
   }
 
   it('shows nothing of a file whose read failed after the account changed: no row, no name, no announcement', async () => {
@@ -210,6 +210,41 @@ describe('files picked on the phone, when the account changes before their turn'
       expect(reading.mock.contexts.map((file) => (file as File).name)).toEqual(['one.pdf'])
       expect(controls.pairedUploads.started).toHaveLength(1)
     } finally {
+      reading.mockRestore()
+    }
+  })
+
+  it('reads and starts a file of the new sign-in while the earlier one’s upload is still held at the host, and shows nothing of the earlier file', async () => {
+    const { port, controls, person, input, uploads } = await opened()
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer')
+    const open = port.uploadsOpen.bind(port)
+    const listed = vi.spyOn(port, 'uploadsOpen')
+    try {
+      await person.upload(input, new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }))
+      await waitFor(() => {
+        expect(controls.pairedUploads.started).toHaveLength(1)
+      })
+      // The application lists the uploads of the account in force only, as native code does.
+      const first = controls.pairedUploads.started[0]?.key
+      listed.mockImplementation(async (mark) => (await open(mark)).filter((each) => each.key !== first))
+      controls.account.set(signedIn('aa'))
+      expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
+      await waitFor(() => {
+        expect(screen.queryByTestId('m-upload')).toBeNull()
+      })
+
+      // The application keeps the first upload for its own account and gives no answer while this one
+      // is signed in: the new sign-in's file is read and started all the same.
+      await person.upload(input, new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' }))
+      await waitFor(() => {
+        expect(controls.pairedUploads.started).toHaveLength(2)
+      })
+      expect(reading.mock.contexts.map((file) => (file as File).name)).toEqual(['one.pdf', 'two.pdf'])
+      expect([...uploads.snapshot().values()].map((row) => row.name)).toEqual(['two.pdf'])
+      expect(screen.queryByText(/one\.pdf/)).toBeNull()
+      expect(screen.getByText('two.pdf')).toBeInTheDocument()
+    } finally {
+      listed.mockRestore()
       reading.mockRestore()
     }
   })
