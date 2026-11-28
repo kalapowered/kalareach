@@ -23,7 +23,7 @@ use kr_protocol::desktop::{
     CapabilityEvidenceSource, CapabilityIdentity, CapabilityInvalidation, CapabilityRecord,
     CapabilityState, CapabilitySubject,
 };
-use kr_protocol::hostinfo::export::Sentence;
+use kr_protocol::hostinfo::export::{Provenance as _, Sentence};
 use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{
     AgentBindingRevision, ApplicationInstanceId, BrokerBindingId, CapabilityId, CapabilityRevision,
@@ -60,6 +60,44 @@ fn capability(name: &str) -> CapabilityId {
 
 fn digest_text() -> String {
     format!("sha256:{}", "ab".repeat(32))
+}
+
+/// Every member of a desktop record as text, each sentence as its words alone. Whether a sentence
+/// is this build's own is a flag that the record's equality and its debug form both carry, so the
+/// cases compare the members here and check the flag of each sentence apart.
+fn members(record: &CapabilityRecord) -> String {
+    fn words(sentence: &Nullable<Sentence>) -> Option<&str> {
+        sentence.0.as_ref().map(Sentence::as_str)
+    }
+    format!(
+        "{:?} {:?}",
+        (
+            &record.capability,
+            &record.version,
+            &record.subject,
+            &record.revision,
+            &record.state,
+            &record.evidence_source,
+            &record.invalidation,
+        ),
+        (
+            &record.identity.binary,
+            words(&record.identity.version),
+            &record.identity.package,
+            &record.identity.schema,
+            &record.identity.profile,
+            words(&record.disabled_reason),
+            &record.observed_at_ms,
+        )
+    )
+}
+
+/// The sentences of a desktop record, the reason and the identity's version, where it has them.
+fn sentences(record: &CapabilityRecord) -> Vec<&Sentence> {
+    [&record.disabled_reason, &record.identity.version]
+        .into_iter()
+        .filter_map(|sentence| sentence.0.as_ref())
+        .collect()
 }
 
 /// A number past 2^53, which a JSON number cannot carry and a JSON string can.
@@ -645,6 +683,28 @@ fn the_desktop_record_is_its_json_golden_both_ways() {
             "{name}: the golden reads back to the record"
         );
         assert_eq!(
+            members(&read),
+            members(value),
+            "{name}: every member the golden reads is the member the case built"
+        );
+        assert_eq!(
+            sentences(&read).len(),
+            sentences(value).len(),
+            "{name}: the sentences are where the case built them"
+        );
+        assert!(
+            sentences(value)
+                .iter()
+                .all(|sentence| sentence.composed_here()),
+            "{name}: the case composed its sentences"
+        );
+        assert!(
+            sentences(&read)
+                .iter()
+                .all(|sentence| !sentence.composed_here()),
+            "{name}: a sentence the golden reads was not composed here"
+        );
+        assert_eq!(
             &serde_json::to_value(&read).expect("serialises"),
             entry,
             "{name}: and the record it reads writes the golden again"
@@ -714,6 +774,28 @@ fn the_desktop_record_is_its_canonical_cbor_golden_both_ways() {
         assert_eq!(
             read.invalidation, value.invalidation,
             "{name}: the triggers keep the order they were written in"
+        );
+        assert_eq!(
+            members(&read),
+            members(value),
+            "{name}: every member the golden decodes is the member the case built"
+        );
+        assert_eq!(
+            sentences(&read).len(),
+            sentences(value).len(),
+            "{name}: the sentences are where the case built them"
+        );
+        assert!(
+            sentences(value)
+                .iter()
+                .all(|sentence| sentence.composed_here()),
+            "{name}: the case composed its sentences"
+        );
+        assert!(
+            sentences(&read)
+                .iter()
+                .all(|sentence| !sentence.composed_here()),
+            "{name}: a sentence the golden decodes was not composed here"
         );
     }
 }
