@@ -125,10 +125,10 @@
         "recording": {
           "kind": "sqlite_user_version"
         },
-        "version": 1,
+        "version": 2,
         "migrates_from": 0
       },
-      "digest": "6699b8806b8192a662269fcf6d1ad6b2a468c0a0bc388f01d7c04575df597bc4",
+      "digest": "acba681ed87076a3b0a5b2e10ab9477182f6d4a58e87ceade2af419744b7d208",
       "kept": [
         "EnrolmentBudgets",
         "CatalogueAddResult",
@@ -155,12 +155,13 @@
           "kind": "sqlite_table",
           "table": "schema_version"
         },
-        "version": 3,
+        "version": 4,
         "migrates_from": 3
       },
-      "digest": "b694caeafd36115d66bc1cd727a81ff08058a27a7424c8ecd61914c297125244",
+      "digest": "791bc2fe8aaeb57187271cd2c1c5899151de8259a3d912159c7140238d312380",
       "kept": [
         "ChangeSetVersionRecord",
+        "ErrorCode",
         "MaterialisationRecord",
         "MaterialisationResult",
         "CapturedPath",
@@ -178,15 +179,15 @@
           "member": "version",
           "absent": 1
         },
-        "version": 4,
+        "version": 5,
         "migrates_from": 1,
-        "reads_through": 5
+        "reads_through": 6
       },
-      "digest": "d72751e3dafa181c1f452d9002368d7911901157cb36db97a5f2f383cb8b9daa",
+      "digest": "f010f0b1d243259cf1d6deebe6085573ecabebd4528424729b76028035cf4911",
       "kept": [
         "ConfigurationDocument"
       ],
-      "level": 8,
+      "level": 9,
       "near_miss": 2,
       "members": [
         {
@@ -223,6 +224,11 @@
           "member": "acp",
           "level": 8,
           "digest": "358beefd26e5ad1e02963b967a6f558bf8bb8c2eec56c7b34c5412de0ea15fbf"
+        },
+        {
+          "member": "own_voice",
+          "level": 9,
+          "digest": "c11cc4d1a03256ef61728c777d2fa0936baa4e94af325825cc506c8ffb904b4d"
         }
       ]
     },
@@ -433,12 +439,13 @@
           "member": "version",
           "absent": 0
         },
-        "version": 1,
+        "version": 2,
         "migrates_from": 0
       },
-      "digest": "55892bbc2db4fd2dde73ce62a430224aef74caf2c99f5d9f70e58338eeece14d",
+      "digest": "654d102c9562b28ac20ac1ea588a8073eec407d5879994204f75d5653fc5b22a",
       "kept": [
         "MachineGroup",
+        "ErrorCode",
         "MachineExpected",
         "MutationRequest",
         "EnvironmentEnrolment",
@@ -515,6 +522,23 @@
     },
     {
       "entry": {
+        "store": "own-key-calls",
+        "scope": "environment",
+        "path": "own-key-calls.sqlite3",
+        "recording": {
+          "kind": "sqlite_table",
+          "table": "own_key_call_schema"
+        },
+        "version": 1,
+        "migrates_from": 1
+      },
+      "digest": "b669235273cf64206125dd552515873c97bbddea8fd00177a8f1371ed2739f85",
+      "kept": [
+        "words of the states an own-key call is stored with"
+      ]
+    },
+    {
+      "entry": {
         "store": "policy-mirror",
         "scope": "environment",
         "path": "policy-mirror.cbor",
@@ -585,11 +609,11 @@
           "kind": "sqlite_table",
           "table": "schema_version"
         },
-        "version": 21,
+        "version": 25,
         "migrates_from": 1,
-        "reads_through": 22
+        "reads_through": 26
       },
-      "digest": "00a4c116563c8497a394b7839b95943b5cb11b910465e44ed7372a781fc2fe11",
+      "digest": "a295a7c6929a94eb69a597d80c32949db7dd8bed77e8d148138939da99f11562",
       "kept": [
         "SessionCreateParams",
         "ClosureRecord",
@@ -607,12 +631,17 @@
         "VoiceDelegateResult",
         "VoiceStartResult",
         "VoiceStopResult",
+        "VoiceControlResult",
+        "VoiceContextSendResult",
         "OrganisationEnrolResult",
         "OrganisationExclusiveSetResult",
         "OrganisationChangeMarker",
         "SessionRenameResult",
         "DescriptionSetup",
         "DeliveryDestinationSecretSetResult",
+        "VoiceCredentialSetResult",
+        "VoiceCredentialRemoveResult",
+        "VoiceCredentialForgetCallsResult",
         "EnvironmentEnrolResult",
         "EnvironmentForgetResult",
         "EnvironmentRefreshResult",
@@ -822,12 +851,13 @@
         "recording": {
           "kind": "sqlite_user_version"
         },
-        "version": 7,
+        "version": 8,
         "migrates_from": 6
       },
-      "digest": "410eddba0a132430789e4039cf890db8e6ced4d073ba6bbb1eef6906d4fae94d",
+      "digest": "5297efa657df1edc6932477fc767217b87ec2261540a7960adf54d60d68e3057",
       "kept": [
         "WorkflowDefinition",
+        "ErrorCode",
         "NodeOutput",
         "WorkflowInstallResult",
         "WorkflowEnableResult",
