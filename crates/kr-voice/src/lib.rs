@@ -16,7 +16,10 @@
 //! the bounded fragments of what the person said, which the paired device hands over with each
 //! delegation and the coordinator reads once, with a grammar of its own ([`interpret`]). It keeps
 //! the digest of a delegation, and the action and session it read, and nothing that says what was
-//! said.
+//! said, with one exception: a prompt a person composed by voice. The coordinator holds it as one
+//! bounded [`Draft`] per voice session, in memory only, until it is confirmed, replaced, expired
+//! or dropped, and it leaves with the voice session. It is never stored, never logged, and never in
+//! a retained answer.
 //!
 //! **What the coordinator may send.** The bounded selection of section 15 ¶12 — session
 //! description, working directory, active application, pending decision summaries and the last
@@ -72,6 +75,7 @@ pub use kr_client::services::voice as broker;
 pub mod confirm;
 pub mod context;
 pub mod delegate;
+pub mod draft;
 pub mod error;
 pub mod grant;
 pub mod interpret;
@@ -86,13 +90,17 @@ pub use crate::context::{
 pub use crate::delegate::{
     CallEndObserver, Coordinator, HostCallTarget, Proposal, UnclosedCall, narrower_history,
 };
+pub use crate::draft::{
+    Confirming, DRAFT_LIFE_MS, Draft, NotTaken, PHONE_LEAD_BYTES, PromptSubmission, READBACK_BYTES,
+    READBACK_FLOOR_MS, READBACK_FLOOR_PER_BYTE_MS, floor_ms, readback,
+};
 pub use crate::error::{Result, VoiceError};
 pub use crate::grant::{
     GrantBinding, VoiceGrantPlan, permits, permitted_actions, plan_voice_grant,
 };
 pub use crate::interpret::{
-    DelegationInterpreter, GrammarInterpreter, Interpretation, Misread, SpokenDestination,
-    VerifiedApprovalAnswer,
+    DelegationInterpreter, GrammarInterpreter, Interpretation, Misread, PromptBody,
+    SpokenDestination, VerifiedApprovalAnswer,
 };
 pub use crate::seams::{
     ActionSubmitter, Admission, AfterDeferred, BrokerEffect, ContextItem, ContextRequest,

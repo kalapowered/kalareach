@@ -13,19 +13,27 @@
 //! | "brief me on session three" | read a briefing on the session |
 //! | "go to session 3", "open session twenty one" | go to the session |
 //! | "close session 3" | close the session, once the device confirms it on its unlocked screen |
+//! | "tell session 3 to fix the build", "write a prompt for session 3 saying fix the build" | compose a prompt for the session; the rest of what was said is its text |
+//! | "send it to session 3", "yes, submit the prompt to session three" | submit the composed prompt, naming the session it goes to |
 //!
 //! A session is named by its display number, written as the provider's transcript writes it: in
 //! digits (any number a 64-bit number holds), or in words from zero to ninety-nine ("twenty three"
 //! and "twenty-three" alike). A request that names no session means the call's one session, when
-//! the call reaches only one; a close always names its session. A question is the same request,
-//! except for a close, which is a statement: "close session 3?" and "could you close session 3" are
-//! not read. Negation, a second request, a word the grammar does not hold, and a number that cannot
-//! be read are each refused, because a host that acted on a guess about what a person meant would be
-//! acting on content, and section 19 says content is never authority.
+//! the call reaches only one; a close and a submission always name their session. A question is the
+//! same request, except for a close and a submission, which are statements: "close session 3?" and
+//! "could you send it to session 3" are not read. Negation, a second request, a word the grammar
+//! does not hold, and a number that cannot be read are each refused, because a host that acted on a
+//! guess about what a person meant would be acting on content, and section 19 says content is never
+//! authority.
+//!
+//! **A composed prompt's text is data.** What follows "tell session 3 to" is the person's words,
+//! kept as they were said except that the stops and quotation marks that surround the whole of it
+//! are taken off: "tell session 3 to close session 3" composes a prompt that says so and closes
+//! nothing. The text is read once, here, and nothing in it is read again as a request.
 
 use std::fmt;
 
-use kr_protocol::ids::{AgentTurnId, ApprovalRequestId, SessionId};
+use kr_protocol::ids::{AgentTurnId, ApprovalRequestId};
 use kr_protocol::scalars::Digest256;
 use kr_protocol::voice::{TranscriptFragment, VoiceAction};
 
@@ -34,11 +42,40 @@ use kr_protocol::voice::{TranscriptFragment, VoiceAction};
 /// Section 15 ¶13 requires the confirmation to name the destination, so the host checks the name
 /// against the session it is about to submit to rather than accepting that one was given. Whether
 /// the words were a clear confirmation is the interpreter's to decide, and it gives a destination
-/// only for an utterance that is one.
+/// only for an utterance that is one. A grammar cannot know which session a number is, so it gives
+/// the number the speaker said and the coordinator resolves it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpokenDestination {
-    /// The session the speaker named.
-    pub session_id: SessionId,
+    /// The display number of the session the speaker named.
+    pub number: u64,
+}
+
+/// The text of a prompt a person spoke, as they said it.
+///
+/// Data, never authority, and never quoted: its `Debug` prints nothing of it, so a log line or a
+/// panic message that formats a request, a proposal or a draft cannot carry what a person said.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PromptBody(String);
+
+impl PromptBody {
+    /// Wraps spoken text, or nothing for text with no word in it.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        (!text.trim().is_empty()).then_some(Self(text))
+    }
+
+    /// The text as it was said.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PromptBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PromptBody(..)")
+    }
 }
 
 /// An approval answer, with the details of the request it answers.
@@ -70,6 +107,8 @@ pub struct Interpretation {
     pub approval: Option<VerifiedApprovalAnswer>,
     /// The turn to cancel, for an action that cancels one.
     pub turn_id: Option<AgentTurnId>,
+    /// The text of the prompt, for an action that composes one.
+    pub body: Option<PromptBody>,
 }
 
 impl Interpretation {
@@ -82,6 +121,7 @@ impl Interpretation {
             spoken_destination: None,
             approval: None,
             turn_id: None,
+            body: None,
         }
     }
 }
@@ -93,6 +133,8 @@ pub enum Misread {
     NotARequest,
     /// The words ask about a session by a number that cannot be read.
     UnreadableNumber,
+    /// The words confirm sending a prompt and name no session.
+    NoDestination,
 }
 
 impl Misread {
@@ -102,12 +144,17 @@ impl Misread {
         match self {
             Self::NotARequest => {
                 "this host reads a request for the status of a session, a briefing on one, to \
-                 go to one, or to close one, said on its own. A close is a statement, not a \
-                 question. Say it again as one of those."
+                 go to one, to close one, to compose a prompt for one, or to send the prompt \
+                 that was composed, said on its own. A close and a send are statements, not \
+                 questions. Say it again as one of those."
             }
             Self::UnreadableNumber => {
                 "the session number could not be read. Say the number of the session, for \
                  example session 3."
+            }
+            Self::NoDestination => {
+                "a confirmation to send a prompt names the session it goes to. Say it again \
+                 with the session, for example send it to session 3."
             }
         }
     }
@@ -171,12 +218,25 @@ const CONNECTORS: &[&str] = &["of", "on", "for", "about"];
 impl DelegationInterpreter for GrammarInterpreter {
     fn interpret(&self, fragments: &[TranscriptFragment]) -> Result<Interpretation, Misread> {
         let spoken = utterance(fragments);
-        let words = words_of(&spoken);
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let (words, asked) = without_politeness(&words);
-        // A close is a statement. A mark of a stop is a boundary between words and costs a request
-        // nothing, so a question is found in the text itself as well as in the words.
+        let said = words_of(&spoken);
+        let all: Vec<&str> = said.words.iter().map(String::as_str).collect();
+        let (words, asked) = without_politeness(&all);
+        // A close, a composition and a send are statements. A mark of a stop is a boundary between
+        // words and costs a request nothing, so a question is found in the text itself as well as
+        // in the words.
         let questioned = asked || spoken.chars().any(|each| QUESTION_MARKS.contains(&each));
+
+        if !questioned {
+            if let Some(read) = composition(&spoken, &said, &all)? {
+                return Ok(read);
+            }
+            if let Some(number) = confirmation(words)? {
+                return Ok(Interpretation {
+                    spoken_destination: Some(SpokenDestination { number }),
+                    ..Interpretation::of(VoiceAction::SubmitPrompt, Some(number))
+                });
+            }
+        }
 
         let mut worst = Misread::NotARequest;
         for (action, lead) in LEADS {
@@ -189,7 +249,7 @@ impl DelegationInterpreter for GrammarInterpreter {
             match request(*action, rest) {
                 Ok(session_number) => return Ok(Interpretation::of(*action, session_number)),
                 Err(Misread::UnreadableNumber) => worst = Misread::UnreadableNumber,
-                Err(Misread::NotARequest) => {}
+                Err(Misread::NotARequest | Misread::NoDestination) => {}
             }
         }
         Err(worst)
@@ -259,29 +319,57 @@ const STOPS: &[char] = &['.', ',', '!', '?', ';', ':'];
 /// reads as the word it is. A mark at the end of what was said is set aside only if it ends a
 /// sentence or closes a quotation or a bracket; any other mark stays in the last word and makes
 /// it no number.
-fn words_of(spoken: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    let set_aside = |words: &mut Vec<String>| {
-        if words.last().is_some_and(|last| last != BOUNDARY) {
-            words.push(BOUNDARY.to_owned());
-        }
-    };
-    for raw in plain_marks(spoken).split_whitespace() {
+fn words_of(spoken: &str) -> Said {
+    let mut said = Said::default();
+    for (token, raw) in plain_marks(spoken).split_whitespace().enumerate() {
         let opened = raw.trim_start_matches(OPENING);
         if opened.len() != raw.len() {
-            set_aside(&mut words);
+            said.set_aside(token);
         }
         let closed = opened.trim_end_matches(CLOSING);
         let stopped = closed.strip_suffix(STOPS).unwrap_or(closed);
         let core = stopped.trim_end_matches(CLOSING);
         if !core.is_empty() {
-            words.push(core.to_lowercase());
+            said.words.push(core.to_lowercase());
+            said.tokens.push(token);
         }
         if core.len() != opened.len() {
-            set_aside(&mut words);
+            said.set_aside(token);
         }
     }
-    words
+    said
+}
+
+/// The words of an utterance, and which whitespace-separated piece of the text each came from.
+#[derive(Default)]
+struct Said {
+    /// The words, lower-cased, and a [`BOUNDARY`] wherever a mark was set aside.
+    words: Vec<String>,
+    /// The piece of the text each entry of `words` came from, counted from the first piece.
+    tokens: Vec<usize>,
+}
+
+impl Said {
+    fn set_aside(&mut self, token: usize) {
+        if self.words.last().is_some_and(|last| last != BOUNDARY) {
+            self.words.push(BOUNDARY.to_owned());
+            self.tokens.push(token);
+        }
+    }
+}
+
+/// Where each whitespace-separated piece of `spoken` begins, in bytes.
+fn token_starts(spoken: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut inside = false;
+    for (at, each) in spoken.char_indices() {
+        let space = each.is_whitespace();
+        if !space && !inside {
+            starts.push(at);
+        }
+        inside = !space;
+    }
+    starts
 }
 
 /// `spoken` with the variants of a quotation mark, an apostrophe and a hyphen that a transcript
@@ -372,6 +460,172 @@ fn request(action: VoiceAction, rest: &[&str]) -> Result<Option<u64>, Misread> {
         Some((value, used)) if used == number.len() => Ok(Some(value)),
         // A number, and then more: a second request, or words the grammar does not hold.
         Some(_) => Err(Misread::NotARequest),
+        None => Err(Misread::UnreadableNumber),
+    }
+}
+
+/// Words that join the session of a composition to the text of its prompt.
+const PROMPT_JOINERS: &[&[&str]] = &[&["saying"], &["that", "says"], &["to", "say"]];
+
+/// Ways to begin a composition, and the words that end its opening and begin the prompt.
+///
+/// Each names its session and puts a joining word between the number and the text, so that the
+/// text never runs on from the number ("session twenty one fix it" is not session 21 and "fix it").
+const COMPOSE_LEADS: &[(&[&str], &[&[&str]])] = &[
+    (&["tell", "session"], &[&["to"]]),
+    (&["ask", "session"], &[&["to"]]),
+    (&["write", "a", "prompt", "for", "session"], PROMPT_JOINERS),
+    (
+        &["compose", "a", "prompt", "for", "session"],
+        PROMPT_JOINERS,
+    ),
+];
+
+/// Reads a composition: a lead that names a session, a joining word, and then the prompt.
+///
+/// The prompt is the rest of what was said, as it was said: the text from its first word to the end
+/// of the utterance, with only the stops and quotation marks that surround all of it taken off, so
+/// a stop or a "please" inside or at its end stays. Nothing in it is read as a request. Returns
+/// nothing for words that begin no composition.
+fn composition(
+    spoken: &str,
+    said: &Said,
+    words: &[&str],
+) -> Result<Option<Interpretation>, Misread> {
+    let mut at = 0;
+    while words.get(at) == Some(&BOUNDARY) {
+        at += 1;
+    }
+    if words.get(at) == Some(&"please") {
+        at += 1;
+        while words.get(at) == Some(&BOUNDARY) {
+            at += 1;
+        }
+    }
+    let rest = &words[at.min(words.len())..];
+    for (lead, joiners) in COMPOSE_LEADS {
+        let Some(after) = rest.strip_prefix(*lead) else {
+            continue;
+        };
+        let Some((number, used)) = number_of(after) else {
+            return Err(Misread::UnreadableNumber);
+        };
+        let after = &after[used..];
+        let Some(joiner) = joiners.iter().find(|joiner| after.starts_with(joiner)) else {
+            return Err(Misread::NotARequest);
+        };
+        let from = words.len() - after.len() + joiner.len();
+        let mut first = from;
+        while words.get(first) == Some(&BOUNDARY) {
+            first += 1;
+        }
+        let Some(token) = said.tokens.get(first) else {
+            return Err(Misread::NotARequest);
+        };
+        let Some(start) = token_starts(spoken).get(*token).copied() else {
+            return Err(Misread::NotARequest);
+        };
+        let Some(body) = PromptBody::new(outside_marks_off(&spoken[start..])) else {
+            return Err(Misread::NotARequest);
+        };
+        return Ok(Some(Interpretation {
+            body: Some(body),
+            ..Interpretation::of(VoiceAction::ComposePrompt, Some(number))
+        }));
+    }
+    Ok(None)
+}
+
+/// Quotation marks and brackets that surround a whole text, as the opening and the closing mark.
+const SURROUNDS: &[(char, char)] = &[
+    ('"', '"'),
+    ('\u{201c}', '\u{201d}'),
+    ('\u{2018}', '\u{2019}'),
+    ('(', ')'),
+];
+
+/// `text` without the stops that end it and the quotation marks or brackets that surround all of
+/// it, and nothing else changed. A mark inside the text, or one that has no partner, stays.
+fn outside_marks_off(text: &str) -> &str {
+    let mut text = text;
+    loop {
+        let trimmed =
+            text.trim_end_matches(|each: char| each.is_whitespace() || STOPS.contains(&each));
+        let trimmed = trimmed.trim_start();
+        let mut chars = trimmed.chars();
+        // A pair surrounds the whole text only when neither of its marks stands inside it: "(a) and
+        // (b)" is two parts and no surround.
+        let unwrapped = match (chars.next(), chars.next_back()) {
+            (Some(first), Some(last))
+                if SURROUNDS.contains(&(first, last))
+                    && !chars.as_str().contains(first)
+                    && !chars.as_str().contains(last) =>
+            {
+                chars.as_str()
+            }
+            _ => trimmed,
+        };
+        if unwrapped.len() == text.len() {
+            return unwrapped;
+        }
+        text = unwrapped;
+    }
+}
+
+/// The openers of a confirmation, which say yes and nothing else.
+const AFFIRMATIONS: &[&str] = &["yes", "yeah", "okay", "ok"];
+
+/// What a confirmation sends: the prompt that was composed, said in one of these ways.
+const SENT: &[&[&str]] = &[&["it"], &["that"], &["the", "prompt"], &["the", "draft"]];
+
+/// Reads a confirmation to send the composed prompt and the session it names.
+///
+/// The whole utterance has to be one: an optional "yes", "send" or "submit", what is sent, and
+/// "to session" with a number. A confirmation that names no session ("yes", "send it", "send it to
+/// this session") is refused with a sentence that asks for one, and anything else that is said
+/// beside it is no confirmation. Returns nothing for words that begin none.
+fn confirmation(words: &[&str]) -> Result<Option<u64>, Misread> {
+    let affirmed = AFFIRMATIONS.iter().find(|each| words.first() == Some(each));
+    let mut rest = words;
+    if affirmed.is_some() {
+        rest = bare(&rest[1..]);
+        if rest.is_empty() {
+            return Err(Misread::NoDestination);
+        }
+    }
+    let Some(sent) = rest
+        .strip_prefix(&["send"])
+        .or_else(|| rest.strip_prefix(&["submit"]))
+    else {
+        return if affirmed.is_some() {
+            Err(Misread::NotARequest)
+        } else {
+            Ok(None)
+        };
+    };
+    let Some(sent) = SENT.iter().find_map(|what| sent.strip_prefix(*what)) else {
+        return Err(Misread::NotARequest);
+    };
+    let Some(to) = sent.strip_prefix(&["to"]) else {
+        return if sent.is_empty() {
+            Err(Misread::NoDestination)
+        } else {
+            Err(Misread::NotARequest)
+        };
+    };
+    let to = to.strip_prefix(&["the"]).unwrap_or(to);
+    let Some(number) = to.strip_prefix(&["session"]) else {
+        // "to that one", "to this session": a way to point at a session, and no name for it.
+        return if matches!(to, ["this" | "that", "session" | "one"]) {
+            Err(Misread::NoDestination)
+        } else {
+            Err(Misread::NotARequest)
+        };
+    };
+    match number_of(number) {
+        Some((value, used)) if used == number.len() => Ok(Some(value)),
+        Some(_) => Err(Misread::NotARequest),
+        None if number.is_empty() => Err(Misread::NoDestination),
         None => Err(Misread::UnreadableNumber),
     }
 }

@@ -7,7 +7,7 @@
 
 use kr_protocol::scalars::U64;
 use kr_protocol::voice::{FragmentText, TranscriptFragment, VoiceAction};
-use kr_voice::{DelegationInterpreter, GrammarInterpreter, Misread};
+use kr_voice::{DelegationInterpreter, GrammarInterpreter, Interpretation, Misread};
 
 fn fragments(texts: &[&str]) -> Vec<TranscriptFragment> {
     texts
@@ -27,9 +27,41 @@ type Read = (VoiceAction, Option<u64>);
 fn read(texts: &[&str]) -> Result<Read, Misread> {
     GrammarInterpreter.interpret(&fragments(texts)).map(|read| {
         assert!(read.spoken_destination.is_none() && read.approval.is_none());
-        assert!(read.turn_id.is_none());
+        assert!(read.turn_id.is_none() && read.body.is_none());
         (read.action, read.session_number)
     })
+}
+
+fn interpreted(texts: &[&str]) -> Result<Interpretation, Misread> {
+    GrammarInterpreter.interpret(&fragments(texts))
+}
+
+/// A composition as the host read it: the session number and the text, as said.
+fn composed(texts: &[&str]) -> Result<(u64, String), Misread> {
+    let read = interpreted(texts)?;
+    assert_eq!(read.action, VoiceAction::ComposePrompt, "{texts:?}");
+    assert!(read.spoken_destination.is_none() && read.approval.is_none());
+    assert!(read.turn_id.is_none());
+    Ok((
+        read.session_number
+            .expect("a composition names its session"),
+        read.body
+            .expect("a composition has its text")
+            .as_str()
+            .to_owned(),
+    ))
+}
+
+/// A confirmation as the host read it: the number of the session it names.
+fn confirmed(texts: &[&str]) -> Result<u64, Misread> {
+    let read = interpreted(texts)?;
+    assert_eq!(read.action, VoiceAction::SubmitPrompt, "{texts:?}");
+    assert!(read.approval.is_none() && read.turn_id.is_none() && read.body.is_none());
+    let named = read
+        .spoken_destination
+        .expect("a confirmation names a session");
+    assert_eq!(read.session_number, Some(named.number), "{texts:?}");
+    Ok(named.number)
 }
 
 /// KR-REQ-15.11: the requests the grammar holds, in the forms a transcript writes them, and the
@@ -350,40 +382,214 @@ fn a_mark_in_or_beside_a_number_leaves_no_number() {
     }
 }
 
-/// KR-REQ-15.21: submitting a prompt needs a clear spoken confirmation that names the destination
-/// session, and an approval decision needs the verified request's details and an explicit answer.
-/// The host reads speech deterministically and for the four requests above only, so no spoken form
-/// submits a prompt or answers an approval: a prompt is never spoken into a session, and the
-/// spoken destination a confirmation would name is never reached. Whatever a person says that
-/// sounds like either, the host reads no request from it.
+/// KR-REQ-15.21: the forms of a composition, in digits and in words and across fragments, read as
+/// a prompt for a session with the text as it was said, and the rules that keep its text data.
 #[test]
-fn no_spoken_form_submits_a_prompt_or_answers_an_approval() {
-    let sounds_like_one: &[&[&str]] = &[
-        // A prompt, and the destination it is sent to.
-        &["submit the prompt to session 3"],
-        &["send the prompt fix the failing test to session three"],
-        &["send it to session 3"],
-        &["tell session three to run the tests"],
-        &["ask session 2 to fix the build"],
-        &["session 3, run the tests"],
-        &["submit", "to session 3"],
-        // A confirmation of one, clear or not, naming the destination or not.
-        &["yes, send it to session 3"],
-        &["yes submit it to session three"],
-        &["Yes, send it to session 3, I confirm."],
-        &["confirm, session 3"],
-        &["I confirm"],
+fn a_composition_reads_the_session_and_the_text_as_said() {
+    let reads: &[(&[&str], (u64, &str))] = &[
+        (
+            &["tell session 3 to fix the failing test"],
+            (3, "fix the failing test"),
+        ),
+        (
+            &["Tell session three to Fix the Build."],
+            (3, "Fix the Build"),
+        ),
+        (
+            &["ask session twenty one to add a test"],
+            (21, "add a test"),
+        ),
+        (
+            &["ask session twenty-one to add a test"],
+            (21, "add a test"),
+        ),
+        (&["please tell session 4 to rebase"], (4, "rebase")),
+        (
+            &["write a prompt for session 5 saying fix it"],
+            (5, "fix it"),
+        ),
+        (
+            &["Compose a prompt for session 5 that says, fix it."],
+            (5, "fix it"),
+        ),
+        (
+            &["compose a prompt for session five to say \"fix it\""],
+            (5, "fix it"),
+        ),
+        // A fragment boundary and a hyphen split across fragments.
+        (
+            &["tell session", "three to fix", "the build"],
+            (3, "fix the build"),
+        ),
+        (&["ask session twenty-", "three to fix it"], (23, "fix it")),
+        // The text keeps its case, its inner marks and a "please" at its end.
+        (
+            &["tell session 3 to Fix it, then run: make test, please"],
+            (3, "Fix it, then run: make test, please"),
+        ),
+        // A request inside the text stays text: it closes nothing.
+        (
+            &["tell session 3 to close session 3"],
+            (3, "close session 3"),
+        ),
+        (
+            &["tell session 3 to send it to session 4"],
+            (3, "send it to session 4"),
+        ),
+        // Marks round the whole text come off in pairs, and only when they surround all of it.
+        (&["tell session 3 to (fix it)"], (3, "fix it")),
+        (
+            &["tell session 3 to (fix it) and (test it)"],
+            (3, "(fix it) and (test it)"),
+        ),
+        (
+            &["tell session 3 to \"fix it\" and \"test it\""],
+            (3, "\"fix it\" and \"test it\""),
+        ),
+    ];
+    for (texts, (number, text)) in reads {
+        assert_eq!(
+            composed(texts).expect("a composition"),
+            (*number, (*text).to_owned()),
+            "{texts:?}"
+        );
+    }
+
+    // What is no composition: no name, no joining word, no text, a question, a second name, a
+    // number that cannot be read, and a lead the grammar does not hold.
+    let refused: &[&[&str]] = &[
+        &["tell session 3"],
+        &["tell session 3 to"],
+        &["tell session 3 to ..."],
+        &["tell session 3, fix it"],
+        &["tell session 3 fix it"],
+        &["tell me to fix it"],
+        &["tell this session to fix it"],
+        &["ask the session to fix it"],
+        &["write a prompt saying fix it"],
+        &["write a prompt for session 3 fix it"],
+        &["write a prompt for session twenty one fix it"],
+        &["compose a prompt for session 3"],
+        &["tell session 3 to fix it?"],
+        &["tell session 3 to fix it, will you?"],
+        &["could you tell session 3 to fix it"],
+        &["can you ask session 3 to fix it"],
+        &["session 3, fix it"],
+    ];
+    for texts in refused {
+        assert!(interpreted(texts).is_err(), "{texts:?} was read");
+    }
+    assert_eq!(
+        interpreted(&["tell session banana to fix it"]).expect_err("no number"),
+        Misread::UnreadableNumber
+    );
+}
+
+/// KR-REQ-15.21: the forms of a confirmation, each naming the session, said whole.
+#[test]
+fn a_confirmation_reads_the_session_it_names() {
+    let reads: &[(&[&str], u64)] = &[
+        (&["send it to session 3"], 3),
+        (&["Send it to session three."], 3),
+        (&["submit it to session 12"], 12),
+        (&["send that to the session twenty-one"], 21),
+        (&["send the prompt to session 4"], 4),
+        (&["submit the draft to session four"], 4),
+        (&["yes, send it to session 3"], 3),
+        (&["Yeah submit it to session 3"], 3),
+        (&["okay send it to session 3"], 3),
+        (&["ok, send the draft to session 7"], 7),
+        (&["send it to session 3 please"], 3),
+        (&["please send it to session 3"], 3),
+        (&["send it to session 3, please."], 3),
+        (&["send it", "to session", "three"], 3),
+    ];
+    for (texts, number) in reads {
+        assert_eq!(
+            confirmed(texts).expect("a confirmation"),
+            *number,
+            "{texts:?}"
+        );
+    }
+}
+
+/// KR-REQ-15.21: what is no clear confirmation that names the destination. Each refusal sits beside
+/// the positive control above, so a grammar that reads nothing cannot pass it; a confirmation that
+/// names no session is its own answer, and anything said beside one is no confirmation.
+#[test]
+fn no_unclear_or_unnamed_confirmation_is_read() {
+    assert_eq!(confirmed(&["send it to session 3"]), Ok(3));
+    let unnamed: &[&[&str]] = &[
         &["yes"],
+        &["yeah"],
+        &["okay"],
+        &["Yes."],
         &["send it"],
-        &["submit"],
+        &["okay send it"],
+        &["yes, submit the prompt"],
+        &["send it to this session"],
+        &["send it to that session"],
+        &["send it to that one"],
+        &["send it to the session"],
+        &["send it to session"],
+    ];
+    for texts in unnamed {
+        assert_eq!(
+            interpreted(texts).expect_err("names no session"),
+            Misread::NoDestination,
+            "{texts:?}"
+        );
+    }
+    let not_clear: &[&[&str]] = &[
+        // Negated, hedged, asked, or with a second request or a second name.
+        &["do not send it to session 3"],
+        &["don't send it to session 3"],
+        &["no, send it to session 4"],
+        &["maybe send it to session 3"],
+        &["should I send it to session 3"],
+        &["send it to session 3?"],
+        &["Send it to session 3, right?"],
+        &["could you send it to session 3"],
+        &["would you submit it to session 3"],
+        &["send it to session 3 and session 4"],
+        &["send it to session 3 and 4"],
+        &["send it to session 3 or 4"],
+        &["send it to session 3 and close session 3"],
+        &["send it to session 3 now"],
+        &["send it to session 3 yes"],
+        &["send it to session 3 then status"],
+        &["yes yes send it to session 3"],
+        &["I confirm"],
+        &["confirm, session 3"],
         &["do it"],
-        // An answer to an approval, explicit or not.
+        &["submit the prompt fix the failing test to session three"],
+        // Fragments of two sentences: the whole utterance has to be the confirmation.
+        &["status of session 3", "send it to session 3"],
+        &["send it to session 3", "close session 3"],
+    ];
+    for texts in not_clear {
+        let refused = interpreted(texts).expect_err("no clear confirmation");
+        assert_ne!(refused, Misread::NoDestination, "{texts:?}");
+    }
+    assert_eq!(
+        interpreted(&["send it to session banana"]).expect_err("no number"),
+        Misread::UnreadableNumber
+    );
+}
+
+/// KR-REQ-15.21: an approval decision needs the verified request's details and an explicit answer.
+/// The host reads no spoken form of one, and no sentence that sounds like an answer is a request.
+#[test]
+fn no_spoken_form_answers_an_approval() {
+    let sounds_like_one: &[&[&str]] = &[
         &["approve the request"],
         &["approve"],
         &["yes, allow it"],
         &["allow once"],
         &["deny the request"],
         &["no, do not allow it"],
+        &["submit", "to session 3"],
+        &["session 3, run the tests"],
         // A request the grammar holds, with a prompt or a confirmation said beside it: the whole
         // utterance has to be the request.
         &["status of session 3 and send it to session 3"],
@@ -391,6 +597,9 @@ fn no_spoken_form_submits_a_prompt_or_answers_an_approval() {
         &["close session 3 and submit the prompt"],
     ];
     for texts in sounds_like_one {
-        assert!(read(texts).is_err(), "{texts:?} was read as a request");
+        assert!(
+            interpreted(texts).is_err(),
+            "{texts:?} was read as a request"
+        );
     }
 }

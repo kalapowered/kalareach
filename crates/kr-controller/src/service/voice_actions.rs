@@ -651,6 +651,7 @@ impl Controller {
                 action_id,
                 performed: true,
                 summary,
+                target: None,
             });
         }
         Ok(kr_voice::seams::HostReceipt {
@@ -660,6 +661,7 @@ impl Controller {
                 "{} belongs to the session's worker, which this host does not dispatch",
                 method.as_str()
             ),
+            target: None,
         })
     }
 

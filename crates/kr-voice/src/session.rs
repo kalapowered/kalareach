@@ -16,6 +16,7 @@ use kr_protocol::ids::{DeviceId, GrantId, SessionId, VoiceSessionId};
 use kr_protocol::scalars::CanonicalSet;
 use kr_protocol::voice::VoiceRefusal;
 
+use crate::draft::{Confirming, Draft, NotTaken, Slot};
 use crate::error::{Result, VoiceError};
 
 /// One voice session, as the coordinator holds it.
@@ -109,6 +110,8 @@ pub struct NewVoiceSession {
 #[derive(Debug, Default)]
 pub struct VoiceSessions {
     live: BTreeMap<[u8; 16], VoiceSessionRecord>,
+    /// The place each live voice session holds its one draft in, which leaves with the session.
+    slots: BTreeMap<[u8; 16], Slot>,
 }
 
 impl VoiceSessions {
@@ -146,6 +149,7 @@ impl VoiceSessions {
         };
         self.live
             .insert(*voice_session_id.get().as_bytes(), record.clone());
+        self.slots.remove(voice_session_id.get().as_bytes());
         record
     }
 
@@ -190,6 +194,7 @@ impl VoiceSessions {
     ) -> Result<VoiceSessionRecord> {
         let record = self.of_device(voice_session_id, device_id)?.clone();
         self.live.remove(voice_session_id.get().as_bytes());
+        self.slots.remove(voice_session_id.get().as_bytes());
         Ok(record)
     }
 
@@ -206,8 +211,81 @@ impl VoiceSessions {
             .collect();
         for record in &ending {
             self.live.remove(record.voice_session_id.get().as_bytes());
+            self.slots.remove(record.voice_session_id.get().as_bytes());
         }
         ending
+    }
+
+    /// Starts a composition in this voice session's slot at `offset_ms`, dropping what the slot
+    /// held, and returns its generation. Returns nothing when a composition at or after that offset
+    /// has already started: a late one never replaces a later one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal when there is no such voice session, or it belongs to another device.
+    pub fn begin_composition(
+        &mut self,
+        voice_session_id: VoiceSessionId,
+        device_id: DeviceId,
+        offset_ms: u64,
+    ) -> Result<Option<u64>> {
+        self.of_device(voice_session_id, device_id)?;
+        Ok(self
+            .slots
+            .entry(*voice_session_id.get().as_bytes())
+            .or_default()
+            .begin(offset_ms))
+    }
+
+    /// Ends a composition that came to nothing, unless a newer one has started.
+    pub fn abandon_composition(&mut self, voice_session_id: VoiceSessionId, generation: u64) {
+        if let Some(slot) = self.slots.get_mut(voice_session_id.get().as_bytes()) {
+            slot.abandon(generation);
+        }
+    }
+
+    /// Holds `draft` for the composition of `generation`. False when the voice session has ended,
+    /// or a newer composition has started since: the late answer holds nothing.
+    pub fn hold_draft(
+        &mut self,
+        voice_session_id: VoiceSessionId,
+        generation: u64,
+        draft: Draft,
+    ) -> bool {
+        self.slots
+            .get_mut(voice_session_id.get().as_bytes())
+            .is_some_and(|slot| slot.hold(generation, draft))
+    }
+
+    /// Drops the draft that the delegation `delegation_id` composed, when it is the one held.
+    pub fn forget_draft_of(
+        &mut self,
+        voice_session_id: VoiceSessionId,
+        delegation_id: &kr_protocol::voice::VoiceDelegationId,
+    ) {
+        if let Some(slot) = self.slots.get_mut(voice_session_id.get().as_bytes()) {
+            slot.forget(delegation_id);
+        }
+    }
+
+    /// Checks a confirmation against this voice session's draft and, when it names that draft,
+    /// takes it, in one step.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal when there is no such voice session or it belongs to another device, and
+    /// the reason when the confirmation takes no draft.
+    pub fn take_draft(
+        &mut self,
+        voice_session_id: VoiceSessionId,
+        device_id: DeviceId,
+        confirming: &Confirming,
+    ) -> Result<std::result::Result<Draft, NotTaken>> {
+        self.of_device(voice_session_id, device_id)?;
+        Ok(self
+            .slots
+            .get_mut(voice_session_id.get().as_bytes())
+            .map_or(Err(NotTaken::NoDraft), |slot| slot.take(confirming)))
     }
 
     /// How many voice sessions are live.

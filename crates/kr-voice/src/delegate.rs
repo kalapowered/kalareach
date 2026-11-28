@@ -25,9 +25,11 @@
 //!    what this host would then admit: an action that no effect carries, or that the grants do not
 //!    reach, is refused without a challenge.
 //! 5. **The confirmation**, for the five classes of section 15 ¶13 that need one.
-//! 6. The destination the interpreter read from a clear confirmation (the host checks that it names
-//!    the session acted on), the verified approval details or the current turn identifier, for the
-//!    three actions that need one.
+//! 6. The destination the interpreter read from a clear confirmation, the verified approval details
+//!    or the current turn identifier, for the three actions that need one. A prompt is sent only
+//!    when the confirmation names the session the draft was composed for: the host resolves the
+//!    number that was said to a session, compares it with the draft's session, and takes the draft
+//!    in the same step. A composition starts its draft here too, and the host's answer holds it.
 //! 7. The proposal goes to the host, which validates it the ordinary way, with the admission the
 //!    delegation arrived under.
 //!
@@ -47,6 +49,7 @@ use std::sync::{Arc, Mutex};
 use kr_client::services::voice::{
     VoiceMetadata, VoiceProviderService, VoiceProviderTerms, VoiceRateQuote, VoiceStart,
 };
+use kr_protocol::agent::AgentMutationTarget;
 use kr_protocol::grant::Grant;
 use kr_protocol::ids::{
     ActionId, AuthorityRevision, DeviceId, EnvironmentId, GrantId, SessionId, VoiceSessionId,
@@ -66,12 +69,13 @@ use kr_protocol::voice_host::{HOST_HEARTBEAT_SECONDS, VoiceEndReason, VoiceHostR
 
 use crate::confirm::{ConfirmationLedger, issue_confirmation, verify_confirmation};
 use crate::context::{SecretPatterns, select_context};
+use crate::draft::{Confirming, Draft, NotTaken, PromptSubmission, READBACK_BYTES, readback};
 use crate::error::{Result, VoiceError};
 use crate::grant::{
     GrantBinding, PlannedVoiceGrant, call_expiry, permits, permitted_actions, plan_voice_grant,
 };
 use crate::interpret::{
-    DelegationInterpreter, GrammarInterpreter, SpokenDestination, VerifiedApprovalAnswer,
+    DelegationInterpreter, GrammarInterpreter, Misread, PromptBody, VerifiedApprovalAnswer,
 };
 
 /// What a person is told when this host has no voice service to broker a call through.
@@ -180,8 +184,9 @@ pub struct Proposal {
     pub approval: Option<VerifiedApprovalAnswer>,
     /// The agent turn being cancelled, when the action cancels one.
     pub turn_id: Option<kr_protocol::ids::AgentTurnId>,
-    /// The destination the speaker named, when the action submits a prompt.
-    pub destination: Option<SpokenDestination>,
+    /// The prompt to send, when the action submits one: the text that was read back, bound to the
+    /// session and the revision it was composed against.
+    pub prompt: Option<PromptSubmission>,
 }
 
 /// What the words of a delegation asked for, resolved against the call that heard them.
@@ -191,12 +196,38 @@ struct Intent {
     action: VoiceAction,
     /// The session it acts on, when it acts on one.
     session_id: Option<SessionId>,
+    /// The display number the words named, when they named one.
+    number: Option<u64>,
     /// The session a clear spoken confirmation named, for an action that needs one.
-    destination: Option<SpokenDestination>,
+    destination: Option<SessionId>,
     /// The approval answer, for an action that answers one.
     approval: Option<VerifiedApprovalAnswer>,
     /// The turn to cancel, for an action that cancels one.
     turn_id: Option<kr_protocol::ids::AgentTurnId>,
+    /// The text of the prompt, for an action that composes one.
+    body: Option<PromptBody>,
+}
+
+/// A composition that has asked the host and waits for its answer, which holds the draft.
+#[derive(Clone, PartialEq, Eq)]
+struct Composing {
+    voice_session_id: VoiceSessionId,
+    /// Which composition of its voice session this is. Only the newest holds a draft.
+    generation: u64,
+    text: PromptBody,
+    destination: SessionId,
+    /// The destination's display number, as the read-back names it.
+    number: u64,
+    delegation_id: VoiceDelegationId,
+    offset_ms: u64,
+    /// What the model is told to read aloud: the frame, the destination and the text.
+    readback: String,
+}
+
+impl std::fmt::Debug for Composing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Composing(..)")
+    }
 }
 
 /// One call a change withdrew, with the provider that created it.
@@ -257,8 +288,9 @@ impl Drop for Published {
 /// What running every check produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Proposed {
-    /// The checks passed, and this is what the host is asked to do.
-    Ready(Box<Proposal>),
+    /// The checks passed, and this is what the host is asked to do, with the composition it starts
+    /// when it composes a prompt.
+    Ready(Box<Proposal>, Option<Box<Composing>>),
     /// The action needs a confirmation on the device's unlocked screen, and this is the challenge
     /// that ceremony signs. Nothing has been admitted, and the delegation has not been spent.
     NeedsConfirmation(Box<VoiceConfirmationRequest>),
@@ -2294,7 +2326,16 @@ impl Coordinator {
                     ),
                 },
             )),
-            Ok(Proposed::Ready(proposal)) => self.submit(*proposal, params, admission).await,
+            Ok(Proposed::Ready(proposal, composing)) => {
+                self.submit(
+                    *proposal,
+                    composing.map(|each| *each),
+                    params,
+                    now_ms,
+                    admission,
+                )
+                .await
+            }
             Err(VoiceError::Refused { reason, detail }) => Ok(answer(
                 params,
                 read,
@@ -2334,16 +2375,38 @@ impl Coordinator {
         kept: &VoiceDelegateResult,
         now_ms: u64,
     ) -> Result<VoiceDelegateResult> {
+        // A composition is not a read. Asking again for the prompt a person composed would hold
+        // its draft for a read-back nobody is given, so the draft is dropped and the person is told
+        // to say the prompt again.
+        if kept.action.0 == Some(VoiceAction::ComposePrompt) {
+            self.state
+                .lock()
+                .expect("the coordinator's state")
+                .sessions
+                .forget_draft_of(params.voice_session_id, &params.delegation_id);
+            return Ok(answer(
+                params,
+                Some((VoiceAction::ComposePrompt, kept.session_id.0)),
+                VoiceDelegationOutcome::Refused {
+                    reason: VoiceRefusal::NotUnderstood,
+                    message: "that prompt is not read back a second time, and its draft is \
+                              dropped. Say the prompt again."
+                        .to_owned(),
+                },
+            ));
+        }
         match self
             .restate_proposal(device_id, action_id, params, kept, now_ms)
             .await?
         {
             // A read made again has no window of its own to ask again: it is made from the grants
             // as they stand now, and not from the window that admitted the first.
-            Proposed::Ready(proposal) => {
+            Proposed::Ready(proposal, _) => {
                 self.submit(
                     *proposal,
+                    None,
                     params,
+                    now_ms,
                     &(Arc::new(Unbounded) as Arc<dyn Admission>),
                 )
                 .await
@@ -2377,7 +2440,7 @@ impl Coordinator {
             .restate_proposal(device_id, action_id, params, kept, now_ms)
             .await?
         {
-            Proposed::Ready(_) => Ok(()),
+            Proposed::Ready(..) => Ok(()),
             Proposed::NeedsConfirmation(_) => Err(VoiceError::InvalidArgument(
                 "only a read is answered again".to_owned(),
             )),
@@ -2401,9 +2464,11 @@ impl Coordinator {
         let intent = Intent {
             action,
             session_id: kept.session_id.0,
+            number: None,
             destination: None,
             approval: None,
             turn_id: None,
+            body: None,
         };
         self.propose(
             device_id,
@@ -2447,25 +2512,39 @@ impl Coordinator {
         let interpreted = interpreter
             .interpret(&params.fragments)
             .map_err(|misread| {
-                VoiceError::refused(VoiceRefusal::NotUnderstood, misread.detail())
+                let reason = match misread {
+                    Misread::NoDestination => VoiceRefusal::DestinationNotNamed,
+                    Misread::NotARequest | Misread::UnreadableNumber => VoiceRefusal::NotUnderstood,
+                };
+                VoiceError::refused(reason, misread.detail())
             })?;
-        let session_id = match interpreted.session_number {
-            Some(number) => {
-                let numbers = self.context.display_numbers(&reached).await?;
-                let mut named = numbers
-                    .iter()
-                    .filter(|(_, each)| *each == number)
-                    .map(|(session_id, _)| *session_id);
-                match (named.next(), named.next()) {
-                    (Some(session_id), None) => Some(session_id),
-                    _ => {
-                        return Err(VoiceError::refused(
-                            VoiceRefusal::SessionOutsideVoiceSession,
-                            "this voice session does not reach a session with that number",
-                        ));
-                    }
-                }
+        let numbers =
+            if interpreted.session_number.is_some() || interpreted.spoken_destination.is_some() {
+                self.context.display_numbers(&reached).await?
+            } else {
+                Vec::new()
+            };
+        // The session a display number names among the sessions this call reaches: one, or none.
+        let named = |number: u64| {
+            let mut named = numbers
+                .iter()
+                .filter(|(_, each)| *each == number)
+                .map(|(session_id, _)| *session_id);
+            match (named.next(), named.next()) {
+                (Some(session_id), None) => Ok(session_id),
+                _ => Err(VoiceError::refused(
+                    VoiceRefusal::SessionOutsideVoiceSession,
+                    "this voice session does not reach a session with that number",
+                )),
             }
+        };
+        let destination = interpreted
+            .spoken_destination
+            .as_ref()
+            .map(|spoken| named(spoken.number))
+            .transpose()?;
+        let session_id = match interpreted.session_number {
+            Some(number) => Some(named(number)?),
             None => match reached.as_slice() {
                 [only] => Some(*only),
                 _ if interpreted.action.in_default_scope() => {
@@ -2481,9 +2560,11 @@ impl Coordinator {
         Ok(Intent {
             action: interpreted.action,
             session_id,
-            destination: interpreted.spoken_destination,
+            number: interpreted.session_number,
+            destination,
             approval: interpreted.approval,
             turn_id: interpreted.turn_id,
+            body: interpreted.body,
         })
     }
 
@@ -2491,11 +2572,28 @@ impl Coordinator {
     async fn submit(
         &self,
         proposal: Proposal,
+        composing: Option<Composing>,
         params: &VoiceDelegateParams,
+        now_ms: u64,
         admission: &Arc<dyn Admission>,
     ) -> Result<VoiceDelegateResult> {
-        let receipt = self.submitter.submit(&proposal, admission).await?;
+        let receipt = match self.submitter.submit(&proposal, admission).await {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if let Some(composing) = &composing {
+                    self.abandon(composing);
+                }
+                return Err(error);
+            }
+        };
         let read = Some((proposal.action, proposal.session_id));
+        if let Some(composing) = composing {
+            return Ok(answer(
+                params,
+                read,
+                self.held(&composing, &proposal, &receipt, now_ms),
+            ));
+        }
         Ok(answer(
             params,
             read,
@@ -2518,6 +2616,164 @@ impl Coordinator {
                 }
             },
         ))
+    }
+
+    /// Gives up a composition that came to nothing, unless a newer one has started.
+    fn abandon(&self, composing: &Composing) {
+        self.state
+            .lock()
+            .expect("the coordinator's state")
+            .sessions
+            .abandon_composition(composing.voice_session_id, composing.generation);
+    }
+
+    /// Holds the draft of a composition the host has answered, and says what the person is told.
+    ///
+    /// The host's answer holds a draft only when it carries the target the prompt will be sent to,
+    /// the voice grant still stands, and no newer composition has started or the call ended while
+    /// the host was asked. A composition that holds nothing is refused, never told as read back.
+    fn held(
+        &self,
+        composing: &Composing,
+        proposal: &Proposal,
+        receipt: &crate::seams::HostReceipt,
+        now_ms: u64,
+    ) -> VoiceDelegationOutcome {
+        let refuse = |reason, message: &str| {
+            self.abandon(composing);
+            VoiceDelegationOutcome::Refused {
+                reason,
+                message: message.to_owned(),
+            }
+        };
+        // The target is the agent instance of the session the prompt is for; one read against any
+        // other session is no target for this draft.
+        let Some(target) = receipt.target.filter(|target| {
+            receipt.performed && target.subject.session_id == composing.destination
+        }) else {
+            return refuse(
+                VoiceRefusal::NoSuchEffect,
+                "the host gave no target for that session's agent, so nothing is held. Say the \
+                 prompt again once it can.",
+            );
+        };
+        if let Err(VoiceError::Refused { reason, detail }) =
+            self.live_voice_grant(proposal.voice_grant_id)
+        {
+            return refuse(reason, &detail);
+        }
+        let draft = Draft {
+            text: composing.text.clone(),
+            destination: composing.destination,
+            number: composing.number,
+            delegation_id: composing.delegation_id.clone(),
+            offset_ms: composing.offset_ms,
+            stored_at_ms: now_ms,
+            readback_bytes: composing.readback.len(),
+            target,
+        };
+        let held = self
+            .state
+            .lock()
+            .expect("the coordinator's state")
+            .sessions
+            .hold_draft(composing.voice_session_id, composing.generation, draft);
+        if !held {
+            return VoiceDelegationOutcome::Refused {
+                reason: VoiceRefusal::NotUnderstood,
+                message: "that prompt was replaced, or the call ended, before it could be read \
+                          back, and nothing is held. Say the prompt again."
+                    .to_owned(),
+            };
+        }
+        VoiceDelegationOutcome::Performed {
+            action_id: receipt.action_id,
+            summary: composing.readback.clone(),
+        }
+    }
+
+    /// Starts the composition a delegation asks for: the draft's place in its voice session, and
+    /// the read-back the model is told to read aloud, whole or not at all.
+    ///
+    /// Every composition drops the draft the voice session held before it, whether or not it
+    /// comes to a draft, and one that is not later than the newest is refused and changes nothing.
+    /// The read-back is never cut and never redacted, because a cut read-back is not the text
+    /// that would be sent: a prompt too long to read back whole, or one the secret patterns would
+    /// change, is refused.
+    async fn begin_composing(
+        &self,
+        device_id: DeviceId,
+        params: &VoiceDelegateParams,
+        intent: &Intent,
+    ) -> Result<Composing> {
+        let (Some(text), Some(destination)) = (intent.body.clone(), intent.session_id) else {
+            return Err(VoiceError::refused(
+                VoiceRefusal::NotUnderstood,
+                "a prompt names the session it is for and says what it asks",
+            ));
+        };
+        let number = match intent.number {
+            Some(number) => number,
+            None => self
+                .context
+                .display_numbers(&[destination])
+                .await?
+                .iter()
+                .find(|(session_id, _)| *session_id == destination)
+                .map(|(_, number)| *number)
+                .ok_or_else(|| {
+                    VoiceError::refused(
+                        VoiceRefusal::SessionOutsideVoiceSession,
+                        "this voice session does not reach a session with a number",
+                    )
+                })?,
+        };
+        let generation = self
+            .state
+            .lock()
+            .expect("the coordinator's state")
+            .sessions
+            .begin_composition(params.voice_session_id, device_id, params.offset_ms.get())?
+            .ok_or_else(|| {
+                VoiceError::refused(
+                    VoiceRefusal::NotUnderstood,
+                    "a later prompt has been composed since this one was said, and it is kept. \
+                     Say this one again if you want it.",
+                )
+            })?;
+        let readback = readback(number, text.as_str());
+        let too_long = readback.len() > READBACK_BYTES;
+        let secret = self.patterns.strip(&readback).1 > 0;
+        if too_long || secret {
+            self.state
+                .lock()
+                .expect("the coordinator's state")
+                .sessions
+                .abandon_composition(params.voice_session_id, generation);
+            return Err(VoiceError::refused(
+                VoiceRefusal::NotUnderstood,
+                if too_long {
+                    format!(
+                        "that prompt is too long to read back whole: with its framing it takes \
+                         at most {READBACK_BYTES} bytes. Say a shorter one, or several."
+                    )
+                } else {
+                    "that prompt holds something that looks like a secret, which is not read back \
+                     or held. Say it without it."
+                        .to_owned()
+                },
+            ));
+        }
+        Ok(Composing {
+            voice_session_id: params.voice_session_id,
+            generation,
+            text,
+            destination,
+            number,
+            delegation_id: params.delegation_id.clone(),
+            offset_ms: params.offset_ms.get(),
+            readback,
+        })
     }
 
     /// Runs every check and builds the proposal, or names the rule that refused.
@@ -2558,7 +2814,7 @@ impl Coordinator {
             ));
         }
 
-        let plan = VoiceActionPlan {
+        let mut plan = VoiceActionPlan {
             voice_session_id: params.voice_session_id,
             action: intent.action,
             session_id: Nullable(intent.session_id),
@@ -2650,25 +2906,60 @@ impl Coordinator {
         }
 
         // 6: what the three remaining actions of section 15 ¶13 each need.
+        let mut prompt = None;
         if intent.action.needs_spoken_destination() {
-            let Some(destination) = intent.destination.as_ref() else {
+            let Some(destination) = intent.destination else {
                 return Err(VoiceError::refused(
                     VoiceRefusal::DestinationNotNamed,
                     "submitting a prompt needs a clear spoken confirmation that names the \
                      destination session",
                 ));
             };
-            // Which session was named is checked here. That the words were a clear confirmation
-            // is the interpreter's: it gives a destination only for an utterance that confirms,
-            // and this host's grammar reads no request that carries one.
-            if intent.session_id != Some(destination.session_id) {
+            // Which session was named is checked here, and then against the draft's own. That the
+            // words were a clear confirmation is the interpreter's: it gives a destination only
+            // for an utterance that confirms.
+            if intent.session_id != Some(destination) {
                 return Err(VoiceError::refused(
                     VoiceRefusal::DestinationNotNamed,
                     "the spoken confirmation named a different session from the one this \
                      delegation acts on",
                 ));
             }
+            // The draft is checked and taken in one step, under the lock, so the prompt that was
+            // read back is the one sent and it is sent once: nothing between the check and the
+            // taking can replace it, and a second confirmation finds none.
+            let confirming = Confirming {
+                destination,
+                first_start_ms: params
+                    .fragments
+                    .iter()
+                    .map(|fragment| fragment.start_ms.get())
+                    .min()
+                    .unwrap_or(0),
+                now_ms,
+            };
+            let taken = self
+                .state
+                .lock()
+                .expect("the coordinator's state")
+                .sessions
+                .take_draft(params.voice_session_id, device_id, &confirming)?;
+            let draft = taken.map_err(not_taken)?;
+            let digest = draft_digest(&draft)?;
+            plan.payload_digest = bound_digest(plan.payload_digest, digest)?;
+            prompt = Some(PromptSubmission {
+                text: draft.text,
+                digest,
+                target: draft.target,
+            });
         }
+        let composing = if intent.action == VoiceAction::ComposePrompt {
+            Some(Box::new(
+                self.begin_composing(device_id, params, intent).await?,
+            ))
+        } else {
+            None
+        };
         if intent.action.needs_verified_request() {
             let Some(answer) = intent.approval.as_ref() else {
                 return Err(VoiceError::refused(
@@ -2703,20 +2994,23 @@ impl Coordinator {
             ));
         }
 
-        Ok(Proposed::Ready(Box::new(Proposal {
-            voice_session_id: params.voice_session_id,
-            device_id,
-            voice_grant_id: voice_grant.grant_id,
-            environment_id: self.environment_id,
-            action: intent.action,
-            action_id,
-            session_id: intent.session_id,
-            delegation_id: params.delegation_id.clone(),
-            plan,
-            approval: intent.approval.clone(),
-            turn_id: intent.turn_id.clone(),
-            destination: intent.destination.clone(),
-        })))
+        Ok(Proposed::Ready(
+            Box::new(Proposal {
+                voice_session_id: params.voice_session_id,
+                device_id,
+                voice_grant_id: voice_grant.grant_id,
+                environment_id: self.environment_id,
+                action: intent.action,
+                action_id,
+                session_id: intent.session_id,
+                delegation_id: params.delegation_id.clone(),
+                plan,
+                approval: intent.approval.clone(),
+                turn_id: intent.turn_id.clone(),
+                prompt,
+            }),
+            composing,
+        ))
     }
 
     /// The grant behind one voice session, when it stands at the moment of the decision.
@@ -2743,6 +3037,63 @@ impl Coordinator {
     pub const fn delegation_note() -> &'static str {
         VOICE_DELEGATION_NOTE
     }
+}
+
+/// What a person is told when a confirmation takes no draft.
+fn not_taken(why: NotTaken) -> VoiceError {
+    match why {
+        NotTaken::NoDraft => VoiceError::refused(
+            VoiceRefusal::NotUnderstood,
+            "there is no prompt held to send. Compose one, and send it after you have heard it \
+             read back.",
+        ),
+        NotTaken::Expired => VoiceError::refused(
+            VoiceRefusal::NotUnderstood,
+            "the prompt that was held has expired and is dropped. Say it again.",
+        ),
+        NotTaken::OtherDestination => VoiceError::refused(
+            VoiceRefusal::DestinationNotNamed,
+            "the spoken confirmation named a different session from the one the prompt was \
+             composed for",
+        ),
+        NotTaken::BeforeTheReadBack => VoiceError::refused(
+            VoiceRefusal::NotUnderstood,
+            "say it after you have heard the draft",
+        ),
+    }
+}
+
+/// The domain a draft's digest covers.
+const VOICE_DRAFT_DOMAIN: &str = "kr-voice/draft/1";
+
+/// The domain the plan of a prompt's submission covers.
+const VOICE_SUBMIT_DOMAIN: &str = "kr-voice/submit/1";
+
+/// The digest of everything a draft is bound to: its text, the session it is for, the agent
+/// instance and revision it was composed against, and the delegation that composed it.
+fn draft_digest(draft: &Draft) -> Result<Digest256> {
+    let bound: (&str, SessionId, &AgentMutationTarget, &VoiceDelegationId) = (
+        draft.text.as_str(),
+        draft.destination,
+        &draft.target,
+        &draft.delegation_id,
+    );
+    Ok(Digest256::from_bytes(kr_cbor::sha256(&kr_cbor::encode(
+        &kr_cbor::signing_value(
+            VOICE_DRAFT_DOMAIN,
+            vec![kr_cbor::to_canonical_value(&bound)?],
+        ),
+    ))))
+}
+
+/// The digest of a delegation's words and the draft they sent, which the plan of a submission binds.
+fn bound_digest(fragments: Digest256, draft: Digest256) -> Result<Digest256> {
+    Ok(Digest256::from_bytes(kr_cbor::sha256(&kr_cbor::encode(
+        &kr_cbor::signing_value(
+            VOICE_SUBMIT_DOMAIN,
+            vec![kr_cbor::to_canonical_value(&(fragments, draft))?],
+        ),
+    ))))
 }
 
 /// The sessions a call would reach: those it names, or the voice grant's own when it names none.

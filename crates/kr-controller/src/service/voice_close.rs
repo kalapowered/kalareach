@@ -217,6 +217,7 @@ impl Controller {
             action_id: proposal.action_id,
             performed: true,
             summary,
+            target: None,
         }
     }
 }

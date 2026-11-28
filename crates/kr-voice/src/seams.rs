@@ -489,6 +489,10 @@ pub struct HostReceipt {
     pub performed: bool,
     /// One line about what happened, for the coordinator to speak.
     pub summary: String,
+    /// The agent instance and revision a composition was read against, for the one action that
+    /// composes a prompt. The coordinator holds the draft against them and the confirmation that
+    /// sends it carries them to the host; every other action leaves it empty.
+    pub target: Option<kr_protocol::agent::AgentMutationTarget>,
 }
 
 /// Where the coordinator proposes an effect.

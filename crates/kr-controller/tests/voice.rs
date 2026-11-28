@@ -39,7 +39,7 @@ use kr_protocol::voice::{
     VoiceStartOutcome, VoiceStartParams, VoiceStopParams,
 };
 use kr_voice::seams::VoiceAuthority as _;
-use kr_voice::{DelegationInterpreter, Interpretation, Misread, SpokenDestination};
+use kr_voice::{DelegationInterpreter, Interpretation, Misread};
 
 mod voice_provider;
 
@@ -144,6 +144,7 @@ async fn host_reading(
         actions: [
             ActionRight::SessionView,
             ActionRight::AgentPrompt,
+            ActionRight::AgentCancel,
             ActionRight::TerminalInput,
         ]
         .into_iter()
@@ -717,16 +718,14 @@ async fn an_unlocked_screen_action_is_refused_without_a_signed_confirmation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_effect_this_host_does_not_dispatch_is_reported_as_admitted() {
     let host = host().await;
-    host.grant_voice(Some(&[VoiceAction::SubmitPrompt])).await;
+    host.grant_voice(Some(&[VoiceAction::CancelTurn])).await;
     let voice_session_id = host.start_voice().await;
-    // The grammar reads no prompt to submit, so the daemon is made to read these words as one.
+    // The grammar reads no cancellation, so the daemon is made to read these words as one.
     host.voice
         .coordinator()
         .attach_interpreter(Arc::new(Always(Interpretation {
-            spoken_destination: Some(SpokenDestination {
-                session_id: host.session_id,
-            }),
-            ..Interpretation::of(VoiceAction::SubmitPrompt, None)
+            turn_id: Some(kr_protocol::ids::AgentTurnId::new("turn-1").expect("a turn")),
+            ..Interpretation::of(VoiceAction::CancelTurn, None)
         })));
 
     let result = host
@@ -2514,14 +2513,12 @@ impl RawVoice {
             .attach_interpreter(Arc::new(Always(request)));
     }
 
-    /// The request that submits a prompt to the prepared session, which this host admits and does
+    /// The request that cancels a turn of the prepared session, which this host admits and does
     /// not dispatch.
-    fn submitting_a_prompt(&self) -> Interpretation {
+    fn cancelling_a_turn(&self) -> Interpretation {
         Interpretation {
-            spoken_destination: Some(SpokenDestination {
-                session_id: self.session_id(),
-            }),
-            ..Interpretation::of(VoiceAction::SubmitPrompt, None)
+            turn_id: Some(kr_protocol::ids::AgentTurnId::new("turn-1").expect("a turn")),
+            ..Interpretation::of(VoiceAction::CancelTurn, None)
         }
     }
 
@@ -2582,11 +2579,11 @@ async fn a_second_delegation_under_one_action_identifier_is_refused_and_never_di
     let voice = RawVoice::prepare_with(
         &owner,
         Arc::new(OfflineProvider::default()),
-        &[ActionRight::SessionView, ActionRight::AgentPrompt],
-        Some(&[VoiceAction::SubmitPrompt]),
+        &[ActionRight::SessionView, ActionRight::AgentCancel],
+        Some(&[VoiceAction::CancelTurn]),
     )
     .await;
-    voice.reads_everything_as(voice.submitting_a_prompt());
+    voice.reads_everything_as(voice.cancelling_a_turn());
     let call = voice.start_call().await;
     let action_id = ActionId::new(kr_ipc::new_uuid());
 
@@ -2711,13 +2708,13 @@ async fn speech_the_daemon_does_not_read_as_a_request_is_refused_and_spends_noth
     voice.host.stop().await;
 }
 
-/// KR-REQ-15.21: the daemon reads speech with the product grammar, which holds no request that
-/// submits a prompt or answers an approval. A call whose voice grant the person broadened to permit
-/// both, on a device whose own grant carries the rights both need, reaches neither by speech:
-/// whatever is said, the host proposes nothing, so the spoken destination a prompt would need is
-/// never reached.
+/// KR-REQ-15.21: the daemon reads speech with the product grammar. A call whose voice grant the
+/// person broadened to permit sending a prompt and answering an approval, on a device whose own
+/// grant carries the rights both need, reaches neither without what each needs: words that send a
+/// prompt find no draft held, or name no session, and are refused; words that sound like an answer
+/// to an approval are not read. Nothing reaches the session's worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn speech_reaches_no_prompt_submission_under_a_grant_that_permits_one() {
+async fn speech_reaches_no_prompt_submission_without_a_draft_under_a_grant_that_permits_one() {
     let owner = kr_crypto::keys::DeviceKeys::generate().expect("owner keys");
     let voice = RawVoice::prepare_with(
         &owner,
@@ -2736,17 +2733,42 @@ async fn speech_reaches_no_prompt_submission_under_a_grant_that_permits_one() {
     .await;
     let call = voice.start_call().await;
 
-    for (index, words) in [
-        "send the prompt fix the failing test to session one",
-        "send it to session one",
-        "send it to this session",
-        "submit the prompt to this session",
-        "yes, send it to session one",
-        "I confirm, submit it to session one",
-        "approve the request",
-        "yes, allow it",
+    // The words, the reason they are refused, and whether the host read a request from them.
+    for (index, (words, reason, read)) in [
+        (
+            "send the prompt fix the failing test to session one",
+            VoiceRefusal::NotUnderstood,
+            None,
+        ),
+        (
+            "send it to session one",
+            VoiceRefusal::NotUnderstood,
+            Some(VoiceAction::SubmitPrompt),
+        ),
+        (
+            "yes, send it to session one",
+            VoiceRefusal::NotUnderstood,
+            Some(VoiceAction::SubmitPrompt),
+        ),
+        (
+            "send it to this session",
+            VoiceRefusal::DestinationNotNamed,
+            None,
+        ),
+        (
+            "submit the prompt to this session",
+            VoiceRefusal::DestinationNotNamed,
+            None,
+        ),
+        (
+            "I confirm, submit it to session one",
+            VoiceRefusal::NotUnderstood,
+            None,
+        ),
+        ("approve the request", VoiceRefusal::NotUnderstood, None),
+        ("yes, allow it", VoiceRefusal::NotUnderstood, None),
     ]
-    .iter()
+    .into_iter()
     .enumerate()
     {
         let answered = voice
@@ -2756,11 +2778,14 @@ async fn speech_reaches_no_prompt_submission_under_a_grant_that_permits_one() {
             )
             .await
             .expect("the delegation is answered");
-        let VoiceDelegationOutcome::Refused { reason, .. } = &answered.outcome else {
+        let VoiceDelegationOutcome::Refused {
+            reason: refused, ..
+        } = &answered.outcome
+        else {
             panic!("{words}: {:?}", answered.outcome);
         };
-        assert_eq!(*reason, VoiceRefusal::NotUnderstood, "{words}");
-        assert!(answered.action.0.is_none() && answered.session_id.0.is_none());
+        assert_eq!(*refused, reason, "{words}");
+        assert_eq!(answered.action.0, read, "{words}");
     }
     voice.raw.close();
     voice.host.stop().await;
@@ -2775,11 +2800,11 @@ async fn a_delegation_resubmitted_after_a_lost_reply_gets_its_receipt() {
     let voice = RawVoice::prepare_with(
         &owner,
         Arc::new(OfflineProvider::default()),
-        &[ActionRight::SessionView, ActionRight::AgentPrompt],
-        Some(&[VoiceAction::SubmitPrompt]),
+        &[ActionRight::SessionView, ActionRight::AgentCancel],
+        Some(&[VoiceAction::CancelTurn]),
     )
     .await;
-    voice.reads_everything_as(voice.submitting_a_prompt());
+    voice.reads_everything_as(voice.cancelling_a_turn());
     let call = voice.start_call().await;
     let action_id = ActionId::new(kr_ipc::new_uuid());
     let params = voice.prompt(call, "one");
@@ -2807,11 +2832,11 @@ async fn a_delegation_spent_in_an_ended_call_is_not_a_new_action_later_or_after_
     let voice = RawVoice::prepare_with(
         &owner,
         broker.clone(),
-        &[ActionRight::SessionView, ActionRight::AgentPrompt],
-        Some(&[VoiceAction::SubmitPrompt]),
+        &[ActionRight::SessionView, ActionRight::AgentCancel],
+        Some(&[VoiceAction::CancelTurn]),
     )
     .await;
-    voice.reads_everything_as(voice.submitting_a_prompt());
+    voice.reads_everything_as(voice.cancelling_a_turn());
     let spent = |answered: kr_protocol::voice::VoiceDelegateResult| {
         matches!(
             answered.outcome,
@@ -2865,7 +2890,7 @@ async fn a_delegation_spent_in_an_ended_call_is_not_a_new_action_later_or_after_
     );
 
     let voice = voice.restart(Arc::clone(&broker)).await;
-    voice.reads_everything_as(voice.submitting_a_prompt());
+    voice.reads_everything_as(voice.cancelling_a_turn());
     let third_call = voice.start_call().await;
     let restarted = voice
         .delegate(

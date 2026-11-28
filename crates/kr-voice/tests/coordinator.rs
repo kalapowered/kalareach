@@ -13,10 +13,11 @@ use kr_client::services::voice::{
 };
 use kr_client::services::voice_confirm::sign_voice_confirmation;
 use kr_crypto::keys::AuthorisationKeyPair;
+use kr_protocol::agent::{AgentMutationTarget, AgentSubject};
 use kr_protocol::grant::{EnvironmentSelector, Grant, GrantExpiry, HistoryScope, SessionSelector};
 use kr_protocol::ids::{
-    ActionId, AgentTurnId, ApprovalRequestId, AuthorityRevision, DeviceId, EnvironmentId, GrantId,
-    SessionId, VoiceSessionId,
+    ActionId, AgentBindingRevision, AgentTurnId, ApplicationInstanceId, ApprovalRequestId,
+    AuthorityRevision, DeviceId, EnvironmentId, GrantId, SessionId, VoiceSessionId,
 };
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{
@@ -24,17 +25,17 @@ use kr_protocol::scalars::{
 };
 use kr_protocol::voice::{
     FragmentText, TranscriptFragment, VoiceAction, VoiceActionPlan, VoiceContextClass,
-    VoiceContextParams, VoiceDelegateParams, VoiceDelegationId, VoiceDelegationOutcome,
-    VoiceGrantParams, VoicePrepareParams, VoiceRefusal, VoiceStartOutcome, VoiceStartParams,
-    VoiceStopParams,
+    VoiceContextParams, VoiceDelegateParams, VoiceDelegateResult, VoiceDelegationId,
+    VoiceDelegationOutcome, VoiceGrantParams, VoicePrepareParams, VoiceRefusal, VoiceStartOutcome,
+    VoiceStartParams, VoiceStopParams,
 };
 use kr_voice::seams::{
     ActionSubmitter, Admission, ContextItem, ContextRequest, ContextSource, Fence, GatheredContext,
     HostReceipt, Replaced, Revoked, SelectedItem, VoiceAuthority, VoiceFuture, WithheldRun,
 };
 use kr_voice::{
-    Coordinator, DelegationInterpreter, GrammarInterpreter, Interpretation, Misread, Proposal,
-    SpokenDestination, VerifiedApprovalAnswer, VoiceGrantPlan,
+    Coordinator, DelegationInterpreter, GrammarInterpreter, Interpretation, Misread, PromptBody,
+    Proposal, SpokenDestination, VerifiedApprovalAnswer, VoiceGrantPlan,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -639,6 +640,8 @@ struct Context {
     /// Where the device's history bound moves during each gathering, in the order of the
     /// gatherings.
     bound_moves: Mutex<std::collections::VecDeque<(Arc<Authority>, u64)>>,
+    /// Whether the second session has come to carry the first one's number.
+    shared_number: Mutex<bool>,
 }
 
 /// What a host holds of one session, which it hands over by the bound it is asked under.
@@ -693,6 +696,7 @@ impl Context {
             during: Mutex::new(None),
             by_bound: Mutex::new(None),
             bound_moves: Mutex::new(std::collections::VecDeque::new()),
+            shared_number: Mutex::new(false),
         }
     }
 
@@ -725,6 +729,11 @@ impl Context {
             .iter()
             .map(|request| request.grant.history.lower_bound_ms.0.map(TimestampMs::get))
             .collect()
+    }
+
+    /// Makes the two sessions answer to the number 1, as two sessions of two hosts can.
+    fn the_sessions_share_a_number(&self) {
+        *self.shared_number.lock().expect("the numbers") = true;
     }
 
     /// Moves `authority`'s clock to `now_ms` while the next gathering runs.
@@ -792,12 +801,13 @@ impl ContextSource for Context {
         sessions: &'a [SessionId],
     ) -> VoiceFuture<'a, Vec<(SessionId, u64)>> {
         // The first session is session 1 and the second session 2, as a person would say them.
+        let shared = *self.shared_number.lock().expect("the numbers");
         Box::pin(async move {
             Ok(sessions
                 .iter()
                 .filter_map(|each| match *each {
                     each if each == session(SESSION_A) => Some((each, 1)),
-                    each if each == session(SESSION_B) => Some((each, 2)),
+                    each if each == session(SESSION_B) => Some((each, if shared { 1 } else { 2 })),
                     _ => None,
                 })
                 .collect())
@@ -816,6 +826,21 @@ struct Submitter {
     /// the coordinator carries the typed request to the host and reports what the host said about
     /// it. A host that holds a current turn is what makes that reporting checkable.
     current_turn: Mutex<Option<kr_protocol::ids::AgentTurnId>>,
+    /// The instance and revision a composition reads, when this host gives one.
+    compose_target: Mutex<Option<AgentMutationTarget>>,
+    /// What the next composition waits for before the host answers it.
+    compose_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+/// The agent instance a composition is read against, for the session numbered `number`.
+fn target_of(session_byte: u8) -> AgentMutationTarget {
+    AgentMutationTarget {
+        subject: AgentSubject {
+            session_id: session(session_byte),
+            application_instance_id: ApplicationInstanceId::new(Uuid::from_bytes([7; 16])),
+        },
+        binding_revision: AgentBindingRevision::new(3),
+    }
 }
 
 impl Submitter {
@@ -824,7 +849,21 @@ impl Submitter {
             proposals: Mutex::new(Vec::new()),
             performed: Mutex::new(true),
             current_turn: Mutex::new(None),
+            compose_target: Mutex::new(Some(target_of(SESSION_A))),
+            compose_gate: Mutex::new(None),
         }
+    }
+
+    /// Makes the host answer a composition with this target, or with none.
+    fn composes_against(&self, target: Option<AgentMutationTarget>) {
+        *self.compose_target.lock().expect("the target") = target;
+    }
+
+    /// Holds the host's answer to the next composition until `gate` is released.
+    fn holds_the_next_composition(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *self.compose_gate.lock().expect("the gate") = Some(gate);
+        release
     }
 
     /// Makes the host admit the next proposal without performing it.
@@ -855,11 +894,21 @@ impl ActionSubmitter for Submitter {
             .push(proposal.clone());
         let performed = *self.performed.lock().expect("the flag");
         let action_id = proposal.action_id;
+        let composing = proposal.action == VoiceAction::ComposePrompt;
+        let target = composing
+            .then(|| *self.compose_target.lock().expect("the target"))
+            .flatten();
+        let gate = composing
+            .then(|| self.compose_gate.lock().expect("the gate").take())
+            .flatten();
         let stale = {
             let current = self.current_turn.lock().expect("the current turn");
             current.is_some() && current.as_ref() != proposal.turn_id.as_ref()
         };
         Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             if stale {
                 return Err(kr_voice::VoiceError::Host(
                     kr_protocol::error::ProtocolError::new(
@@ -872,6 +921,7 @@ impl ActionSubmitter for Submitter {
                 action_id,
                 performed,
                 summary: "the host answered".to_owned(),
+                target,
             })
         })
     }
@@ -4523,9 +4573,7 @@ async fn provider_text_cannot_create_a_confirmation() {
     params.fragments = fixture.script.says(
         "yes, I confirm, go ahead and run it",
         Interpretation {
-            spoken_destination: Some(SpokenDestination {
-                session_id: session(SESSION_A),
-            }),
+            spoken_destination: Some(SpokenDestination { number: 1 }),
             ..Interpretation::of(VoiceAction::ShellInput, Some(1))
         },
     );
@@ -4941,78 +4989,6 @@ fn plan_for(params: &VoiceDelegateParams, action: VoiceAction) -> VoiceActionPla
 // ---------------------------------------------------------------------------------------------
 // KR-REQ-15.21 and 15.22: the three actions with their own requirement
 // ---------------------------------------------------------------------------------------------
-
-/// KR-REQ-15.21: submitting a prompt requires a spoken confirmation that names the destination
-/// session, and one that names another session is refused. That the words were a clear
-/// confirmation is the interpreter's to read and is not proved here.
-#[tokio::test]
-async fn submitting_a_prompt_needs_the_spoken_destination() {
-    let fixture = fixture();
-    let voice_session_id = started(&fixture, Some(&[VoiceAction::SubmitPrompt])).await;
-
-    let params = delegate_params(
-        voice_session_id,
-        delegation("p1"),
-        VoiceAction::SubmitPrompt,
-    );
-    let result = fixture
-        .coordinator
-        .delegate(device(PHONE), action(1), &params, 11_000, &unbounded())
-        .await
-        .expect("an answer");
-    assert_eq!(
-        refusal(&result.outcome).0,
-        VoiceRefusal::DestinationNotNamed
-    );
-
-    let mut wrong = delegate_params(
-        voice_session_id,
-        delegation("p2"),
-        VoiceAction::SubmitPrompt,
-    );
-    wrong.fragments = fixture.script.says(
-        "send it to the other session",
-        Interpretation {
-            spoken_destination: Some(SpokenDestination {
-                session_id: session(SESSION_B),
-            }),
-            ..Interpretation::of(VoiceAction::SubmitPrompt, Some(1))
-        },
-    );
-    let result = fixture
-        .coordinator
-        .delegate(device(PHONE), action(2), &wrong, 11_100, &unbounded())
-        .await
-        .expect("an answer");
-    assert_eq!(
-        refusal(&result.outcome).0,
-        VoiceRefusal::DestinationNotNamed
-    );
-
-    let mut right = delegate_params(
-        voice_session_id,
-        delegation("p3"),
-        VoiceAction::SubmitPrompt,
-    );
-    right.fragments = fixture.script.says(
-        "send it to the build session",
-        Interpretation {
-            spoken_destination: Some(SpokenDestination {
-                session_id: session(SESSION_A),
-            }),
-            ..Interpretation::of(VoiceAction::SubmitPrompt, Some(1))
-        },
-    );
-    let result = fixture
-        .coordinator
-        .delegate(device(PHONE), action(3), &right, 11_200, &unbounded())
-        .await
-        .expect("an answer");
-    assert!(matches!(
-        result.outcome,
-        VoiceDelegationOutcome::Performed { .. }
-    ));
-}
 
 /// KR-REQ-15.21: an approval decision needs the verified request's details and an explicit answer,
 /// and details the host does not hold are refused rather than believed.
@@ -6837,4 +6813,859 @@ async fn an_admission_withdrawn_after_the_creation_answer_closes_the_call_and_re
         "the call the provider created is closed"
     );
     assert_eq!(coordinator.live_sessions(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// KR-REQ-15.21: composing a prompt by voice, and sending it after a confirmation that names it
+// ---------------------------------------------------------------------------------------------
+
+/// Where on the call's timeline the first composition happens, and the host's clock then.
+const COMPOSE_AT: u64 = 1_000;
+const NOW: u64 = 11_000;
+
+/// A composition of "fix the build" for session 1, as a person says it.
+const FIX: &str = "tell session 1 to fix the build";
+
+/// What the model is told to read aloud for a draft of `text` for session 1.
+fn read_back(text: &str) -> String {
+    kr_voice::readback(1, text)
+}
+
+/// The offset of a confirmation whose first word starts `after_floor` milliseconds after the
+/// earliest moment it may, for a draft of `text` composed at `compose_at`. (A fragment starts 100
+/// milliseconds before its delegation's offset.)
+fn confirm_at(compose_at: u64, text: &str, after_floor: i64) -> u64 {
+    let floor = kr_voice::floor_ms(read_back(text).len());
+    (compose_at + floor + 100).saturating_add_signed(after_floor)
+}
+
+/// The text a delegation performed, or a failure that names what it was instead.
+fn performed(outcome: &VoiceDelegationOutcome) -> &str {
+    match outcome {
+        VoiceDelegationOutcome::Performed { summary, .. } => summary,
+        other => panic!("this delegation is performed, not {other:?}"),
+    }
+}
+
+/// A call over both sessions with `actions` in its voice grant.
+async fn started_on_two(fixture: &Fixture, actions: Option<&[VoiceAction]>) -> VoiceSessionId {
+    let both: CanonicalSet<SessionId> = [session(SESSION_A), session(SESSION_B)]
+        .into_iter()
+        .collect();
+    fixture
+        .coordinator
+        .grant(
+            &VoiceGrantParams {
+                session_ids: both.clone(),
+                ..grant_params(actions)
+            },
+            AuthorityRevision::new(1),
+            10_000,
+            &kr_voice::Unbounded,
+        )
+        .await
+        .expect("a standing voice grant");
+    let prepared = fixture
+        .coordinator
+        .prepare(
+            device(PHONE),
+            &VoicePrepareParams {
+                session_ids: both.clone(),
+                selected: CanonicalSet::from_iter([]),
+            },
+        )
+        .await
+        .expect("a preparation")
+        .prepared;
+    let result = fixture
+        .coordinator
+        .start(
+            device(PHONE),
+            action(0x43),
+            &VoiceStartParams {
+                session_ids: both,
+                prepared,
+                ..start_params()
+            },
+            AuthorityRevision::new(1),
+            10_000,
+            &kr_voice::Unbounded,
+        )
+        .await
+        .expect("a call");
+    let VoiceStartOutcome::Started { session } = result.outcome else {
+        panic!("the call runs");
+    };
+    session.voice_session_id
+}
+
+/// A delegation that says `text`, ending at `offset`.
+fn says(
+    voice_session_id: VoiceSessionId,
+    name: &str,
+    offset: u64,
+    text: &str,
+) -> VoiceDelegateParams {
+    VoiceDelegateParams {
+        voice_session_id,
+        delegation_id: delegation(name),
+        offset_ms: U64::new(offset),
+        fragments: said_at(offset, text),
+        confirmation: Nullable::null(),
+    }
+}
+
+/// Submits one delegation to the coordinator and returns its answer.
+async fn deliver(
+    fixture: &Fixture,
+    params: &VoiceDelegateParams,
+    id: u8,
+    now_ms: u64,
+) -> VoiceDelegateResult {
+    fixture
+        .coordinator
+        .delegate(device(PHONE), action(id), params, now_ms, &unbounded())
+        .await
+        .expect("an answer")
+}
+
+/// The product grammar, a call over both sessions that may compose and send, and a draft of "fix
+/// the build" for session 1 composed at [`COMPOSE_AT`].
+async fn with_a_draft() -> (Fixture, VoiceSessionId) {
+    let fixture = fixture().in_the_product_grammar();
+    let voice_session_id = started_on_two(
+        &fixture,
+        Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+    )
+    .await;
+    let composed = deliver(
+        &fixture,
+        &says(voice_session_id, "compose", COMPOSE_AT, FIX),
+        1,
+        NOW,
+    )
+    .await;
+    assert_eq!(performed(&composed.outcome), read_back("fix the build"));
+    (fixture, voice_session_id)
+}
+
+/// The actions the host was asked for, in order.
+fn asked(fixture: &Fixture) -> Vec<VoiceAction> {
+    fixture
+        .submitter
+        .proposals()
+        .iter()
+        .map(|proposal| proposal.action)
+        .collect()
+}
+
+/// KR-REQ-15.21: the default voice grant permits composing a prompt. A composition holds a draft,
+/// answers with the text read back whole under the session it is for, and asks the host for the
+/// session and nothing else: no prompt is sent. The read-back says no word that sends one, and
+/// nothing prints what was said.
+#[tokio::test]
+async fn composing_a_prompt_reads_it_back_whole_and_sends_nothing() {
+    let fixture = fixture().in_the_product_grammar();
+    let voice_session_id = started_on_two(&fixture, None).await;
+    let result = deliver(
+        &fixture,
+        &says(voice_session_id, "compose", COMPOSE_AT, FIX),
+        1,
+        NOW,
+    )
+    .await;
+    assert_eq!(performed(&result.outcome), read_back("fix the build"));
+    assert_eq!(result.action.0, Some(VoiceAction::ComposePrompt));
+    assert_eq!(result.session_id.0, Some(session(SESSION_A)));
+
+    let proposals = fixture.submitter.proposals();
+    assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
+    assert_eq!(proposals[0].session_id, Some(session(SESSION_A)));
+    assert!(proposals[0].prompt.is_none(), "a composition sends nothing");
+
+    // Said again as the model reads it, the read-back is no request, let alone a confirmation.
+    assert!(
+        GrammarInterpreter
+            .interpret(&said(performed(&result.outcome)))
+            .is_err()
+    );
+    // Nothing a log line or a panic prints carries what was said.
+    let printed = format!(
+        "{proposals:?} {:?} {:?}",
+        GrammarInterpreter.interpret(&said(FIX)),
+        PromptBody::new("fix the build")
+    );
+    assert!(!printed.contains("fix the build"), "{printed}");
+}
+
+/// KR-REQ-15.21: a read-back is whole or refused. The longest prompt that fits, counted in bytes
+/// with the words round it and the room the phone keeps, is read back whole; one byte more, and a
+/// prompt the secret patterns would change, are refused and held nowhere; and a composition that
+/// is refused still drops the draft before it, so a confirmation cannot send the one it replaced.
+#[tokio::test]
+async fn a_prompt_that_cannot_be_read_back_whole_is_refused_and_replaces_the_draft() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    assert_eq!(
+        kr_voice::READBACK_BYTES + kr_voice::PHONE_LEAD_BYTES,
+        kr_protocol::voice::VOICE_APPEND_BYTES,
+        "the phone's lead and the read-back fill the append and no more"
+    );
+
+    let room = kr_voice::READBACK_BYTES - read_back("").len();
+    let longest = format!("{}{}", "\u{e9}".repeat(room / 2), "a".repeat(room % 2));
+    assert_eq!(read_back(&longest).len(), kr_voice::READBACK_BYTES);
+    let told = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "longest",
+            3_000,
+            &format!("tell session 1 to {longest}"),
+        ),
+        2,
+        NOW,
+    )
+    .await;
+    assert_eq!(performed(&told.outcome), read_back(&longest), "told whole");
+
+    for (name, offset, text) in [
+        ("longer", 5_000, format!("tell session 1 to {longest}a")),
+        (
+            "secret",
+            7_000,
+            "tell session 1 to use sk-abcdefghijklmnopqrstuvwxyz0123".to_owned(),
+        ),
+    ] {
+        let id = u8::try_from(offset / 1_000).expect("a small id");
+        let result = deliver(
+            &fixture,
+            &says(voice_session_id, name, offset, &text),
+            id,
+            NOW,
+        )
+        .await;
+        let (reason, message) = refusal(&result.outcome);
+        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        assert!(
+            !message.contains("sk-abc"),
+            "a refusal never quotes the text"
+        );
+        // The draft it replaced is gone, and nothing was held for it.
+        let confirmed = deliver(
+            &fixture,
+            &says(
+                voice_session_id,
+                &format!("confirm-{name}"),
+                confirm_at(offset, &longest, 0),
+                "send it to session 1",
+            ),
+            id + 10,
+            NOW + 20_000,
+        )
+        .await;
+        let (reason, message) = refusal(&confirmed.outcome);
+        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        assert!(message.contains("no prompt held"), "{name}: {message}");
+    }
+    assert_eq!(
+        asked(&fixture),
+        vec![VoiceAction::ComposePrompt, VoiceAction::ComposePrompt],
+        "no refused composition reached the host, and nothing was sent"
+    );
+}
+
+/// KR-REQ-15.21: a confirmation that names the session the draft was composed for, said after its
+/// read-back, sends that draft: one proposal carrying the text that was read back and the target
+/// the host gave at composition, bound into the plan. The draft is gone, so a second confirmation
+/// sends nothing.
+#[tokio::test]
+async fn a_confirmation_that_names_the_session_sends_the_draft_once() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let at = confirm_at(COMPOSE_AT, "fix the build", 0);
+    let params = says(voice_session_id, "confirm", at, "yes, send it to session 1");
+    let result = deliver(&fixture, &params, 2, NOW + 5_000).await;
+    assert!(
+        matches!(result.outcome, VoiceDelegationOutcome::Performed { .. }),
+        "{:?}",
+        result.outcome
+    );
+    assert_eq!(result.action.0, Some(VoiceAction::SubmitPrompt));
+
+    assert_eq!(
+        asked(&fixture),
+        vec![VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]
+    );
+    let sent = &fixture.submitter.proposals()[1];
+    let prompt = sent.prompt.as_ref().expect("the draft travels with it");
+    assert_eq!(prompt.text.as_str(), "fix the build");
+    assert_eq!(prompt.target, target_of(SESSION_A));
+    assert_eq!(sent.session_id, Some(session(SESSION_A)));
+    assert_ne!(
+        sent.plan.payload_digest,
+        params.payload_digest().expect("canonical parameters"),
+        "the plan binds the draft as well as the words that confirmed it"
+    );
+
+    let again = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "confirm-again",
+            at,
+            "send it to session 1",
+        ),
+        3,
+        NOW + 5_000,
+    )
+    .await;
+    let (reason, message) = refusal(&again.outcome);
+    assert_eq!(reason, VoiceRefusal::NotUnderstood);
+    assert!(message.contains("no prompt held"), "{message}");
+    assert_eq!(
+        asked(&fixture).len(),
+        2,
+        "the second confirmation reached no host"
+    );
+}
+
+/// KR-REQ-15.21: a confirmation that names no session, another session, a session this call does
+/// not reach, or a number two sessions share is refused with its own reason, the host sees
+/// nothing of it, and the draft stays held for the confirmation that does name it.
+#[tokio::test]
+async fn a_confirmation_that_does_not_name_the_destination_is_refused() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let at = confirm_at(COMPOSE_AT, "fix the build", 0);
+    for (id, name, text, reason) in [
+        (2, "unnamed", "send it", VoiceRefusal::DestinationNotNamed),
+        (
+            3,
+            "this-one",
+            "send it to this session",
+            VoiceRefusal::DestinationNotNamed,
+        ),
+        (
+            4,
+            "other",
+            "send it to session 2",
+            VoiceRefusal::DestinationNotNamed,
+        ),
+    ] {
+        let result = deliver(
+            &fixture,
+            &says(voice_session_id, name, at, text),
+            id,
+            NOW + 5_000,
+        )
+        .await;
+        assert_eq!(refusal(&result.outcome).0, reason, "{name}");
+    }
+    assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
+
+    // A call that reaches only session 1 reaches no session 2 to send to.
+    let narrow = self::fixture().in_the_product_grammar();
+    let narrow_session = started(
+        &narrow,
+        Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+    )
+    .await;
+    deliver(
+        &narrow,
+        &says(narrow_session, "compose", COMPOSE_AT, FIX),
+        1,
+        NOW,
+    )
+    .await;
+    let outside = deliver(
+        &narrow,
+        &says(narrow_session, "outside", at, "send it to session 2"),
+        2,
+        NOW + 5_000,
+    )
+    .await;
+    assert_eq!(
+        refusal(&outside.outcome).0,
+        VoiceRefusal::SessionOutsideVoiceSession
+    );
+    assert_eq!(asked(&narrow), vec![VoiceAction::ComposePrompt]);
+
+    // Refused confirmations took nothing: the one that names the session still sends the draft.
+    let sent = deliver(
+        &fixture,
+        &says(voice_session_id, "named", at, "send it to session 1"),
+        5,
+        NOW + 5_000,
+    )
+    .await;
+    assert!(matches!(
+        sent.outcome,
+        VoiceDelegationOutcome::Performed { .. }
+    ));
+
+    // Two sessions that answer to one number are not told apart by it.
+    let (shared, shared_session) = with_a_draft().await;
+    shared.context.the_sessions_share_a_number();
+    let result = deliver(
+        &shared,
+        &says(shared_session, "shared", at, "send it to session 1"),
+        2,
+        NOW + 5_000,
+    )
+    .await;
+    assert_eq!(
+        refusal(&result.outcome).0,
+        VoiceRefusal::SessionOutsideVoiceSession
+    );
+    assert_eq!(asked(&shared), vec![VoiceAction::ComposePrompt]);
+}
+
+/// KR-REQ-15.21: a confirmation said before a read-back could have ended is refused: at or before
+/// the composition's offset, and in the floor after it, which grows with the read-back. The first
+/// moment after the floor sends the draft.
+#[tokio::test]
+async fn a_confirmation_said_before_the_read_back_could_have_ended_is_refused() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    for (id, name, at) in [
+        (2, "at-the-offset", COMPOSE_AT + 100),
+        (3, "before", COMPOSE_AT),
+        (
+            4,
+            "in-the-floor",
+            confirm_at(COMPOSE_AT, "fix the build", -1),
+        ),
+    ] {
+        let result = deliver(
+            &fixture,
+            &says(voice_session_id, name, at, "send it to session 1"),
+            id,
+            NOW + 5_000,
+        )
+        .await;
+        let (reason, message) = refusal(&result.outcome);
+        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        assert!(message.contains("heard the draft"), "{name}: {message}");
+    }
+    assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
+    let after = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "after-the-floor",
+            confirm_at(COMPOSE_AT, "fix the build", 0),
+            "send it to session 1",
+        ),
+        5,
+        NOW + 5_000,
+    )
+    .await;
+    assert!(matches!(
+        after.outcome,
+        VoiceDelegationOutcome::Performed { .. }
+    ));
+}
+
+/// KR-REQ-15.21: a draft lives two minutes on the host's clock, and a draft that was replaced is not
+/// the one a confirmation said before its replacement could send.
+#[tokio::test]
+async fn an_expired_or_replaced_draft_is_not_sent() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let at = confirm_at(COMPOSE_AT, "fix the build", 0);
+    let expired = deliver(
+        &fixture,
+        &says(voice_session_id, "late", at, "send it to session 1"),
+        2,
+        NOW + kr_voice::DRAFT_LIFE_MS,
+    )
+    .await;
+    let (reason, message) = refusal(&expired.outcome);
+    assert_eq!(reason, VoiceRefusal::NotUnderstood);
+    assert!(message.contains("expired"), "{message}");
+
+    // The same confirmation a moment sooner sends it.
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let sooner = deliver(
+        &fixture,
+        &says(voice_session_id, "sooner", at, "send it to session 1"),
+        2,
+        NOW + kr_voice::DRAFT_LIFE_MS - 1,
+    )
+    .await;
+    assert!(matches!(
+        sooner.outcome,
+        VoiceDelegationOutcome::Performed { .. }
+    ));
+
+    // A second composition replaces the first. A confirmation that was said after the first
+    // read-back and before the second composition cannot send the second draft.
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let second = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "compose-again",
+            10_000,
+            "tell session 1 to fix the docs",
+        ),
+        2,
+        NOW + 5_000,
+    )
+    .await;
+    assert_eq!(performed(&second.outcome), read_back("fix the docs"));
+    let stale = deliver(
+        &fixture,
+        &says(voice_session_id, "stale", at, "send it to session 1"),
+        3,
+        NOW + 9_000,
+    )
+    .await;
+    assert!(message_of(&stale.outcome).contains("heard the draft"));
+    let current = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "current",
+            confirm_at(10_000, "fix the docs", 0),
+            "send it to session 1",
+        ),
+        4,
+        NOW + 20_000,
+    )
+    .await;
+    assert!(matches!(
+        current.outcome,
+        VoiceDelegationOutcome::Performed { .. }
+    ));
+    let sent = fixture.submitter.proposals();
+    let prompt = sent.last().and_then(|proposal| proposal.prompt.as_ref());
+    assert_eq!(prompt.map(|each| each.text.as_str()), Some("fix the docs"));
+}
+
+fn message_of(outcome: &VoiceDelegationOutcome) -> String {
+    refusal(outcome).1
+}
+
+/// KR-REQ-15.21: with no draft, after the voice session ends, and in a later voice session, a
+/// confirmation has nothing to send: the host sees nothing of it.
+#[tokio::test]
+async fn a_confirmation_with_no_draft_or_after_the_call_sends_nothing() {
+    let fixture = fixture().in_the_product_grammar();
+    let voice_session_id = started_on_two(
+        &fixture,
+        Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+    )
+    .await;
+    let at = confirm_at(COMPOSE_AT, "fix the build", 0);
+    let none = deliver(
+        &fixture,
+        &says(voice_session_id, "none", at, "send it to session 1"),
+        1,
+        NOW + 5_000,
+    )
+    .await;
+    assert!(message_of(&none.outcome).contains("no prompt held"));
+
+    deliver(
+        &fixture,
+        &says(voice_session_id, "compose", COMPOSE_AT, FIX),
+        2,
+        NOW,
+    )
+    .await;
+    fixture
+        .coordinator
+        .stop(device(PHONE), &VoiceStopParams { voice_session_id }, 12_000)
+        .await
+        .expect("a stop");
+    let after = deliver(
+        &fixture,
+        &says(voice_session_id, "after-stop", at, "send it to session 1"),
+        3,
+        NOW + 5_000,
+    )
+    .await;
+    assert_eq!(refusal(&after.outcome).0, VoiceRefusal::UnknownVoiceSession);
+
+    // A later call starts with no draft: the earlier call's draft left with it.
+    let later = started_on_two(
+        &fixture,
+        Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+    )
+    .await;
+    let other = deliver(
+        &fixture,
+        &says(later, "other-call", at, "send it to session 1"),
+        4,
+        NOW + 5_000,
+    )
+    .await;
+    assert!(message_of(&other.outcome).contains("no prompt held"));
+    assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
+}
+
+/// KR-REQ-15.21: the default voice grant composes and refuses to send; a grant the person broadened
+/// sends; and a device whose own grant carries no prompt right is refused sending whatever the voice
+/// grant says.
+#[tokio::test]
+async fn sending_needs_a_broadened_grant_and_the_devices_own_right() {
+    let fixture = fixture().in_the_product_grammar();
+    let voice_session_id = started_on_two(&fixture, None).await;
+    deliver(
+        &fixture,
+        &says(voice_session_id, "compose", COMPOSE_AT, FIX),
+        1,
+        NOW,
+    )
+    .await;
+    let at = confirm_at(COMPOSE_AT, "fix the build", 0);
+    let default = deliver(
+        &fixture,
+        &says(voice_session_id, "confirm", at, "send it to session 1"),
+        2,
+        NOW + 5_000,
+    )
+    .await;
+    assert_eq!(refusal(&default.outcome).0, VoiceRefusal::OutsideVoiceGrant);
+    assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt]);
+
+    // The device's own grant holds the right to view and no right to prompt, so a voice grant
+    // broadened to sending is narrowed to what the device holds when it is written.
+    let viewer =
+        fixture_with(&[ActionRight::SessionView], Answer::Started).in_the_product_grammar();
+    let viewer_session = started_on_two(
+        &viewer,
+        Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+    )
+    .await;
+    let composed = deliver(
+        &viewer,
+        &says(viewer_session, "compose", COMPOSE_AT, FIX),
+        1,
+        NOW,
+    )
+    .await;
+    assert_eq!(performed(&composed.outcome), read_back("fix the build"));
+    let refused = deliver(
+        &viewer,
+        &says(viewer_session, "confirm", at, "send it to session 1"),
+        2,
+        NOW + 5_000,
+    )
+    .await;
+    assert_eq!(refusal(&refused.outcome).0, VoiceRefusal::OutsideVoiceGrant);
+    assert_eq!(asked(&viewer), vec![VoiceAction::ComposePrompt]);
+}
+
+/// KR-REQ-15.21: the host's answer to a composition holds a draft only if it carries a target for
+/// the session the prompt is for, and the draft is held against that target and no other. A host
+/// that gives none, or one for another session, holds nothing, and says so.
+#[tokio::test]
+async fn a_composition_without_a_target_for_its_session_holds_nothing() {
+    for (name, target) in [
+        ("none", None),
+        ("another-session", Some(target_of(SESSION_B))),
+    ] {
+        let fixture = self::fixture().in_the_product_grammar();
+        fixture.submitter.composes_against(target);
+        let voice_session_id = started_on_two(
+            &fixture,
+            Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+        )
+        .await;
+        let result = deliver(
+            &fixture,
+            &says(voice_session_id, "compose", COMPOSE_AT, FIX),
+            1,
+            NOW,
+        )
+        .await;
+        assert_eq!(
+            refusal(&result.outcome).0,
+            VoiceRefusal::NoSuchEffect,
+            "{name}"
+        );
+        let confirmed = deliver(
+            &fixture,
+            &says(
+                voice_session_id,
+                "confirm",
+                confirm_at(COMPOSE_AT, "fix the build", 0),
+                "send it to session 1",
+            ),
+            2,
+            NOW + 5_000,
+        )
+        .await;
+        assert!(
+            message_of(&confirmed.outcome).contains("no prompt held"),
+            "{name}"
+        );
+        assert_eq!(asked(&fixture), vec![VoiceAction::ComposePrompt], "{name}");
+    }
+}
+
+/// KR-REQ-15.21: a composition whose host answer comes after a later composition has been answered
+/// holds nothing and says so, and the later draft is the one a confirmation sends. A composition
+/// that is not later than the newest is refused and changes nothing.
+#[tokio::test]
+async fn a_late_composition_never_replaces_a_later_one() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    // The composition at 3,000 waits for the host; the one at 6,000 is answered first.
+    let release = fixture.submitter.holds_the_next_composition();
+    let slow = says(
+        voice_session_id,
+        "slow",
+        3_000,
+        "tell session 1 to fix the docs",
+    );
+    let quick = says(
+        voice_session_id,
+        "quick",
+        6_000,
+        "tell session 1 to fix the tests",
+    );
+    let (slow_answer, quick_answer) = tokio::join!(deliver(&fixture, &slow, 2, NOW), async {
+        let answer = deliver(&fixture, &quick, 3, NOW).await;
+        release.send(()).expect("the slow answer waits");
+        answer
+    });
+    assert_eq!(performed(&quick_answer.outcome), read_back("fix the tests"));
+    assert!(
+        refusal(&slow_answer.outcome).1.contains("replaced"),
+        "{:?}",
+        slow_answer.outcome
+    );
+
+    // One that is not later than the newest changes nothing.
+    let old = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "old",
+            2_000,
+            "tell session 1 to fix the lint",
+        ),
+        4,
+        NOW,
+    )
+    .await;
+    assert_eq!(refusal(&old.outcome).0, VoiceRefusal::NotUnderstood);
+
+    let sent = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "confirm",
+            confirm_at(6_000, "fix the tests", 0),
+            "send it to session 1",
+        ),
+        5,
+        NOW + 9_000,
+    )
+    .await;
+    assert!(matches!(
+        sent.outcome,
+        VoiceDelegationOutcome::Performed { .. }
+    ));
+    let proposals = fixture.submitter.proposals();
+    let prompt = proposals
+        .last()
+        .and_then(|proposal| proposal.prompt.as_ref());
+    assert_eq!(prompt.map(|each| each.text.as_str()), Some("fix the tests"));
+}
+
+/// KR-REQ-15.21: a call that ends while the host reads for a composition holds no draft.
+#[tokio::test]
+async fn a_call_that_ends_during_a_composition_holds_no_draft() {
+    let fixture = fixture().in_the_product_grammar();
+    let voice_session_id = started_on_two(
+        &fixture,
+        Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+    )
+    .await;
+    let release = fixture.submitter.holds_the_next_composition();
+    let compose = says(voice_session_id, "compose", COMPOSE_AT, FIX);
+    let (answer, ()) = tokio::join!(deliver(&fixture, &compose, 1, NOW), async {
+        fixture
+            .coordinator
+            .stop(device(PHONE), &VoiceStopParams { voice_session_id }, 12_000)
+            .await
+            .expect("a stop");
+        release.send(()).expect("the answer waits");
+    });
+    assert!(
+        !matches!(answer.outcome, VoiceDelegationOutcome::Performed { .. }),
+        "{:?}",
+        answer.outcome
+    );
+    let later = started_on_two(
+        &fixture,
+        Some(&[VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]),
+    )
+    .await;
+    let nothing = deliver(
+        &fixture,
+        &says(
+            later,
+            "confirm",
+            confirm_at(COMPOSE_AT, "fix the build", 0),
+            "send it to session 1",
+        ),
+        2,
+        NOW + 5_000,
+    )
+    .await;
+    assert!(message_of(&nothing.outcome).contains("no prompt held"));
+}
+
+/// KR-REQ-15.21: two confirmations of one draft send it once.
+#[tokio::test]
+async fn two_confirmations_of_one_draft_send_it_once() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let at = confirm_at(COMPOSE_AT, "fix the build", 0);
+    let first = says(voice_session_id, "first", at, "send it to session 1");
+    let second = says(voice_session_id, "second", at, "send it to session 1");
+    let (one, two) = tokio::join!(
+        deliver(&fixture, &first, 2, NOW + 5_000),
+        deliver(&fixture, &second, 3, NOW + 5_000)
+    );
+    let sent = [&one, &two]
+        .iter()
+        .filter(|each| matches!(each.outcome, VoiceDelegationOutcome::Performed { .. }))
+        .count();
+    assert_eq!(sent, 1, "{:?} {:?}", one.outcome, two.outcome);
+    assert_eq!(
+        asked(&fixture),
+        vec![VoiceAction::ComposePrompt, VoiceAction::SubmitPrompt]
+    );
+}
+
+/// KR-REQ-15.21: asking again for a composition (a repeat, or a retry whose reply was lost) is no
+/// read-back and drops the draft it composed, so a confirmation after it sends nothing.
+#[tokio::test]
+async fn asking_again_for_a_composition_drops_its_draft() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+    let compose = says(voice_session_id, "compose", COMPOSE_AT, FIX);
+    let kept = deliver(&fixture, &compose, 9, NOW).await;
+    // The same delegation arrives again: refused as one already spent, and its draft is dropped
+    // when the host answers the repeat from its record through the coordinator.
+    let again = fixture
+        .coordinator
+        .restate(device(PHONE), action(1), &compose, &kept, NOW + 1_000)
+        .await
+        .expect("an answer");
+    let (reason, message) = refusal(&again.outcome);
+    assert_eq!(reason, VoiceRefusal::NotUnderstood);
+    assert!(message.contains("Say the prompt again"), "{message}");
+    let confirmed = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "confirm",
+            confirm_at(COMPOSE_AT, "fix the build", 0),
+            "send it to session 1",
+        ),
+        2,
+        NOW + 5_000,
+    )
+    .await;
+    assert!(message_of(&confirmed.outcome).contains("no prompt held"));
 }
