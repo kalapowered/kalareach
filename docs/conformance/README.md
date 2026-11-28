@@ -454,9 +454,12 @@ result: `step <number> built or ran <target>, but no step of this selection cove
 rule and Cargo disagree`. The run does not pass.
 
 A Rust test's `command` is a POSIX shell line that runs the test with the build its step made. It
-comes from the step that ran the test or, where none did, from the first step that covers its
-target. It begins `cd <directory> && ` when the test's workspace is not the root, and it repeats the
-step's variables whose value holds no placeholder, written `NAME=value`. Then come `cargo test` and
+comes from one step. Where several steps ran the test, that is the first step whose run failed, else
+the first whose run passed, else the first with any run of it; where none ran it, the first step
+that covers its target. The test's `needs` come from the same step, so a record never names a command
+without the variables that command reads. The command begins `cd <directory> && ` when the test's
+workspace is not the root, and it repeats the step's variables whose value holds no placeholder,
+written `NAME=value`. Then come `cargo test` and
 the words of the step's command before `--`, as the step wrote them and in the same order, less
 `--no-run` and, where the test's own flag takes their place (see below), its target flags and its
 test names. Those words decide which packages Cargo builds and with which features, platforms and
@@ -720,8 +723,9 @@ its `covers` match is a problem of the result, one for each such case, and the r
 The report reads a step's output as Vitest's JSON report, which needs `--includeTaskLocation`, so
 each test has its file, the line its call starts on and its titles as the run gave them. A test's
 `command` is `pnpm --dir <package> exec vitest run [--config <config>] <file> -t <pattern>`. It
-carries the `--config` of the step whose report holds the test, and leaves out the reporter's own
-words. The pattern matches both ways Vitest joins titles: Vitest 5 joins them with ` > `, and Vitest
+carries the `--config` of one step. Where the reports of several steps hold the test, that is the
+first step whose run failed, else the first whose run passed, else the first whose report holds it.
+The command leaves out the reporter's own words. The pattern matches both ways Vitest joins titles: Vitest 5 joins them with ` > `, and Vitest
 4 with a space.
 
 Each case in a report reads as one of four outcomes:
@@ -749,8 +753,8 @@ step fails with `the report holds no test`.
 
 Vitest's report has no count of retries. A test that passed on a retry has `status: "passed"` and
 keeps the failure messages of the attempt that failed, and this reader does not read that sign: such
-a test reads passed, with no flag, and no Vitest report sets `flaky`. Playwright's report sets it. A
-reason with the word "flaky" in it does not count.
+a test reads passed, with no flag, and no Vitest report sets `flaky`. A reader for Playwright's
+report, which does not exist yet, will set it. A reason with the word "flaky" in it does not count.
 
 A case's key is its file, its line, its titles and its project (Vitest has none). Cases with
 different keys pair across steps by key. Cases that share a key in one step are numbered in the
