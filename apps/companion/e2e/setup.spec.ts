@@ -1165,8 +1165,10 @@ test.describe('the first-start assistant', () => {
    * can have it on: the page then draws a line along the bar's top in place of the soft edge, and the
    * room that the edge covers is not there. The cases that measure the soft edge and the room above
    * it ask for the window they measure. The other engines have no such feature and draw the soft
-   * edge. Chromium takes the setting through its protocol, a call that replaces the whole list that
-   * `emulateMedia` sent, so the other preferences are repeated at the values Playwright gives them.
+   * edge. Chromium takes the setting through its protocol: the call replaces only the list of its own
+   * session, which lists the other preferences too, at the values Playwright gives them. The session
+   * stays attached until the page closes, because a session that detaches takes its values with it.
+   * `openForBar` reads the setting back on the page under test, in every engine.
    */
   async function keepTransparency(page: Page): Promise<void> {
     if (page.context().browser()?.browserType().name() !== 'chromium') return
@@ -1180,10 +1182,6 @@ test.describe('the first-start assistant', () => {
         { name: 'prefers-reduced-transparency', value: 'no-preference' }
       ]
     })
-    expect(
-      await page.evaluate(() => window.matchMedia('(prefers-reduced-transparency: reduce)').matches),
-      'the window is not in reduced transparency'
-    ).toBe(false)
   }
 
   /** Opens a step of the setup view at a window and a text size, with the pointer out of the way. */
@@ -1198,6 +1196,10 @@ test.describe('the first-start assistant', () => {
     // The setup view is opened from the desktop layout, whatever window an earlier read left.
     await page.setViewportSize({ width: 1280, height: 720 })
     await openSetup(page)
+    expect(
+      await page.evaluate(() => window.matchMedia('(prefers-reduced-transparency: reduce)').matches),
+      'the window is not in reduced transparency'
+    ).toBe(false)
     await page.addStyleTag({ content: PROBE_HIDDEN })
     if (name !== 'identity') await step(page, name)
     await sizeTo(page, width, height, ratio)
