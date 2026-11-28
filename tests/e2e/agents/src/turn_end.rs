@@ -163,8 +163,8 @@ pub fn first_turn(session: SessionId, thread: &str, page: &Page) -> Result<Seen,
     })
 }
 
-/// The review after the owner acknowledged `first`: nothing outstanding, and what was acknowledged
-/// is the version that was read.
+/// The review after the owner acknowledged `first`: nothing outstanding, what was acknowledged is
+/// the version that was read, and the one inbox item that asked for the review is acknowledged too.
 ///
 /// # Errors
 ///
@@ -185,11 +185,23 @@ pub fn acknowledged(
             first.version
         ));
     }
+    let [item] = review_items(session, page)[..] else {
+        return Err(format!(
+            "one review item for the session: {:?}",
+            review_items(session, page)
+        ));
+    };
+    if !item.trusted || !item.acknowledged {
+        return Err(format!(
+            "the item is trusted and acknowledged with the review: {item:?}"
+        ));
+    }
     Ok(())
 }
 
 /// The review after a second end of the turn: a later version, outstanding again, with what was
-/// acknowledged still the first version, one item at a later revision, and two changes.
+/// acknowledged still the first version, one trusted item that nobody acknowledged, at a later
+/// revision, and two changes.
 ///
 /// # Errors
 ///
@@ -219,6 +231,11 @@ pub fn second_turn(
             review_items(session, page)
         ));
     };
+    if !item.trusted || item.acknowledged {
+        return Err(format!(
+            "the item is trusted and not acknowledged, as new work: {item:?}"
+        ));
+    }
     if item.revision <= first.revision {
         return Err(format!(
             "the item is at a later revision than {}: {item:?}",
