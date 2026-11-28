@@ -10,7 +10,7 @@
  * phones themselves, in `scripts/e2e-pairing-device.sh`.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'
@@ -120,6 +120,47 @@ for (const surface of ['ios', 'android'] as const) {
         }
         await page.locator('.pairing-column').screenshot({ path: shot(`value-${label}`) })
         expect(await overrunning(page, '.pairing-column')).toEqual([])
+      })
+
+      test('gives a Cancel that waits for a stop no hover of its own', async ({ page }) => {
+        // The background once its transitions have ended, so that a hover that has begun and not
+        // finished is not read as no hover.
+        const background = (control: Locator): Promise<string> =>
+          control.evaluate(async (element) => {
+            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+            await Promise.all(element.getAnimations().map((animation) => animation.finished))
+            return getComputedStyle(element).backgroundColor
+          })
+        await page.evaluate(() => {
+          window.krTestHost?.setPairing({
+            invitation: {
+              mode: 'direct',
+              origin_host: null,
+              names_another_origin: false,
+              rights: ['session.view'],
+              authority: 'view sessions',
+              grant_expires_at_ms: null,
+              expires_at_ms: Date.now() + 5 * 60_000
+            }
+          })
+        })
+        const cancel = page.getByTestId('cancel-invitation')
+        await expect(cancel).toBeVisible()
+        await page.mouse.move(0, 0)
+        const resting = await background(cancel)
+        await cancel.hover()
+        expect(await background(cancel), 'a Cancel that can be pressed answers a pointer').not.toBe(resting)
+
+        // The host holds the stop's answer, so the control stays inert.
+        await page.evaluate(() => {
+          window.krTestHost?.holdStop()
+        })
+        await cancel.click()
+        await expect(cancel).toHaveAttribute('aria-disabled', 'true')
+        await page.mouse.move(0, 0)
+        const inert = await background(cancel)
+        await cancel.hover()
+        expect(await background(cancel), 'a Cancel that waits answers no pointer').toBe(inert)
       })
     })
   }

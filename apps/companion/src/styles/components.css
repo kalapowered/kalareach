@@ -1218,36 +1218,37 @@ textarea::placeholder {
 
 @media (hover: hover) and (pointer: fine) {
   /* Every tone keeps its own hover. A generic one would put the sage button's text on a
-     background it was never chosen against, and the contrast would collapse. */
-  .btn:hover:not(:disabled) {
+     background it was never chosen against, and the contrast would collapse. A control that is
+     disabled, or inert for as long as an answer is awaited, answers no pointer. */
+  .btn:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--subtle);
     border-color: var(--control-line);
   }
 
-  .btn-sage:hover:not(:disabled) {
+  .btn-sage:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--success-hover);
     border-color: var(--success-hover);
     color: var(--on-success);
   }
 
-  .btn-primary:hover:not(:disabled) {
+  .btn-primary:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--primary-hover);
     border-color: var(--primary-hover);
   }
 
-  .btn-danger:hover:not(:disabled) {
+  .btn-danger:hover:not(:disabled):not([aria-disabled='true']) {
     border-color: var(--danger);
   }
 
-  .btn-quiet:hover:not(:disabled),
-  .icon-btn:hover:not(:disabled) {
+  .btn-quiet:hover:not(:disabled):not([aria-disabled='true']),
+  .icon-btn:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--subtle);
     color: var(--text);
   }
 
   /* A control that waits for its second press keeps the danger colours while a pointer rests on it,
      which is where the pointer is right after the first press. */
-  .btn[data-armed='true']:hover:not(:disabled) {
+  .btn[data-armed='true']:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--danger-soft);
     color: var(--danger);
     border-color: var(--danger);
