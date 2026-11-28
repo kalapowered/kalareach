@@ -1441,6 +1441,30 @@ test.describe('the first-start assistant', () => {
     })
   }
 
+  /** The ring that what takes focus in the setup view keeps above and below itself as a scroll margin. */
+  const FOCUS_RING_ROOM = 6
+
+  /**
+   * Reads the room that a control of the step keeps below itself for focus, by its value, once the
+   * form is set: the bar's height and the ring where no soft edge shows, and the gap that the edge
+   * covers as well where it does. The measure follows the bar's change of height (the line that
+   * replaces the edge adds one pixel) a frame after it, so the read waits two.
+   */
+  async function expectFocusRoom(page: Page, form: string, edgeShown: boolean): Promise<void> {
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const material = await barMaterial(page)
+    expect(material.edgeShown, `${form}: the soft edge ${edgeShown ? 'shows' : 'does not show'}`).toBe(edgeShown)
+    const margin = await page.evaluate(() => {
+      const control = document.querySelector('.setup .setup-step')
+      return control === null ? null : getComputedStyle(control).scrollMarginBottom
+    })
+    expect(margin, `${form}: a control of the step is on the page`).not.toBeNull()
+    expect(
+      parseFloat(margin ?? ''),
+      `${form}: the room below a control that takes focus (the bar ${material.barHeight.toFixed(1)} px, the gap ${material.gap.toFixed(1)} px, the ring ${String(FOCUS_RING_ROOM)} px)`
+    ).toBeCloseTo(material.barHeight + (edgeShown ? material.gap : 0) + FOCUS_RING_ROOM, 1)
+  }
+
   // The soft edge lies wholly above the bar's box: the box itself is a flat, opaque material, and a
   // gradient that takes no pointer events ends where the box begins. It is as tall as the gap that
   // ends the content (one property sets both), so the content's last line stands clear of it, and
@@ -1462,6 +1486,7 @@ test.describe('the first-start assistant', () => {
       expect(material.edgePoint, 'a press in the middle of the soft edge reaches').toBe('the content')
       expect(material.edgeHeight, 'the soft edge is as tall as the gap that ends the content').toBeCloseTo(material.gap, 1)
       expect(material.edgeBottom, 'the soft edge ends where the bar begins').toBeCloseTo(material.barHeight, 0)
+      await expectFocusRoom(page, 'the soft edge', true)
     })
   }
 
@@ -1531,6 +1556,8 @@ test.describe('the first-start assistant', () => {
       await reduceTransparency(page, browserName)
       await settled(page)
       await solidWithALine(page, 'reduced transparency')
+      // Only where the query matches: the other engines are given the page's rules as written.
+      if (browserName === 'chromium') await expectFocusRoom(page, 'reduced transparency', false)
       expect(
         await showingThrough(page, 'reduced transparency', [
           ['the bar', () => page.locator('.setup-controls')],
@@ -1551,6 +1578,7 @@ test.describe('the first-start assistant', () => {
       ).toBe(true)
       await settled(page)
       await solidWithALine(page, 'forced colours')
+      await expectFocusRoom(page, 'forced colours', false)
       expect(
         await showingThrough(page, 'forced colours', [
           ['the bar', () => page.locator('.setup-controls')],
@@ -1574,6 +1602,7 @@ test.describe('the first-start assistant', () => {
       ).toBe(true)
       await settled(page)
       await solidWithALine(page, 'more contrast')
+      await expectFocusRoom(page, 'more contrast', false)
       expect(
         await showingThrough(page, 'more contrast', [
           ['the bar', () => page.locator('.setup-controls')],
@@ -1668,7 +1697,8 @@ test.describe('the first-start assistant', () => {
   // knowing that the bar lies over the page, so the page gives that scroll its room: the bar's own
   // height and its soft edge (`--setup-bar-room` on the setup view, measured from the bar), where
   // the edge shows, and the ring, which what takes focus there keeps below itself as a scroll margin.
-  // Where no edge shows (reduced transparency), the room is the bar's height alone.
+  // Where no edge shows (reduced transparency, more contrast or forced colours), the room is the
+  // bar's height alone.
 
   /** Where the focused control lies, with its ring, in the window's coordinates. */
   interface FocusedBox {
