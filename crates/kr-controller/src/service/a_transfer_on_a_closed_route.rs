@@ -31,7 +31,7 @@ impl PlatformSettings for Machine {
 }
 
 /// A Mac with a proxy auto-configuration script set, which this host does not run.
-fn a_script() -> Raw {
+pub(super) fn a_script() -> Raw {
     Raw::MacOs(MacOsSettings {
         pac_enable: Some(1),
         ..MacOsSettings::default()
@@ -43,16 +43,12 @@ fn no_proxy() -> Raw {
     Raw::MacOs(MacOsSettings::default())
 }
 
-/// The refusal a transfer of control meets on a host that follows its machine's proxy settings,
-/// reads `machine`, and selects the network when `network` is true.
-async fn refusal_of_a_transfer(machine: Raw, network: bool) -> String {
+/// A host that follows its machine's proxy settings, reads `machine`, and starts over `document`.
+pub(super) async fn started_following(
+    machine: Raw,
+    document: ConfigurationDocument,
+) -> (kr_ipc::testing::TempHost, Arc<Controller>) {
     let temp = kr_ipc::testing::TempHost::create();
-    let mut document = ConfigurationDocument::empty();
-    document.revision = 1;
-    document.network.platform_proxy = Nullable::some(true);
-    if network {
-        document.network.enabled = Nullable::some(true);
-    }
     let path = kr_worker::config::document_path(&temp.environment());
     std::fs::create_dir_all(path.parent().expect("the state directory")).expect("created");
     kr_ipc::paths::write_owner_only_file(
@@ -72,6 +68,19 @@ async fn refusal_of_a_transfer(machine: Raw, network: bool) -> String {
     )
     .await
     .expect("the daemon starts");
+    (temp, controller)
+}
+
+/// The refusal a transfer of control meets on a host that follows its machine's proxy settings,
+/// reads `machine`, and selects the network when `network` is true.
+async fn refusal_of_a_transfer(machine: Raw, network: bool) -> String {
+    let mut document = ConfigurationDocument::empty();
+    document.revision = 1;
+    document.network.platform_proxy = Nullable::some(true);
+    if network {
+        document.network.enabled = Nullable::some(true);
+    }
+    let (temp, controller) = started_following(machine, document).await;
     assert!(
         controller.network_guard().is_none(),
         "the host is not on the network"

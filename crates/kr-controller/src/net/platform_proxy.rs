@@ -243,6 +243,15 @@ impl Closed {
             .stated(")")
     }
 
+    /// The tail of a doctor check that this closure explains, as a sentence of its own.
+    #[must_use]
+    pub fn tail(&self) -> String {
+        format!(
+            "because this host's route to its services is closed ({})",
+            self.sentence()
+        )
+    }
+
     /// The check of a service the configuration document selects and this closure leaves
     /// unreached: `before` and `after` are what it says on each side of the tail, and the remedy
     /// is the one every closed form shares.

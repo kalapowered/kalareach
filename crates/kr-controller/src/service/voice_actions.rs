@@ -112,6 +112,18 @@ impl Controller {
                 .unwrap_or_default()
                 .to_owned(),
         );
+        // A broker the document names and the closed route leaves unreached says why, in place of
+        // saying that no voice service is configured.
+        let module =
+            match self.route_closed_for(self.started.declared.voice.broker_origin().is_some()) {
+                Some(closed) => module.with_closed_because(format!(
+                    "this host's voice service is not reached, {}, so it starts no call until it \
+                     starts again with a setting it can use. A provider credential of your own, \
+                     or the agent already running in the session, both still work.",
+                    closed.tail()
+                )),
+                None => module,
+            };
         let module = Arc::new(module);
         // The account never changes under a call: from the moment a start asks the broker to the
         // moment the close has been told, the call is open, and signing in or out waits for it.

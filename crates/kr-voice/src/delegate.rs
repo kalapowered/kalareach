@@ -260,6 +260,8 @@ pub struct Coordinator {
     host_device_id: DeviceId,
     environment_id: EnvironmentId,
     broker_origin: String,
+    /// What a person is told where this host has no voice service to broker a call through.
+    no_service: String,
     patterns: SecretPatterns,
     state: Arc<Mutex<State>>,
 }
@@ -388,9 +390,19 @@ impl Coordinator {
             host_device_id,
             environment_id,
             broker_origin: broker_origin.into(),
+            no_service: NO_VOICE_SERVICE.to_owned(),
             patterns: SecretPatterns::default(),
             state: Arc::new(Mutex::new(State::default())),
         }
+    }
+
+    /// Has this coordinator say `sentence` where it has no voice service, in place of the sentence
+    /// of a host that selected none: a host whose configuration names a broker that it cannot
+    /// reach says why. The sentence begins in lower case, as the default does.
+    #[must_use]
+    pub fn with_closed_because(mut self, sentence: String) -> Self {
+        self.no_service = sentence;
+        self
     }
 
     /// Replaces the interpreter that reads what a person said.
@@ -805,7 +817,7 @@ impl Coordinator {
         let selected = params.selected.clone();
 
         let (managed, managed_unavailable) = match provider {
-            None => (None, Some(capitalised(NO_VOICE_SERVICE))),
+            None => (None, Some(capitalised(&self.no_service))),
             Some(provider) => match provider.metadata().await {
                 Ok(Some(terms)) => match managed_terms(terms) {
                     Some(terms) => (Some(terms), None),
@@ -969,7 +981,7 @@ impl Coordinator {
         admission: &dyn Admission,
     ) -> Result<VoiceStartResult> {
         let Some(provider) = self.provider() else {
-            return Err(VoiceError::NotConfigured(NO_VOICE_SERVICE.to_owned()));
+            return Err(VoiceError::NotConfigured(self.no_service.clone()));
         };
         // One start at a time for one device. The broker call sits between reading this device's
         // authority and recording the call that came back, and two starts crossing in that window
