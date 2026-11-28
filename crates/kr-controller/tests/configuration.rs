@@ -1625,8 +1625,7 @@ async fn a_limit_accepted_before_a_refused_number_stands_across_a_restart() {
         restart_after_a_refused_number(FileAtRestart::StillHoldsTheRefusedNumber).await;
     assert_eq!(held, 4_096, "not the compiled maximum");
     assert_eq!(printed, "4096", "and the row prints it");
-    let words = words.expect("a daemon that starts below the maximum has words");
-    assert!(words.contains("connections already open keep"), "{words}");
+    assert!(says(&words, "connections already open keep"), "{words:?}");
 }
 
 /// KR-REQ-09.22: the same, when the file is gone at the restart: a document nobody can read decides
@@ -1636,8 +1635,7 @@ async fn a_limit_accepted_before_a_refused_number_stands_when_the_file_is_gone_a
     let (held, printed, words) = restart_after_a_refused_number(FileAtRestart::Gone).await;
     assert_eq!(held, 4_096, "not the compiled maximum");
     assert_eq!(printed, "4096", "and the row prints it");
-    let words = words.expect("a daemon that starts below the maximum has words");
-    assert!(words.contains("connections already open keep"), "{words}");
+    assert!(says(&words, "connections already open keep"), "{words:?}");
 }
 
 /// KR-REQ-09.22: the same, when the file cannot be read at the restart.
@@ -1647,8 +1645,7 @@ async fn a_limit_accepted_before_a_refused_number_stands_when_the_file_is_unread
     let (held, printed, words) = restart_after_a_refused_number(FileAtRestart::CannotBeRead).await;
     assert_eq!(held, 4_096, "not the compiled maximum");
     assert_eq!(printed, "4096", "and the row prints it");
-    let words = words.expect("a daemon that starts below the maximum has words");
-    assert!(words.contains("connections already open keep"), "{words}");
+    assert!(says(&words, "connections already open keep"), "{words:?}");
 }
 
 /// The revision of the document this environment's registry records as accepted.

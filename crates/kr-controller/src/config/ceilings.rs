@@ -258,9 +258,10 @@ pub const SEND_QUEUE_FLOOR_BYTES: u64 = MIN_SEND_QUEUE_BYTES as u64;
 
 /// The owner's five limits after each has been checked against its range.
 ///
-/// A value in its range is in force as written. A value outside it is refused with the sentence
-/// that names the range, and what is in force is the compiled maximum, the value the host used
-/// before the limit existed.
+/// A value in its range is as written. A value outside it is refused with the sentence that names
+/// the range, and this check's number for it is the compiled maximum, the value the host used
+/// before the limit existed. What is in force is decided after it ([`enforced_limits`]), which keeps
+/// the number last accepted for a limit that is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LimitCeilings {
     /// The largest control frame this host reads, in bytes.
@@ -638,8 +639,8 @@ pub fn refused_limit(
         })
 }
 
-/// One limit's value in force: the owner's where `refusal` accepts it, the compiled maximum where
-/// there is none or it is refused.
+/// One limit's value as this check has it: the owner's where `refusal` accepts it, the compiled
+/// maximum where there is none or it is refused. The number in force is [`enforced_limits`]'s.
 fn ranged(
     asked: Option<u64>,
     maximum: u64,

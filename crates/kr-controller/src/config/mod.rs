@@ -1228,8 +1228,8 @@ pub fn effective(
         described(chosen.process_memory_bytes.is_present());
     let (reserve_source, reserve_origin) = described(chosen.reserve_bytes.is_present());
     // The owner's five limits, each the owner's where the document wrote one. The number in force is
-    // the compiled maximum where it wrote none, and the number last accepted where it wrote one
-    // that is refused.
+    // the document's where this reading decided it (the compiled maximum where it wrote none), and
+    // the number last accepted where the reading decided nothing or refused the limit.
     let owner_limits = ceilings::enforced_limits(
         ceilings::limits(&ceilings, ceilings::HOST_WIDE_COUNT_BUILT),
         accepted.limits,
