@@ -1,9 +1,9 @@
 //! The check of a macOS release tree's signatures, `scripts/check-macos-signatures.sh`, run on
-//! stand-ins: a small program, built by the system's compiler, is copied to the four places a tree
-//! holds a Mach-O file and signed ad hoc with the system's `codesign`, the way the release signs a
-//! tree for the check's `ad-hoc` mode. The control is the tree as the release signs it, which must
-//! pass, and each fault is planted alone in a tree of its own, so that the one message the check
-//! prints is the fault's.
+//! stand-ins: a small program, built by the system's compiler, is copied to four places that stand
+//! for the Mach-O files of a tree and signed ad hoc with the system's `codesign`, in the shape in
+//! which the release signs a tree for the check's `ad-hoc` mode with the pinned `rcodesign`. The
+//! control is the tree in that shape, which must pass, and each fault is planted alone in a tree of
+//! its own, so that the one message the check prints is the fault's.
 //!
 //! These cases test the checker, not the release: they show what the script accepts and what it
 //! refuses, and not that the files of a release tree are signed the way it expects. The script
@@ -51,7 +51,7 @@ impl Work {
         Self { directory }
     }
 
-    /// The tree as the release signs it for the `ad-hoc` mode: no entitlement and no hardened
+    /// The tree in the shape the release gives it for the `ad-hoc` mode: no entitlement and no hardened
     /// runtime on a file, except the plugin host, which has the hardened runtime and exactly the
     /// entitlement the release gives it.
     fn tree(&self, name: &str) -> PathBuf {
@@ -126,7 +126,7 @@ fn said(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// The control of a case: the tree as the release signs it passes. A system that accepts an ad hoc
+/// The control of a case: the tree in the release's shape passes. A system that accepts an ad hoc
 /// file fails it, since then the check could not tell a signed tree from an unsigned one, and what
 /// the cases below show would show nothing.
 fn control_passes(work: &Work, tree: &Path) {
@@ -144,11 +144,13 @@ fn control_passes(work: &Work, tree: &Path) {
     );
 }
 
-/// KR-REQ-07.86, the part about code signatures: a tree signed the way the release signs it for
-/// the `ad-hoc` mode passes the check, and the same tree is refused in the `developer-id` mode,
-/// which asks for a Developer ID chain an ad hoc file has none of. The check also refuses a system
-/// that accepts an ad hoc file, since it would then pass everything. Not shown here: a tree with a
-/// Developer ID signature, which needs an identity this case does not hold.
+/// KR-REQ-07.86, the part about code signatures: a tree signed in the release's shape for the
+/// `ad-hoc` mode passes the check, and the same tree is refused in the `developer-id` mode,
+/// which asks for a Developer ID chain an ad hoc file has none of. A system that accepts an ad hoc
+/// file fails every control by name, since the check could not then tell a signed tree from an
+/// unsigned one; no case plants such a system, so the script's refusal of one is not shown here.
+/// Also not shown here: a tree with a Developer ID signature, which needs an identity this case does
+/// not hold.
 #[test]
 fn an_ad_hoc_tree_passes_the_check_as_ad_hoc_and_is_refused_as_developer_id() {
     let work = Work::new();
@@ -275,7 +277,8 @@ fn an_entitlement_other_than_the_plugin_hosts_one_is_refused() {
 /// hardened runtime and no other file has it, and in the `developer-id` mode every file has it.
 /// Each fault is planted alone, with the entitlements the release gives, so the runtime flag is the
 /// only thing the check can refuse: a plugin host without the flag, and another file with it. The
-/// `developer-id` mode names a file that lacks the flag.
+/// `developer-id` mode names a file that lacks the flag and does not name the plugin host, which
+/// has it.
 #[test]
 fn the_hardened_runtime_is_the_plugin_hosts_alone_in_an_ad_hoc_tree() {
     let work = Work::new();
@@ -323,6 +326,11 @@ fn the_hardened_runtime_is_the_plugin_hosts_alone_in_an_ad_hoc_tree() {
     let refused = work.check(&control, "developer-id");
     assert!(
         said(&refused).contains("bin/kr does not have the hardened runtime"),
+        "{}",
+        said(&refused)
+    );
+    assert!(
+        !said(&refused).contains("bin/kr-plugin-host does not have the hardened runtime"),
         "{}",
         said(&refused)
     );
