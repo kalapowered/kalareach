@@ -1,0 +1,573 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2154,SC1090,SC1091,SC2329,SC2034,SC2016,SC2018,SC2019,SC2086
+# The dry check of the desktop profile leg: nothing here reaches a real tool of the leg.
+#
+#   guards-check.sh scan    the scan of the folder's scripts
+#   guards-check.sh cases   the scan, then every case against recording stubs
+#   guards-check.sh rows    every guard line removed in turn from a copy of the folder; a row is
+#                           killed when a failed assertion inside its named case says so
+#   guards-check.sh all     the three (the default)
+#
+# Trust boundary. This file, scan.py, mutate.py and the real Python interpreter are outside any
+# mutation. Every program the leg acts on (DP_TARGETS in programs.sh, the signal program included)
+# is a recording stub in a folder of the case's own, and a case refuses to start unless every one of
+# them resolves, by realpath, inside that folder. A stub appends its name and arguments to the
+# case's call log and answers from a file the case wrote. The check sends no signal itself: a
+# fixture process ends when a file the case writes appears, or at its own limit.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/programs.sh"
+unset KR_ALLOW_ACCOUNT_LAUNCHD KR_MANAGER_STAND_IN DP_STUBS
+REAL_PS=/bin/ps
+mode=${1:-all}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/dp-check.XXXXXX") || exit 2
+echo "== work folder $WORK"
+
+# ---- the stubs and the case frame ----------------------------------------------------------
+
+make_stubs() {
+    local folder=$1 name lower
+    mkdir -p "$folder"
+    for name in $DP_TARGETS; do
+        lower=$(echo "$name" | tr 'A-Z' 'a-z')
+        cat >"$folder/$lower" <<STUB
+#!/bin/sh
+printf '%s' '$lower' >>"\$DP_STUB_LOG"
+for a in "\$@"; do printf ' %s' "\$a" >>"\$DP_STUB_LOG"; done
+printf '\n' >>"\$DP_STUB_LOG"
+[ -f "\$DP_STUB_DIR/answer-$lower" ] && cat "\$DP_STUB_DIR/answer-$lower"
+if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-ends-ps" ]; then : >"\$DP_STUB_DIR/answer-ps"; fi
+if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-changes-ps" ]; then cat "\$DP_STUB_DIR/kill-changes-ps" >"\$DP_STUB_DIR/answer-ps"; fi
+[ -f "\$DP_STUB_DIR/status-$lower" ] && exit "\$(cat "\$DP_STUB_DIR/status-$lower")"
+exit 0
+STUB
+        chmod +x "$folder/$lower"
+    done
+}
+
+realpath_of() { "$PY" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+
+# Every variable of DP_TARGETS resolves, by realpath, to an executable inside the stub folder.
+bind_ok() {
+    local name real stubs
+    stubs=$(realpath_of "$DP_STUBS")
+    for name in $DP_TARGETS; do
+        real=$(realpath_of "${!name}")
+        case "$real" in
+            "$stubs"/*) [ -x "$real" ] || { echo "SETUP FAILED $CASE: $name is not executable"; return 1; } ;;
+            *) echo "SETUP FAILED $CASE: $name resolves outside the stub folder: $real"; return 1 ;;
+        esac
+    done
+}
+
+# Starts a case: its own folder, fresh stubs and call log, the library under test.
+begin() {
+    C=$WORK/$ROW/$CASE
+    mkdir -p "$C"
+    DP_STUBS=$C/stubs
+    make_stubs "$DP_STUBS"
+    DP_STUB_DIR=$DP_STUBS
+    DP_STUB_LOG=$C/calls.log
+    : >"$DP_STUB_LOG"
+    DP_RUNTIME=$C/r
+    DP_STATE=$C/s
+    export DP_STUBS DP_STUB_DIR DP_STUB_LOG DP_RUNTIME DP_STATE
+    . "$DP_DIR/programs.sh"
+    bind_ok || return 1
+    . "$DP_DIR/leg-guards.sh" || { echo "SETUP FAILED $CASE: the library does not load"; return 1; }
+}
+
+check() { local d=$1; shift; if "$@"; then echo "ok $CASE: $d"; else echo "ASSERT FAILED $CASE: $d"; fi; }
+has() { case "$2" in *"$1"*) return 0 ;; esac; return 1; }
+lacks() { case "$2" in *"$1"*) return 1 ;; esac; return 0; }
+is_empty_file() { [ ! -s "$1" ]; }
+answer() { printf '%s\n' "$2" >"$DP_STUB_DIR/answer-$1"; }
+calls() { cat "$DP_STUB_LOG"; }
+
+# ---- cases ----------------------------------------------------------------------------------
+
+c_start_env_allow() {
+    begin || return
+    out=$(KR_ALLOW_ACCOUNT_LAUNCHD=1 guard_start_env); rc=$?
+    check "refused when the account's own service manager is allowed" test "$rc" = 1
+    check "names the variable" has "STOP KR_ALLOW_ACCOUNT_LAUNCHD IS SET" "$out"
+    out=$(guard_start_env); rc=$?
+    check "accepted when both variables are unset" test "$rc" = 0
+}
+
+c_start_env_stand_in() {
+    begin || return
+    out=$(KR_MANAGER_STAND_IN=/x/stand-in guard_start_env); rc=$?
+    check "refused when a stand-in is named" test "$rc" = 1
+    check "names the variable" has "STOP KR_MANAGER_STAND_IN IS SET" "$out"
+}
+
+c_no_marker() {
+    begin || return
+    mkdir -p "$C/plain" "$C/marked" "$C/linked"
+    : >"$C/marked/kr-manager-stand-in.installation"
+    ln -s "$C/nowhere" "$C/linked/kr-manager-stand-in.installation"
+    out=$(guard_no_marker "$C/plain"); rc=$?
+    check "a folder without a marker is accepted" test "$rc" = 0
+    out=$(guard_no_marker "$C/marked"); rc=$?
+    check "a folder with a marker is refused" test "$rc" = 1
+    check "names the marked installation" has "STOP MARKED INSTALLATION ON THE RUNNER" "$out"
+    out=$(guard_no_marker "$C/linked"); rc=$?
+    check "a marker that is a dangling link is refused" test "$rc" = 1
+}
+
+c_peekaboo_grant() {
+    begin || return
+    granted='{"data":{"permissions":[{"name":"Screen Recording","isGranted":true},{"name":"Accessibility","isGranted":true},{"name":"Event Synthesizing","isGranted":false}]}}'
+    answer peekaboo "$granted"
+    out=$(guard_peekaboo); rc=$?
+    check "both grants: accepted" test "$rc" = 0
+    check "the grant report was asked for locally" has "peekaboo permissions --json --no-remote" "$(calls)"
+    answer peekaboo '{"data":{"permissions":[{"name":"Screen Recording","isGranted":false},{"name":"Accessibility","isGranted":true}]}}'
+    out=$(guard_peekaboo); rc=$?
+    check "no Screen Recording grant: refused" test "$rc" = 1
+    check "names the missing grant" has "PEEKABOO GRANT MISSING: Screen Recording" "$out"
+    answer peekaboo '{"data":{"permissions":[{"name":"Screen Recording","isGranted":true}]}}'
+    out=$(guard_peekaboo); rc=$?
+    check "Accessibility absent from the report: refused" test "$rc" = 1
+    check "names the missing grant" has "PEEKABOO GRANT MISSING: Accessibility" "$out"
+    answer peekaboo 'not json'
+    out=$(guard_peekaboo); rc=$?
+    check "an unreadable report: refused" test "$rc" = 1
+    check "no picture program ran" lacks screencapture "$(calls)"
+}
+
+receipt_list() { # receipt_list <profile> <desktop id or null>
+    printf '{"sessions":[{"session_id":"s-1","display_number":1,"worker_profile":"%s","desktop":{"desktop_session_id":%s}}]}\n' "$1" "$2"
+}
+
+c_receipt_listed() {
+    begin || return
+    answer kr "$(receipt_list desktop_bound '"d-1"')"
+    out=$(guard_receipt s-1); rc=$?
+    check "a bound session with a desktop identifier: accepted" test "$rc" = 0
+    check "the receipt names the session and the desktop" has "OK s-1 1 d-1" "$out"
+    out=$(guard_receipt s-2); rc=$?
+    check "a session that is not listed: refused" test "$rc" = 1
+    check "names the listing" has "NO RECEIPT: the session is not listed exactly once" "$out"
+}
+
+c_receipt_bound() {
+    begin || return
+    answer kr "$(receipt_list headless_user '"d-1"')"
+    out=$(guard_receipt s-1); rc=$?
+    check "a headless session: refused" test "$rc" = 1
+    check "names the profile" has "NO RECEIPT: the session is not desktop_bound" "$out"
+}
+
+c_receipt_desktop_id() {
+    begin || return
+    answer kr "$(receipt_list desktop_bound null)"
+    out=$(guard_receipt s-1); rc=$?
+    check "a bound session with no desktop identifier: refused" test "$rc" = 1
+    check "names the identifier" has "NO RECEIPT: the session has no desktop session identifier" "$out"
+}
+
+c_window_list_form() {
+    begin || return
+    answer peekaboo '{"data":{}}'
+    out=$(guard_window 4242); rc=$?
+    check "a list without a windows field: refused" test "$rc" = 1
+    check "names the form" has "NO WINDOW: the window list holds no windows field" "$out"
+}
+
+c_window_listed() {
+    begin || return
+    answer peekaboo '{"data":{"windows":[{"window_id":7}]}}'
+    out=$(guard_window 4242); rc=$?
+    check "a list with a window: accepted" test "$rc" = 0
+    check "the list was asked for by process number" has "peekaboo window list --pid 4242 --json --no-remote" "$(calls)"
+    answer peekaboo '{"data":{"windows":[]}}'
+    out=$(guard_window 4242); rc=$?
+    check "an empty list: refused" test "$rc" = 1
+    check "names the empty list" has "NO WINDOW: the list is empty" "$out"
+}
+
+c_worker_child() {
+    begin || return
+    answer ps '  500   400 /w/kr-worker --x
+  501   300 /w/kr-worker --y
+  502   400 /bin/other'
+    out=$(guard_worker_child 400 /w/kr-worker); rc=$?
+    check "a worker whose parent is the daemon: accepted" test "$rc" = 0
+    check "its number is printed, the other worker's is not" test "$out" = 500
+    out=$(guard_worker_child 999 /w/kr-worker); rc=$?
+    check "no worker of that daemon: refused" test "$rc" = 1
+    check "names the missing worker" has "STOP NO WORKER IS A CHILD OF THE DAEMON" "$out"
+}
+
+c_chain() {
+    begin || return
+    answer ps '900 800
+800 700
+700 1'
+    out=$(guard_chain 900 700); rc=$?
+    check "a chain that reaches the daemon: accepted" test "$rc" = 0
+    out=$(guard_chain 900 600); rc=$?
+    check "a chain that does not: refused" test "$rc" = 1
+    check "names the chain" has "STOP THE SHELL'S CHAIN OF PARENTS DOES NOT REACH THE DAEMON" "$out"
+}
+
+identity_fixture() { printf '%s\n' "$2" >"$C/$1"; }
+
+c_identity() {
+    begin || return
+    identity_fixture good '901 800 901 ttys004 Sat Nov 28 21:20:57 2026 /bin/bash /r/half.sh /r'
+    out=$(guard_identity "$C/good"); rc=$?
+    check "a complete record: accepted" test "$rc" = 0
+    for bad in 'short:901 800 901 ttys004 /bin/bash /r/half.sh' \
+               'pid1:1 0 1 ttys004 Sat Nov 28 21:20:57 2026 /bin/bash /r/half.sh /r' \
+               'notty:901 800 901 ?? Sat Nov 28 21:20:57 2026 /bin/bash /r/half.sh /r' \
+               'group1:901 800 1 ttys004 Sat Nov 28 21:20:57 2026 /bin/bash /r/half.sh /r' \
+               'empty:'; do
+        identity_fixture "${bad%%:*}" "${bad#*:}"
+        out=$(guard_identity "$C/${bad%%:*}"); rc=$?
+        check "${bad%%:*}: refused" test "$rc" = 1
+        check "${bad%%:*}: names the record" has "STOP INCOMPLETE IDENTITY RECORD" "$out"
+    done
+    out=$(guard_identity "$C/absent"); rc=$?
+    check "a missing file: refused" test "$rc" = 1
+}
+
+c_group_numbers() {
+    begin || return
+    answer ps '900 900 /bin/bash half.sh'
+    out=$(guard_group abc 900); rc=$?
+    check "a group that is not a number: refused" test "$rc" = 1
+    check "names the numbers" has "STOP GROUP NUMBERS ARE NOT NUMBERS" "$out"
+    out=$(guard_group 900 9x); rc=$?
+    check "a shell that is not a number: refused" test "$rc" = 1
+    check "names the numbers" has "STOP GROUP NUMBERS ARE NOT NUMBERS" "$out"
+}
+
+c_group_above_1() {
+    begin || return
+    answer ps '900 1 /bin/bash half.sh'
+    out=$(guard_group 1 900); rc=$?
+    check "group 1: refused" test "$rc" = 1
+    check "names the bound" has "STOP GROUP NUMBER IS NOT ABOVE 1" "$out"
+    out=$(guard_group 0 900); rc=$?
+    check "group 0: refused" test "$rc" = 1
+    check "names the bound" has "STOP GROUP NUMBER IS NOT ABOVE 1" "$out"
+}
+
+c_group_foreign() {
+    begin || return
+    answer ps '900 900 /bin/bash half.sh
+950 950 /bin/other'
+    out=$(guard_group 900 900); rc=$?
+    check "only the shell in its group: accepted" test "$rc" = 0
+    answer ps '900 900 /bin/bash half.sh
+905 900 /bin/waiting-child 1
+950 950 /bin/other'
+    out=$(guard_group 900 900); rc=$?
+    check "a second member of the group: refused" test "$rc" = 1
+    check "names the foreign process" has "STOP GROUP HOLDS A FOREIGN PROCESS: 905 900 /bin/waiting-child 1" "$out"
+}
+
+c_daemon_number_form() {
+    begin || return
+    answer ps '/p/kr-controller --runtime-dir /run/r'
+    for bad in abc '' -1 1x; do
+        out=$(guard_end_daemon "$bad" /p/kr-controller /run); rc=$?
+        check "number '$bad': refused" test "$rc" = 1
+        check "number '$bad': names the form" has "STOP DAEMON NUMBER IS NOT A NUMBER" "$out"
+    done
+    check "no process was read or signalled" is_empty_file "$DP_STUB_LOG"
+}
+
+c_daemon_number() {
+    begin || return
+    answer ps '/p/kr-controller --runtime-dir /run/r'
+    for bad in 0 1; do
+        out=$(guard_end_daemon "$bad" /p/kr-controller /run); rc=$?
+        check "number $bad: refused" test "$rc" = 1
+        check "number $bad: names the bound" has "STOP DAEMON NUMBER IS NOT ABOVE 1" "$out"
+    done
+    check "no process was read or signalled" is_empty_file "$DP_STUB_LOG"
+}
+
+c_daemon_ends() {
+    begin || return
+    answer ps '/p/kr-controller --runtime-dir /run/r'
+    : >"$DP_STUB_DIR/kill-ends-ps"
+    out=$(guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "the daemon of this run is asked to end" test "$rc" = 0
+    check "exactly one request to end, and no forced end" test "$(grep -c '^kill ' "$DP_STUB_LOG")" = 1
+    check "the request names the number" has "kill -TERM 4242" "$(calls)"
+    check "no forced end" lacks "kill -KILL" "$(calls)"
+    : >"$DP_STUB_DIR/answer-ps"
+    : >"$DP_STUB_LOG"
+    out=$(guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "a number with no process: no signal" lacks "kill" "$(calls)"
+}
+
+c_daemon_other() {
+    begin || return
+    answer ps '/usr/sbin/cron'
+    out=$(guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "another program under the number: left alone" test "$rc" = 0
+    check "it says so" has "is not this run's daemon: left alone" "$out"
+    check "nothing is signalled" lacks "kill" "$(calls)"
+}
+
+c_daemon_ignores_end() {
+    begin || return
+    answer ps '/p/kr-controller --runtime-dir /run/r'
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "a daemon that ignores the request is forced" has "kill -KILL 4242" "$(calls)"
+    check "the request came first" has "kill -TERM 4242" "$(calls)"
+    check "the order is request, then force" test "$(grep '^kill' "$DP_STUB_LOG" | tr '\n' ' ')" = "kill -TERM 4242 kill -KILL 4242 "
+}
+
+c_daemon_changed() {
+    begin || return
+    answer ps '/p/kr-controller --runtime-dir /run/r'
+    printf '%s\n' '/usr/sbin/cron' >"$DP_STUB_DIR/kill-changes-ps"
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "the request was made" has "kill -TERM 4242" "$(calls)"
+    check "the number now names another program: left alone" has "is not this run's daemon any more: left alone" "$out"
+    check "no forced end" lacks "kill -KILL" "$(calls)"
+}
+
+c_chromium_revision() {
+    begin || return
+    out=$(guard_revisions 1243 1543); rc=$?
+    check "the pinned revisions: accepted" test "$rc" = 0
+    out=$(guard_revisions 1234 1543); rc=$?
+    check "another Chromium revision: refused" test "$rc" = 1
+    check "names it" has "STOP CHROMIUM REVISION 1234 IS NOT 1243" "$out"
+}
+
+c_firefox_revision() {
+    begin || return
+    out=$(guard_revisions 1243 1538); rc=$?
+    check "another Firefox revision: refused" test "$rc" = 1
+    check "names it" has "STOP FIREFOX REVISION 1538 IS NOT 1543" "$out"
+}
+
+c_picture_exists() {
+    begin || return
+    : >"$C/empty.png"
+    out=$(guard_picture "$C/empty.png"); rc=$?
+    check "an empty file: refused" test "$rc" = 1
+    check "names it" has "PICTURE MISSING OR EMPTY" "$out"
+    out=$(guard_picture "$C/absent.png"); rc=$?
+    check "an absent file: refused" test "$rc" = 1
+    printf '\211PNG\r\n\032\nrest-of-the-picture' >"$C/good.png"
+    out=$(guard_picture "$C/good.png"); rc=$?
+    check "a file with a PNG header: accepted" test "$rc" = 0
+}
+
+c_picture_png() {
+    begin || return
+    printf 'this is text, not a picture' >"$C/text.png"
+    out=$(guard_picture "$C/text.png"); rc=$?
+    check "a text file: refused" test "$rc" = 1
+    check "names it" has "PICTURE IS NOT A PNG" "$out"
+}
+
+c_binding() {
+    begin || return
+    ( KR=/bin/ls; bind_ok >"$C/bind.out" 2>&1 ); rc=$?
+    check "a variable that resolves outside the stub folder: refused" test "$rc" = 1
+    check "names it" has "SETUP FAILED c_binding: KR resolves outside the stub folder" "$(cat "$C/bind.out")"
+    ln -s /bin/ls "$C/stubs/lsof.link"
+    ( LSOF=$C/stubs/lsof.link; bind_ok >"$C/bind2.out" 2>&1 ); rc=$?
+    check "a link inside the folder that leads outside: refused" test "$rc" = 1
+}
+
+fixture_loop() { # a fixture process: writes its number, ends at the stop file or at 90 s
+    cat >"$C/loop.sh" <<'LOOP'
+#!/bin/sh
+echo $$ >"$1/pid-$2"
+[ "$3" = deaf ] && trap '' TERM
+n=0
+while [ ! -e "$1/stop" ] && [ "$n" -lt 90 ]; do sleep 1; n=$((n + 1)); done
+LOOP
+    chmod +x "$C/loop.sh"
+}
+
+alive() { [ -n "$("$REAL_PS" -o pid= -p "$1" 2>/dev/null)" ]; }
+
+c_bounded() {
+    begin || return
+    printf '#!/bin/sh\necho "out:$1"\nexit 3\n' >"$C/status.sh"; chmod +x "$C/status.sh"
+    out=$(dp_run 10 "$C/status.sh" x); rc=$?
+    check "the program's status is passed on" test "$rc" = 3
+    check "its output is passed on" test "$out" = "out:x"
+    fixture_loop
+    "$C/loop.sh" "$C" decoy plain &
+    decoy_started=$!
+    for _ in 1 2 3 4 5; do [ -s "$C/pid-decoy" ] && break; sleep 1; done
+    start=$SECONDS
+    DP_BOUND_GRACE=1 dp_run 2 "$C/loop.sh" "$C" child plain 2>/dev/null; rc=$?
+    took=$((SECONDS - start))
+    check "a program past its bound ends with status 124" test "$rc" = 124
+    check "within the bound and the grace" test "$took" -lt 8
+    child=$(cat "$C/pid-child" 2>/dev/null)
+    check "the program that bounded.py started is gone" test -n "$child"
+    check "its process has ended" test "$(alive "$child" && echo yes || echo no)" = no
+    check "a process the case started is untouched" test "$(alive "$(cat "$C/pid-decoy")" && echo yes || echo no)" = yes
+    DP_BOUND_GRACE=1 dp_run 2 "$C/loop.sh" "$C" deaf deaf 2>/dev/null; rc=$?
+    deaf=$(cat "$C/pid-deaf" 2>/dev/null)
+    check "a program that ignores the request is forced" test "$rc" = 124
+    check "and has ended" test "$(alive "$deaf" && echo yes || echo no)" = no
+    : >"$C/stop"
+    wait "$decoy_started" 2>/dev/null
+}
+
+scan_text() { # scan_text <name> <text>: scans a folder that holds one file
+    mkdir -p "$C/scan-$1"
+    printf '%s\n' "$2" >"$C/scan-$1/x.${3:-sh}"
+    "$PY" -I "$HERE/scan.py" "$C/scan-$1" >"$C/scan-$1.out"
+}
+
+c_scan() {
+    begin || return
+    n=0
+    while IFS= read -r line; do
+        n=$((n + 1))
+        ext=${line%%|*}; text=${line#*|}
+        scan_text "bad$n" "$text" "$ext"; rc=$?
+        check "refused: $text" test "$rc" = 1
+    done <<'BAD'
+sh|kill 1
+sh|command kill -9 "$x"
+sh|env kill 1
+sh|/bin/kill 1
+sh|pkill foo
+sh|killall foo
+sh|launchctl list
+sh|systemctl status x
+sh|simctl list
+sh|prlctl list
+sh|osascript -e x
+sh|sudo ls
+sh|eval "$x"
+sh|bash -c 'x'
+sh|xargs ls
+sh|/usr/bin/ps -p 1
+sh|ps -p 1
+sh|kr list
+sh|peekaboo see
+sh|screencapture x
+py|os.kill(1, 9)
+py|subprocess.run(["x"])
+py|proc.terminate()
+py|import os; os.system("x")
+js|process.kill(1)
+js|const c = require('child_process')
+BAD
+    scan_text ok1 '"$KILL" -TERM "$n"'; rc=$?
+    check "accepted: the signal program through its variable" test "$rc" = 0
+    scan_text ok2 '"$PS" -o args= -p "$n" | awk "{print}"'; rc=$?
+    check "accepted: a program through its variable" test "$rc" = 0
+    scan_text ok3 '# kill is only a word in a comment'; rc=$?
+    check "accepted: a comment" test "$rc" = 0
+    mkdir -p "$C/two"
+    cp "$HERE/bounded.py" "$C/two/bounded.py"
+    printf 'import subprocess\nsubprocess.Popen(["x"])\n' >>"$C/two/bounded.py"
+    "$PY" -I "$HERE/scan.py" "$C/two" >"$C/two.out"; rc=$?
+    check "a second process start in bounded.py: refused" test "$rc" = 1
+    "$PY" -I "$HERE/scan.py" "$DP_DIR" >"$C/folder.out"; rc=$?
+    check "the folder under test is clean" test "$rc" = 0
+}
+
+CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_binding c_bounded c_scan"
+
+# guard tag = the case that must notice its removal
+ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png"
+
+# ---- drivers --------------------------------------------------------------------------------
+
+run_case() { # run_case <case> <folder under test> <row label>: output in $WORK/<row>.<case>.out
+    ( CASE=$1; DP_DIR=$2; ROW=$3; export DP_DIR; "$1" ) >"$WORK/$3.$1.out" 2>&1
+}
+
+do_scan() {
+    echo "== scan of the folder"
+    if "$PY" -I "$HERE/scan.py" "$HERE"; then echo "scan: clean"; return 0; fi
+    echo "scan: REFUSED"
+    return 1
+}
+
+do_cases() {
+    local c passed=0 failed=0 oks fails
+    echo "== cases"
+    for c in $CASES; do
+        run_case "$c" "$HERE" plain
+        oks=$(grep -c '^ok ' "$WORK/plain.$c.out")
+        fails=$(grep -c -E '^(ASSERT|SETUP) FAILED' "$WORK/plain.$c.out")
+        if [ "$fails" = 0 ] && [ "$oks" -gt 0 ]; then
+            passed=$((passed + 1)); echo "case $c: passed ($oks assertions)"
+        else
+            failed=$((failed + 1)); echo "case $c: FAILED"; grep -E '^(ASSERT|SETUP) FAILED|^[^o].*' "$WORK/plain.$c.out" | head -8
+        fi
+    done
+    echo "CASES: $passed passed, $failed failed"
+    [ "$failed" = 0 ]
+}
+
+build_ok() { # build_ok <folder>: every script of the copy still parses
+    local f
+    for f in "$1"/*.sh; do bash -n "$f" 2>/dev/null || return 1; done
+    for f in "$1"/*.py; do "$PY" -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f" 2>/dev/null || return 1; done
+}
+
+do_rows() {
+    # shellcheck disable=SC2086
+    local pair tag case folder killed=0 limit=0 notbuilt=0 survivors="" expected_notbuilt=0 listed found
+    echo "== rows"
+    # every tagged line has a row, and every row a tagged line
+    listed=$("$PY" -I "$HERE/mutate.py" list "$HERE" | awk '{print $2}' | sort | tr '\n' ' ')
+    found=$(for pair in $ROWS; do echo "${pair%%=*}"; done | sort | tr '\n' ' ')
+    if [ "$listed" != "$found" ]; then echo "ROWS: the guard tags and the rows differ: [$listed] [$found]"; return 1; fi
+    for pair in $ROWS; do
+        tag=${pair%%=*}; case=${pair#*=}
+        folder=$WORK/rows/$tag
+        mkdir -p "$folder"
+        cp "$HERE"/*.sh "$HERE"/*.py "$folder"/
+        if ! "$PY" -I "$HERE/mutate.py" remove "$folder" "$tag" >/dev/null 2>&1 || ! build_ok "$folder" || ! "$PY" -I "$HERE/scan.py" "$folder" >/dev/null; then
+            notbuilt=$((notbuilt + 1)); echo "row $tag: NOT BUILT"; survivors="$survivors $tag(not built)"; continue
+        fi
+        [ -f "$WORK/plain.$case.out" ] || run_case "$case" "$HERE" plain
+        if grep -q -E '^(ASSERT|SETUP) FAILED' "$WORK/plain.$case.out"; then
+            echo "row $tag: BASELINE RED, the unmutated $case fails"; survivors="$survivors $tag(baseline red)"; continue
+        fi
+        run_case "$case" "$folder" "row-$tag"
+        if grep -q "^ASSERT FAILED $case:" "$WORK/row-$tag.$case.out"; then
+            killed=$((killed + 1)); echo "row $tag: killed by $case: $(grep -m1 "^ASSERT FAILED $case:" "$WORK/row-$tag.$case.out" | cut -c1-110)"
+        else
+            echo "row $tag: SURVIVED $case"; survivors="$survivors $tag"
+        fi
+    done
+    # a bypass added to the library is refused by the scan and never run
+    folder=$WORK/rows/bypass-added
+    mkdir -p "$folder"
+    cp "$HERE"/*.sh "$HERE"/*.py "$folder"/
+    printf '%s\n' 'kill 1' >>"$folder/leg-guards.sh"
+    if "$PY" -I "$HERE/scan.py" "$folder" >/dev/null; then
+        echo "row bypass-added: SURVIVED the scan"; survivors="$survivors bypass-added"
+    else
+        expected_notbuilt=1; notbuilt=$((notbuilt + 1)); echo "row bypass-added: not built (refused by the scan, as intended)"
+    fi
+    echo "ROWS: killed $killed, limit $limit, not built $notbuilt (the bypass row is one), survivors:${survivors:- none}"
+    [ -z "$survivors" ] && [ "$expected_notbuilt" = 1 ] && [ "$killed" = "$(echo $ROWS | wc -w | tr -d ' ')" ]
+}
+
+status=0
+case "$mode" in
+    scan) do_scan || status=1 ;;
+    cases) do_scan || status=1; do_cases || status=1 ;;
+    rows) do_rows || status=1 ;;
+    all) do_scan || status=1; do_cases || status=1; do_rows || status=1 ;;
+    *) echo "usage: guards-check.sh [scan|cases|rows|all]"; status=2 ;;
+esac
+echo "== check exit status $status"
+exit "$status"
