@@ -520,6 +520,7 @@ export type BackupEnableCause =
         | 'OWNER_CONFIRMATION_REQUIRED'
         | 'CAUSAL_LIMIT'
         | 'SOURCE_CHANGED'
+        | 'LIBRARY_UNAVAILABLE'
       kind: 'service_refused'
     }
 /**
@@ -633,6 +634,7 @@ export type BackupEnableResult =
               | 'OWNER_CONFIRMATION_REQUIRED'
               | 'CAUSAL_LIMIT'
               | 'SOURCE_CHANGED'
+              | 'LIBRARY_UNAVAILABLE'
             kind: 'service_refused'
           }
       state: 'declined'
@@ -2413,6 +2415,7 @@ export type RendezvousMessage =
           | 'OWNER_CONFIRMATION_REQUIRED'
           | 'CAUSAL_LIMIT'
           | 'SOURCE_CHANGED'
+          | 'LIBRARY_UNAVAILABLE'
         /**
          * Failed confirmations the invitation still allows, when the host can say.
          */
@@ -3730,6 +3733,7 @@ export interface ProtocolError {
     | 'OWNER_CONFIRMATION_REQUIRED'
     | 'CAUSAL_LIMIT'
     | 'SOURCE_CHANGED'
+    | 'LIBRARY_UNAVAILABLE'
   /**
    * An opaque identifier for correlating this failure with host diagnostics.
    */
@@ -19017,6 +19021,7 @@ export interface ProtocolError1 {
     | 'OWNER_CONFIRMATION_REQUIRED'
     | 'CAUSAL_LIMIT'
     | 'SOURCE_CHANGED'
+    | 'LIBRARY_UNAVAILABLE'
   /**
    * An opaque identifier for correlating this failure with host diagnostics.
    */
