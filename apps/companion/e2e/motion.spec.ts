@@ -778,8 +778,8 @@ test.describe('motion', () => {
     page
   }) => {
     // Eleven controls pressed in each of two themes, each read as several pictures: about 12 s on a
-    // development machine, and a hosted macOS runner takes about three times that, past the 30 s
-    // that a case is given.
+    // development machine, and Chromium on a hosted macOS runner takes about three times that, past
+    // the 30 s that a case is given.
     test.slow()
     const probe = await page.context().newPage()
 
