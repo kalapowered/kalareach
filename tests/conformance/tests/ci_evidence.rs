@@ -3146,6 +3146,54 @@ fn every_step_of_the_android_and_ios_jobs_has_a_limit_of_its_own() {
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
+/// The android job runs the Kotlin unit tests of the phone's application, which need no device, on
+/// the JDK that its builds use. The step runs whatever the builds did, so that each answer is read
+/// on its own, has a limit of its own, and writes the JUnit files under the evidence directory,
+/// before the step that uploads that directory.
+#[test]
+fn the_android_job_runs_the_applications_unit_tests_and_keeps_their_results() {
+    let workflow = fs::read_to_string(repository().join(".github/workflows/core-ci.yml"))
+        .expect("the landing workflow");
+    let android = job(&workflow, "android-app");
+    let running: Vec<String> = steps_of(&android)
+        .into_iter()
+        .filter(|step| {
+            step.lines()
+                .any(|line| starts(line, "scripts/android-unit-tests.sh"))
+        })
+        .collect();
+    assert_eq!(
+        running.len(),
+        1,
+        "the android job runs the unit tests in {} steps, not one",
+        running.len()
+    );
+    let step = &running[0];
+    assert!(!is_disabled(step), "the unit tests' step is disabled");
+    assert_eq!(
+        step_condition(step),
+        Some(compact("${{ !cancelled() }}")),
+        "the unit tests' step does not run whatever the builds before it did"
+    );
+    assert!(
+        value_at(step, 8, "timeout-minutes").is_some(),
+        "the unit tests' step has no limit"
+    );
+    assert!(
+        step.contains("scripts/lib/artifacts-dir.sh")
+            && step.contains("--results=\"$kr_artifacts/"),
+        "the unit tests' results are not written under the evidence directory:\n{step}"
+    );
+    let ran = position_of_tool(&android, "scripts/android-unit-tests.sh")
+        .expect("the unit tests' step stands in the job");
+    let kept = position_of_id(&android, "keep-the-android-evidence")
+        .expect("the android job's evidence upload has its id");
+    assert!(
+        ran < kept,
+        "the unit tests' step stands after the step that uploads the evidence"
+    );
+}
+
 /// The names of the jobs of a workflow, in the order they are written.
 fn job_names(workflow: &str) -> Vec<String> {
     let mut in_jobs = false;
