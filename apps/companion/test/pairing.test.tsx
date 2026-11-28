@@ -1588,4 +1588,47 @@ describe('stopping an attempt', () => {
       })
     }
   })
+
+  it('keeps explaining the inert Cancel when the screen goes idle with a newer invitation before the answer', async () => {
+    vi.useFakeTimers()
+    try {
+      const { controls } = start()
+      await settle()
+      const stop = controls.holdStop()
+      attempt(controls, WAITING_FOR_THE_HOST)
+      fireEvent.click(screen.getByTestId('stop-waiting'))
+      // The attempt has ended and the screen is idle again, with the invitation that a newer intake
+      // holds on it, while the stop's own answer is still on its way.
+      act(() => {
+        controls.setPairing({
+          state: { state: 'idle' },
+          invitation: {
+            mode: 'direct',
+            origin_host: null,
+            names_another_origin: false,
+            rights: ['session.view'],
+            authority: 'view sessions',
+            grant_expires_at_ms: null,
+            expires_at_ms: IN_FIVE_MINUTES
+          }
+        })
+      })
+      expect(screen.queryByTestId('cancel-invitation')).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.queryByTestId('cancel-invitation')).toHaveAccessibleDescription(STOPPING_LINE)
+      expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+      pass(10_000)
+      expect(screen.queryByTestId('stop-line')?.textContent).toBe(LATE_LINE)
+      expect(screen.queryByTestId('cancel-invitation')).toHaveAccessibleDescription(LATE_LINE)
+      fireEvent.click(screen.getByTestId('cancel-invitation'))
+      expect(controls.stops.count).toBe(1)
+      act(() => {
+        stop.answer()
+      })
+      await settle()
+      expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+      expect(screen.queryByTestId('cancel-invitation')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

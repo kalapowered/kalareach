@@ -305,10 +305,11 @@ export function PairingFlow({
     stopping === null
       ? { 'aria-disabled': false }
       : { 'aria-disabled': true, 'aria-describedby': stopLine }
-  // The line is empty once the screen has gone back to its start after a stop that began elsewhere:
-  // the stop's effect is on screen then, and the answer follows at once.
+  // The line is empty once the screen has gone back to its entry after a stop that began elsewhere:
+  // the stop's effect is on screen then, and no control waits on an answer. A pasted invitation is
+  // idle too, but its Cancel stays inert until the answer, so the line goes on explaining that.
   const stopWords =
-    stopping === null || (atStart && !stopping.fromIdle)
+    stopping === null || (screen === 'entry' && !stopping.fromIdle)
       ? ''
       : stopping.late
         ? STOP_LATE_WORDS
