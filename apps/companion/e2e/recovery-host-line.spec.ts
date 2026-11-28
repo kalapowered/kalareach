@@ -36,6 +36,9 @@ const MARK = '3fa9-1c07-b2e4-77ab'
 const LONG_NAME =
   'studio-kitchen-workstation-with-a-very-long-name-that-has-to-wrap-and-must-never-be-cut'
 
+/** The button of the archive whose host has the long name: its row is the longest of the list. */
+const LONGEST = 'recovery-copy-1a2b3c4d-0000-4000-8000-000000000001'
+
 /** The archives of the case: one of each sentence, a bundle's own hold, and one that is offered. */
 const ARCHIVES = [
   {
@@ -147,6 +150,60 @@ async function tallEnoughFor(page: Page, element: Locator): Promise<void> {
 }
 
 /**
+ * What keeps the whole of `name` from being drawn by the line `line`, as a list of faults that is empty when
+ * every character of it is on the page: the name is not one piece of the line's text, the line scrolls or
+ * is clipped, a line of the name lies outside the line's box or the list, or a box that clips lies over it.
+ */
+function nameFaults(line: Locator, name: string): Promise<string[]> {
+  return line.evaluate((each, wanted) => {
+    const faults: string[] = []
+    const walker = document.createTreeWalker(each, NodeFilter.SHOW_TEXT)
+    let held: { node: Text; at: number } | null = null
+    for (let node = walker.nextNode(); node !== null && held === null; node = walker.nextNode()) {
+      const at = (node as Text).data.indexOf(wanted)
+      if (at >= 0) held = { node: node as Text, at }
+    }
+    if (held === null) return ['the name is not one piece of the line']
+    const range = document.createRange()
+    range.setStart(held.node, held.at)
+    range.setEnd(held.node, held.at + wanted.length)
+    if (range.toString() !== wanted) faults.push('the drawn name differs from the name')
+    if (each.scrollWidth > each.clientWidth + 1) faults.push('the line scrolls sideways')
+    if (each.scrollHeight > each.clientHeight + 1) faults.push('the line scrolls down')
+    const list = each.closest('[data-testid="recovery-copies"]')?.getBoundingClientRect()
+    const own = each.getBoundingClientRect()
+    const clips = (value: string): boolean => value !== 'visible' && value !== 'auto' && value !== 'scroll'
+    const rects = [...range.getClientRects()]
+    if (rects.length === 0) faults.push('the name has no box')
+    for (const rect of rects) {
+      if (rect.left < own.left - 1 || rect.right > own.right + 1 || rect.bottom > own.bottom + 1) {
+        faults.push('a line of the name lies outside the line')
+      }
+      if (list !== undefined && (rect.left < list.left - 1 || rect.right > list.right + 1)) {
+        faults.push('a line of the name lies outside the list')
+      }
+      // Up to the first box that scrolls on an axis, what lies outside a box that clips is clipped; past
+      // it, a scroller holds the name and what it holds is meant to lie outside the boxes above.
+      let sideways = true
+      let down = true
+      for (let up = each.parentElement; up !== null; up = up.parentElement) {
+        const style = getComputedStyle(up)
+        const box = up.getBoundingClientRect()
+        if (
+          (sideways && clips(style.overflowX) && (rect.left < box.left - 1 || rect.right > box.right + 1)) ||
+          (down && clips(style.overflowY) && (rect.top < box.top - 1 || rect.bottom > box.bottom + 1))
+        ) {
+          faults.push(`a ${up.tagName.toLowerCase()} that clips lies over the name`)
+        }
+        if (style.overflowX === 'auto' || style.overflowX === 'scroll') sideways = false
+        if (style.overflowY === 'auto' || style.overflowY === 'scroll') down = false
+      }
+    }
+    return [...new Set(faults)]
+  }, name)
+}
+
+/**
  * Opens the harness signed in with recovery on and the archives above, opens the account sheet and
  * lists the offline copies, then sets the window to `width`. The recovery section belongs to the desktop
  * shell, whose sidebar, and so its way to the account, goes at a window as narrow as a phone's: the
@@ -233,15 +290,10 @@ for (const width of [390, 1280]) {
           expect(group.lines).toBe(1)
         }
 
-        // The long name wraps inside the line and is never cut: the line ends inside the list.
-        const line = copies.locator('.account-lead').first()
-        const box = await line.boundingBox()
-        const list = await copies.boundingBox()
-        expect(box).not.toBeNull()
-        expect(list).not.toBeNull()
-        if (box !== null && list !== null) {
-          expect(box.x + box.width).toBeLessThanOrEqual(list.x + list.width + 1)
-        }
+        // The long name wraps inside the line and is never cut: the row of the archive whose host has it
+        // draws every character of the name, inside the list and inside every box that would clip it.
+        const longest = copies.locator('li').filter({ has: page.getByTestId(LONGEST) })
+        expect(await nameFaults(longest.locator('.account-lead'), LONG_NAME)).toEqual([])
 
         // A copy is offered only for the archive the service offers.
         await expect(
@@ -258,8 +310,8 @@ for (const width of [390, 1280]) {
   }
 }
 
-/** The archive whose host has the long name: the longest row of the list. */
-const LONGEST = 'recovery-copy-1a2b3c4d-0000-4000-8000-000000000001'
+/** An expectation that notes its failure and lets the case go on, so that a run that fails shows each one that failed. */
+const soft = { expect: expect.configure({ soft: true }) }
 
 /** The least width the list keeps at 390 points: the card holds back 24px at most on each side. */
 const LEAST_LIST_WIDTH = 256
@@ -284,6 +336,11 @@ interface Row {
   readonly height: number
   readonly words: Box | null
   readonly button: Box | null
+  /**
+   * The most a closed row needs: its line, its summary, its button, the gaps between them and its own
+   * padding and borders. A row taller than this holds dead space.
+   */
+  readonly needs: number
 }
 
 /** The boxes of each row of the list, as the page draws them. */
@@ -294,15 +351,33 @@ async function rowsOf(copies: Locator): Promise<{ readonly width: number; readon
       const { left, right, top, bottom, width } = element.getBoundingClientRect()
       return { left, right, top, bottom, width }
     }
+    const heightOf = (element: Element | null): number =>
+      element === null ? 0 : element.getBoundingClientRect().height
+    const px = (value: string): number => parseFloat(value) || 0
     return {
       width: list.getBoundingClientRect().width,
       rows: [...list.children].map((row) => {
         const button = row.querySelector('button')
+        const words = row.querySelector('.device-words')
+        const line = words?.querySelector(':scope > .account-lead') ?? null
+        const summary = words?.querySelector('summary') ?? null
+        const own = getComputedStyle(row)
+        const between = words === null ? 0 : px(getComputedStyle(words).rowGap)
+        const needs =
+          heightOf(line) +
+          (summary === null ? 0 : between + heightOf(summary)) +
+          heightOf(button) +
+          (words !== null && button !== null ? px(own.rowGap) : 0) +
+          px(own.paddingTop) +
+          px(own.paddingBottom) +
+          px(own.borderTopWidth) +
+          px(own.borderBottomWidth)
         return {
           id: button?.getAttribute('data-testid') ?? '',
           height: row.getBoundingClientRect().height,
-          words: boxOf(row.querySelector('.device-words')),
-          button: boxOf(button)
+          words: boxOf(words),
+          button: boxOf(button),
+          needs
         }
       })
     }
@@ -323,9 +398,6 @@ for (const largest of [false, true]) {
       const { copies } = await atTheCopies(page, 390, largest, scheme)
       const { width, rows } = await rowsOf(copies)
 
-      // The card's inset stops growing with the text, so the list keeps its width at the largest size.
-      expect(width, 'the width of the list').toBeGreaterThanOrEqual(LEAST_LIST_WIDTH)
-
       // The words take the list's width and the button stands under them, at both sizes.
       const holding = rows.filter(hasWords)
       expect(holding).toHaveLength(6)
@@ -335,15 +407,30 @@ for (const largest of [false, true]) {
       }
     })
 
+    test(`keeps the width of the copies list at 390px, ${size} text, ${scheme}`, async ({
+      page
+    }) => {
+      const { copies } = await atTheCopies(page, 390, largest, scheme)
+      const { width } = await rowsOf(copies)
+
+      // The card's inset stops growing with the text, so the list keeps its width at the largest size.
+      expect(width, 'the width of the list').toBeGreaterThanOrEqual(LEAST_LIST_WIDTH)
+    })
+
     test(`keeps each row of the copies list within its height at 390px, ${size} text, ${scheme}`, async ({
       page
     }) => {
       const { copies } = await atTheCopies(page, 390, largest, scheme)
       const { rows } = await rowsOf(copies)
       expect(rows).toHaveLength(7)
+
+      // Each row is held on its own, so that a run that fails shows every row that is too tall.
       for (const row of rows) {
         const ceiling = ROW_CEILING[size][row.id === LONGEST ? 'longest' : 'others']
-        expect(row.height, `the height of the row of ${row.id}`).toBeLessThanOrEqual(ceiling)
+        soft.expect(row.height, `the height of the row of ${row.id}`).toBeLessThanOrEqual(ceiling)
+        // A closed row is no taller than what it holds: its line, its summary, its button, the gaps
+        // between them and its own padding. A row that is taller holds dead space.
+        soft.expect(row.height, `the dead space of the row of ${row.id}`).toBeLessThanOrEqual(row.needs + 2)
       }
     })
   }
@@ -356,24 +443,68 @@ for (const width of [390, 1280]) {
       page
     }) => {
       const { copies } = await atTheCopies(page, width, largest, 'light')
-      const target = await page.evaluate(() =>
-        parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--target'))
-      )
+      // A person who asked for less motion sees none when a fold opens or closes.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
       const folds = copies.locator('details')
       await expect(folds).toHaveCount(3)
+      const bundle = copies.getByTestId('recovery-copy-bundle')
+
+      // The animations that run on a fold or on anything it holds, a pseudo-element included.
+      const animating = (fold: Locator): Promise<number> =>
+        fold.evaluate(
+          (each) =>
+            document.getAnimations().filter((one) => {
+              const target = (one.effect as KeyframeEffect | null)?.target
+              return target !== null && target !== undefined && each.contains(target)
+            }).length
+        )
 
       for (let index = 0; index < 3; index += 1) {
         const fold = folds.nth(index)
         const summary = fold.locator('summary')
         const way = fold.locator('.archive-way')
+        // The control that comes before the summary in the order of Tab: the bundle's own button for the first.
+        const before = index === 0 ? bundle : folds.nth(index - 1).locator('summary')
 
-        // Closed on arrival, with a label that names what it does and a control that is no smaller than a finger.
+        // The row's own button sets the target that every control of the row keeps.
+        const target = await fold
+          .locator('xpath=ancestor::li[1]')
+          .getByRole('button', { name: 'Save a copy' })
+          .evaluate((button) => parseFloat(getComputedStyle(button).minHeight))
+        expect(target, 'the target of the row').toBeGreaterThanOrEqual(48)
+
+        // Closed on arrival, with a label that names what it does and a control as high as the row's button.
         await expect(fold).toHaveJSProperty('open', false)
         await expect(summary).toHaveText('Restore on a host computer')
+        await expect(way).toBeHidden()
         const bar = await summary.boundingBox()
         expect(bar?.height ?? 0, 'the height of the summary').toBeGreaterThanOrEqual(target)
 
-        // The summary opens it, and the way then lies inside the list.
+        // Tab reaches the summary, which has the label for its name and a visible outline.
+        await before.focus()
+        await page.keyboard.press('Tab')
+        await expect(summary).toBeFocused()
+        await expect(summary).toHaveAccessibleName('Restore on a host computer')
+        const outline = await summary.evaluate((each) => {
+          const style = getComputedStyle(each)
+          return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) }
+        })
+        expect(outline.style, 'the outline of the focused summary').not.toBe('none')
+        expect(outline.width, 'the width of the outline').toBeGreaterThanOrEqual(2)
+
+        // Enter and Space each open the fold and close it, and nothing moves while they do.
+        for (const key of ['Enter', 'Space']) {
+          await page.keyboard.press(key)
+          await expect(fold, `${key} opens the fold`).toHaveJSProperty('open', true)
+          await expect(way).toBeVisible()
+          expect(await animating(fold), `the animations after ${key} opens it`).toBe(0)
+          await page.keyboard.press(key)
+          await expect(fold, `${key} closes the fold`).toHaveJSProperty('open', false)
+          await expect(way).toBeHidden()
+          expect(await animating(fold), `the animations after ${key} closes it`).toBe(0)
+        }
+
+        // A click opens it, and the way then lies inside the list; a second click closes it.
         await summary.click()
         await expect(fold).toHaveJSProperty('open', true)
         await expect(way).toBeVisible()
@@ -385,6 +516,9 @@ for (const width of [390, 1280]) {
           expect(lines.x).toBeGreaterThanOrEqual(list.x - 1)
           expect(lines.x + lines.width).toBeLessThanOrEqual(list.x + list.width + 1)
         }
+        await summary.click()
+        await expect(fold, 'a second click closes the fold').toHaveJSProperty('open', false)
+        await expect(way).toBeHidden()
       }
     })
   }
