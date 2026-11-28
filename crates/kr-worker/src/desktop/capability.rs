@@ -1195,6 +1195,11 @@ mod tests {
             for compositor in ["sway", "gnome-shell", "kwin_wayland", "weston"] {
                 let desktop = desktop(DisplayServer::Wayland, Some(compositor));
                 answers.push(decide_unix(name, &desktop, tool()));
+                // A tool built for the compositor's protocols and a tool that goes through its
+                // own service each have a sentence of their own, which the tool above never reaches.
+                for qualified in ["/usr/bin/grim", "/usr/bin/ydotool"] {
+                    answers.push(decide_unix(name, &desktop, Some(qualified.to_owned())));
+                }
             }
         }
         let mut scanned = 0;
