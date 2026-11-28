@@ -37,6 +37,7 @@ fn harness_over(prepare: impl FnOnce(&Path)) -> Harness {
     let side = StagingArea::store_path(&host.environment()).with_file_name(FILE_NAME);
     let folder = side.parent().expect("a directory");
     std::fs::create_dir_all(folder).expect("makes it");
+    #[cfg(unix)]
     std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .expect("makes it the host's alone");
     prepare(&side);
