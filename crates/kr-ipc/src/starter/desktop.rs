@@ -845,8 +845,8 @@ mod tests {
         );
     }
 
-    /// The starter's integrity label is put on an object that has a lower one, which is what keeps
-    /// such an object from being refused when the starter may change its label.
+    /// KR-REQ-03.24: the starter's integrity label is put on an object that has a lower one, which
+    /// is what keeps such an object from being refused when the starter may change its label.
     #[test]
     fn the_starters_label_is_put_on_an_object_that_has_a_lower_one() {
         let access = own_access_list();
@@ -1171,10 +1171,12 @@ mod tests {
             .expect("the starter's copy of its own list is used");
     }
 
-    /// An object with no integrity label has none to put on another: applying it leaves the label
-    /// the other has, and the other is still refused for being below the medium level. The lists
-    /// are the same on both and grant everyone every right, including the one that changes a
-    /// label, so the case does not depend on the list of the desktop it runs on.
+    /// KR-REQ-03.24: an object with no integrity label has none to put on another: applying it
+    /// leaves the label the other has, and the other is still refused for being below the medium
+    /// level. The lists are the same on both and grant everyone every right, including the one
+    /// that changes a label, so the case does not depend on the list of the desktop it runs on.
+    /// `label_onto` and `require_no_more_on` are the functions a window station's start applies as
+    /// well, but the objects here are desktops: the case starts no station and no session.
     #[test]
     fn an_object_with_no_integrity_label_leaves_the_label_it_is_applied_to() {
         let access = "D:(A;;GA;;;WD)";
