@@ -288,6 +288,17 @@ impl Rig {
         feed_down: bool,
         edit: impl FnOnce(&kr_ipc::testing::TempHost),
     ) -> Self {
+        self.restarted_over(None, feed_down, edit).await
+    }
+
+    /// Restarts as `restarted` does, on a machine whose proxy settings are `settings` when they
+    /// are given.
+    async fn restarted_over(
+        self,
+        settings: Option<Arc<net_support::ScriptedSettings>>,
+        feed_down: bool,
+        edit: impl FnOnce(&kr_ipc::testing::TempHost),
+    ) -> Self {
         let Self {
             host,
             served,
@@ -314,9 +325,17 @@ impl Rig {
         let stopped = within("the daemon stops", Box::pin(host.shut_down())).await;
         edit(stopped.tree());
         let timer = HeldTimer::held();
+        let start = stopped.start_with_timer(Arc::clone(&timer) as _);
         let host = within(
             "the daemon starts again",
-            Box::pin(stopped.start_with_timer(Arc::clone(&timer) as _)),
+            Box::pin(async move {
+                match settings {
+                    Some(settings) => {
+                        kr_controller::testing::with_platform_settings(settings, start).await
+                    }
+                    None => start.await,
+                }
+            }),
         )
         .await;
         wait_for_the_passes(&host);
@@ -5996,6 +6015,135 @@ async fn a_document_the_host_cannot_use_leaves_the_removal_in_force() {
         .await;
     refused_for_the_removal(&rig, &phone, &record).await;
     assert!(rig.shown().await.removal_item.is_some());
+}
+
+/// What the host holds of its authority feed: the removal an answer left and the feed's own
+/// records, as the daemon wrote them down.
+macro_rules! held {
+    ($rig:expr) => {{
+        let grants = $rig.host.controller().sharing().grants();
+        (
+            grants.stored_feed_removal().expect("the removal reads"),
+            grants
+                .stored_feed()
+                .expect("the feed reads")
+                .expect("a feed"),
+        )
+    }};
+}
+
+/// KR-REQ-10.02: a platform setting this host cannot follow closes its route and costs it no
+/// record. A removal the feed answered, what it refuses and the feed's records are what an open
+/// start finds, whether the next start is closed or open; only the owner's own change of the
+/// document clears them, with its notice, as it does for an open start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_route_the_platforms_proxy_setting_closes_costs_the_host_no_removal_it_holds() {
+    let rig = Rig::start().await;
+    rig.the_owner_bounds_offline_validity();
+    let (phone, record) = rig.pairs(&[ActionRight::SessionView]).await;
+    let (_other_phone, other) = rig.pairs(&[ActionRight::SessionView]).await;
+    rig.owner_publishes(0xc1, devices(other.device_id)).await;
+    rig.until_the_carrier_is_idle().await;
+    rig.the_feed_removes_the_host().await;
+    assert!(rig.shown().await.removal_item.is_some());
+    let (removal, feed) = held!(rig);
+    assert!(removal.is_some(), "the removal is held");
+    assert!(!feed.records.is_empty(), "the feed holds a request record");
+    let origin = rig.served.origin().to_owned();
+
+    // Closed: the proxy auto-configuration script this host does not run.
+    let following = |tree: &kr_ipc::testing::TempHost| {
+        net_support::write_following_document(tree, Some(&origin), None);
+    };
+    let rig = rig
+        .restarted_over(Some(net_support::ScriptedSettings::pac()), false, following)
+        .await;
+    assert!(
+        matches!(
+            rig.host.controller().started_outbound(),
+            Ok(kr_controller::config::Outbound::Closed(_))
+        ) && rig.host.controller().startup().route_closed.is_some()
+            && rig.host.controller().startup().unusable.is_none(),
+        "the route is closed and the document is usable"
+    );
+    refused_for_the_removal(&rig, &phone, &record).await;
+    assert!(
+        rig.shown().await.removal_item.is_some(),
+        "the owner is still told"
+    );
+    let (closed_removal, closed_feed) = held!(rig);
+    assert_eq!(closed_removal, removal, "the removal is as it was");
+    assert_eq!(
+        closed_feed.records, feed.records,
+        "and so are the feed's records"
+    );
+
+    // Open, with the feed unreachable: the removal still stands, and the records are those a
+    // closed start left.
+    let direct = net_support::ScriptedSettings::of(
+        kr_controller::service::net::platform_proxy::Raw::MacOs(Default::default()),
+    );
+    let rig = rig.restarted_over(Some(direct), true, following).await;
+    refused_for_the_removal(&rig, &phone, &record).await;
+    let (open_removal, open_feed) = held!(rig);
+    assert_eq!(open_removal, removal);
+    assert_eq!(open_feed.records, closed_feed.records);
+
+    // Closed, with the owner's document now naming another feed: the removal is cleared, with its
+    // notice, and the first feed's records are dropped, as an open start does.
+    let next = serve().await;
+    let next_origin = next.origin().to_owned();
+    let rig = rig
+        .restarted_over(Some(net_support::ScriptedSettings::pac()), false, |tree| {
+            net_support::write_following_document(tree, Some(&next_origin), None);
+        })
+        .await;
+    let (cleared, after) = held!(rig);
+    let cleared = cleared.expect("the notice that clears the removal is recorded");
+    assert!(
+        cleared.origin.as_ref().is_none(),
+        "no feed removed the host now"
+    );
+    assert!(
+        cleared.notice > removal.expect("held").notice,
+        "with its notice"
+    );
+    assert!(
+        after.records.is_empty(),
+        "the first feed's records are dropped"
+    );
+}
+
+/// KR-REQ-10.02: a closed start over a document that now names no feed clears the removal with its
+/// notice and keeps the feed's records, as an open start does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_start_over_a_document_that_names_no_feed_clears_the_removal_and_keeps_the_records()
+ {
+    let rig = Rig::start().await;
+    rig.the_owner_bounds_offline_validity();
+    let (_phone, record) = rig.pairs(&[ActionRight::SessionView]).await;
+    rig.owner_publishes(0xc2, devices(record.device_id)).await;
+    rig.until_the_carrier_is_idle().await;
+    rig.the_feed_removes_the_host().await;
+    let (removal, feed) = held!(rig);
+    assert!(removal.is_some() && !feed.records.is_empty());
+
+    let rig = rig
+        .restarted_over(Some(net_support::ScriptedSettings::pac()), false, |tree| {
+            net_support::write_following_document(tree, None, None);
+        })
+        .await;
+    assert!(rig.host.controller().startup().route_closed.is_some());
+    let (cleared, after) = held!(rig);
+    assert!(
+        cleared
+            .expect("the notice is recorded")
+            .origin
+            .as_ref()
+            .is_none(),
+        "the removal is cleared"
+    );
+    assert_eq!(after.records, feed.records, "the records stay");
 }
 
 /// A request taken from one feed does not hold up another the host is pointed at: the revisions a

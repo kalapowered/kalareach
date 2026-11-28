@@ -107,7 +107,7 @@ impl Controller {
             clients.storage = held.storage;
             clients.backup_manifest = held.backup_manifest;
         }
-        if let Some(origin) = started.relay.origin() {
+        if let Some(origin) = started.served().relay.origin() {
             let origin = selected_origin(&configuration::RELAY_ORIGIN, origin)?;
             clients.relay_leases = Some(crate::relay_leases::managed_service(
                 &origin,
@@ -133,7 +133,7 @@ impl Controller {
         account: &Arc<HostAccount>,
         continuous: &Arc<dyn kr_transport::clock::ContinuousClock>,
     ) -> Option<Arc<dyn ManagedVoiceService>> {
-        let origin = started.voice.broker_origin()?;
+        let origin = started.served().voice.broker_origin()?;
         let unavailable = |reason: &dyn std::fmt::Display| {
             eprintln!("kr-controller: managed voice is not attached: {reason}");
         };

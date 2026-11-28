@@ -2196,14 +2196,20 @@ fn forget_unknown(shared: &Shared, lease: RelayLeaseId) {
 /// truncate and goes on.
 #[cfg(all(test, windows))]
 mod a_previous_holder_that_is_letting_go {
-    use super::record::{Kept, RELAY_LEASE_RECORD, Record};
+    use super::record::{RELAY_LEASE_RECORD, Record};
 
     #[test]
     fn the_open_succeeds_and_reads_what_the_previous_holder_committed() {
         let directory = tempfile::tempdir().expect("a directory");
         let database = directory.path().join(RELAY_LEASE_RECORD);
         kr_flush::release::assert_an_open_succeeds_while_a_holder_maps_the_index(&database, || {
-            Record::open(directory.path(), Kept::Nothing).map(drop)
+            Record::open_for(
+                directory.path(),
+                &crate::config::declared::Declared::default(),
+                false,
+                &[0; 32],
+            )
+            .map(drop)
         });
     }
 }

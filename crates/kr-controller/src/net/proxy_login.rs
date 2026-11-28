@@ -123,7 +123,8 @@ fn served(origin: &str) -> bool {
 /// voice broker. None when the document names none of them.
 #[must_use]
 pub fn start_target(started: &Started) -> Option<Target> {
-    let network = &started.network;
+    let sections = started.served();
+    let network = sections.network;
     let first = network
         .relay_urls()
         .first()
@@ -132,11 +133,11 @@ pub fn start_target(started: &Started) -> Option<Target> {
         .or_else(|| network.pkarr_resolver_url())
         .or_else(|| {
             [
-                started.authority.origin(),
-                started.mailbox.origin(),
-                started.relay.origin(),
-                started.storage.origin(),
-                started.voice.broker_origin(),
+                sections.authority.origin(),
+                sections.mailbox.origin(),
+                sections.relay.origin(),
+                sections.storage.origin(),
+                sections.voice.broker_origin(),
             ]
             .into_iter()
             .flatten()

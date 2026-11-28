@@ -106,6 +106,7 @@ impl Controller {
             self.sharing.host_device_id(),
             self.paths.environment_id(),
             self.started
+                .served()
                 .voice
                 .broker_origin()
                 .unwrap_or_default()

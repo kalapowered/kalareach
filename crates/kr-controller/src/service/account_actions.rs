@@ -88,9 +88,11 @@ impl Controller {
             SignInUnavailable::NotUsable
         };
         let origin = account_origin();
-        let broker = started.voice.broker_origin();
-        let managed_storage = started.storage.origin() == Some(origin.as_str());
-        let relay_is_account_service = started.relay.origin() == Some(origin.as_str());
+        // The account is built over the route's refusal when the route is closed, and keeps the
+        // scopes it is owed: it reads what the document declares, not what is served.
+        let broker = started.declared.voice.broker_origin();
+        let managed_storage = started.declared.storage.origin() == Some(origin.as_str());
+        let relay_is_account_service = started.declared.relay.origin() == Some(origin.as_str());
         let mut scopes = Vec::new();
         if broker == Some(origin.as_str()) {
             scopes.push(kr_client::services::voice::VOICE_SCOPE);
@@ -155,6 +157,7 @@ impl Controller {
 
         let managed_origin = account_origin();
         let Some(storage) = started
+            .declared
             .storage
             .origin()
             .filter(|storage| *storage != managed_origin)
