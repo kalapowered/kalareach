@@ -723,8 +723,7 @@ words. The pattern matches both ways Vitest joins titles: Vitest 5 joins them wi
 Each case in a report reads as one of four outcomes:
 
 - `passed` and `failed` are the report's own.
-- `skipped` in a file that did not fail, `todo` and any other status read ignored, with the status
-  in the reason.
+- `skipped` in a file that did not fail, and `todo`, read ignored, with the status in the reason.
 - In a file whose status is `failed`, a test the report holds as `skipped` or `pending` reads not
   run. Vitest gives the same status to a test its author skipped and to a test that a failed
   `beforeAll`, a failed hook or a failed collection stopped, so the reason says that the report
@@ -732,6 +731,11 @@ Each case in a report reads as one of four outcomes:
   ignored.
 - A test the report holds as `pending` in a file that did not fail reads not run, because the report
   holds it with no result.
+
+The reader knows the statuses that the installed reporters write: `passed` or `failed` for a file, and
+`passed`, `failed`, `pending`, `skipped` or `todo` for a test. A file or a test whose status is
+missing, is not text or is another word makes the report unreadable, and its step fails whatever its
+exit status.
 
 A file that failed with no failed test in it, which is what a failing hook or a failed collection
 leaves, adds an error to the step: the file's own message, or a sentence that says it failed and

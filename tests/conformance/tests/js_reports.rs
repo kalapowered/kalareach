@@ -278,17 +278,56 @@ fn one_test(file_status: &str, status: &str) -> Value {
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
-/// the report holds as pending reads not run, in a file that passed and in one that failed, and a
-/// test with a status the reader does not know is ignored with that word, as before.
+/// the report holds as pending reads not run, in a file that passed and in one that failed.
 #[test]
 fn a_pending_test_is_not_run_wherever_it_is() {
     for file in ["passed", "failed"] {
         let report = vitest::parse(&one_test(file, "pending"), Path::new("/r")).expect("reads");
         assert_eq!(report.cases[0].outcome, Outcome::NotRun, "{file}");
     }
-    let report = vitest::parse(&one_test("passed", "odd"), Path::new("/r")).expect("reads");
-    assert_eq!(report.cases[0].outcome, Outcome::Ignored);
-    assert!(text_of(&report.cases[0]).contains("odd"));
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a file
+/// or a test whose status is missing, is not text or is a word the installed reporters never write
+/// is refused, naming the status, and the statuses they write are read.
+#[test]
+fn a_status_the_reporters_never_write_is_refused_and_the_ones_they_write_are_read() {
+    let refused = |value: Value, what: &str| {
+        let refusal = vitest::parse(&value, Path::new("/r")).expect_err(what);
+        assert!(refusal.contains("status"), "{what}: {refusal}");
+    };
+    for odd in [
+        json!("odd"),
+        json!(""),
+        json!(3),
+        json!(null),
+        json!("Passed"),
+    ] {
+        let mut file = one_test("passed", "passed");
+        file["testResults"][0]["status"] = odd.clone();
+        refused(file, &format!("file status {odd}"));
+        let mut test = one_test("passed", "passed");
+        test["testResults"][0]["assertionResults"][0]["status"] = odd.clone();
+        refused(test, &format!("test status {odd}"));
+    }
+    let mut file = one_test("passed", "passed");
+    file["testResults"][0]
+        .as_object_mut()
+        .expect("a file")
+        .remove("status");
+    refused(file, "no file status");
+    let mut test = one_test("passed", "passed");
+    test["testResults"][0]["assertionResults"][0]
+        .as_object_mut()
+        .expect("a test")
+        .remove("status");
+    refused(test, "no test status");
+    for status in ["passed", "failed", "pending", "skipped", "todo"] {
+        for file in ["passed", "failed"] {
+            vitest::parse(&one_test(file, status), Path::new("/r"))
+                .unwrap_or_else(|why| panic!("{file} file, {status} test: {why}"));
+        }
+    }
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a

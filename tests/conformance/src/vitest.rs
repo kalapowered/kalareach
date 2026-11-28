@@ -19,6 +19,14 @@ const PENDING: &str = "the report holds it as pending, with no result";
 /// What a failed file with no failed test and no message of its own is, as an error of the report.
 const FILE_FAILED: &str = "the file failed, and the report names no failed test in it";
 
+/// The words a status holds in the message of a refusal, with a status that is not text shown as it
+/// stands.
+fn shown(status: &Value) -> String {
+    status
+        .as_str()
+        .map_or_else(|| status.to_string(), |status| format!("{status:?}"))
+}
+
 /// Reads the report at `path`, whose test files are named relative to the repository at `root`.
 ///
 /// # Errors
@@ -36,7 +44,9 @@ pub fn read(path: &Path, root: &Path) -> Result<Report, String> {
 ///
 /// # Errors
 ///
-/// Returns the field that is missing.
+/// Returns the field that is missing, or the status of a file or a test that the installed
+/// reporters do not write: a status the reader does not know could stand for a failure, so the
+/// report is refused and its step fails.
 pub fn parse(value: &Value, root: &Path) -> Result<Report, String> {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
     let mut report = Report::default();
@@ -53,7 +63,17 @@ pub fn parse(value: &Value, root: &Path) -> Result<Report, String> {
             .to_string_lossy()
             .replace('\\', "/");
         // The report marks a file failed when the file failed or any of its tests did.
-        let file_failed = file["status"].as_str() == Some("failed");
+        let file_failed = match file["status"].as_str() {
+            Some("passed") => false,
+            Some("failed") => true,
+            _ => {
+                return Err(format!(
+                    "{relative}: the status of the file, {}, is not one the reporters write \
+                     (passed, failed)",
+                    shown(&file["status"])
+                ));
+            }
+        };
         let first = report.cases.len();
         for test in file["assertionResults"]
             .as_array()
@@ -70,8 +90,16 @@ pub fn parse(value: &Value, root: &Path) -> Result<Report, String> {
                     (Outcome::NotRun, Some(STOPPED.to_owned()))
                 }
                 Some("pending") => (Outcome::NotRun, Some(PENDING.to_owned())),
-                Some(status) => (Outcome::Ignored, Some(format!("{status} in its suite"))),
-                None => (Outcome::Failed, None),
+                Some(status @ ("skipped" | "todo")) => {
+                    (Outcome::Ignored, Some(format!("{status} in its suite")))
+                }
+                _ => {
+                    return Err(format!(
+                        "{relative}: the status of a test, {}, is not one the reporters write \
+                         (passed, failed, pending, skipped, todo)",
+                        shown(&test["status"])
+                    ));
+                }
             };
             let mut titles: Vec<String> = test["ancestorTitles"]
                 .as_array()

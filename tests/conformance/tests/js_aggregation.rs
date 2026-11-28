@@ -385,6 +385,80 @@ fn two_titles_at_one_line_pair_normally_and_two_keys_for_one_test_make_one_recor
     );
 }
 
+/// The step of the companion that a command which copies `report` to its output and exits 0 made of
+/// it: the step's own execution, run in a scratch root.
+#[cfg(unix)]
+fn executed_over(report: &serde_json::Value) -> Executed {
+    let root = tempfile::tempdir().expect("a root");
+    let canonical = std::fs::canonicalize(root.path()).expect("its path");
+    let evidence = tempfile::tempdir().expect("an evidence directory");
+    let output = evidence.path().join("report.json");
+    let source = root.path().join("source.json");
+    std::fs::write(&source, report.to_string()).expect("a report to copy");
+    let mut step = companion_step();
+    step.command = vec![
+        "cp".to_owned(),
+        source.to_string_lossy().into_owned(),
+        output.to_string_lossy().into_owned(),
+    ];
+    step.output = Some(output.to_string_lossy().into_owned());
+    step.directory = String::new();
+    let lister = PathBuf::from("/nonexistent/lister");
+    let place = kr_conformance::run::Place {
+        root: &canonical,
+        directory: &canonical,
+        evidence: evidence.path(),
+        environment: &[],
+        lister: &lister,
+        deadline: None,
+    };
+    kr_conformance::run::execute(&step, 1, &place, &[])
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// report whose file or test status the reader does not know fails its step although the command
+/// exited 0, and the keyed test the report holds as passed reads failed, naming the report, where
+/// the same report with a status the reporters write passes.
+#[cfg(unix)]
+#[test]
+fn a_report_with_an_unknown_status_fails_its_step_and_its_tests_though_the_command_exits_0() {
+    let report = |file: &str, test: &str| {
+        let name = format!("{PACKAGE}/src/forms.test.ts");
+        serde_json::json!({ "testResults": [{
+            "name": name, "status": file, "message": "",
+            "assertionResults": [{
+                "ancestorTitles": [], "title": "t", "status": test,
+                "location": { "line": 3, "column": 3 }
+            }]
+        }] })
+    };
+    let ran_well = executed_over(&report("passed", "passed"));
+    assert_eq!(ran_well.exit, Some(0));
+    assert!(ran_well.error.is_none(), "{ran_well:?}");
+    let well = assembled(&[(3, "t")], &[ran_well]);
+    assert_eq!(well.identifiers[ROW].tests[0].outcome, Outcome::Passed);
+    for (file, test) in [("passed", "odd"), ("odd", "passed")] {
+        let odd = executed_over(&report(file, test));
+        assert_eq!(odd.exit, Some(0), "{file} {test}");
+        assert!(
+            odd.error
+                .as_deref()
+                .is_some_and(|why| why.contains("status")),
+            "{file} {test}: {odd:?}"
+        );
+        assert!(odd.js.is_none(), "{file} {test}");
+        let document = assembled(&[(3, "t")], &[odd]);
+        let identifier = &document.identifiers[ROW];
+        assert_eq!(
+            identifier.tests[0].outcome,
+            Outcome::Failed,
+            "{file} {test}"
+        );
+        assert_eq!(identifier.counts.failed, 1, "{file} {test}");
+        assert_eq!(document.summary.failed_steps, [1], "{file} {test}");
+    }
+}
+
 /// The outcome and the flag of each test of the identifier, in its order.
 fn outcomes_and_flags(document: &Document) -> Vec<(Outcome, bool)> {
     document.identifiers[ROW]
