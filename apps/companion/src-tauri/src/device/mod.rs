@@ -947,8 +947,9 @@ impl Device {
 
     /// Takes the attempt's task, aborts it and gives it to a new owner, or joins the owner that
     /// already ends it. Under one hold of the running record, so the task is taken and the mark set
-    /// at the same instant; the owner is made before it is spawned, so a stop dropped before its
-    /// first poll still leaves a guard that tells an outcome.
+    /// at the same instant; the owner is made before it is spawned, so an owner future dropped
+    /// before its first poll still leaves a guard that tells an outcome. A stop dropped before its
+    /// first poll does nothing: it has taken nothing and set no mark.
     fn end_attempt(self: &Arc<Self>) -> watch::Receiver<Option<Ended>> {
         let mut running = lock(&self.running);
         if let Some(over) = &running.ending {
