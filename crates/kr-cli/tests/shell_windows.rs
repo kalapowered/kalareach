@@ -722,6 +722,12 @@ async fn ctrl_d_with_text_in_the_buffer_is_the_editors_own_on_windows() {
     let attachments = attached(&managed, &created).await;
     terminal.type_bytes(b"kr-text").await;
     terminal.type_bytes(&[0x04]).await;
+    // The editor puts the key into the line as it does an unbound one and draws it, so the line shows
+    // that the key has been handled. A Ctrl+c that arrives while the key's handler still runs is
+    // lost, and the next line would join this one.
+    terminal
+        .shown("^D", "the editor put the key into the line")
+        .await;
     // Ctrl+c ends the line the key was typed into, and the next line is the first the shell runs.
     terminal.type_bytes(&[0x03]).await;
     back_at_the_prompt(&mut terminal, "after-text").await;
@@ -765,15 +771,16 @@ async fn ctrl_d_is_bound_to_the_detach_decision_in_a_managed_session() {
     terminal
         .type_line(
             "Write-Output ('kr-' + 'bound-' + (Get-PSReadLineKeyHandler -Bound | \
-             Where-Object { $_.Key -eq 'Ctrl+d' }).Function)",
+             Where-Object { $_.Key -eq 'Ctrl+d' }).Function + '-' + 'end')",
         )
         .await;
-    terminal
-        .shown(
-            "kr-bound-KalaReachDetach",
-            "the editor lists the module's decision on Ctrl+d",
-        )
+    let shown = terminal
+        .shown("-end", "the editor lists what stands on Ctrl+d")
         .await;
+    assert!(
+        shown.contains("kr-bound-KalaReachDetach-end"),
+        "the editor does not list the module's decision on Ctrl+d:\n{shown}"
+    );
     drop(terminal);
     close_session(&managed, &created).await;
 }
