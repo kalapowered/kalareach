@@ -80,6 +80,7 @@ impl Controller {
             self.hard_limits(),
             crate::desktop::default_profile(&self.desktop().await.0),
             workers,
+            &self.started.followed,
         )
     }
 
