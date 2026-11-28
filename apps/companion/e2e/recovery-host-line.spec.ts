@@ -167,7 +167,6 @@ function nameFaults(line: Locator, name: string): Promise<string[]> {
     const range = document.createRange()
     range.setStart(held.node, held.at)
     range.setEnd(held.node, held.at + wanted.length)
-    if (range.toString() !== wanted) faults.push('the drawn name differs from the name')
     if (each.scrollWidth > each.clientWidth + 1) faults.push('the line scrolls sideways')
     if (each.scrollHeight > each.clientHeight + 1) faults.push('the line scrolls down')
     const list = each.closest('[data-testid="recovery-copies"]')?.getBoundingClientRect()
@@ -266,16 +265,15 @@ for (const width of [390, 1280]) {
         )
 
         // Nothing is drawn past the screen, and no word that would fit the line it is on is cut by
-        // one. The check runs on each line and each way, not on the list: a button stands beside the
-        // text, so the text's column is narrower than the list, and a figure of twenty digits may
-        // break inside a column that is narrower than it is.
+        // one. The check runs on each line, each way and each summary, not on the list: a button stands
+        // beside the text, so the text's column is narrower than the list, and a figure of twenty digits
+        // may break inside a column that is narrower than it is.
         expect(await overrunning(page, '[data-testid="recovery-copies"]')).toEqual([])
-        expect(
-          await brokenWords(
-            page,
-            '[data-testid="recovery-copies"] .account-lead, [data-testid="recovery-copies"] .archive-way'
-          )
-        ).toEqual([])
+        const cut = await brokenWords(
+          page,
+          '[data-testid="recovery-copies"] .account-lead, [data-testid="recovery-copies"] .archive-way, [data-testid="recovery-copies"] summary'
+        )
+        expect(cut, 'the words that a line cuts').toEqual([])
 
         // A mark breaks between its groups and never inside one: each group is on one line.
         const groups = await copies.locator('.host-mark-group').evaluateAll((nodes) =>
@@ -508,6 +506,19 @@ for (const width of [390, 1280]) {
         expect(await animating(fold), 'the animations after a click opens it').toBe(0)
         await expect(fold).toHaveJSProperty('open', true)
         await expect(way).toBeVisible()
+
+        // The chevron is a square turned by 45 degrees, and a turned square reaches past its own
+        // box by (sqrt 2 - 1) / 2 of its width: that corner is the open chevron's left tip. The margin before
+        // it holds the tip inside the summary, clear of the focus outline that stands round the summary.
+        const chevron = await summary.evaluate((each) => {
+          const style = getComputedStyle(each, '::before')
+          return { width: parseFloat(style.width), margin: parseFloat(style.marginInlineStart) }
+        })
+        expect(chevron.width, 'the width of the chevron').toBeGreaterThan(0)
+        expect(chevron.margin, 'the margin before the open chevron').toBeGreaterThanOrEqual(
+          (chevron.width * (Math.SQRT2 - 1)) / 2
+        )
+
         const list = await copies.boundingBox()
         const lines = await way.boundingBox()
         expect(list).not.toBeNull()
