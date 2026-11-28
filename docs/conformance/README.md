@@ -704,6 +704,81 @@ has rows. Each is recorded under the title the run gave it, with a command that 
 Rows that share a title are told apart by their place among the rows with that title, and the
 command that selects the title runs them all.
 
+### What a Vitest step reports
+
+A step with the `vitest` reading runs the tests of one package, which `package` names. Two keys are
+optional. `config` is the configuration file the step runs with, relative to the package. `covers`
+lists patterns, relative to the repository, for the files whose tests that configuration runs (`*`
+stands for one path component and `**` for any number); a step that names none covers its package's
+directory. A package that Vitest runs under two configurations has a step for each, and a test belongs
+to every step whose `covers` match its file.
+
+The report reads a step's output as Vitest's JSON report, which needs `--includeTaskLocation`, so
+each test has its file, the line its call starts on and its titles as the run gave them. A test's
+`command` is `pnpm --dir <package> exec vitest run [--config <config>] <file> -t <pattern>`. It
+carries the `--config` of the step whose report holds the test, and leaves out the reporter's own
+words. The pattern matches both ways Vitest joins titles: Vitest 5 joins them with ` > `, and Vitest
+4 with a space.
+
+Each case in a report reads as one of four outcomes:
+
+- `passed` and `failed` are the report's own.
+- `skipped` in a file that did not fail, `todo` and any other status read ignored, with the status
+  in the reason.
+- In a file whose status is `failed`, a test the report holds as `skipped` or `pending` reads not
+  run. Vitest gives the same status to a test its author skipped and to a test that a failed
+  `beforeAll`, a failed hook or a failed collection stopped, so the reason says that the report
+  cannot tell the two apart. A test its author skipped in such a file therefore reads not run, never
+  ignored.
+- A test the report holds as `pending` in a file that did not fail reads not run, because the report
+  holds it with no result.
+
+A file that failed with no failed test in it, which is what a failing hook or a failed collection
+leaves, adds an error to the step: the file's own message, or a sentence that says it failed and
+names no failed test when the message is empty. A step whose report holds an error has failed, and
+the cases it holds still count. A report that holds no test and no error is no report: its
+step fails with `the report holds no test`.
+
+Vitest's report has no field for a retry, so no Vitest report sets `flaky`. A test that passed on a
+second attempt reads passed, with no flag. Only Playwright's report sets it. A reason with the word
+"flaky" in it does not count.
+
+A case's key is its file, its line, its titles and its project (Vitest has none). Cases with
+different keys pair across steps by key. Cases that share a key in one step are numbered in the
+report's order, and the name of each ends with its place (`row 2 of the 3 with this title`). Across
+steps the report never pairs such cases by their place in the list. Equal counts show no
+correspondence: a configuration that reports its first row passed and its second ignored cannot be
+matched to one that reports them the other way round, and a row that never passed would read passed.
+Two steps' cases pair only when both give the same `identity` token, which a tool supplies when it
+has a stable identifier for each case, and Vitest has none. The rows stay separate. Each is a test
+with one run, its name ends with the number of its step, and its reason says `rows of this title
+could not be paired across steps`. A table of tests with equal titles that two configurations both
+report shows twice as many records as it has rows.
+
+A keyed test has one run for each step with a readable report that holds it, and the outcomes
+combine as for any test. When another step's readable report holds the test, a step that covers it
+and whose report lacks it adds no run, and neither does a step that never started or left no
+readable report. With two configurations each lacks the other's tests, and that counts against
+neither. A step with no readable report is still a failed step and fails the run.
+
+When no readable report holds the test, each step that covers it adds one run, and the outcomes
+combine as for any test, with failed before not run:
+
+1. A step that never started is not run, and its reason comes first: a set-up step it names failed
+   (see "How a step runs"), or its budget was spent (see "Time limits").
+2. Any other step that left no readable report is failed, with its error. That holds for
+   a non-zero exit with no file, an exit 0 with no file, a file that is not JSON or not a Vitest
+   report, an empty report, and a step that stopped before its command because a variable in its
+   `needs` is not set.
+3. A step whose report is readable and lacks the test is not run, with `the step's report did not
+   hold this test`.
+
+Each reason begins with the step's number when more than one step covers the test. A test that one
+step attempted and could not read reads failed even when another step never started. A test that no
+step covers is not run, with the reason of the first selected group that has a Vitest step and runs
+nothing on this platform (its `[[group_absent]]` entry) or, when there is none, the plan's
+`[unrun] typescript` text.
+
 ### Tests another toolchain builds
 
 | Files | Where they run |
@@ -771,7 +846,7 @@ Each keyed test has one outcome on this platform:
 | `passed` | A step ran it and it passed |
 | `failed` | A step ran it and it failed, or the run of its binary could not be read, and the reason says why |
 | `ignored` | Every step that listed it left it out, with the reason its `#[ignore]` gives |
-| `not_run` | No step of this run ran it here: a step's own flags left it out, no step of the selection covers its target, no selected group runs its target on this platform, another platform's report runs its lane, the step that built it failed before a run of it could be read, or it returned early and said why. The reason says which |
+| `not_run` | No step of this run ran it here: a step's own flags left it out, no step of the selection covers its target, no selected group runs its target on this platform, another platform's report runs its lane, the step that built it failed before a run of it could be read, it returned early and said why, or it is a TypeScript test whose step never started, whose report lacks it, or whose file failed before it ran. The reason says which |
 | `not_built` | A step ran its target and this platform's build of it has no such test, or a Playwright test, which only the landing workflow's companion job builds |
 | `known_difference` | It ran and held what the profile defines, and it recorded that the application it is about reads the same thing differently |
 
@@ -814,7 +889,8 @@ run lends the result no figures.
 The result's schema is `kalareach.conformance/1`, and this section is where it is stated for every
 KalaReach repository that publishes conformance results. Fields whose value would be empty or absent
 are left out of a test's record: `reason`, `command`, `needs` and `known_differences`, and an
-identifier's `references` and `figures`.
+identifier's `references` and `figures`. A flag that is false and a count that is zero are left
+out too: `flaky` on a run and on a test, and in the counts.
 
 ```json
 {
@@ -884,6 +960,9 @@ identifier's `references` and `figures`.
 | `tests[].keyed_by` | `attached_comment`, `comment_inside`, `test_name`, `section_comment`, `called_function`, `module_comment`, `case_table`, `title` or `file_comment` |
 | `tests[].command` | A POSIX shell line that runs the test with the build of the step it comes from; what else it runs is in "Which tests a step covers" |
 | `tests[].runs` | Each step that listed the test and what it came to there |
+| `tests[].runs[].flaky` | `true` when the run passed after a failed attempt. A reason that says "flaky" does not set it |
+| `tests[].flaky` | `true` when any run of the test is flaky |
+| `counts.flaky`, `summary.tests.flaky` | The number of tests with a flaky run, whatever each came to in the end |
 | `references` | Mentions that key no test, with what they are on |
 | `figures` | The figures the identifier's measurements recorded in this run |
 | `failures_outside_identifiers` | Tests that failed in a step and name no identifier; any one fails the run |
