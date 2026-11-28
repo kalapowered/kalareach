@@ -17,7 +17,7 @@ import { usePairedFiles } from '../../src/mobile/usePairedFiles'
 import type { AccountView } from '../../src/model/account'
 import { startDraft, type DraftAttachment } from '../../src/model/drafts'
 import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
-import { FILES_OF_EARLIER_SIGN_IN_REMOVED, SIGN_IN_AGAIN } from '../../src/model/transfer-words'
+import { FILES_OF_EARLIER_SIGN_IN_REMOVED, KEPT_FOR_ITS_ACCOUNT, SIGN_IN_AGAIN } from '../../src/model/transfer-words'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const RIGHTS = ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'] as const
@@ -248,6 +248,33 @@ describe('files picked on the phone, when the account changes before their turn'
       listed.mockRestore()
       reading.mockRestore()
     }
+  })
+
+  it('shows nothing when the application answers the earlier file’s call that the file is kept, after the account changed and the next file began', async () => {
+    const { port, controls, person, input, uploads } = await opened()
+    const open = port.uploadsOpen.bind(port)
+    const listed = vi.spyOn(port, 'uploadsOpen')
+    await person.upload(input, new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }))
+    await waitFor(() => {
+      expect(controls.pairedUploads.started).toHaveLength(1)
+    })
+    const first = controls.pairedUploads.started[0]?.key ?? ''
+    // The application lists the uploads of the account in force only, as native code does.
+    listed.mockImplementation(async (mark) => (await open(mark)).filter((each) => each.key !== first))
+    controls.account.set(signedIn('aa'))
+    expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
+    await person.upload(input, new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' }))
+    await waitFor(() => {
+      expect(controls.pairedUploads.started).toHaveLength(2)
+    })
+    controls.pairedUploads.refuseRetaining(first, { code: 'PERMISSION_DENIED', message: KEPT_FOR_ITS_ACCOUNT })
+    // Long enough for the answer to reach the page and, were it to show anything, to show it.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByText(/one\.pdf/)).toBeNull()
+    expect(screen.queryByText(/was not sent/)).toBeNull()
+    expect(screen.getByText('two.pdf')).toBeInTheDocument()
+    expect([...uploads.snapshot().values()].map((row) => row.name)).toEqual(['two.pdf'])
+    listed.mockRestore()
   })
 
   it('takes the card of a file whose read failed before the account changed off the composer, with its name and size', async () => {

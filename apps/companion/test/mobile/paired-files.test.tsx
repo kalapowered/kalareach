@@ -256,6 +256,20 @@ describe('a file picked on a phone paired with a host', () => {
     expect(screen.queryByTestId('m-upload')).toBeNull()
   })
 
+  it('leaves a file the application keeps for its account as it is when its call is answered with that: no failure, no announcement, and the next file goes on', async () => {
+    const { controls, person } = await open()
+    await pick(person)
+    const key = await started(controls)
+    controls.pairedUploads.refuseRetaining(key, { code: 'PERMISSION_DENIED', message: words.KEPT_FOR_ITS_ACCOUNT })
+    // Long enough for the answer to reach the page and, were it to say anything, to say it.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByText(/was not sent/)).toBeNull()
+    expect(document.querySelector('[data-upload="failed"]')).toBeNull()
+    await pick(person, 'second.pdf', 5)
+    await started(controls, 2)
+    expect(controls.pairedUploads.started.map((each) => each.name)).toEqual(['report.pdf', 'second.pdf'])
+  })
+
   it('refuses a file over the hand-over bound by its name and size, and starts nothing', async () => {
     const { controls, person } = await open()
     const big = new File([new Uint8Array(1)], 'film.mov', { type: 'video/quicktime' })

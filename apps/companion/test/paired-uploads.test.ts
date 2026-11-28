@@ -47,6 +47,7 @@ describe("the application's sentences are the ones the page recognises and shows
     ['open_transfers.rs', 'KEY_IN_USE', words.KEY_IN_USE],
     ['open_transfers.rs', 'UNRECOVERABLE', words.UNRECOVERABLE],
     ['open_transfers.rs', 'CANCELLED', words.CANCELLED_BEFORE_SENT],
+    ['open_transfers.rs', 'KEPT_FOR_ITS_ACCOUNT', words.KEPT_FOR_ITS_ACCOUNT],
     ['open_transfers.rs', 'NO_OPEN_UPLOAD', words.NO_OPEN_UPLOAD],
     ['paired_drafts.rs', 'GONE', words.DRAFT_GONE],
     ['paired_drafts.rs', 'GONE_FOR_TEXT', words.DRAFT_GONE_FOR_TEXT],
@@ -92,6 +93,8 @@ describe('what each refusal means to the person, and the words it is shown in', 
     [host('PERMISSION_DENIED', words.CANCELLED_BEFORE_SENT), 'cancelled', 'This file was cancelled before it was sent in full'],
     [host('PERMISSION_DENIED', words.TOO_MANY_OPEN), 'too-many', words.sentence(words.TOO_MANY_OPEN)],
     [host('PERMISSION_DENIED', words.DRAFT_GONE), 'gone', words.sentence(words.DRAFT_GONE)],
+    // A file the application keeps for the account it was picked under is neither cancelled nor a right the device lacks.
+    [host('PERMISSION_DENIED', words.KEPT_FOR_ITS_ACCOUNT), 'held-for-account', words.sentence(words.KEPT_FOR_ITS_ACCOUNT)],
     // The application's other refusals come with the code of a missing right, and are not read as one.
     [host('PERMISSION_DENIED', words.CANNOT_RESUME), 'other', words.sentence(words.CANNOT_RESUME)],
     [host('PERMISSION_DENIED', words.KEY_IN_USE), 'other', words.sentence(words.KEY_IN_USE)],

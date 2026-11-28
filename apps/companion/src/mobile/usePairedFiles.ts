@@ -297,6 +297,9 @@ export function usePairedFiles({
           // Whatever the failure, once the account changed the earlier sign-in's file shows nothing:
           // not its row, its name or its size, and no announcement.
           if (isReset(failure) || moved()) return
+          // The application keeps the file for the account it was picked under and answered this call
+          // before the page's own reset: nothing failed, so the card stays and nothing is announced.
+          if (refusalOf(failure).kind === 'held-for-account') return
           settle({ upload: 'failed' })
           if (removed.current.has(key)) return
           // The web view would not give the file up: nothing was handed over, and the card says so

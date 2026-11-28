@@ -31,6 +31,14 @@ export const KEY_IN_USE = 'an upload with that transfer key is open already'
 /** What the command that waited for an upload is told when the person cancelled it. */
 export const CANCELLED_BEFORE_SENT = 'this file was cancelled before it was sent in full'
 
+/**
+ * What the command that waited for an upload is told when another account is signed in and the file
+ * stays kept for the account it was picked under: it is not cancelled, and the application sends it
+ * on only if that account reaches the host again. Written in `open_transfers.rs`.
+ */
+export const KEPT_FOR_ITS_ACCOUNT =
+  'this file is kept for the account it was picked under, and is not sent while another account is signed in'
+
 /** A cancel of an upload that is already published. */
 export const PUBLISHED_AND_KEPT =
   'this file was already sent in full and the host keeps it: it was not cancelled'
@@ -113,6 +121,7 @@ export function sentence(words: string): string {
 /** What kind of refusal an upload or a bind met. */
 export type RefusalKind =
   | 'cancelled'
+  | 'held-for-account'
   | 'too-many'
   | 'gone'
   | 'earlier-host'
@@ -130,6 +139,7 @@ export interface Refusal {
 
 const APPLICATION_WORDS: readonly (readonly [string, RefusalKind])[] = [
   [CANCELLED_BEFORE_SENT, 'cancelled'],
+  [KEPT_FOR_ITS_ACCOUNT, 'held-for-account'],
   [TOO_MANY_OPEN, 'too-many'],
   [DRAFT_GONE, 'gone'],
   [DRAFT_GONE_FOR_TEXT, 'gone'],
