@@ -241,7 +241,11 @@ pub(super) fn plan(
     let edited = [
         vec!["-replace", "name", "-string", PROFILE_NAME],
         vec!["-replace", "CommandString", "-string", command_text],
-        vec!["-replace", "RunCommandAsShell", "-bool", "true"],
+        // The key is the "Run inside shell" box turned off when it is true: Terminal then runs the
+        // command in place of the shell and splits it at white space, reading no quote, so a path
+        // with a space is cut in two. False has the person's login shell read the command, and the
+        // command's own `exec` puts the program in place of that shell.
+        vec!["-replace", "RunCommandAsShell", "-bool", "false"],
     ]
     .into_iter()
     .try_fold(copy, |list, edit| {

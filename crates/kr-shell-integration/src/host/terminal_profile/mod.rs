@@ -718,7 +718,7 @@ pub fn plan(
                 Some(_) => return Err(ProfileError::RecordedOtherwise(terminal)),
                 None => None,
             };
-            let plan = apple::plan(home, &words::shell_words(command), earlier)?;
+            let plan = apple::plan(home, &words::exec_words(command), earlier)?;
             Ok(Plan {
                 terminal,
                 command: command.to_vec(),

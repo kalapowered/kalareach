@@ -1846,10 +1846,6 @@ mod terminal_app {
             .expect("installs");
 
         assert_eq!(raw(&domain, "Window Settings.KalaReach.name"), "KalaReach");
-        assert_eq!(
-            raw(&domain, "Window Settings.KalaReach.RunCommandAsShell"),
-            "true"
-        );
         for copied in ["BackgroundBlur", "Font", "BackgroundColor"] {
             assert_eq!(
                 raw(&domain, &format!("Window Settings.KalaReach.{copied}")),

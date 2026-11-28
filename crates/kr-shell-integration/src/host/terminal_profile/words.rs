@@ -5,6 +5,8 @@
 //! emulator's parse of the command string, which is here. Single quotes keep every character
 //! literal to the parsers that read a shell's words (Konsole's, iTerm2's, GNOME's
 //! `g_shell_parse_argv`, and a shell itself), and Windows has its own rules for a command line.
+//! Terminal splits a command it runs in place of the shell at white space and reads no quote, so
+//! its profile has a shell read the command instead.
 
 use crate::contract::qualification::ShellKind;
 use crate::host::quoting::quote;
@@ -17,6 +19,14 @@ pub fn shell_words(vector: &[String]) -> String {
         .map(|word| quote(ShellKind::Bash, word))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The vector as the line a login shell reads to run the program in place of itself: `exec`, then
+/// the words of [`shell_words`], so the shell's own parse of the quotes gives the program's path
+/// whole and the program replaces the shell.
+#[must_use]
+pub fn exec_words(vector: &[String]) -> String {
+    format!("exec {}", shell_words(vector))
 }
 
 /// The vector as one Windows command line, quoted the way the standard argument parser of a
