@@ -1410,8 +1410,50 @@ textarea::placeholder {
 
 /*
  * The way that exists when a host's report keeps an archive back, beneath the line that says so. It
- * is three sentences, so it sits a little apart from the line and wraps at any text size.
+ * is three sentences, so it is folded under a summary that names it, closed until the person asks,
+ * and wraps at any text size once it is open. The summary is a control the size of a finger, with a
+ * chevron that turns when the fold opens; it does not move, since a person opens it seldom and at
+ * once.
  */
+.archive-way-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-block-size: var(--target);
+  color: var(--accent);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  list-style: none;
+}
+
+.archive-way-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.archive-way-fold > summary::before {
+  content: '';
+  flex: none;
+  box-sizing: border-box;
+  inline-size: 0.5em;
+  block-size: 0.5em;
+  border-style: solid;
+  border-color: currentcolor;
+  border-width: 0 0.125em 0.125em 0;
+  transform: rotate(-45deg);
+}
+
+.archive-way-fold[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.archive-way-fold > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
 .archive-way {
   margin: var(--gap-1) 0 0;
   line-height: 1.45;

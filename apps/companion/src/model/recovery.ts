@@ -299,6 +299,9 @@ export function describeRestoreCommand(archive: RecoveryArchive): string | null 
   return `On a host computer, kr backup restore restores under the recovery bundle's own record only, and it does not use what ${short} reported. It checks the publication's writer and signature, the hashes of the manifest and of every object, and the bundle's record; with --accept-older N it restores that one older generation. When you confirm its plan it writes the files, then records the generation it restored in the bundle.`
 }
 
+/** The summary of the fold that holds the way beneath an archive: it says what the way is for. */
+export const RESTORE_WAY_SUMMARY = 'Restore on a host computer'
+
 /* ---- The settings saved with the recovery bundle ---------------------------------------------- */
 
 /** Why the settings are not in the bundle yet, said after "Settings are not saved yet:". */

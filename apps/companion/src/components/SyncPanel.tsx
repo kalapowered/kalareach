@@ -56,6 +56,7 @@ import {
   RESTORE_HELP,
   RESTORE_SOURCES,
   RESTORE_TITLE,
+  RESTORE_WAY_SUMMARY,
   SAVE_SETTINGS_AGAIN,
   SETTLE_HELP,
   SYNC_SERVICE_HELP,
@@ -105,7 +106,9 @@ interface Finished {
 
 /**
  * What the list of offline copies says of one archive: its line, and, when a host's report keeps the
- * archive back, the way that exists beneath it. A host's mark stays in groups on the line.
+ * archive back, the way that exists beneath it, folded under a summary: the way is a second path
+ * that most people never take, and at a large text size it is longer than the line it follows. A
+ * host's mark stays in groups on the line.
  */
 function ArchiveWords({ archive }: { readonly archive: RecoveryArchive }): ReactElement {
   const way = describeRestoreCommand(archive)
@@ -115,9 +118,12 @@ function ArchiveWords({ archive }: { readonly archive: RecoveryArchive }): React
         <WithMark text={describeArchive(archive)} mark={archive.host?.mark ?? null} />
       </p>
       {way === null ? null : (
-        <p className="small muted archive-way" data-testid={`recovery-way-${archive.archive_id}`}>
-          {way}
-        </p>
+        <details className="archive-way-fold">
+          <summary>{RESTORE_WAY_SUMMARY}</summary>
+          <p className="small muted archive-way" data-testid={`recovery-way-${archive.archive_id}`}>
+            {way}
+          </p>
+        </details>
       )}
     </>
   )

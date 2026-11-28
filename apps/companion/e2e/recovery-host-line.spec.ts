@@ -199,6 +199,10 @@ for (const width of [390, 1280]) {
         await expect(copies).toContainText('a host that this device no longer lists')
         await expect(copies.locator('.archive-way')).toHaveCount(3)
 
+        // Each way is folded under its summary: open the three, so that the checks below read them too.
+        for (const summary of await copies.locator('details > summary').all()) await summary.click()
+        await expect(copies.locator('details[open]')).toHaveCount(3)
+
         // No line gives a reason it must not: no second claimant, no advice to forget a host.
         await expect(copies).not.toContainText(
           /two claimants|second host that reports|forget|has lost/i
