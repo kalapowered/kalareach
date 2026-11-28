@@ -306,6 +306,42 @@ describe('a file picked on a phone paired with a host', () => {
     }
   })
 
+  it('shows a waiting file as being read when its own read begins, not as waiting for the one before it', async () => {
+    let finishRead: () => void = () => undefined
+    const slow = new Promise<ArrayBuffer>((resolve) => {
+      finishRead = () => {
+        resolve(new ArrayBuffer(4))
+      }
+    })
+    const reading = vi
+      .spyOn(File.prototype, 'arrayBuffer')
+      .mockImplementation(function (this: File) {
+        return this.name === 'two.pdf' ? slow : Promise.resolve(new ArrayBuffer(this.size))
+      })
+    try {
+      const { controls, person } = await open()
+      await person.upload(filesInput(), [
+        new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
+        new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
+      ])
+      const first = await started(controls)
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+      act(() => {
+        controls.pairedUploads.finish(first)
+      })
+      await waitFor(() => {
+        expect(readNames(reading)).toEqual(['one.pdf', 'two.pdf'])
+      })
+      // The read of the second file has begun and has not ended: the file is being read.
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Checking with the host')
+      expect(controls.pairedUploads.started).toHaveLength(1)
+      finishRead()
+      await started(controls, 2)
+    } finally {
+      reading.mockRestore()
+    }
+  })
+
   it('does not read a file the person cancelled while it waited for the one before it', async () => {
     const reading = vi.spyOn(File.prototype, 'arrayBuffer')
     try {

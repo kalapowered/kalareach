@@ -266,6 +266,9 @@ export function usePairedFiles({
           settle({ upload: 'failed' })
           return Promise.resolve()
         }
+        // Its turn has come and the read begins: the file no longer waits, and the card shows it is
+        // being read, as a file that waited for none does.
+        uploads.forget(key)
         return ask(() => readHanded(file, picked.name, surface))
         .then(async (handed) => {
           still()
