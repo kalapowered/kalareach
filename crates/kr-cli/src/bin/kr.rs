@@ -169,7 +169,9 @@ fn say_restart(restart: Option<&Shown>) {
 }
 
 /// Whether a package manager's `kr` runs `command` as the store's copy of the release that is
-/// current: the commands a person reaches for when the release in the prefix is the trouble.
+/// current: the commands a person reaches for when the release in the prefix is the trouble, and
+/// the automatic update and the policy command, which read the host's policy before any release is
+/// switched to.
 #[cfg(unix)]
 fn recovers_from_the_prefix(command: &Command) -> bool {
     matches!(
@@ -177,6 +179,11 @@ fn recovers_from_the_prefix(command: &Command) -> bool {
         Command::Host(kr_cli::cli::HostArguments {
             command: HostCommand::Rollback(_) | HostCommand::Versions,
         }) | Command::Doctor(_)
+    ) || matches!(
+        command,
+        Command::Host(kr_cli::cli::HostArguments {
+            command: HostCommand::Update(update),
+        }) if update.automatic || update.policy.is_some()
     )
 }
 
@@ -202,8 +209,10 @@ async fn run(cli: Cli) -> Result<Completion> {
     // admitted there by its first command. Installing it by hand is a command of its own. The
     // commands that recover from a release the current one refuses admit nothing: they run as the
     // store's copy of the release that is current, which starts its own library, so they are handed
-    // over before this copy checks its own. When the store has no release to hand them to, they go
-    // on as this copy.
+    // over before this copy checks its own. So do the automatic update and the policy command: the
+    // host's policy is read before any release is switched to, and a newer release a package
+    // manager put down is not one that a run under a manual policy may switch to. When the store has
+    // no release to hand them to, they go on as this copy.
     #[cfg(unix)]
     let unadmitted = kr_cli::update::admit::unadmitted();
     #[cfg(unix)]

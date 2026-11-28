@@ -842,6 +842,67 @@ fn a_refused_release_does_not_hold_back_the_commands_that_recover() {
     );
 }
 
+/// KR-REQ-26.09: the automatic update and the policy command run as the `kr` of the release that is
+/// current, and a newer release that a package manager put in its prefix is not admitted first: the
+/// host's policy is read before any release is switched to, so a manual policy leaves the host on
+/// the release it is on.
+#[test]
+fn a_package_managers_newer_kr_does_not_switch_the_host_before_the_policy_is_read() {
+    let home = Home::new();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let first = home.prefix("Cellar", &one);
+    assert!(home.first_command(&kr(&first)).0.status.success());
+    let second = home.prefix("Cellar", &two);
+    let stays = |what: &str| {
+        assert_eq!(
+            home.store.current().expect("reads"),
+            Some(one.name().clone()),
+            "{what}: the host is on its own release"
+        );
+        assert!(
+            !home.store.release_directory(two.name()).exists(),
+            "{what}: the release in the prefix was admitted"
+        );
+    };
+
+    // No document: the policy is manual, and the run does nothing.
+    let skipped = home.run(&kr(&second), &["--json", "host", "update", "--automatic"]);
+    assert!(skipped.status.success(), "{}", said(&skipped));
+    let shown: Value = serde_json::from_slice(&skipped.stdout).expect("a document");
+    assert!(
+        shown["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("update policy is manual")),
+        "{shown}"
+    );
+    stays("an automatic run with no document");
+
+    // The policy command is the store's `kr`'s too.
+    let chosen = home.run(&kr(&second), &["host", "update", "--policy", "manual"]);
+    assert!(chosen.status.success(), "{}", said(&chosen));
+    stays("the policy command");
+
+    // A document that says automatic, on a host a package manager keeps: the store's `kr` refuses.
+    let path = home.host.tree.environment().state_dir().join("config.json");
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+    let document = serde_json::json!({
+        "level": 8,
+        "updates": { "policy": "automatic", "source": "https://updates.example/channel" },
+    });
+    std::fs::write(&path, serde_json::to_vec(&document).expect("a document")).expect("written");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .expect("a mode");
+    let refused = home.run(&kr(&second), &["host", "update", "--automatic"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
+    assert!(
+        said(&refused).contains("package manager"),
+        "{}",
+        said(&refused)
+    );
+    stays("an automatic run on a host a package manager keeps");
+}
+
 /// KR-REQ-26.03: an update that fails once it has staged the release is refused once. The release
 /// is not offered again at each command, which would repack it and fail again.
 #[test]

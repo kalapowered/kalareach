@@ -33,7 +33,10 @@
 //! nothing of the host (`--help`, `--version`, a mistake in the arguments) do none of this. Nor do
 //! the commands a person reaches for when the release in the prefix is the trouble (`kr host
 //! rollback`, `kr host versions` and `kr doctor`): they run as the store's copy of the release that
-//! is current ([`run_as_current`]). A refusal names that copy, which takes every command.
+//! is current ([`run_as_current`]). A refusal names that copy, which takes every command. The
+//! automatic update (`kr host update --automatic`) and the policy command (`--policy`) run the same
+//! way: they read the host's policy before they change anything, and admitting the release in the
+//! prefix first would switch the host to it whatever the policy says.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -79,8 +82,9 @@ fn installer_of(tree: &Path) -> Option<&'static str> {
 }
 
 /// Runs this command again as the store's `kr` without admitting the release in the prefix: for
-/// the commands that recover from a release the current one refuses. It returns when the store has
-/// no current release, and the command then runs as this `kr`.
+/// the commands that recover from a release the current one refuses, and for the ones that read the
+/// host's policy before any release is switched to. It returns when the store has no current
+/// release, and the command then runs as this `kr`.
 ///
 /// # Errors
 ///
