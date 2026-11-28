@@ -906,11 +906,11 @@ test.describe('the first-start assistant', () => {
   }
 
   // KR-REQ-22.01: a press on the control that stops a fetch, made after the host stopped answering
-  // and before the card read that, reaches the host and is refused in the host's words, and the
-  // read that follows leaves the one control that asks again. The card's reads are held, and held
-  // at the moment the host is lost, so that no read of the card can take the control away before
-  // the press.
-  test('refuses a press on the control that stops the fetch when the host stopped answering first, 390 wide', async ({
+  // and before the card read that, is sent and refused with the words that the host cannot be
+  // contacted, and the read that follows leaves the one control that asks again. The card's reads
+  // are held, and held at the moment the host is lost, so that no read of the card can take the
+  // control away before the press.
+  test('refuses a press on the control that stops the fetch when the host stopped answering first, at the largest text size, 390 wide', async ({
     page
   }) => {
     await openSetup(page)
