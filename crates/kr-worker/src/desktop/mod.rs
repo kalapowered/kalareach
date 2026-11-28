@@ -111,10 +111,10 @@ pub fn current() -> Reading {
 /// takes none of it: it is bound to no desktop, it is given none of a desktop's variables, and it
 /// must keep working after a graphical login ends. Where the platform can place such a worker
 /// outside the graphical login it is placed there: on macOS a shipped build starts it in launchd's
-/// background domain, and starts nothing where launchd confirmed no domain, never as an ordinary
-/// child of the daemon. On Windows the task's starter creates it in the
-/// logon session of the user, on a desktop of its own, so it inherits no access to the interactive
-/// one; that is not a boundary against a process of the same account.
+/// background domain, and starts nothing where launchd did not confirm a domain when the daemon
+/// started, never as an ordinary child of the daemon. On Windows the task's starter creates it in
+/// the logon session of the user, on a desktop of its own, so it inherits no access to the
+/// interactive one; that is not a boundary against a process of the same account.
 #[must_use]
 pub fn context(profile: WorkerProfile, boot: BootIdentity) -> DesktopContext {
     let login = if profile == WorkerProfile::DesktopBound {

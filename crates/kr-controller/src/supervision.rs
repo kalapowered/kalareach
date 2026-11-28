@@ -6,7 +6,7 @@
 //!
 //! | Platform | How the worker is started | Where its identity comes from |
 //! | --- | --- | --- |
-//! | macOS | a per-session launchd job, bootstrapped into the domain the profile names and started once with `launchctl kickstart -p`; or nothing, where launchd confirmed no domain | the kickstart output's process identifier, then `proc_pidinfo` |
+//! | macOS | a per-session launchd job, bootstrapped into the domain the profile names and started once with `launchctl kickstart -p`; or nothing, where launchd did not confirm a domain when the daemon started | the kickstart output's process identifier, then `proc_pidinfo` |
 //! | Linux with systemd | a transient user *service*, `systemd-run --user --unit=... --collect -p Type=exec -p Restart=no` | `systemctl --user show -p MainPID`, then `/proc/<pid>/stat` |
 //! | Linux without systemd and other Unix | a detached launch: a worker leads a session of its own, a plain service a process group of its own, and each is reparented when the daemon exits | the spawned child's identifier, then `/proc` or `proc_pidinfo` |
 //! | Windows | a process the environment's scheduled task's starter creates, in the user's logon session and outside every job this daemon runs in ([`windows`]) | the identity the starter read from the handle that created it |
@@ -42,9 +42,10 @@
 //! recorded and the kernel then says the worker's process has gone, and, for every worker job this
 //! environment still has defined, when the daemon starts. The plugin runtime's job is looked at
 //! again when the launcher retires it and at the next launch of the plugin runtime; the daemon's
-//! start does not sweep it. Both domains are looked at, and the answer is exact about what is left:
-//! after `Gone` there is no job in either domain and no definition where a definition existed; a
-//! job with no definition here is not one this host loaded, and reads `Gone` without a look. After
+//! start does not sweep it. Each domain is read in turn, the graphical one first, until one says
+//! the job runs or cannot be read, and the answer is exact about what is left: after `Gone` there
+//! is no job in either domain and no definition where a definition existed; a job with no
+//! definition here is not one this host loaded, and reads `Gone` without a look. After
 //! `Unsettled` the cleanup may be partly done: a job removed from one domain stays removed, and
 //! the definition stays so that the next look finds what is left. A job whose process is still
 //! running is never removed, because removing it would end that process. The other supervisors
@@ -58,12 +59,13 @@
 //!
 //! The profile decides the login context, not only the environment. A desktop-bound worker is
 //! started in the graphical login session, and a headless one is started outside it: on macOS in
-//! the background domain rather than the graphical one, and refused where launchd confirmed no
-//! domain. On Windows a headless worker is in the same logon session, on a desktop of its own, made
-//! on that logon's window station for processes that show nothing, rather than on the interactive
-//! desktop. The fallback supervisor, on Linux without systemd and other Unix, has no domains to
-//! choose between, so a worker it starts is in whatever login context this daemon is in, and a
-//! headless worker there has the environment stripped rather than a login context of its own.
+//! the background domain rather than the graphical one, and refused where launchd did not confirm
+//! a domain when the daemon started. On Windows a headless worker is in the same logon session, on
+//! a desktop of its own, made on that logon's window station for processes that show nothing,
+//! rather than on the interactive desktop. The fallback supervisor, on Linux without systemd and
+//! other Unix, has no domains to choose between, so a worker it starts is in whatever login
+//! context this daemon is in, and a headless worker there has the environment stripped rather than
+//! a login context of its own.
 //!
 //! # Services that are not workers
 //!
@@ -72,9 +74,7 @@
 //! invalidate every rich binding on the host. So the platform paths above are expressed over
 //! [`ServiceLaunch`], which is a label, a program, an argument vector and somewhere to write a job
 //! definition, and a worker launch is one of those with a worker's arguments in it. Everything a
-//! worker gets from being its own job, a service gets the same way. A service that belongs to no
-//! login session is started in the graphical domain and loads under no session type of its own;
-//! only a worker names one, because only a worker has a profile.
+//! worker gets from being its own job, a service gets the same way.
 //!
 //! On macOS a service asks launchd at each launch, not once at daemon start: the graphical domain
 //! when it answered, with no session type; otherwise the background domain, with `Background`
@@ -1438,12 +1438,12 @@ fn program_on_the_path(name: &str) -> Option<PathBuf> {
 /// This is what a Unix host without a per-user service manager of its own uses. A Mac never does
 /// in a shipped build: it starts a job in a launchd domain that answered, or starts nothing, and
 /// only a build with the `testing` feature holds a macOS daemon to this supervisor, for the suites
-/// that must start no launchd job. A worker is made no process group here and leaves this daemon's session and
-/// terminal by its own `setsid` as the first thing it does; a plain service, the plugin runtime
-/// above all, is given a process group of its own and stays in the daemon's session. Neither is
-/// reached by what is aimed at this daemon's group, and each is reparented, to init or to the nearest
-/// process that adopts orphans, when this daemon exits. There is no parent-death signal, and the
-/// daemon reconnects to its endpoint rather than to a pipe.
+/// that must start no launchd job. A worker is made no process group here and leaves this
+/// daemon's session and terminal by its own `setsid` as the first thing it does; a plain service,
+/// the plugin runtime above all, is given a process group of its own and stays in the daemon's
+/// session. Neither is reached by what is aimed at this daemon's group, and each is reparented, to
+/// init or to the nearest process that adopts orphans, when this daemon exits. There is no
+/// parent-death signal, and the daemon reconnects to its endpoint rather than to a pipe.
 ///
 /// On Unix its standard error goes where a launchd job's does, the job's diagnostics file in the
 /// owner-only jobs directory, so what a process says there on its way out is kept whichever

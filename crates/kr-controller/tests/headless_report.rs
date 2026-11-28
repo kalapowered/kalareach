@@ -151,13 +151,13 @@ async fn reports_of(supervisor: Box<dyn WorkerSupervisor>) -> Reports {
     }
 }
 
-/// KR-REQ-03.24: a Mac daemon for which launchd confirmed no domain reports that it starts no
-/// worker, in both reports and in the doctor's `supervisor` check, which fails and names the
-/// command; and what it says is about that supervisor and neither launchd's job nor a detached
-/// process.
+/// KR-REQ-03.24: a Mac daemon for which launchd did not confirm a domain when it started reports
+/// that it starts no worker, in both reports and in the doctor's `supervisor` check, which fails
+/// and names the command; and what it says is about that supervisor and neither launchd's job nor
+/// a detached process.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_daemon_that_found_no_domain_reports_that_it_starts_no_worker() {
+async fn a_daemon_started_without_a_confirmed_domain_reports_that_it_starts_no_worker() {
     use kr_controller::supervision::{
         NO_DOMAIN_DESCRIPTION, NO_DOMAIN_REMEDY, NO_DOMAIN_UNANSWERED, NoLaunchdDomain,
     };

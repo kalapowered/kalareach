@@ -2037,9 +2037,9 @@ fn per_user_startup_names_the_platform_service_mechanism_and_reports_what_a_logo
         );
     }
     // The report is about the mechanism this host selected, and none names another: launchd, the
-    // refusing supervisor of a daemon for which launchd confirmed no domain, or the detached
-    // process of a build made for tests. A Mac has launchd whichever its daemon chose, so every
-    // answer leaves what a logout does to a headless worker not established.
+    // refusing supervisor of a daemon for which launchd did not confirm a domain when it started,
+    // or the detached process of a build made for tests. A Mac has launchd whichever its daemon
+    // chose, so every answer leaves what a logout does to a headless worker not established.
     #[cfg(target_os = "macos")]
     {
         let detached = described == kr_controller::supervision::DETACHED_DESCRIPTION;

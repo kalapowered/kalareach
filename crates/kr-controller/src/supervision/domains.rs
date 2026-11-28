@@ -126,7 +126,8 @@ pub(super) const fn services_home(gui: DomainAnswer, user: DomainAnswer) -> Opti
 pub(super) enum Choice {
     /// launchd, in a domain that answered at each launch.
     Launchd,
-    /// Nothing: launchd confirmed no domain, and the text says what was found.
+    /// Nothing: launchd did not confirm a domain when the daemon started, and the text says what
+    /// was found.
     NoDomain(&'static str),
 }
 
@@ -166,7 +167,7 @@ pub const NO_DOMAIN_REMEDY: &str = "Run kr host restart from a terminal of this 
                                     outside a KalaReach session: this daemon chooses how it \
                                     starts workers once, when it starts.";
 
-/// The supervisor of a daemon that found no domain to put a job in.
+/// The supervisor of a daemon for which launchd did not confirm a domain when the daemon started.
 ///
 /// It starts nothing, writes no job definition, and says why when it is asked to start anything
 /// and in the doctor's check. It refuses every worker and the plugin runtime, desktop-bound ones
@@ -595,7 +596,7 @@ mod tests {
         assert_eq!(
             homes,
             [Home::GRAPHICAL_SERVICE, Home::BACKGROUND],
-            "the third launch found no domain and started nothing"
+            "launchd did not confirm a domain for the third launch, which started nothing"
         );
     }
 
