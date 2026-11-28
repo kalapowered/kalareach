@@ -1595,13 +1595,16 @@ binding's life.
 The worker also feeds the components it registered. The terminal's read loop and the gateway's
 reader push what a component may observe onto a 4 MiB lane and carry on, and a task of the worker's
 link makes the calls, so nothing on the terminal waits for a component. What a ready component
-misses is counted, and it is asked for a fresh snapshot before it is offered anything else. The
-worker takes no state from a component and restores nothing into one. A component that is registered
-again, after the runtime was replaced for example, is a new instance: the worker gives it each
-request the broker still holds as unanswered (pending, or claimed for a rich answer that nothing
-marks as sent), once each, in the order the broker recorded them, and
-queues the requests nobody decoded to be decoded again. `docs/plugins/runtime.md` has the calls, the
-bounds and the order.
+misses is counted, and it is asked for a fresh snapshot before it is offered anything else. A
+component that is registered again, after the runtime was replaced for example, is a new instance:
+the worker gives it each request the broker still holds as unanswered (pending, or claimed for a
+rich answer that nothing marks as sent), once each, in the order the broker recorded them, and
+queues the requests nobody decoded to be decoded again. Where the host writes consumed positions
+(its writer is open only when every worker level the build retains speaks the fourth protocol), the
+worker also keeps a window of what each binding was offered and a checkpoint of its state with the
+position it covers, restores that state into the new instance and replays the window above the
+position, and falls back to the baseline above when the replay cannot be shown to hold.
+`docs/plugins/runtime.md` has the calls, the bounds and the order.
 
 The worker also asks a component to decode the native requests it records, for a binding whose
 package ships a component and is trusted to decode the request's method; the connector's table reads

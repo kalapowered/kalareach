@@ -683,8 +683,9 @@ answers or declines discharges its number. One that does not reach the component
 after a wait that doubles from one second to thirty.
 
 The link keeps two more things. When a binding is registered again, after the runtime was replaced
-for example, its component is a new instance with no state, and the worker takes no state from a
-component and restores nothing into one: the state is opaque to the worker, and a state of unknown
+for example, its component is a new instance with no state, unless the worker restores one it holds for the
+binding (see "Replaying from a checkpoint" below). The worker takes a state from a component only
+with the position it covers, because the state is opaque to the worker and a state of unknown
 coverage cannot be made to hold exactly the requests the broker holds unresolved. The pump gives
 the component, before anything else, each request the broker still holds as unanswered, once each,
 in the order the broker recorded them. An approval's bytes
@@ -696,6 +697,53 @@ host, marked as sent, or recorded under an earlier generation is not given, and 
 broker no longer holds the bytes of. A request given this way, or left out of it, is not offered again from the queue. A binding whose component decodes requests has the requests nobody decoded
 queued to be decoded again when it is registered, up to the decode queue's own limit. A component
 registered for the first time starts from the live point and is given nothing.
+
+#### Replaying from a checkpoint
+
+A host writes consumed positions only when every worker level its build retains speaks
+`kr-plugin-host/4` (`replay_writer_open` in `kr-protocol`). Until then a worker that speaks the
+fourth protocol asks for no position and keeps no window, and a worker on the third protocol is
+as it was: a restarted component is rebuilt from the broker's requests, as above, and the words say
+what was passed over. What follows is what a worker does on the fourth protocol to a host whose
+writer is open.
+
+The lane records what each ready binding would be offered, each entry under the handle it is
+offered under: at most 64 upstream frames and 4 MiB of them, and at most 4 MiB of terminal output,
+for one binding, and at most 8 MiB for the windows of all bindings together with the batch the
+pump holds. When a budget is passed the oldest ordinary entry goes first, terminal output before an
+upstream frame and a request the upstream waits on last. What the window does not hold is a hole,
+which keeps the sequence numbers of the entries it covers: an entry that was evicted, that was too
+large, that the lane lost or that was made or taken while privacy mode stood. A binding keeps 64
+holes; past that the two oldest of one source are merged into one that covers both. The windows are
+dropped when the connection falls back to the third protocol.
+
+A binding that was offered something is asked for a checkpoint after two seconds without an offer,
+and at least once a minute while offers go on, never while privacy mode stands. The worker holds the
+state with the position it covers, which is the last upstream frame and the last piece of terminal
+output the instance had consumed, and trims the window to that position. It holds at most 8 MiB of
+state for all bindings, and none for a binding whose component was handed something made in privacy
+mode.
+
+When the runtime is lost and the binding registers again, the worker restores the state it holds
+if it was taken from the same package and the same execution of its source, and if the window
+holds every entry above the position with no hole. A new connection or a new registration does not
+make the state stale. The pump then gives the component what the window holds above the position,
+in the order the entries were produced, each piece by an `event` it waits to have answered, within
+the room the host's queue reports. A request
+that was answered since is not given. When the host reports that the instance consumed the last piece
+sent, and the window holds nothing newer, the replay is done: the component's report says how many
+upstream frames and pieces of terminal output were replayed and that the runtime confirmed it, and
+the binding is offered what is pushed from then on.
+
+A replay that does not hold ends at once, the binding is unbound and registered again as a new
+instance, and the component is given the broker's requests as above. A replay does not hold when the
+window lost or evicted an entry above the state, even one the replay had sent; when privacy mode
+began or changed; when the host refused or dropped an event, or did not answer one; or when it has
+not reported what was sent within five seconds and the time of one pass of sixteen events. The
+report then says that the state could not be restored, or that it was restored and the replay was
+cut short because events arrived faster than they could be sent, ended before it was confirmed or
+was not confirmed by the runtime, and counts what was passed over as before. A connection that is lost
+during a replay ends nothing: the state stays held, and the next registration restores it.
 
 Every thirty seconds the link asks the runtime what it is doing. Two answers in a row that do not
 come count as losing the runtime: the bindings are reported unavailable with the reason, and the link
