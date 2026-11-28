@@ -1,7 +1,7 @@
 //! The capability records the catalogue builds, pinned as they leave: the SDK's two writers and the
-//! catalogue wire's three builders (a current index's signed qualification, the arm that refuses a
-//! qualification this host will not read, a package nothing has qualified, and the answer built
-//! from the installation alone). The goldens are in `fixtures/capability-record/producers.json`.
+//! catalogue wire's three builders (a current index's signed qualification in each state a
+//! publisher may claim, the arm that refuses a qualification this host will not read, a package
+//! nothing has qualified, and the answer built from the installation alone). The goldens are in `fixtures/capability-record/producers.json`.
 
 use std::path::PathBuf;
 
@@ -77,6 +77,36 @@ fn qualification(capability: PluginCapability) -> QualificationResult {
     }
 }
 
+/// A signed qualification of one capability in a state a publisher may claim: any but available.
+fn qualification_in(capability: PluginCapability, state: CapabilityState) -> QualificationResult {
+    QualificationResult {
+        state,
+        ..qualification(capability)
+    }
+}
+
+/// The five states, beside the version-qualified one the first record holds, that a signed
+/// qualification may name, each with the golden of the record the catalogue writes for it.
+const OTHER_SIGNED_STATES: [(&str, CapabilityState); 5] = [
+    (
+        "catalogue-signed-missing-installation",
+        CapabilityState::MissingInstallation,
+    ),
+    (
+        "catalogue-signed-permission-required",
+        CapabilityState::PermissionRequired,
+    ),
+    (
+        "catalogue-signed-incompatible",
+        CapabilityState::Incompatible,
+    ),
+    (
+        "catalogue-signed-temporarily-unavailable",
+        CapabilityState::TemporarilyUnavailable,
+    ),
+    ("catalogue-signed-not-tested", CapabilityState::NotTested),
+];
+
 fn unrequested(installation: &Installation) -> PluginCapability {
     PluginCapability::ALL
         .iter()
@@ -133,13 +163,23 @@ fn the_catalogue_wire_records_of_a_current_index_are_pinned() {
         qualification(requested),
         qualification(unrequested(&installation)),
     ];
+    entry.qualification.extend(
+        OTHER_SIGNED_STATES
+            .iter()
+            .map(|(_, state)| qualification_in(requested, *state)),
+    );
     let mut records = evidence(&entry, &installation, 4).expect("the evidence");
-    assert_eq!(records.len(), 2, "the signed record and the refused claim");
+    assert_eq!(
+        records.len(),
+        2 + OTHER_SIGNED_STATES.len(),
+        "the signed record, the refused claim and one record for each other state"
+    );
     for (name, record) in [
         "catalogue-signed-qualification",
         "catalogue-refused-qualification",
     ]
     .into_iter()
+    .chain(OTHER_SIGNED_STATES.iter().map(|(name, _)| *name))
     .zip(records.iter_mut())
     {
         assert_ne!(
@@ -172,6 +212,11 @@ fn the_catalogue_wire_record_of_an_unqualified_capability_is_pinned() {
         1,
         "one record for the one capability asked for"
     );
+    assert_ne!(
+        records[0].observed_at_ms,
+        TimestampMs::new(0),
+        "read from the clock"
+    );
     records[0].observed_at_ms = TimestampMs::new(FIXED);
     let (json, wire) = golden("catalogue-untested");
     assert_eq!(
@@ -199,6 +244,11 @@ fn the_catalogue_wire_record_built_from_the_installation_alone_is_pinned() {
         records[0].invalidated_by,
         Vec::new(),
         "the fallback names nothing that makes it stale"
+    );
+    assert_ne!(
+        records[0].observed_at_ms,
+        TimestampMs::new(0),
+        "read from the clock"
     );
     records[0].observed_at_ms = TimestampMs::new(FIXED);
     let (json, wire) = golden("catalogue-fallback");
