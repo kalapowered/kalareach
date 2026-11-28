@@ -108,9 +108,9 @@ async function openWindow(page: Page, width: number, ratio = 1, height = HEIGHT)
  * what the case says, and not what the machine's own settings say. `emulateMedia` knows the first
  * in every engine. The second is known only to Chromium, which reads it from the system's setting
  * when none is given (WebKit has no such feature and draws the fade), so Chromium is given it
- * through its own protocol. That call replaces the whole list that `emulateMedia` sent, so it
- * repeats the other preferences at the values Playwright gives them; a case that calls
- * `emulateMedia` after this one ends what this one set.
+ * through its own protocol. That call replaces only the list of its own session, which lists the
+ * other preferences too, at the values Playwright gives them; the session stays attached until the
+ * page closes, because a session that detaches takes its values with it.
  */
 async function askFor(
   page: Page,
