@@ -533,29 +533,35 @@ fn unfinished(checks: &CapabilityChecks) -> Option<Shown> {
         CapabilityChecksState::Stale => Some(shown!(
             "The checks were run before something changed. Run them again."
         )),
-        CapabilityChecksState::Failed => Some(match checks.failure.as_ref() {
-            Some(CapabilityChecksFailure::NoSession) => shown!(
-                "No session of the kind this host creates is running. The checks run inside a \
-                 session's own worker, which is the place an agent runs, so start a session and \
-                 run them again."
-            ),
-            Some(CapabilityChecksFailure::WorkerRefused) => shown!(
-                "The session's worker answered with an error: it was already performing a run, \
-                 could not start one, or its run did not finish. Run the checks again."
-            ),
-            Some(CapabilityChecksFailure::WorkerUnreachable) => shown!(
-                "The session's worker did not answer in time, or could not be reached. Run the \
-                 checks again."
-            ),
-            Some(CapabilityChecksFailure::WorkerFailed) => shown!(
-                "The session's worker answered with something this program cannot use. Run the \
-                 checks again."
-            ),
-            None => shown!(
-                "The latest run ended without a result, and the host gave no reason. Run the \
-                 checks again."
-            ),
-        }),
+        CapabilityChecksState::Failed => Some(failure_words(checks.failure.as_ref())),
+    }
+}
+
+/// What a run that established nothing says about why, in the words of the setup page with this
+/// program in place of the application.
+pub(crate) fn failure_words(failure: Option<&CapabilityChecksFailure>) -> Shown {
+    match failure {
+        Some(CapabilityChecksFailure::NoSession) => shown!(
+            "No session of the kind this host creates is running. The checks run inside a \
+             session's own worker, which is the place an agent runs, so start a session and \
+             run them again."
+        ),
+        Some(CapabilityChecksFailure::WorkerRefused) => shown!(
+            "The session's worker answered with an error: it was already performing a run, \
+             could not start one, or its run did not finish. Run the checks again."
+        ),
+        Some(CapabilityChecksFailure::WorkerUnreachable) => shown!(
+            "The session's worker did not answer in time, or could not be reached. Run the \
+             checks again."
+        ),
+        Some(CapabilityChecksFailure::WorkerFailed) => shown!(
+            "The session's worker answered with something this program cannot use. Run the \
+             checks again."
+        ),
+        None => shown!(
+            "The latest run ended without a result, and the host gave no reason. Run the \
+             checks again."
+        ),
     }
 }
 

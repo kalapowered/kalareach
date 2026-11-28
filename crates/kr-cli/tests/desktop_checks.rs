@@ -323,7 +323,8 @@ async fn the_read_check_reads_the_file_a_person_names_and_a_run_with_no_session_
     assert_ne!(state, "qualified_available", "{none}");
     assert!(reason.contains("no file was nominated"), "{reason}");
 
-    // Said to a person, the findings follow a heading, a line to each check.
+    // Said to a person, the findings follow a heading, a line to each check, and a check that gave
+    // a finding says when it passed or failed.
     let output = host.kr_in(
         &nearby,
         &["host", "desktop-checks", "--file", "relative.txt"],
@@ -344,7 +345,7 @@ async fn the_read_check_reads_the_file_a_person_names_and_a_run_with_no_session_
     assert!(said.starts_with("Disclosed desktop checks"), "{said}");
     assert!(
         said.lines()
-            .any(|line| line.contains(READ) && line.contains("qualified_available")),
+            .any(|line| line.contains(READ) && line.contains("passed at ")),
         "{said}"
     );
 

@@ -1022,6 +1022,7 @@ async fn run(cli: Cli) -> Result<Completion> {
                 ));
                 output::line(&report::desktop_summary_line(&capabilities.desktop));
                 output::lines(&report::capability_lines(&capabilities.desktop));
+                output::line(&report::checks_line(&capabilities.checks));
                 for line in report::persistence_lines(&capabilities.persistence) {
                     output::say(&line);
                 }

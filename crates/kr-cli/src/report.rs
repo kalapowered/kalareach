@@ -12,11 +12,13 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_protocol::attachment::{AttachMode, AttachmentSummary, TerminalPresentationMode};
 use kr_protocol::desktop::{
-    CapabilityRecord, DesktopCapabilityReport, DesktopContext, EnvironmentCapabilitiesResult,
+    CapabilityChecks, CapabilityChecksState, CapabilityEvidenceSource, CapabilityRecord,
+    CapabilityState, DesktopCapabilityReport, DesktopContext, EnvironmentCapabilitiesResult,
     SleepInhibitionSetting, SleepInhibitionState,
 };
 use kr_protocol::hostinfo::HostInfoResult;
 use kr_protocol::root::{LaunchCommand, LaunchEditor, LaunchInput, ShellLaunchSurfaceResult};
+use kr_protocol::scalars::TimestampMs;
 use kr_protocol::session::{ClosureRecord, SessionState, SessionSummary};
 
 use crate::doctor::content::Preview;
@@ -740,13 +742,50 @@ pub fn desktop_summary_line(report: &DesktopCapabilityReport) -> Line {
         .filter(|record| !record.state.is_available())
         .count();
     stdout_line!(
-        "desktop {} ({}, {}, {} of {} capabilities established)",
+        "desktop {} ({}, {}; capabilities with a passing result: {} of {})",
         Asked::text(Request::Sessions, &name.to_string()),
         desktop.display_server.as_str(),
         desktop.availability.as_str(),
         report.records.len() - unavailable,
         report.records.len()
     )
+}
+
+/// Renders where the disclosed checks stand as one line for a person: whether they ran, and when.
+///
+/// A run that failed says why in the words the command that runs them uses, and a run the host
+/// gave no time for says that it did not.
+#[must_use]
+pub fn checks_line(checks: &CapabilityChecks) -> Line {
+    let at = |time: Option<&TimestampMs>| match time {
+        Some(time) => shown!("{}", crate::shown::local_moment(time.get())),
+        None => Shown::said("an unknown time"),
+    };
+    let ended = at(checks
+        .finished_at_ms
+        .as_ref()
+        .or(checks.started_at_ms.as_ref()));
+    match checks.state {
+        CapabilityChecksState::NotRun => stdout_line!(
+            "desktop checks: not run since this host started. Run `kr host desktop-checks`."
+        ),
+        CapabilityChecksState::Running => stdout_line!(
+            "desktop checks: running since {}.",
+            at(checks.started_at_ms.as_ref())
+        ),
+        CapabilityChecksState::Current => stdout_line!("desktop checks: ran at {}.", ended),
+        CapabilityChecksState::Stale => stdout_line!(
+            "desktop checks: ran at {}. Since then something they ran against changed (a login, a \
+             session, an update or a tool), so their findings are withdrawn. Run \
+             `kr host desktop-checks` again.",
+            ended
+        ),
+        CapabilityChecksState::Failed => stdout_line!(
+            "desktop checks: failed at {}. {}",
+            ended,
+            crate::desktop_checks::failure_words(checks.failure.as_ref())
+        ),
+    }
 }
 
 /// Renders where each listed session's `PATH`, locale and directory came from, one line each, in
@@ -840,6 +879,10 @@ pub fn persistence_lines(persistence: &[kr_protocol::desktop::ProfilePersistence
 
 /// Renders each capability of one desktop as a line for a person: the reason a person is given
 /// where there is one, and otherwise the binary it was established about.
+///
+/// A result that a disclosed check produced says that it passed or that it failed, and when its
+/// own check ended, in the place of its state word. Every other record keeps its state word and no
+/// time: nothing was run for it, or a platform answered, which is made again at each read.
 #[must_use]
 pub fn capability_lines(report: &DesktopCapabilityReport) -> Vec<Line> {
     report
@@ -851,6 +894,7 @@ pub fn capability_lines(report: &DesktopCapabilityReport) -> Vec<Line> {
                 "capability",
                 &record.capability.to_string(),
             );
+            let state = state_column(record);
             match (
                 record.disabled_reason.as_ref(),
                 record.identity.binary.as_ref(),
@@ -858,23 +902,41 @@ pub fn capability_lines(report: &DesktopCapabilityReport) -> Vec<Line> {
                 (Some(reason), _) => stdout_line!(
                     "  {} {} {}",
                     left(26, &capability),
-                    left(24, &record.state.as_str()),
+                    left(24, &state),
                     crate::shown::host_text(reason)
                 ),
                 (None, Some(binary)) => stdout_line!(
                     "  {} {} {}",
                     left(26, &capability),
-                    left(24, &record.state.as_str()),
+                    left(24, &state),
                     Asked::text(Request::Diagnostics, binary)
                 ),
                 (None, None) => stdout_line!(
                     "  {} {} no facility named",
                     left(26, &capability),
-                    left(24, &record.state.as_str())
+                    left(24, &state)
                 ),
             }
         })
         .collect()
+}
+
+/// What a capability's line says in the column of its state: that its check passed or failed and
+/// when, where a disclosed check produced the result, and its state word otherwise.
+fn state_column(record: &CapabilityRecord) -> Line {
+    let at = crate::shown::local_moment(record.observed_at_ms.get());
+    match (record.evidence_source, record.state) {
+        (CapabilityEvidenceSource::DisclosedProbe, CapabilityState::QualifiedAvailable) => {
+            stdout_line!("passed at {}", at)
+        }
+        (
+            CapabilityEvidenceSource::DisclosedProbe,
+            CapabilityState::PermissionRequired
+            | CapabilityState::TemporarilyUnavailable
+            | CapabilityState::Incompatible,
+        ) => stdout_line!("failed at {}:", at),
+        _ => stdout_line!("{}", record.state.as_str()),
+    }
 }
 
 /// Renders the desktop a session runs on as a line for a person.
@@ -1055,12 +1117,20 @@ pub fn launch_surface_line(surface: &ShellLaunchSurfaceResult) -> Line {
 #[cfg(test)]
 mod tests {
     use kr_client::shown::Said as _;
+    use kr_protocol::desktop::{
+        CapabilityChecksFailure, CapabilityChecksState, CapabilityEvidenceSource, CapabilityState,
+        capabilities,
+    };
+    use kr_protocol::hostinfo::export::{ContentClass, Sentence};
+    use kr_protocol::ids::{CapabilityId, DesktopSessionId};
+    use kr_protocol::scalars::{Nullable, TimestampMs};
     use serde_json::{Value, json};
 
     use super::*;
     use crate::output::planted::{
         only_asked, only_asked_lines, only_asked_or_host_text, planted, planted_text,
     };
+    use crate::shown::local_moment;
     use crate::shown::marker::MARKER;
 
     #[test]
@@ -1481,6 +1551,313 @@ mod tests {
         }
     }
 
+    /// A record of a check as a worker reports one, with the answer, the source, the time and the
+    /// words a case gives it.
+    fn finding(
+        capability: &str,
+        state: CapabilityState,
+        source: CapabilityEvidenceSource,
+        observed_at_ms: u64,
+        words: Sentence,
+    ) -> CapabilityRecord {
+        let mut record = planted::<DesktopCapabilityReport>()
+            .remove(0)
+            .records
+            .remove(0);
+        record.capability = CapabilityId::new(capability).expect("a capability");
+        record.state = state;
+        record.evidence_source = source;
+        record.observed_at_ms = TimestampMs::new(observed_at_ms);
+        record.disabled_reason = Nullable::some(words);
+        record
+    }
+
+    /// A report of a desktop that has a login session, with the records a case gives it.
+    fn report_of(records: Vec<CapabilityRecord>) -> DesktopCapabilityReport {
+        let mut report = planted::<DesktopCapabilityReport>().remove(0);
+        report.desktop.desktop_session_id = Nullable::some(
+            DesktopSessionId::new(
+                "macos_security_session:uid=501:session=100019:generation=7:boot=ab",
+            )
+            .expect("a name"),
+        );
+        report.records = records;
+        report
+    }
+
+    /// This machine's clock, in milliseconds since the epoch.
+    fn now_ms() -> u64 {
+        u64::try_from(jiff::Timestamp::now().as_millisecond()).expect("after the epoch")
+    }
+
+    /// Whether `text` is a time as a reader's clock says it: `14:02`, or `26 Nov 14:02`.
+    fn reads_as_a_time(text: &str) -> bool {
+        let clock = |part: &str| {
+            part.len() == 5
+                && part.bytes().enumerate().all(|(place, byte)| {
+                    if place == 2 {
+                        byte == b':'
+                    } else {
+                        byte.is_ascii_digit()
+                    }
+                })
+        };
+        match text.split(' ').collect::<Vec<_>>().as_slice() {
+            [time] => clock(time),
+            [day, month, time] => {
+                day.parse::<u8>().is_ok()
+                    && month.len() == 3
+                    && month.chars().all(|letter| letter.is_ascii_alphabetic())
+                    && clock(time)
+            }
+            _ => false,
+        }
+    }
+
+    /// KR-REQ-11.17: a finding of a disclosed check says that it passed or that it failed, and when
+    /// its own check ended, in the place the state word was. A record that no check made, a
+    /// platform's answer and a signed record, keeps its state word and no time: nothing was run
+    /// for it, and a platform answer is made again at each read.
+    #[test]
+    fn a_finding_says_when_its_check_passed_or_failed_and_every_other_record_keeps_its_state() {
+        let ended = now_ms() - 3 * 60 * 60 * 1000;
+        for state in [
+            CapabilityState::QualifiedAvailable,
+            CapabilityState::MissingInstallation,
+            CapabilityState::PermissionRequired,
+            CapabilityState::Incompatible,
+            CapabilityState::TemporarilyUnavailable,
+            CapabilityState::NotTested,
+        ] {
+            for source in [
+                CapabilityEvidenceSource::DisclosedProbe,
+                CapabilityEvidenceSource::PlatformQuery,
+                CapabilityEvidenceSource::SignedCompatibilityRecord,
+                CapabilityEvidenceSource::NotProbed,
+            ] {
+                let report = report_of(vec![finding(
+                    capabilities::SCREEN_CAPTURE,
+                    state,
+                    source,
+                    ended,
+                    Sentence::new().stated("the words of the check"),
+                )]);
+                let lines = capability_lines(&report);
+                assert_eq!(lines.len(), 1, "a report of one record has one line");
+                let column = match (source, state) {
+                    (
+                        CapabilityEvidenceSource::DisclosedProbe,
+                        CapabilityState::QualifiedAvailable,
+                    ) => {
+                        format!("passed at {}", local_moment(ended))
+                    }
+                    (
+                        CapabilityEvidenceSource::DisclosedProbe,
+                        CapabilityState::PermissionRequired
+                        | CapabilityState::TemporarilyUnavailable
+                        | CapabilityState::Incompatible,
+                    ) => format!("failed at {}:", local_moment(ended)),
+                    _ => state.as_str().to_owned(),
+                };
+                assert_eq!(
+                    lines[0].text(),
+                    format!(
+                        "  {:<26} {:<24} the words of the check",
+                        capabilities::SCREEN_CAPTURE,
+                        column
+                    ),
+                    "{state:?} from {source:?}"
+                );
+            }
+        }
+        // The time is the reader's own clock, with the day first when it is not today's.
+        let recent = local_moment(ended).to_string();
+        assert!(reads_as_a_time(&recent), "{recent}");
+        let old = local_moment(now_ms() - 72 * 60 * 60 * 1000).to_string();
+        assert!(reads_as_a_time(&old), "{old}");
+        assert_eq!(
+            old.split(' ').count(),
+            3,
+            "a day that is not today's is said: {old}"
+        );
+    }
+
+    /// KR-REQ-11.17: the words a check gave follow its time unchanged, so the command that looks
+    /// for the read check's own words still finds the path as its class and its length.
+    #[test]
+    fn a_finding_keeps_the_words_of_its_check_after_its_time() {
+        let path = "/tmp/named.txt";
+        let report = report_of(vec![finding(
+            capabilities::AUTHORISED_FILE_READ,
+            CapabilityState::QualifiedAvailable,
+            CapabilityEvidenceSource::DisclosedProbe,
+            now_ms(),
+            Sentence::new()
+                .stated("it read ")
+                .path(std::path::Path::new(path)),
+        )]);
+        let lines = capability_lines(&report);
+        let withheld = crate::shown::withheld(ContentClass::Path, path);
+        assert!(
+            withheld.as_str().starts_with("[path withheld, "),
+            "{withheld}"
+        );
+        assert!(
+            lines[0].text().contains("passed at ")
+                && lines[0].text().ends_with(&format!("it read {withheld}")),
+            "{:?}",
+            lines[0].text()
+        );
+    }
+
+    /// KR-REQ-11.17: the summary of a desktop does not say its capabilities are established; it says
+    /// how many have a passing result, for one capability as for six, and a platform's own yes
+    /// counts as it always did.
+    #[test]
+    fn the_summary_counts_capabilities_with_a_passing_result_and_establishes_nothing() {
+        let ended = now_ms();
+        let words = || Sentence::new().stated("the words of the check");
+        let record =
+            |capability: &str, state, source| finding(capability, state, source, ended, words());
+        let one = report_of(vec![record(
+            capabilities::SCREEN_CAPTURE,
+            CapabilityState::QualifiedAvailable,
+            CapabilityEvidenceSource::DisclosedProbe,
+        )]);
+        let none = report_of(vec![record(
+            capabilities::SCREEN_CAPTURE,
+            CapabilityState::NotTested,
+            CapabilityEvidenceSource::NotProbed,
+        )]);
+        let six = report_of(vec![
+            record(
+                capabilities::SCREEN_CAPTURE,
+                CapabilityState::QualifiedAvailable,
+                CapabilityEvidenceSource::DisclosedProbe,
+            ),
+            record(
+                capabilities::INPUT_INJECTION,
+                CapabilityState::PermissionRequired,
+                CapabilityEvidenceSource::DisclosedProbe,
+            ),
+            record(
+                capabilities::ACCESSIBILITY,
+                CapabilityState::NotTested,
+                CapabilityEvidenceSource::NotProbed,
+            ),
+            record(
+                capabilities::APPLICATION_LAUNCH,
+                CapabilityState::QualifiedAvailable,
+                CapabilityEvidenceSource::DisclosedProbe,
+            ),
+            record(
+                capabilities::DISPLAY_SERVER,
+                CapabilityState::QualifiedAvailable,
+                CapabilityEvidenceSource::PlatformQuery,
+            ),
+            record(
+                capabilities::AUTHORISED_FILE_READ,
+                CapabilityState::TemporarilyUnavailable,
+                CapabilityEvidenceSource::DisclosedProbe,
+            ),
+        ]);
+        for (report, passing, all) in [(one, 1, 1), (none, 0, 1), (six, 3, 6)] {
+            let line = desktop_summary_line(&report);
+            assert_eq!(
+                line.text(),
+                format!(
+                    "desktop macos_security_session:uid=501:session=100019:generation=7:boot=ab \
+                     ({}, {}; capabilities with a passing result: {passing} of {all})",
+                    report.desktop.display_server.as_str(),
+                    report.desktop.availability.as_str()
+                )
+            );
+            assert!(!line.text().contains("established"), "{:?}", line.text());
+        }
+    }
+
+    /// KR-REQ-11.17: the checks line says where the checks stand and when, for each state they can
+    /// be in, and a run whose time the host did not give says so.
+    #[test]
+    fn the_checks_line_says_where_the_checks_stand_and_when_for_each_state() {
+        let started = now_ms() - 2 * 60 * 60 * 1000;
+        let finished = started + 90_000;
+        let moment = |milliseconds: u64| local_moment(milliseconds).to_string();
+        let said = |state, began: Option<u64>, ended: Option<u64>, failure| {
+            checks_line(&CapabilityChecks {
+                state,
+                started_at_ms: Nullable(began.map(TimestampMs::new)),
+                finished_at_ms: Nullable(ended.map(TimestampMs::new)),
+                session_id: Nullable::null(),
+                failure: Nullable(failure),
+            })
+            .text()
+            .to_owned()
+        };
+        assert_eq!(
+            said(CapabilityChecksState::NotRun, None, None, None),
+            "desktop checks: not run since this host started. Run `kr host desktop-checks`."
+        );
+        assert_eq!(
+            said(CapabilityChecksState::Running, Some(started), None, None),
+            format!("desktop checks: running since {}.", moment(started))
+        );
+        assert_eq!(
+            said(
+                CapabilityChecksState::Current,
+                Some(started),
+                Some(finished),
+                None
+            ),
+            format!("desktop checks: ran at {}.", moment(finished))
+        );
+        assert_eq!(
+            said(CapabilityChecksState::Current, Some(started), None, None),
+            format!("desktop checks: ran at {}.", moment(started)),
+            "a run whose end is not recorded says when it began"
+        );
+        assert_eq!(
+            said(
+                CapabilityChecksState::Stale,
+                Some(started),
+                Some(finished),
+                None
+            ),
+            format!(
+                "desktop checks: ran at {}. Since then something they ran against changed (a \
+                 login, a session, an update or a tool), so their findings are withdrawn. Run \
+                 `kr host desktop-checks` again.",
+                moment(finished)
+            )
+        );
+        for failure in [
+            None,
+            Some(CapabilityChecksFailure::NoSession),
+            Some(CapabilityChecksFailure::WorkerRefused),
+            Some(CapabilityChecksFailure::WorkerUnreachable),
+            Some(CapabilityChecksFailure::WorkerFailed),
+        ] {
+            assert_eq!(
+                said(
+                    CapabilityChecksState::Failed,
+                    Some(started),
+                    Some(finished),
+                    failure
+                ),
+                format!(
+                    "desktop checks: failed at {}. {}",
+                    moment(finished),
+                    crate::desktop_checks::failure_words(failure.as_ref()).as_str()
+                ),
+                "{failure:?}"
+            );
+        }
+        assert_eq!(
+            said(CapabilityChecksState::Current, None, None, None),
+            "desktop checks: ran at an unknown time."
+        );
+    }
+
     /// KR-REQ-23.25: the host's power, its build and its desktop show planted text only where the
     /// person asked for it (the desktop's identifier, its account and a capability's binary) and
     /// where the host's own export text is said through its door (what a logout does to each
@@ -1514,7 +1891,13 @@ mod tests {
                     "desktop.capabilities[].disabled_reason",
                 ],
             ));
-            only_asked_lines("kr doctor", &[desktop_summary_line(&result.desktop)]);
+            only_asked_lines(
+                "kr doctor",
+                &[
+                    desktop_summary_line(&result.desktop),
+                    checks_line(&result.checks),
+                ],
+            );
             // A capability's line says its reason through the door, and nothing else it holds
             // shows unasked.
             for (line, record) in capability_lines(&result.desktop)

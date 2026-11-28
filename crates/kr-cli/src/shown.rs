@@ -7,6 +7,7 @@
 //!
 //! * [`Named`], a path the person named on this command line, returned to them;
 //! * [`UtcMoment`], a moment on this host's clock, as UTC down to the second;
+//! * [`LocalMoment`], a moment as the reader's own clock reads it, to the minute;
 //! * [`Usage`], a usage failure as the command's own declarations and clap's classification say it,
 //!   with every value the person typed taken out;
 //! * [`tool_server`], a failure of the tool server by its kind;
@@ -62,6 +63,48 @@ impl fmt::Display for UtcMoment {
 }
 
 impl Plain for UtcMoment {}
+
+/// A moment as the reader's own clock reads it, to the minute.
+///
+/// It is made of digits, a month's name and this program's own words, so it is as plain as a number
+/// is.
+pub struct LocalMoment(String);
+
+/// Returns a moment, given in milliseconds since the epoch, as the clock on this machine reads it:
+/// `14:02`, and `26 Nov 14:02` when the day is not today's.
+#[must_use]
+pub fn local_moment(milliseconds: u64) -> LocalMoment {
+    LocalMoment(moment_in(
+        &jiff::tz::TimeZone::system(),
+        jiff::Timestamp::now(),
+        milliseconds,
+    ))
+}
+
+/// What [`local_moment`] says, for a zone and a moment of `now` that the caller gives.
+fn moment_in(zone: &jiff::tz::TimeZone, now: jiff::Timestamp, milliseconds: u64) -> String {
+    let Some(moment) = i64::try_from(milliseconds)
+        .ok()
+        .and_then(|milliseconds| jiff::Timestamp::from_millisecond(milliseconds).ok())
+    else {
+        return "a time that cannot be shown".to_owned();
+    };
+    let moment = moment.to_zoned(zone.clone());
+    let format = if moment.date() == now.to_zoned(zone.clone()).date() {
+        "%H:%M"
+    } else {
+        "%-d %b %H:%M"
+    };
+    moment.strftime(format).to_string()
+}
+
+impl fmt::Display for LocalMoment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Plain for LocalMoment {}
 
 /// A path the person named on this command line.
 ///
@@ -1243,6 +1286,50 @@ mod tests {
         assert_eq!(
             platform(kr_protocol::pairing::DevicePlatform::Ios).as_str(),
             "ios"
+        );
+    }
+
+    /// KR-REQ-11.17: a moment is said on the reader's clock, as hours and minutes, with its day
+    /// first only where the day is not the reader's today. The reader's zone decides which day a
+    /// moment falls on, so a moment that is yesterday in UTC can be today here.
+    #[test]
+    fn a_moment_is_said_in_the_readers_zone_with_its_day_only_when_it_is_not_today() {
+        let at = |zone: &jiff::tz::TimeZone, now: &str, moment: &str| {
+            let now: jiff::Timestamp = now.parse().expect("a time");
+            let moment: jiff::Timestamp = moment.parse().expect("a time");
+            moment_in(
+                zone,
+                now,
+                u64::try_from(moment.as_millisecond()).expect("after the epoch"),
+            )
+        };
+        let plus_two = jiff::tz::TimeZone::fixed(jiff::tz::offset(2));
+        // 14:00 on 26 November in this zone.
+        let now = "2026-11-26T12:00:00Z";
+        assert_eq!(at(&plus_two, now, "2026-11-26T12:02:00Z"), "14:02");
+        assert_eq!(at(&plus_two, now, "2026-11-25T12:02:00Z"), "25 Nov 14:02");
+        assert_eq!(at(&plus_two, now, "2026-11-09T12:02:00Z"), "9 Nov 14:02");
+        assert_eq!(
+            at(&plus_two, now, "2026-11-25T23:30:00Z"),
+            "01:30",
+            "23:30 in UTC on the 25th is half past one on the 26th in this zone"
+        );
+        assert_eq!(
+            at(&plus_two, now, "2026-11-26T22:30:00Z"),
+            "27 Nov 00:30",
+            "a moment past midnight in this zone is tomorrow, and says so"
+        );
+        let utc = jiff::tz::TimeZone::UTC;
+        assert_eq!(at(&utc, now, "2026-11-26T12:02:00Z"), "12:02");
+        assert_eq!(at(&utc, now, "2026-11-25T23:30:00Z"), "25 Nov 23:30");
+        let after = "2026-11-26T12:00:00Z".parse().expect("a time");
+        assert_eq!(
+            moment_in(&utc, after, u64::MAX),
+            "a time that cannot be shown"
+        );
+        assert_eq!(
+            local_moment(u64::MAX).to_string(),
+            "a time that cannot be shown"
         );
     }
 
