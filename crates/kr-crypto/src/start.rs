@@ -1,4 +1,4 @@
-//! The start of the security library, made once and first by every program that uses it.
+//! The start of the security library, made once and first by a program that uses it.
 //!
 //! A library that cannot start must stop the program that links it before the program does any
 //! work of its own, and say so in plain words. [`start`] is the one place that starts the library
@@ -7,7 +7,12 @@
 //! returns an error. A failed start is cached for the life of the process, so asking again cannot
 //! succeed: the person's way on is to run the program again.
 //!
-//! The sentences live here and nowhere else, so that every program of a release says the same thing
+//! Only `kr` calls it so far. It does so after it has taken its release hold, read its arguments
+//! and handed the commands that recover from a release the current one refuses to the store's
+//! current release, and before it admits itself to a store or runs any other command. The other
+//! programs of a release do not call it yet; each comes in a later change.
+//!
+//! The sentences live here and nowhere else, so that each program that calls it says the same thing
 //! in the same words.
 
 use std::fmt;
@@ -133,9 +138,11 @@ impl std::error::Error for StartFailure {}
 
 /// Starts the security library, or says why it cannot start.
 ///
-/// Every program of a release calls this once, before any other work, and stops when it fails. A
-/// second call in one process only asks an already started library, and in a test build it is
-/// reported as a library call that came before the check.
+/// A program calls this once, before any other work of its own, and stops when it fails. Only `kr`
+/// does so far, after its release hold, its arguments and the handover of the recovery commands;
+/// the other programs of a release come in later changes. A second call in one process only asks
+/// an already started library, and in a test build it is reported as a library call that came
+/// before the check.
 ///
 /// # Errors
 ///
