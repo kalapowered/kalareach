@@ -1049,6 +1049,19 @@ methods! {
           of the worker's observations is not in it. The answer is the local owner's and holds \
           no argument, environment, working directory or executable path.";
 
+    SessionExternalStart = "session.external.start", Sessions,
+    effect: Write, ingress: [LocalIpc], rights: [req(HostManage)], selectors: [Session],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: None, idempotency: ACTION,
+    doc: "Start a program outside the session's job, for the local owner at this machine, outside \
+          every session. The session's worker creates it in no job of its own, with the null \
+          device for its standard streams and none of the worker's own `KR_` variables, and \
+          records it as an external resource: closing the session does not end it, and the \
+          closure lists it as a surviving resource of the kind `external` while it runs. The \
+          answer names the process and its start. A worker that is not bound to the desktop, or \
+          that runs where no job holds the session, refuses it as unsupported; a caller inside \
+          the session is refused, whatever it says it is.";
+
     SessionOpen = "session.open", Sessions,
     effect: Read, ingress: [PairedDevice], rights: [basis(PresentViewAuthority)],
     selectors: [Session],
@@ -2236,6 +2249,7 @@ mod tests {
         // Sessions: create, close and rename are three rights, not one.
         ("session.create", &[ActionRight::SessionCreate]),
         ("session.close", &[ActionRight::SessionClose]),
+        ("session.external.start", &[ActionRight::HostManage]),
         ("session.rename", &[ActionRight::SessionRename]),
         // Changes and diffs: content is a read, applying is a write, capture and materialisation
         // are their own.

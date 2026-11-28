@@ -182,6 +182,7 @@ pub mod schema;
 pub mod semantic;
 pub mod service;
 pub mod session;
+pub mod session_external;
 pub mod session_processes;
 pub mod sharing;
 pub mod skill;

@@ -1187,7 +1187,11 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
 
     // Two methods section 23's table does not list: the local owner's read of what the host made
     // of a suite's test reports, and of the processes a session's worker recorded.
-    let test_reports = ["changeset.test_reports", "session.processes"];
+    let test_reports = [
+        "changeset.test_reports",
+        "session.processes",
+        "session.external.start",
+    ];
     for name in test_reports {
         assert!(
             lookup(name).is_some(),
@@ -1932,4 +1936,30 @@ fn the_backup_checkpoint_is_a_read_for_a_paired_owner_device_alone() {
         }),
         "the local socket is refused whatever it holds"
     );
+}
+
+/// KR-REQ-07.63: a program started outside the session's job is requested by the local owner at the
+/// host and by nobody else, and the request is a write that needs the owner's host right. A paired
+/// device and a workflow are refused by the table, so no route of theirs has to narrow it.
+#[test]
+fn an_external_resource_is_started_by_the_local_owner_and_nobody_else() {
+    let name = "session.external.start";
+    let entry = lookup(name).expect("the method is in the registry");
+    assert_eq!(entry.effect, EffectClass::Write);
+    assert_eq!(entry.ingress, &[ActorIngress::LocalIpc]);
+    assert_eq!(
+        entry.required_rights,
+        &[RequiredRight::right(ActionRight::HostManage)],
+        "the owner's host right is the one it needs"
+    );
+    assert_eq!(entry.idempotency, IdempotencyBehaviour::ActionDeduplicated);
+    for ingress in [ActorIngress::PairedDevice, ActorIngress::Workflow] {
+        assert!(
+            matches!(
+                decide(name, MethodVersion::V1, ingress),
+                AuthorityDecision::Denied(DenialReason::ForbiddenIngress { .. })
+            ),
+            "{ingress:?} is refused"
+        );
+    }
 }

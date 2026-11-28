@@ -72,6 +72,7 @@ use crate::session::{
     ClosureRecord, SESSION_CLOSED_EVENT, SessionCloseParams, SessionCloseResult, SessionReadParams,
     SessionReadResult,
 };
+use crate::session_external::{SessionExternalStartParams, SessionExternalStartResult};
 use crate::sharing::{SessionScreenPreviewParams, SessionScreenPreviewResult};
 
 /// A notification a worker sends, and the type of its payload.
@@ -205,6 +206,9 @@ fn table() -> Vec<ServedMethod> {
         method::<SessionAttachParams, SessionAttachResult>(Method::SessionAttach),
         method::<SessionDetachParams, SessionDetachResult>(Method::SessionDetach),
         method::<SessionCloseParams, SessionCloseResult>(Method::SessionClose),
+        method::<SessionExternalStartParams, SessionExternalStartResult>(
+            Method::SessionExternalStart,
+        ),
         method::<AttachmentConfigureParams, GeometryResult>(Method::AttachmentConfigure),
         method::<TerminalResizeParams, GeometryResult>(Method::TerminalResize),
         method::<TerminalGeometryTransferParams, GeometryResult>(Method::TerminalGeometryTransfer),
