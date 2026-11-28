@@ -5758,6 +5758,288 @@ mod tests {
         );
     }
 
+    /// The registry's two ways of being brought forward: a daemon's start and an update.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Brought {
+        Start,
+        Update,
+    }
+
+    fn bring(path: &std::path::Path, how: Brought) -> Result<()> {
+        match how {
+            Brought::Start => Registry::open(path, environment()).map(drop),
+            Brought::Update => Registry::bring_forward(path, environment()).map(drop),
+        }
+    }
+
+    /// How a case leaves the file it starts from: whole, or with its writes in a write-ahead log
+    /// beside a file that does not hold them, as a daemon that stopped hard leaves it.
+    #[derive(Clone, Copy, Debug)]
+    enum Left {
+        Whole,
+        InTheLog,
+    }
+
+    /// The receipt of action `action`, kept with `result`.
+    fn keep_receipt(connection: &Connection, action: u8, result: &[u8]) {
+        connection
+            .execute(
+                "INSERT INTO authority_receipts
+                     (actor_id, action_id, payload_digest, claimed_at_ms, result, recorded_at_ms)
+                 VALUES ('local:501', ?1, ?2, 1000, ?3, 2000)",
+                params![[action; 16].as_slice(), [action; 32].as_slice(), result],
+            )
+            .expect("the answer is kept");
+    }
+
+    /// The result kept for action `action`, read through a connection of its own.
+    fn kept_receipt(path: &std::path::Path, action: u8) -> Vec<u8> {
+        Connection::open(path)
+            .expect("opens")
+            .query_row(
+                "SELECT result FROM authority_receipts WHERE action_id = ?1",
+                params![[action; 16].as_slice()],
+                |row| row.get(0),
+            )
+            .expect("the answer reads")
+    }
+
+    /// The versions a file records, read through a connection of its own, so a log counts.
+    fn versions_in(path: &std::path::Path) -> Vec<i64> {
+        let connection = Connection::open(path).expect("opens");
+        recorded_versions(&connection).expect("reads the versions")
+    }
+
+    /// A registry at `version` that holds one kept `voice.start` answer in the shape an earlier
+    /// build kept it, as the receipt of action 1, with `cause` (SQL) in force: a file a daemon of
+    /// this build was bringing forward when something stopped it. The answer's bytes come back with
+    /// the path.
+    fn left_holding_an_earlier_start_answer(
+        directory: &std::path::Path,
+        version: i64,
+        cause: &str,
+        how: Left,
+    ) -> (std::path::PathBuf, Vec<u8>) {
+        let made = directory.join("made.sqlite3");
+        drop(Registry::open(&made, environment()).expect("a registry"));
+        let answer = crate::grants::store::earlier_start_answer::kept();
+        let writer = Connection::open(&made).expect("a writer");
+        if matches!(how, Left::InTheLog) {
+            writer
+                .pragma_update(None, "wal_autocheckpoint", 0)
+                .expect("no checkpoint");
+        }
+        keep_receipt(&writer, 1, &answer);
+        writer
+            .execute("UPDATE schema_version SET version = ?1", [version])
+            .expect("sets the file back");
+        writer.execute_batch(cause).expect("the cause is in force");
+        let path = match how {
+            Left::Whole => {
+                drop(writer);
+                made
+            }
+            Left::InTheLog => {
+                let left = directory.join("left.sqlite3");
+                std::fs::copy(&made, &left).expect("the file is copied");
+                std::fs::copy(
+                    directory.join("made.sqlite3-wal"),
+                    directory.join("left.sqlite3-wal"),
+                )
+                .expect("the log is copied");
+                drop(writer);
+                assert!(
+                    std::fs::metadata(directory.join("left.sqlite3-wal"))
+                        .expect("a log")
+                        .len()
+                        > 0,
+                    "the log holds writes"
+                );
+                assert!(
+                    !directory.join("left.sqlite3-shm").exists(),
+                    "no shared-memory file, as after a stop"
+                );
+                assert_eq!(
+                    recorded(&left),
+                    vec![SCHEMA_VERSION],
+                    "the file alone records this build's version: the log holds the one under test"
+                );
+                left
+            }
+        };
+        assert_eq!(versions_in(&path), vec![version], "read through the log");
+        (path, answer)
+    }
+
+    /// The trigger that refuses the write of version `to`: a stop at that write, as a full disk or
+    /// a kill makes one.
+    fn the_version_cannot_be_written(to: i64) -> String {
+        format!(
+            "CREATE TRIGGER the_version_is_refused BEFORE UPDATE ON schema_version
+             WHEN NEW.version = {to}
+             BEGIN SELECT RAISE(ABORT, 'the version is refused'); END;"
+        )
+    }
+
+    /// A registry at `from` that a chain stops in, whichever way it is brought forward and whether
+    /// the file holds its state or only a log beside it does: the chain fails with `said`, the file
+    /// records `stops_at`, and the kept answer is the bytes an earlier build kept, which this
+    /// build's reader refuses.
+    fn a_chain_that_stops_leaves_the_start_answer_as_it_was(
+        from: i64,
+        cause: &str,
+        stops_at: i64,
+        said: &str,
+    ) {
+        for how in [Left::Whole, Left::InTheLog] {
+            for brought in [Brought::Start, Brought::Update] {
+                let what = format!("{brought:?}, file left {how:?}, from {from}");
+                let directory = tempfile::tempdir().expect("a directory");
+                let (path, put_in) =
+                    left_holding_an_earlier_start_answer(directory.path(), from, cause, how);
+                let refused = bring(&path, brought)
+                    .expect_err(&format!("{what}: the chain cannot finish"))
+                    .to_string();
+                assert!(refused.contains(said), "{what}: {refused}");
+                if brought == Brought::Update {
+                    assert!(
+                        refused.contains(&format!("schema version {from}"))
+                            && refused.contains(&format!("schema version {SCHEMA_VERSION}")),
+                        "{what}: the update names the versions it was between: {refused}"
+                    );
+                }
+                assert_eq!(
+                    versions_in(&path),
+                    vec![stops_at],
+                    "{what}: the file records the last step that committed"
+                );
+                let kept = kept_receipt(&path, 1);
+                assert_eq!(kept, put_in, "{what}: the answer's bytes are as they were");
+                assert!(
+                    crate::grants::store::earlier_start_answer::is_earlier(&kept),
+                    "{what}: the answer is still in the earlier shape"
+                );
+            }
+        }
+    }
+
+    /// A registry at 23 that cannot be given the version 25 keeps a start answer as an earlier build
+    /// kept it, so that no version this build opens holds an answer its reader refuses. The daemon's
+    /// start and the update fail the same way, with the file whole or with its state in a log.
+    #[test]
+    fn a_start_answer_stays_as_it_was_when_the_version_cannot_be_written() {
+        a_chain_that_stops_leaves_the_start_answer_as_it_was(
+            23,
+            &the_version_cannot_be_written(25),
+            23,
+            "the version is refused",
+        );
+    }
+
+    /// A registry at 19 whose step to 23 cannot write its version stops at 22, and the answer is as
+    /// an earlier build kept it: the rewrite is the last step's, never an earlier step's.
+    #[test]
+    fn a_step_before_the_last_that_fails_leaves_the_start_answer_as_it_was() {
+        a_chain_that_stops_leaves_the_start_answer_as_it_was(
+            19,
+            &the_version_cannot_be_written(23),
+            22,
+            "the version is refused",
+        );
+    }
+
+    /// A rewrite that is refused leaves the version and the answer as they were: the answer's write
+    /// and the version's are one transaction, so the version is not written ahead of the rewrite
+    /// and an error of the rewrite is not passed over.
+    #[test]
+    fn a_rewrite_that_is_refused_leaves_the_version_and_the_start_answer_as_they_were() {
+        a_chain_that_stops_leaves_the_start_answer_as_it_was(
+            23,
+            "CREATE TRIGGER the_answer_is_refused BEFORE UPDATE OF result ON authority_receipts
+             BEGIN SELECT RAISE(ABORT, 'the answer is refused'); END;",
+            23,
+            "the answer is refused",
+        );
+    }
+
+    /// Once nothing stops the chain, a registry at 23 comes forward with its kept start answer
+    /// written as `control.broker` holding the broker's three values, every other member as it was
+    /// and an answer with no descriptor untouched, and a second open writes nothing.
+    #[test]
+    fn a_start_answer_an_earlier_build_kept_comes_forward_with_the_version_and_only_once() {
+        use kr_protocol::voice::{VoiceSessionControl, VoiceStartOutcome, VoiceStartResult};
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let (path, put_in) = left_holding_an_earlier_start_answer(
+            directory.path(),
+            23,
+            &the_version_cannot_be_written(25),
+            Left::Whole,
+        );
+        let unavailable = kr_cbor::to_canonical_vec(&VoiceStartResult {
+            outcome: VoiceStartOutcome::CreationUnknown {
+                attempt_id: "attempt_1".to_owned(),
+                message: "unknown".to_owned(),
+            },
+        })
+        .expect("encodes");
+        keep_receipt(&Connection::open(&path).expect("opens"), 2, &unavailable);
+        Registry::bring_forward(&path, environment()).expect_err("the version is refused");
+        assert_eq!(
+            kept_receipt(&path, 1),
+            put_in,
+            "nothing was written while it was refused"
+        );
+
+        Connection::open(&path)
+            .expect("opens")
+            .execute_batch("DROP TRIGGER the_version_is_refused;")
+            .expect("the cause is gone");
+        let carried = Registry::bring_forward(&path, environment()).expect("goes on");
+        assert_eq!(
+            carried,
+            Some(Carried {
+                from: 23,
+                to: SCHEMA_VERSION
+            })
+        );
+        assert_eq!(versions_in(&path), vec![SCHEMA_VERSION]);
+        let written = kept_receipt(&path, 1);
+        let started: VoiceStartResult =
+            kr_cbor::from_canonical_slice(&written, &kr_cbor::Limits::DEFAULT)
+                .expect("a start answer this build reads");
+        let VoiceStartOutcome::Started { session } = started.outcome else {
+            panic!("the answer is still a started call");
+        };
+        assert_eq!(
+            session.control,
+            VoiceSessionControl::Broker {
+                origin: "https://voice.example".to_owned(),
+                control_path: "/v1/calls/call_1/control".to_owned(),
+                heartbeat_seconds: 7,
+            }
+        );
+        assert_eq!(session.call_id, "call_1");
+        assert_eq!(session.provider_session_id, "live_1");
+        assert_eq!(
+            session.closes_at_ms,
+            kr_protocol::scalars::TimestampMs::new(1_700_000_900_000)
+        );
+        assert_eq!(
+            kept_receipt(&path, 2),
+            unavailable,
+            "an answer with no descriptor is as it was"
+        );
+
+        drop(Registry::open(&path, environment()).expect("opens again"));
+        assert_eq!(
+            kept_receipt(&path, 1),
+            written,
+            "nothing is rewritten twice"
+        );
+        assert_eq!(versions_in(&path), vec![SCHEMA_VERSION]);
+    }
+
     /// What a daemon that ended by a signal left in its log is taken into the file before the
     /// version is read, so an older registry carries what the daemon last wrote.
     #[test]

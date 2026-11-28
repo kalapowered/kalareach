@@ -4370,6 +4370,57 @@ struct EarlierVoiceSessionDescriptor {
     disclosure: Vec<String>,
 }
 
+/// The answer an earlier build kept for a `voice.start`, for the cases that run the registry's
+/// chain over a file that holds one.
+#[cfg(test)]
+pub(crate) mod earlier_start_answer {
+    use kr_protocol::scalars::{TimestampMs, Uuid};
+    use kr_protocol::voice::{VoiceAction, VoiceGrantStatement, VoiceStartResult};
+
+    use super::{
+        EarlierVoiceSessionDescriptor, EarlierVoiceStartOutcome, EarlierVoiceStartResult, GrantId,
+        SessionId,
+    };
+
+    /// The bytes an earlier build kept for a call it started at the managed broker.
+    pub(crate) fn kept() -> Vec<u8> {
+        let actions: kr_protocol::scalars::CanonicalSet<VoiceAction> =
+            [VoiceAction::Status].into_iter().collect();
+        kr_cbor::to_canonical_vec(&EarlierVoiceStartResult {
+            outcome: EarlierVoiceStartOutcome::Started {
+                session: Box::new(EarlierVoiceSessionDescriptor {
+                    voice_session_id: kr_protocol::ids::VoiceSessionId::new(Uuid::from_bytes(
+                        [0x81; 16],
+                    )),
+                    grant_id: GrantId::new(Uuid::from_bytes([0x82; 16])),
+                    statement: VoiceGrantStatement::of(&actions),
+                    session_ids: [SessionId::new(Uuid::from_bytes([0x83; 16]))]
+                        .into_iter()
+                        .collect(),
+                    call_id: "call_1".to_owned(),
+                    provider_session_id: "live_1".to_owned(),
+                    answer_sdp: "v=0".to_owned(),
+                    model: "gpt-live-1".to_owned(),
+                    broker_origin: "https://voice.example".to_owned(),
+                    control_path: "/v1/calls/call_1/control".to_owned(),
+                    heartbeat_seconds: 7,
+                    closes_at_ms: TimestampMs::new(1_700_000_900_000),
+                    disclosure: vec!["a line".to_owned()],
+                }),
+            },
+        })
+        .expect("the earlier shape encodes")
+    }
+
+    /// Whether `bytes` are an answer in the shape an earlier build kept, which this build's
+    /// reader refuses.
+    pub(crate) fn is_earlier(bytes: &[u8]) -> bool {
+        let limits = kr_cbor::Limits::DEFAULT;
+        kr_cbor::from_canonical_slice::<EarlierVoiceStartResult>(bytes, &limits).is_ok()
+            && kr_cbor::from_canonical_slice::<VoiceStartResult>(bytes, &limits).is_err()
+    }
+}
+
 /// A voice stop's answer as earlier builds stored it: no barrier. It lives inside the upgrade and
 /// nowhere else.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -6024,6 +6075,29 @@ mod tests {
         let written = read(1);
         drop(GrantDirectory::open(&path).expect("the store opens again"));
         assert_eq!(read(1), written, "nothing is upgraded twice");
+    }
+
+    /// KR-REQ-09.12: the grant store's own open leaves the kept answer of a `voice.start` as an
+    /// earlier build kept it. The registry brings it forward, in one transaction with the version,
+    /// so that no version this build opens holds an answer its reader refuses.
+    #[test]
+    fn opening_the_grant_store_alone_leaves_a_start_answer_as_an_earlier_build_kept_it() {
+        use super::earlier_start_answer;
+
+        let directory = tempfile::TempDir::new().expect("a directory on the internal disk");
+        let path = directory.path().join("registry.db");
+        drop(GrantDirectory::open(&path).expect("the store is created"));
+        let stored = earlier_start_answer::kept();
+        assert!(earlier_start_answer::is_earlier(&stored));
+        write_raw_receipt(&path, 1, &stored);
+
+        drop(GrantDirectory::open(&path).expect("the store opens"));
+
+        assert_eq!(
+            raw_receipt(&path, 1).0,
+            stored,
+            "the answer's bytes are as they were"
+        );
     }
 
     /// A revocation's answer in the shape an earlier build stored: every list whole.
