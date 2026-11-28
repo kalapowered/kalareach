@@ -4032,23 +4032,34 @@ async fn write_chosen_file(path: std::path::PathBuf, body: &[u8]) -> Result<()> 
         })
 }
 
-/// Whether this application holds a host connection, and why not when it does not.
 /// Reads the identity an operating system would record a permission against.
 ///
 /// Setup shows this before it guides anybody through a permission, because a grant belongs to a
 /// signed application: an identity that moves between launches loses every grant it was given, and
 /// finding that out after four settings panes is finding it out too late.
+///
+/// The host is asked once, over one held connection, and the same connection says whose host it is:
+/// only the owner at this machine is told a path of a file here, and a host reached by pairing is
+/// somewhere else. The connection is taken once, so that the host asked and the standing read are
+/// one host.
 #[tauri::command]
-pub async fn setup_identity(
-    app: tauri::AppHandle,
+pub async fn setup_identity<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<setup::identity::Identity> {
     let configuration = app.config();
-    let helper = match state.session() {
-        Ok(session) => {
-            let host: kr_protocol::hostinfo::HostInfoResult =
-                session.read(Method::HostInfo, &NoParams {}).await?;
-            Some((host.build_id.to_string(), host.environment_id.to_string()))
+    let contact = match state.connection() {
+        Ok(connection) => {
+            let host: kr_protocol::hostinfo::HostInfoResult = connection
+                .session()
+                .read(Method::HostInfo, &NoParams {})
+                .await?;
+            Some(setup::identity::contact(
+                matches!(connection.standing(), crate::connection::Standing::Owner),
+                host.build_id.to_string(),
+                host.environment_id.to_string(),
+                host.worker_program,
+            ))
         }
         // No host is an ordinary state at first start: the identity of this application is still
         // the thing setup has to show, and it is still readable without one.
@@ -4057,7 +4068,7 @@ pub async fn setup_identity(
     Ok(setup::identity::read(
         &configuration.identifier,
         configuration.version.as_deref().unwrap_or("unknown"),
-        helper,
+        contact,
     ))
 }
 
