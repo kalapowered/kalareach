@@ -279,32 +279,42 @@ fn group_of(program: u32) -> Result<rustix::process::Pid, String> {
     }
 }
 
-/// Ends the group a step's program leads, collects the program and waits for the output that is
-/// still open to close, each within `END_BOUND`. It returns how the program ended and what could
-/// not be done, which is nothing when the group is gone. It runs on every path, the clean end of
-/// the program too, so that nothing the step started outlives the step.
+/// Ends a step's program, collects it and waits for the output that is still open to close, each
+/// within `END_BOUND`. It returns how the program ended and what could not be done, which is
+/// nothing when the end is whole. The runner calls it on every path that returns, the clean end of
+/// the program too.
 ///
-/// The signal goes to that group alone. Its number is what `group_of` gave back for the child this
-/// call holds, which names the group for as long as the child is not collected, and nothing has
-/// collected it; no number is read from text.
+/// With a `group`, the group the program leads is ended by one signal to it, so that what the step
+/// started goes with it, as long as it stays in that group; a descendant that leaves the group is
+/// not reached. The number is what `group_of` gave back for the child this call holds, which names
+/// the group for as long as the child is not collected, and nothing has collected it; no number is
+/// read from text. Any error of that signal other than "no such process" is returned, never taken
+/// for success.
+///
+/// Without a `group`, no group is signalled: the program is ended through the child's own handle,
+/// unless it `ended` already, and what it started is left alone.
 fn end_group(
     child: &mut std::process::Child,
-    group: rustix::process::Pid,
+    group: Option<rustix::process::Pid>,
+    ended: bool,
     streams: &mut [(Read, Option<Vec<u8>>)],
 ) -> (Option<std::process::ExitStatus>, Vec<String>) {
     let mut left = Vec::new();
-    match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
-        // No process of the group is left to end.
-        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-        // macOS refuses a group that holds only processes that have ended.
-        #[cfg(target_os = "macos")]
-        Err(rustix::io::Errno::PERM) => {}
-        Err(error) => {
-            left.push(format!("its group could not be ended: {error}"));
-            if let Err(error) = child.kill() {
-                left.push(format!("the program could not be ended: {error}"));
+    let by_handle = match group {
+        Some(group) => {
+            match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
+                // No process of the group is left to end.
+                Ok(()) | Err(rustix::io::Errno::SRCH) => false,
+                Err(error) => {
+                    left.push(format!("its group could not be ended: {error}"));
+                    true
+                }
             }
         }
+        None => !ended,
+    };
+    if by_handle && let Err(error) = child.kill() {
+        left.push(format!("the program could not be ended: {error}"));
     }
     let by = Instant::now() + END_BOUND;
     let mut status = None;
@@ -340,23 +350,34 @@ fn end_group(
 }
 
 /// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. The
-/// program leads a process group of its own, so that what the step starts goes with it. The group
-/// is ended on every path, the clean end of the program too, before this returns, so that nothing
-/// the step started outlives it; a program still running at the bound, or an output that a
-/// descendant still holds after the program has ended, fails the step, and the failure comes back
-/// naming it once the group is ended. This is the one bounded runner of this file.
+/// program leads a process group of its own. Where a group may be signalled (only inside a process
+/// namespace of its own, see [`contained`]), the group is ended on every path that returns, the
+/// clean end of the program too, before this returns, so that what the step started and left in
+/// that group does not outlive the step; a descendant that leaves the group is not reached.
+/// Elsewhere no group is signalled and a program still running is ended through its handle alone.
+/// A program still running at the bound, or an output that a descendant still holds after the
+/// program has ended, fails the step, and the failure comes back naming it once the end is done.
+/// This is the one bounded runner of this file.
+///
+/// Three things panic before the end, and none of them signals: a program that does not start,
+/// a number that names no group (the program is ended through its handle first), and a thread that
+/// cannot start to read an output.
 fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
-    run_step(command, bound, step, &program_state, true)
+    run_step(command, bound, step, &program_state, contained())
 }
 
 /// [`bounded_result`] with the two things a case of the runner's own failure paths replaces: how the
-/// program's state is read, and whether a group is signalled at all.
+/// program's state is read, and whether a group may be signalled at all.
+///
+/// A state that cannot be read is a failure of the step like any other, and it is returned once the
+/// program is ended, but without a group signal: nothing proves any longer that the program is
+/// uncollected, so its number may name the group of another process by now.
 fn run_step(
     command: &mut Command,
     bound: Duration,
     step: &str,
     state: State,
-    _signalling: bool,
+    signalling: bool,
 ) -> Result<Output, String> {
     use std::os::unix::process::CommandExt as _;
     let mut child = command
@@ -380,12 +401,18 @@ fn run_step(
     ];
     let deadline = Instant::now() + bound;
     let mut ended = None;
+    let mut owned = true;
     let failure = 'wait: loop {
         if ended.is_none() {
             match state(group) {
                 Ok(true) => ended = Some(Instant::now()),
                 Ok(false) => {}
-                Err(error) => panic!("{step}: the state of the program: {error}"),
+                Err(error) => {
+                    owned = false;
+                    break 'wait Some(format!(
+                        "the state of the program could not be read: {error}"
+                    ));
+                }
             }
         }
         for (receiver, bytes) in &mut streams {
@@ -416,21 +443,19 @@ fn run_step(
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     };
-    let (status, left) = end_group(&mut child, group, &mut streams);
+    let signal = (owned && signalling).then_some(group);
+    let (status, left) = end_group(&mut child, signal, ended.is_some(), &mut streams);
+    let ending = match (signal, left.is_empty()) {
+        (Some(_), true) => "its group was ended".to_owned(),
+        (Some(_), false) => format!("its group was not ended whole: {}", left.join(", ")),
+        (None, true) => "its group was not signalled".to_owned(),
+        (None, false) => format!("its group was not signalled; {}", left.join(", ")),
+    };
     if let Some(failure) = failure {
-        if left.is_empty() {
-            return Err(format!("{step}: {failure}; its group was ended"));
-        }
-        return Err(format!(
-            "{step}: {failure}; its group was not ended whole: {}",
-            left.join(", ")
-        ));
+        return Err(format!("{step}: {failure}; {ending}"));
     }
     let Some(status) = status.filter(|_| left.is_empty()) else {
-        return Err(format!(
-            "{step}: its group was not ended whole: {}",
-            left.join(", ")
-        ));
+        return Err(format!("{step}: {ending}"));
     };
     let [(_, stdout), (_, stderr)] = streams;
     Ok(Output {
@@ -441,7 +466,7 @@ fn run_step(
 }
 
 /// [`bounded_result`] for a step that has nothing to do with its failure but to stop: the step
-/// fails, naming itself, once its group is ended.
+/// fails, naming itself, once its end is done.
 fn bounded(command: &mut Command, bound: Duration, step: &str) -> Output {
     bounded_result(command, bound, step).unwrap_or_else(|failure| panic!("{failure}"))
 }
@@ -1519,9 +1544,11 @@ const WATCHDOG: Duration = Duration::from_secs(60);
 /// How long the steps of the cases below may run before the runner ends them.
 const STEP_BOUND: Duration = Duration::from_secs(5);
 
-/// Whether this program runs in a process namespace of its own. The cases that end processes run
-/// only there, where a signal reaches nothing outside the namespace. The first namespace of a
-/// machine has the fixed name `pid:[4026531836]`; where `/proc` has no such link, the answer is no.
+/// Whether this program runs in a process namespace other than the first of the machine, which has
+/// the fixed name `pid:[4026531836]`; where `/proc` has no such link, the answer is no. A group is
+/// signalled only where this is so, and the cases that need the group's end run only there. It
+/// names a namespace and does not prove that the namespace is the test's alone, so whoever runs
+/// these cases starts them in one made for that, for instance with `bwrap --unshare-pid`.
 fn contained() -> bool {
     std::fs::read_link("/proc/self/ns/pid")
         .is_ok_and(|namespace| namespace.to_str() != Some("pid:[4026531836]"))
