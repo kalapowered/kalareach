@@ -12534,8 +12534,10 @@ const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
 ///   any release, at its own version;
 /// - a control daemon in an environment the update could not reach keeps its release, and after a
 ///   rollback it can write the document at that release's version;
-/// - a `kr` outside an installed release can write the merge plan at its own format after an
-///   update's check, and a release before the one that writes format 2 then refuses the file.
+/// - a `kr` outside an installed release, or of another store, can write the merge plan at its own
+///   format whatever release is current, and a release before the one that writes format 2 then
+///   refuses the file and leaves it, which puts the merge it holds out of reach until a release
+///   that writes format 2 reads it again.
 ///
 /// The gaps the check had (a root no daemon recorded, a document a later daemon with other
 /// variables would read) are closed: a command registers the roots and the document it writes
@@ -12567,14 +12569,23 @@ const ACCEPTED_LIMITS: [AcceptedLimit; 3] = [
             levels, which raise no registry, remove that premise.",
     },
     AcceptedLimit {
-        what: "a kr outside an installed release takes no lock, and can write the merge plan at its own format",
+        what: "a kr outside an installed release, or of another store, takes no lock of this store, and can write the merge plan at its own format",
         record: "machine-merge-plan",
         statement: "A `kr` outside an installed release (a development build, or an unpacked \
-            archive) takes no writers' lock, so it can write the merge plan at format 2 after an \
-            update's check and before its switch. A release before the one that writes format 2 \
-            then refuses the file with \"the merge plan this client keeps cannot be read\" and reads \
-            nothing of it: a refusal, never a misreading. The person selects the environments \
-            again once the file is moved aside.",
+            archive) takes no writers' lock, and a `kr` of another store takes that store's lock, \
+            which does not hold this store's update off. Whatever release is current, such a `kr` \
+            can write the merge plan at format 2 into this host's state directory. A release \
+            before the one that writes format 2 then refuses the file with \"the merge plan this \
+            client keeps cannot be read\", reads nothing of it and leaves it as it is: a refusal, \
+            never a misreading, and a release that writes format 2 reads it again whole. While the \
+            older release refuses the file, `kr host machine plan`, `finish` and `undo` stop, and \
+            so does a new merge. The plan holds what no other record keeps: the identity of each \
+            step's action, the request as it was sent, the record each environment was approved \
+            against, each result and the steps that undo the merge. Selecting the environments \
+            again cannot recover them, because a new plan takes only environments that still \
+            report the group being merged away, and so refuses one that the first plan already \
+            moved. A person whose merge is unfinished keeps the file when moving it aside, so \
+            that a release that writes format 2 can finish or undo the merge.",
     },
 ];
 
