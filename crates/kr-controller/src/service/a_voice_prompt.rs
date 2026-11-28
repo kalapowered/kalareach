@@ -25,6 +25,7 @@ use kr_protocol::voice::{
 use super::a_delegation_that_is_asked_again::{ask, call_over_for, voice_mutation_of};
 use super::a_floor_owed_its_record::until;
 use super::a_read_that_meets_a_worker_on_its_way_out::{Scripted, ScriptedAgents, scripted};
+use super::a_voice_close::under_a_ceiling_of;
 use super::a_voice_grant_on_the_floor::paired_signing_as;
 use super::one_barrier_for_every_restriction::{owed, revision};
 use super::voice_actions::VoiceBudgets;
@@ -576,6 +577,41 @@ async fn a_worker_that_answers_a_prompt_from_a_receipt_leaves_it_uncertain() {
         "a retained answer is not told as handed over: {error}"
     );
     assert_eq!(talk.prompts().len(), 1, "the prompt was sent once");
+    talk.world.serving.abort();
+}
+
+/// KR-REQ-15.21 and 26.16: a ceiling that takes the right to prompt away from every grant, after the
+/// prompt is held and before its authority is read, stops it. The authority is read again at the last
+/// moment, under the ceiling then in force.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ceiling_that_comes_in_after_the_prompt_is_held_forwards_nothing() {
+    let talk = Talk::start().await;
+    talk.composes("item_compose", "fix the docs").await;
+    let sending = talk.confirming("item_send", CONFIRM_AT);
+    let (arrived, go) = talk.controller.after_a_voice_forward_is_held.arm();
+
+    let controller = Arc::clone(&talk.controller);
+    let principal = talk.device.principal();
+    let device_id = talk.device.device_id;
+    let asking = tokio::spawn({
+        let sending = sending.clone();
+        async move { ask(&controller, &principal, device_id, &sending).await }
+    });
+    arrived.await.expect("the prompt is held");
+    under_a_ceiling_of(
+        &talk.controller,
+        &[ActionRight::VoiceUse, ActionRight::SessionView],
+        ActionRight::AgentPrompt,
+    )
+    .await;
+
+    go.send(()).expect("the prompt goes on");
+    let refused = asking
+        .await
+        .expect("the attempt ends")
+        .expect_err("the host no longer lets the device prompt");
+    assert_eq!(refused.code(), ErrorCode::PermissionDenied, "{refused}");
+    assert!(talk.prompts().is_empty(), "nothing reached the worker");
     talk.world.serving.abort();
 }
 

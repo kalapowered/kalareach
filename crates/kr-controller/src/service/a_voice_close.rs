@@ -710,7 +710,7 @@ async fn a_close_the_call_cannot_make_closes_nothing() {
 /// The scripted worker gives no evidence of its fence, so the change is written and in force and its
 /// barrier is reported as not held, which `apply_configuration` answers as an error. What a test
 /// needs is the ceiling in force, and that is what it asks.
-async fn under_a_ceiling_of(
+pub(super) async fn under_a_ceiling_of(
     controller: &Arc<Controller>,
     kept: &[ActionRight],
     taken: ActionRight,
