@@ -1,0 +1,501 @@
+//! The proxy that this machine's own settings name, read once when the daemon starts.
+//!
+//! The configuration document decides whether a host follows it (`network.platform_proxy`) and
+//! whether it needs to (`network.proxy_url` comes first). What the platform holds is read into
+//! plain data, [`Raw`], by a reader that does nothing else, and [`route_of`] turns that data into
+//! a route in one place that every platform shares, so that a test that scripts the data reaches
+//! the same interpretation and refusals as a real read. A setting that this host cannot follow, or
+//! cannot read, closes the route: nothing is ever sent around a proxy that the machine names.
+//!
+//! No environment variable takes part: a proxy a person wants is named in the document.
+
+use std::fmt;
+
+use kr_protocol::hostinfo::configuration::NetworkSelection;
+use kr_transport::config::{ProxyUrl, ProxyUrlError};
+
+/// Where a followed proxy was read from: the name every sentence calls its source by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The network settings of a Mac.
+    MacOs,
+    /// A platform that has no reader here.
+    Platform,
+}
+
+impl Source {
+    /// The words a sentence uses for this source.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MacOs => "this Mac's network settings",
+            Self::Platform => "this platform's proxy settings",
+        }
+    }
+}
+
+/// What the platform's own store held, as plain data.
+///
+/// It carries what a proxy setting is made of and nothing a person typed elsewhere, and its
+/// `Debug` prints no field, because an address a person set can carry a credential.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Raw {
+    /// This platform has no reader.
+    NoReader,
+    /// The store could not be read.
+    Unreadable(Source),
+    /// A Mac's proxy dictionary.
+    MacOs(MacOsSettings),
+}
+
+/// The keys of a Mac's proxy dictionary that this host reads. Each is absent when the dictionary
+/// does not hold it, and the number keys keep the number the store gave.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct MacOsSettings {
+    /// `HTTPSEnable`.
+    pub https_enable: Option<i64>,
+    /// `HTTPSProxy`.
+    pub https_host: Option<String>,
+    /// `HTTPSPort`.
+    pub https_port: Option<i64>,
+    /// `SOCKSEnable`.
+    pub socks_enable: Option<i64>,
+    /// `ProxyAutoConfigEnable`.
+    pub pac_enable: Option<i64>,
+    /// `ProxyAutoDiscoveryEnable`.
+    pub discovery_enable: Option<i64>,
+    /// Whether the dictionary holds an `ExceptionsList`.
+    pub holds_exceptions: bool,
+}
+
+impl fmt::Debug for Raw {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Raw")
+    }
+}
+
+impl fmt::Debug for MacOsSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("MacOsSettings")
+    }
+}
+
+/// What the start read, or did not read.
+///
+/// The start reads the platform only when it follows it: the key true, `network.proxy_url` empty
+/// and a document it can use. Otherwise the reading is [`Reading::NotRead`] and nothing is read
+/// at all.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Reading {
+    /// The start did not follow the platform, so it read nothing.
+    NotRead,
+    /// What the store held.
+    Read(Raw),
+}
+
+impl fmt::Debug for Reading {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Reading")
+    }
+}
+
+/// The place that holds this machine's proxy settings.
+pub trait PlatformSettings: Send + Sync {
+    /// Reads the settings as plain data. It blocks, so a caller on an async task runs it in a
+    /// blocking task.
+    fn read(&self) -> Reading;
+}
+
+/// Why a setting that the platform holds is not followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// A proxy auto-configuration script is set.
+    Pac,
+    /// Only a SOCKS proxy is set.
+    Socks,
+    /// The proxy is not an address this host can use.
+    Address,
+    /// The proxy's address carries a user name or a password.
+    Credentials,
+    /// This platform has no reader.
+    NoReader,
+    /// The store could not be read.
+    Unreadable,
+    /// The start did not read the platform although the key asks for it. It is met only while the
+    /// doctor compares a document with the start's, where the key, the document's proxy or the
+    /// document's usability already differs, and no sentence carries it.
+    Unread,
+}
+
+/// A setting this host cannot follow, with where it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closed {
+    /// Why it is not followed.
+    pub reason: Reason,
+    /// Where it was read from.
+    pub from: Source,
+}
+
+impl Closed {
+    /// The reason in a sentence, in the tense-neutral form that every site that names it uses.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        let from = self.from.label();
+        match self.reason {
+            Reason::Pac => format!(
+                "a proxy auto-configuration script is set in {from}, which this host does not run"
+            ),
+            Reason::Socks => {
+                format!("only a SOCKS proxy is set in {from}, which this host does not support")
+            }
+            Reason::Address => format!(
+                "the proxy set in {from} is not an address this host can use (it takes an http \
+                 or https address with a host, an optional port and nothing after them)"
+            ),
+            Reason::Credentials => format!(
+                "the proxy set in {from} carries a user name or a password in its address, which \
+                 this host does not take from an address"
+            ),
+            Reason::NoReader => "this host reads no proxy setting on this platform, though \
+                                 network.platform_proxy is true"
+                .to_owned(),
+            Reason::Unreadable => format!("this host could not read {from}"),
+            Reason::Unread => format!("this host did not read {from}"),
+        }
+    }
+
+    /// What to do about it, ending in the command that applies the change.
+    #[must_use]
+    pub const fn remedy(&self) -> &'static str {
+        match self.reason {
+            Reason::Pac | Reason::Socks | Reason::Address | Reason::NoReader | Reason::Unread => {
+                "Name the proxy in network.proxy_url or set network.platform_proxy to false, then \
+                 run `kr host stop`; the daemon uses the new setting from its next start."
+            }
+            Reason::Credentials => {
+                "Name the proxy without its login in network.proxy_url, store the login with `kr \
+                 host network --proxy-login --proxy-credential-file <file>`, then run `kr host \
+                 stop`; the daemon uses both from its next start."
+            }
+            Reason::Unreadable => {
+                "Run `kr host stop` to read the settings again; if it fails again, name the proxy \
+                 in network.proxy_url."
+            }
+        }
+    }
+}
+
+/// What the platform's settings say beside the route: facts the doctor notes and nothing here acts
+/// on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// The platform holds a list of addresses that bypass the proxy, which this host does not
+    /// apply.
+    pub bypass_list: bool,
+    /// Automatic proxy discovery is on, which this host does not run.
+    pub discovery: bool,
+}
+
+/// The route the document and the platform give.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Followed {
+    /// The platform is not followed: the key is not true, or the document names a proxy.
+    NotFollowed,
+    /// The platform names no proxy for https.
+    Direct(Notes, Source),
+    /// The platform names this proxy.
+    Through(ProxyUrl, Notes, Source),
+    /// The setting cannot be followed.
+    Closed(Closed),
+}
+
+/// Which route the document and the reading give. It is total: every reading, including a
+/// reading not made, has an answer, and none of them is a route around a proxy the platform names.
+#[must_use]
+pub fn route_of(network: &NetworkSelection, reading: &Reading) -> Followed {
+    if network.proxy_url().is_some() || !network.platform_proxy() {
+        return Followed::NotFollowed;
+    }
+    match reading {
+        Reading::NotRead => Followed::Closed(Closed {
+            reason: Reason::Unread,
+            from: Source::Platform,
+        }),
+        Reading::Read(raw) => interpret(raw),
+    }
+}
+
+/// Reads plain platform data as a route.
+#[must_use]
+pub fn interpret(raw: &Raw) -> Followed {
+    match raw {
+        Raw::NoReader => Followed::Closed(Closed {
+            reason: Reason::NoReader,
+            from: Source::Platform,
+        }),
+        Raw::Unreadable(from) => Followed::Closed(Closed {
+            reason: Reason::Unreadable,
+            from: *from,
+        }),
+        Raw::MacOs(settings) => interpret_macos(settings),
+    }
+}
+
+fn enabled(flag: Option<i64>) -> bool {
+    flag == Some(1)
+}
+
+/// A Mac's dictionary: a script refuses whatever else is set; an enabled https proxy with a host
+/// and a port is the proxy; with https off and SOCKS on, only SOCKS is set; nothing set is direct.
+fn interpret_macos(settings: &MacOsSettings) -> Followed {
+    let from = Source::MacOs;
+    let closed = |reason| Followed::Closed(Closed { reason, from });
+    if enabled(settings.pac_enable) {
+        return closed(Reason::Pac);
+    }
+    let notes = Notes {
+        bypass_list: settings.holds_exceptions,
+        discovery: enabled(settings.discovery_enable),
+    };
+    if enabled(settings.https_enable) {
+        let host = settings
+            .https_host
+            .as_deref()
+            .filter(|host| !host.is_empty());
+        let port = settings
+            .https_port
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port != 0);
+        let (Some(host), Some(port)) = (host, port) else {
+            return closed(Reason::Address);
+        };
+        // An IPv6 literal is bracketed in an address.
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        return match format!("http://{host}:{port}").parse::<ProxyUrl>() {
+            Ok(proxy) => Followed::Through(proxy, notes, from),
+            Err(ProxyUrlError::Credentials) => closed(Reason::Credentials),
+            Err(_) => closed(Reason::Address),
+        };
+    }
+    if enabled(settings.socks_enable) {
+        return closed(Reason::Socks);
+    }
+    Followed::Direct(notes, from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_protocol::scalars::Nullable;
+
+    fn following() -> NetworkSelection {
+        NetworkSelection {
+            platform_proxy: Nullable::some(true),
+            ..NetworkSelection::default()
+        }
+    }
+
+    fn mac(settings: MacOsSettings) -> Reading {
+        Reading::Read(Raw::MacOs(settings))
+    }
+
+    fn https(host: &str, port: i64) -> MacOsSettings {
+        MacOsSettings {
+            https_enable: Some(1),
+            https_host: Some(host.to_owned()),
+            https_port: Some(port),
+            ..MacOsSettings::default()
+        }
+    }
+
+    fn closed_for(followed: Followed) -> Reason {
+        match followed {
+            Followed::Closed(closed) => closed.reason,
+            other => panic!("expected a closed route: {other:?}"),
+        }
+    }
+
+    /// KR-REQ-10.02: the document decides the order. A proxy the document names is used and the
+    /// platform is not consulted; the key not true follows nothing; the key true with nothing
+    /// read is a route that is closed and never one that is open.
+    #[test]
+    fn the_document_orders_the_choice_of_a_proxy() {
+        let reading = mac(https("proxy.example.com", 8080));
+
+        let mut named = following();
+        named.proxy_url = Nullable::some("http://named.example.com:3128".to_owned());
+        assert_eq!(route_of(&named, &reading), Followed::NotFollowed);
+
+        let off = NetworkSelection::default();
+        assert_eq!(route_of(&off, &reading), Followed::NotFollowed);
+        let mut explicit_off = following();
+        explicit_off.platform_proxy = Nullable::some(false);
+        assert_eq!(route_of(&explicit_off, &reading), Followed::NotFollowed);
+
+        assert_eq!(
+            closed_for(route_of(&following(), &Reading::NotRead)),
+            Reason::Unread
+        );
+        assert!(matches!(
+            route_of(&following(), &reading),
+            Followed::Through(..)
+        ));
+    }
+
+    /// KR-REQ-10.02: a setting that cannot be followed or read closes the route, each for its own
+    /// reason; none of them is a route that goes direct.
+    #[test]
+    fn a_setting_that_cannot_be_followed_closes_the_route() {
+        let network = following();
+        let pac = MacOsSettings {
+            pac_enable: Some(1),
+            ..https("proxy.example.com", 8080)
+        };
+        assert_eq!(closed_for(route_of(&network, &mac(pac))), Reason::Pac);
+        let socks = MacOsSettings {
+            socks_enable: Some(1),
+            ..MacOsSettings::default()
+        };
+        assert_eq!(closed_for(route_of(&network, &mac(socks))), Reason::Socks);
+        for address in [
+            https("proxy.example.com/path", 8080),
+            https("proxy.example.com", 0),
+            https("proxy.example.com", 70_000),
+            https("", 8080),
+        ] {
+            assert_eq!(
+                closed_for(route_of(&network, &mac(address))),
+                Reason::Address
+            );
+        }
+        let no_port = MacOsSettings {
+            https_port: None,
+            ..https("proxy.example.com", 0)
+        };
+        assert_eq!(
+            closed_for(route_of(&network, &mac(no_port))),
+            Reason::Address
+        );
+        assert_eq!(
+            closed_for(route_of(
+                &network,
+                &mac(https("user:secret@proxy.example.com", 8080))
+            )),
+            Reason::Credentials
+        );
+        assert_eq!(
+            closed_for(route_of(
+                &network,
+                &Reading::Read(Raw::Unreadable(Source::MacOs))
+            )),
+            Reason::Unreadable
+        );
+        assert_eq!(
+            closed_for(route_of(&network, &Reading::Read(Raw::NoReader))),
+            Reason::NoReader
+        );
+    }
+
+    /// KR-REQ-10.02: every refusal has a sentence that names the source and no address, and a
+    /// remedy that ends in the command that applies it.
+    #[test]
+    fn each_refusal_has_a_sentence_without_the_address_and_a_remedy_with_its_command() {
+        let from = Source::MacOs;
+        for reason in [
+            Reason::Pac,
+            Reason::Socks,
+            Reason::Address,
+            Reason::Credentials,
+            Reason::Unreadable,
+        ] {
+            let closed = Closed { reason, from };
+            assert!(closed.sentence().contains(from.label()), "{reason:?}");
+            assert!(closed.remedy().contains("kr host stop"), "{reason:?}");
+        }
+        let linux = Closed {
+            reason: Reason::NoReader,
+            from: Source::Platform,
+        };
+        assert!(
+            linux
+                .sentence()
+                .contains("reads no proxy setting on this platform")
+        );
+        assert!(
+            Closed {
+                reason: Reason::Credentials,
+                from,
+            }
+            .remedy()
+            .contains("--proxy-login")
+        );
+    }
+
+    /// KR-REQ-10.02: the Mac's dictionary, key by key. An https proxy with a host and a port is
+    /// the proxy, an IPv6 literal bracketed; nothing set is direct; the bypass list and automatic
+    /// discovery are noted and never applied.
+    #[test]
+    fn a_macs_dictionary_gives_its_https_proxy_or_goes_direct() {
+        let network = following();
+        match route_of(&network, &mac(https("proxy.example.com", 8080))) {
+            Followed::Through(proxy, notes, Source::MacOs) => {
+                assert_eq!(proxy.to_string(), "http://proxy.example.com:8080/");
+                assert_eq!(notes, Notes::default());
+            }
+            other => panic!("expected the proxy: {other:?}"),
+        }
+        match route_of(&network, &mac(https("fe80::1", 3128))) {
+            Followed::Through(proxy, ..) => {
+                assert_eq!(proxy.to_string(), "http://[fe80::1]:3128/");
+            }
+            other => panic!("expected the proxy: {other:?}"),
+        }
+        let direct = MacOsSettings {
+            holds_exceptions: true,
+            discovery_enable: Some(1),
+            // An https proxy that is switched off is no proxy, whatever it still names.
+            https_enable: Some(0),
+            https_host: Some("proxy.example.com".to_owned()),
+            https_port: Some(8080),
+            ..MacOsSettings::default()
+        };
+        assert_eq!(
+            route_of(&network, &mac(direct)),
+            Followed::Direct(
+                Notes {
+                    bypass_list: true,
+                    discovery: true
+                },
+                Source::MacOs
+            )
+        );
+        assert_eq!(
+            route_of(&network, &mac(MacOsSettings::default())),
+            Followed::Direct(Notes::default(), Source::MacOs)
+        );
+        // HTTPS on beside SOCKS on: the https proxy is the one used.
+        let both = MacOsSettings {
+            socks_enable: Some(1),
+            ..https("proxy.example.com", 8080)
+        };
+        assert!(matches!(
+            route_of(&network, &mac(both)),
+            Followed::Through(..)
+        ));
+    }
+
+    /// The data holds what a person set, so none of it prints.
+    #[test]
+    fn the_readings_print_no_field() {
+        let reading = mac(https("user:secret@proxy.example.com", 8080));
+        assert_eq!(format!("{reading:?}"), "Reading");
+        let Reading::Read(raw) = reading else {
+            panic!("a reading was made");
+        };
+        assert_eq!(format!("{raw:?}"), "Raw");
+    }
+}
