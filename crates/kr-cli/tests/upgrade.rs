@@ -652,15 +652,22 @@ struct ContactPipes {
 }
 
 /// Writes the configuration document that puts `host`'s daemon on the network, bound to `address`
-/// on loopback, with no relay and no discovery. A daemon reads it when it starts.
-fn bind_the_network_at(host: &Host, address: &str) {
-    configure_the_host(host, Some(address), false);
+/// on loopback, with no relay and no discovery, at `version`. A daemon reads it when it starts.
+fn bind_the_network_at(host: &Host, address: &str, version: u64) {
+    configure_the_host(host, Some(address), false, version);
 }
 
 /// Writes the configuration document of `host`'s daemon: on the network at `address` on loopback
 /// when one is given, and naming the suite that writes a JUnit report when `suite` is set.
-fn configure_the_host(host: &Host, address: Option<&str>, suite: bool) {
+///
+/// The document is stamped `version`, the one the release before lists for it: that release starts
+/// over the file, and again after a rollback, and refuses a version above what it reads. The
+/// document holds no member that release lacks, so the version is the only difference from the
+/// one this build writes. Remove the parameter when the release before reads the document at the
+/// version this release writes.
+fn configure_the_host(host: &Host, address: Option<&str>, suite: bool, version: u64) {
     let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
+    document.version = version;
     document.revision = 1;
     if let Some(address) = address {
         document.network.enabled = Nullable::some(true);
@@ -689,9 +696,24 @@ fn configure_the_host(host: &Host, address: Option<&str>, suite: bool) {
     .expect("the configuration document");
 }
 
+/// The version the release that lists `stores` writes its `store` at.
+fn listed_version(stores: &[ReleaseStore], store: &str) -> i64 {
+    let listed = stores
+        .iter()
+        .find(|listed| listed.store == store)
+        .unwrap_or_else(|| panic!("the release before lists its {store}"));
+    i64::from(listed.version)
+}
+
+/// The version the release that lists `stores` writes the configuration document at.
+fn document_version_listed_by(stores: &[ReleaseStore]) -> u64 {
+    u64::try_from(listed_version(stores, "configuration")).expect("a version is not negative")
+}
+
 impl Updated {
     /// Puts the registry, the attention store and the privacy record back to the versions the
-    /// release before lists for them, so that a rollback to that release can be made.
+    /// release before lists for them, so that a rollback to that release can be made. The copy of
+    /// the accepted configuration document that the registry holds goes back with them.
     ///
     /// This build raised each of the three past what the release before reads, so a rollback to it
     /// is refused for each (`a_rollback_to_the_release_before_is_refused_for_the_registry_it_cannot_read`
@@ -748,17 +770,14 @@ impl Updated {
             "privacy_schema",
             put_the_privacy_back,
         );
+        put_the_accepted_document_back(
+            registry.as_path(),
+            self.listed_by_the_release_before("configuration"),
+        );
     }
 
     fn listed_by_the_release_before(&self, store: &str) -> i64 {
-        let listed = self
-            .one
-            .manifest
-            .stores
-            .iter()
-            .find(|listed| listed.store == store)
-            .unwrap_or_else(|| panic!("the release before lists its {store}"));
-        i64::from(listed.version)
+        listed_version(&self.one.manifest.stores, store)
     }
 
     async fn new() -> Self {
@@ -840,7 +859,12 @@ impl Updated {
         if on_the_network || suite {
             // The document is what puts a host on the network: this one joins on loopback alone,
             // and selects no relay and no discovery.
-            configure_the_host(&host, on_the_network.then_some("127.0.0.1:0"), suite);
+            configure_the_host(
+                &host,
+                on_the_network.then_some("127.0.0.1:0"),
+                suite,
+                document_version_listed_by(&one.manifest.stores),
+            );
         }
         if plugin {
             install_plugin(&host).await;
@@ -1476,6 +1500,46 @@ fn registry_version_of(host: &Host) -> i64 {
     .expect("opens the registry")
     .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
     .expect("reads the registry's version")
+}
+
+/// Writes `listed` as the version of the configuration document that the registry at `path` holds
+/// as the one its host accepted, over a copy that a daemon of this build wrote at the version this
+/// build writes, which the release before lists below. A document that holds no member the release
+/// before lacks differs between the two versions in its number alone, and the cases that use this
+/// are about the rollback and not about the document, so the version is written back first. A
+/// copy at or below `listed`, and a registry that holds none, are left as they are.
+///
+/// Remove it when the release before reads the document at the version this release writes.
+fn put_the_accepted_document_back(path: &Path, listed: i64) {
+    let connection = rusqlite::Connection::open(path).expect("the registry opens");
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    let copies: Vec<(Vec<u8>, String)> = connection
+        .prepare("SELECT environment_id, accepted_document FROM environment WHERE accepted_document IS NOT NULL")
+        .expect("the accepted copies are listed")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("the accepted copies are read")
+        .collect::<Result<_, _>>()
+        .expect("every accepted copy is read");
+    for (environment, text) in copies {
+        let mut document: Value =
+            serde_json::from_str(&text).expect("the accepted copy is a document");
+        if document["version"]
+            .as_i64()
+            .is_some_and(|found| found > listed)
+        {
+            document["version"] = Value::from(listed);
+            let mut written = serde_json::to_string_pretty(&document).expect("a document");
+            written.push('\n');
+            connection
+                .execute(
+                    "UPDATE environment SET accepted_document = ?2 WHERE environment_id = ?1",
+                    rusqlite::params![environment, written],
+                )
+                .expect("the copy takes the version the release before writes");
+        }
+    }
 }
 
 /// Writes `listed` as the version of the registry at `path`, over this build's tables. Remove it
@@ -5412,7 +5476,11 @@ async fn a_voice_start_hold_is_kept_across_a_rollback_and_an_update() {
     // The daemon stops, and a start's row is written in the store the way the start writes it:
     // under an action of its own, to end a day from now.
     assert!(updated.host.stop_the_daemon().await, "the daemon stops");
-    bind_the_network_at(&updated.host, &door.host_socket().to_string());
+    bind_the_network_at(
+        &updated.host,
+        &door.host_socket().to_string(),
+        document_version_listed_by(&updated.one.manifest.stores),
+    );
     let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
     let asked = kr_ipc::now_ms().get();
     let ends = asked + 86_400_000;
@@ -5542,7 +5610,11 @@ async fn a_rollback_leaves_the_record_of_a_restored_policy_and_an_update_again_w
         .pair_a_guest(&endpoint, updated.host.tree.environment_id(), "A guest")
         .await;
     assert!(updated.host.stop_the_daemon().await, "the daemon stops");
-    bind_the_network_at(&updated.host, &door.host_socket().to_string());
+    bind_the_network_at(
+        &updated.host,
+        &door.host_socket().to_string(),
+        document_version_listed_by(&updated.one.manifest.stores),
+    );
     let owed = restored::Owed {
         origin: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
         target: restored::Target::Device(guest),
