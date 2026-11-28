@@ -67,11 +67,24 @@ trap cleanup EXIT
 
 stop_with() { echo "$2"; echo "$2" >"$EVID/stop.txt"; return "$1"; }
 
+# What the product said when it did not answer: the first words of the daemon's own log, or, when it
+# wrote none, the message of the command line's reply.
+product_words() {
+    local words
+    words=$(head -c 300 "$EVID/controller.log" 2>/dev/null | tr '\n' ' ')
+    [ -n "${words// /}" ] || words=$("$PY" -I "$DP_DIR/field.py" message <"$EVID/doctor.json" 2>/dev/null | head -c 300)
+    echo "$words"
+}
+
 main() {
     guard_start_env || return 4
     guard_no_marker "$DP_BIN" || return 4
-    mkdir "$RUN/r" "$RUN/s" "$RUN/home" "$RUN/home/tmp" "$RUN/evidence" "$RUN/profiles" "$RUN/page" || return 3
+    # The product's runtime, state and home folders are the runner's user's alone, with mode 0700 given
+    # explicitly: the umask of a runner's shell leaves a new folder open to its group and others.
+    mkdir -m 700 "$RUN/r" "$RUN/s" "$RUN/home" "$RUN/home/tmp" || return 3
+    mkdir "$RUN/evidence" "$RUN/profiles" "$RUN/page" || return 3
     RUN_STARTED=1
+    private=$(guard_private_dirs "$(id -u)" "$RUN/r" "$RUN/s" "$RUN/home" "$RUN/home/tmp") || { stop_with 4 "STOP a folder of the product is not private: $(echo "$private" | tr '\n' ' ')"; return 4; }  # guard:leg-private-dirs
     cp "$DP_DIR/page.html" "$RUN/page/index.html"
     {
         echo "export DP_DIR='$DP_DIR' DP_BIN='$DP_BIN' DP_NODE='${DP_NODE:-}' DP_PW='${DP_PW:-}' DP_CAMOUFOX='${DP_CAMOUFOX:-}'"
@@ -85,11 +98,11 @@ main() {
         "$DAEMON" --runtime-dir "$RUN/r" --state-dir "$RUN/s" --secret-store file --worker "$WORKER" ) \
         >"$EVID/controller.log" 2>&1 &
     dpid=$!
-    for _ in $(seq 1 90); do
+    for _ in $(seq 1 "${DP_START_WAIT:-90}"); do
         dp_kr doctor --json >/dev/null 2>&1 && break
         sleep 1
     done
-    dp_kr doctor --json >"$EVID/doctor.json" 2>&1 || { stop_with 3 "STOP the daemon did not answer"; return 3; }
+    dp_kr doctor --json >"$EVID/doctor.json" 2>&1 || { stop_with 3 "STOP the daemon did not answer: $(product_words)"; return 3; }
     echo "== the daemon answers (number $dpid)"
 
     # The session: its shell is the half script.

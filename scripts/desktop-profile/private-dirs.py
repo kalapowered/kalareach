@@ -4,7 +4,9 @@
 
 Prints "PRIVATE <count>" and exits 0, or prints one line for each refused folder and exits 1. A folder
 that is owned by the wrong user or has the wrong mode is refused in the product's own words:
-"<folder> must be owned by user <uid> with mode 0700, found owner <uid> and mode <mode>".
+"<folder> must be owned by user <uid> with mode 0700, found owner <uid> and mode <mode>". A link or a
+file is refused as not a folder. Each refusal is one line tagged "guard:<name>", which the folder's
+check removes in turn to show that a case notices.
 """
 import os
 import stat
@@ -16,6 +18,10 @@ def refusal(uid, folder):
         info = os.lstat(folder)
     except OSError:
         return "%s is not there" % folder
+    found = "%s must be owned by user %d with mode 0700, found owner %d and mode %04o" % (folder, uid, info.st_uid, stat.S_IMODE(info.st_mode))
+    if not stat.S_ISDIR(info.st_mode): return "%s is not a folder of its own (it is a link or a file)" % folder  # guard:private-dir-form
+    if info.st_uid != uid: return found  # guard:private-dir-owner
+    if stat.S_IMODE(info.st_mode) != 0o700: return found  # guard:private-dir-mode
     return None
 
 
