@@ -2181,6 +2181,19 @@ fn class(
         .map_err(Clone::clone)
 }
 
+/// The files that the scan knows, by canonical path, each with whether only a test build reads it. A
+/// file that two scan keys name by different routes is product code when either route is.
+fn known_of(scan: &Scan) -> Result<BTreeMap<PathBuf, bool>, String> {
+    let mut known: BTreeMap<PathBuf, bool> = BTreeMap::new();
+    for (path, only) in &scan.files {
+        known
+            .entry(canonicalised(path)?)
+            .and_modify(|found| *found = *found && *only)
+            .or_insert(*only);
+    }
+    Ok(known)
+}
+
 /// What the comparison of a record with the scan needs: the checkout, its targets, what the scan
 /// knows (canonical path to whether only a test build reads it), the family package's folder, the
 /// pinned list and the unbuilt list.
@@ -2277,14 +2290,7 @@ fn every_file_that_the_compiler_lists_for_a_product_unit_is_read_by_the_scan() {
     )
     .expect("the members are read");
     let scan = scanned_files(&root, &reach_from(&roots)).expect("the files are read");
-    let mut known: BTreeMap<PathBuf, bool> = BTreeMap::new();
-    for (path, only) in &scan.files {
-        let key = canonicalised(path).expect("a scanned file resolves");
-        known
-            .entry(key)
-            .and_modify(|found| *found = *found && *only)
-            .or_insert(*only);
-    }
+    let known = known_of(&scan).expect("the scanned files resolve");
     let family = root.join("crates/kr-ipc");
     let pins = data_files();
     let gate = Gate {
@@ -3884,4 +3890,600 @@ fn each_refusal_of_the_roster_is_shown_on_a_sample() {
         let error = read_roster(bad).expect_err(bad);
         assert!(error.contains(said), "`{bad}` is refused as `{error}`");
     }
+}
+
+/// What the compiler lists for the library `x` of a tree, and what the comparison with the scan finds.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Compiled {
+    /// The sources of the dependency file as the compiler wrote them, by their path from the tree.
+    raw: Vec<String>,
+    /// The files of the unit after they are made canonical, by their path from the tree.
+    listed: Vec<String>,
+    found: Compared,
+}
+
+/// Runs `rustc --emit=dep-info` on the root `root` of the tree of `files` and `links` (a path from
+/// the tree and the text of the link's target) with `flags`, as the library `x` of a package that
+/// stands in the folder above the root's `src`, and compares the unit that the dependency file
+/// makes with what the scan reads. The compiler gets the root as the tree names it (not made
+/// canonical), the scan its side from the metadata that names that root.
+#[cfg(unix)]
+fn compiled(
+    files: &[(&str, &str)],
+    links: &[(&str, &str)],
+    root: &str,
+    flags: &[&str],
+) -> Result<Compiled, String> {
+    let (scratch, folder) = tree(files);
+    for (name, target) in links {
+        let path = scratch.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        std::os::unix::fs::symlink(target, &path).expect("a link");
+    }
+    let from = scratch.path();
+    std::fs::create_dir_all(from.join("deps")).expect("a folder");
+    let dep = from.join("deps/x-h1.d");
+    let written = from.join(root);
+    let output = Command::new(Path::new(env!("CARGO")).with_file_name("rustc"))
+        .args([
+            "--edition",
+            "2021",
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "x",
+        ])
+        .args(flags)
+        .arg(format!("--emit=dep-info={}", dep.display()))
+        .arg(&written)
+        .output()
+        .map_err(|error| format!("rustc does not start: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rustc failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let dep_text = std::fs::read_to_string(&dep).map_err(|error| error.to_string())?;
+    let prefix = format!("{}/", from.display());
+    let raw = dep_sources(&dep_text)?
+        .into_iter()
+        .map(|path| path.strip_prefix(&prefix).unwrap_or(&path).to_owned())
+        .collect();
+    let package = Path::new(root)
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new(""));
+    let manifest = from.join(package).join("Cargo.toml").display().to_string();
+    let metadata = format!(
+        r#"{{"workspace_members":["x"],"packages":[{{"id":"x","name":"x","manifest_path":"{manifest}","targets":[{{"name":"x","kind":["lib"],"src_path":"{}"}}]}}]}}"#,
+        written.display()
+    );
+    let roots = roots_from(&metadata, &folder, &canonicalised)?;
+    let known = known_of(&scanned_files(&folder, &reach_from(&roots))?)?;
+    let artifact = format!(
+        r#"{{"reason":"compiler-artifact","package_id":"x","manifest_path":"{manifest}","target":{{"name":"x","kind":["lib"],"src_path":"{}"}},"profile":{{"test":{}}},"filenames":["{}/deps/libx-h1.rmeta"]}}"#,
+        written.display(),
+        flags.contains(&"--test"),
+        from.display()
+    );
+    let read = |path: &Path| {
+        path.file_name()
+            .is_some_and(|name| name == "x-h1.d")
+            .then(|| dep_text.clone())
+    };
+    let record = units_of(
+        &format!("{artifact}\n{{\"reason\":\"build-finished\",\"success\":true}}\n"),
+        &roots,
+        &folder,
+        &canonicalised,
+        &read,
+    )?;
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let listed = record.units[0]
+        .files
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&folder).map_or_else(
+                |_| path.display().to_string(),
+                |rest| rest.display().to_string(),
+            )
+        })
+        .collect();
+    Ok(Compiled {
+        raw,
+        listed,
+        found: compiled_problems(&folder, &record, &known, &[], later),
+    })
+}
+
+/// Each layout that the design names is compiled by the real compiler and compared with the scan: a
+/// file that a link makes the compiler list and the scan not read, a test-only copy of it, a file
+/// that is not Rust and holds a call (and each form of a text that the scan must refuse, not read
+/// as data), a test build, and the guards that must stay quiet.
+#[cfg(unix)]
+#[test]
+fn the_compilers_own_list_is_compared_with_the_scan_on_real_layouts() {
+    let call = "fn setsid() {}\npub fn f() { setsid(); }\n";
+    let run = |files: &[(&str, &str)], links: &[(&str, &str)], root: &str, flags: &[&str]| {
+        let found = compiled(files, links, root, flags);
+        assert!(found.is_ok(), "{found:?}");
+        found.unwrap_or_else(|_| unreachable!())
+    };
+    let link = [("x/src/lib.rs", "../../shared/lib.rs")];
+    let only = |found: &Compiled, wanted: &str| {
+        assert_eq!(found.found.problems.len(), 1, "{:?}", found.found.problems);
+        assert!(
+            found.found.problems[0].contains(wanted),
+            "{wanted}: {:?}",
+            found.found.problems
+        );
+    };
+    // RC1: a link at the root; the compiler lists the file beside the link, the scan reads the one
+    // beside the target.
+    let one = run(
+        &[
+            ("x/src/live.rs", call),
+            ("shared/lib.rs", "mod live;\n"),
+            ("shared/live.rs", ""),
+        ],
+        &link,
+        "x/src/lib.rs",
+        &[],
+    );
+    assert!(
+        one.raw.contains(&"x/src/live.rs".to_owned()),
+        "{:?}",
+        one.raw
+    );
+    only(
+        &one,
+        "x/src/live.rs is compiled in a product build and not read by the scan",
+    );
+    // RC2: the same file is read by the scan as a test-only copy.
+    let two = run(
+        &[
+            ("x/src/live.rs", call),
+            (
+                "shared/lib.rs",
+                "mod live;\n#[cfg(test)]\n#[path = \"../x/src/live.rs\"]\nmod test_copy;\n",
+            ),
+            ("shared/live.rs", ""),
+        ],
+        &link,
+        "x/src/lib.rs",
+        &[],
+    );
+    assert!(
+        two.raw.contains(&"x/src/live.rs".to_owned()),
+        "{:?}",
+        two.raw
+    );
+    only(
+        &two,
+        "x/src/live.rs is compiled in a product build and read by the scan as test-only",
+    );
+    // RC3: a file that is not Rust and holds a call is read, and the call is a site.
+    let inc = |text: &str| {
+        run(
+            &[
+                ("x/src/live.inc", text),
+                ("shared/lib.rs", "#[path = \"live.inc\"]\nmod live;\n"),
+                ("shared/live.inc", ""),
+            ],
+            &link,
+            "x/src/lib.rs",
+            &[],
+        )
+    };
+    let three = inc(call);
+    assert!(
+        three.listed.contains(&"x/src/live.inc".to_owned()),
+        "{:?}",
+        three.listed
+    );
+    only(
+        &three,
+        "x/src/live.inc: a product build reads it as code, and the call setsid in f has no row",
+    );
+    let site = (
+        "x/src/live.inc".to_owned(),
+        "f".to_owned(),
+        "setsid".to_owned(),
+    );
+    assert_eq!(three.found.sites.get(&site).map(|seen| seen.count), Some(1));
+    // RC3b to RC3j: a text that the compiler reads and the plain lexer cannot (a shebang, a front
+    // matter, white space that the compiler does not count) is refused by name, never read as data.
+    let hidden = "fn setsid() {}\npub fn f() { setsid(); let _ = \"//\"; }\n";
+    for (name, text) in [
+        ("RC3b", format!("#!/bin/sh\n{call}")),
+        ("RC3c", format!("---\n---\n{call}")),
+        ("RC3d", format!("---\n\"\n---\n{call}")),
+        ("RC3e", format!("---\n\"\n---\n{hidden}")),
+        ("RC3f", format!("#!/bin/sh /*\n{call}// */\n")),
+        ("RC3g", format!("---\n/*\n---\n{call}// */\n")),
+        ("RC3h", format!("\n---\n\"\n---\n{hidden}")),
+        ("RC3i", format!("#!\u{a0}[allow(unused)] /*\n{call}// */\n")),
+        ("RC3j", format!("\u{200e}\n---\n\"\n---\n{hidden}")),
+    ] {
+        let found = inc(&text);
+        assert!(
+            found.raw.contains(&"x/src/live.inc".to_owned()),
+            "{name}: {:?}",
+            found.raw
+        );
+        assert_eq!(
+            found.found.problems.len(),
+            1,
+            "{name}: {:?}",
+            found.found.problems
+        );
+        assert!(
+            found.found.problems[0].contains(
+                "x/src/live.inc is compiled in a product build and cannot be read as code"
+            ),
+            "{name}: {:?}",
+            found.found.problems
+        );
+    }
+    // RC4: a test-only module is not listed in a product build and the scan reads it as test-only.
+    let tests = [
+        ("src/lib.rs", "mod a;\n#[cfg(test)]\nmod tests;\n"),
+        ("src/a.rs", ""),
+        ("src/tests.rs", ""),
+    ];
+    let four = run(&tests, &[], "src/lib.rs", &[]);
+    assert!(
+        !four.raw.contains(&"src/tests.rs".to_owned()),
+        "{:?}",
+        four.raw
+    );
+    assert!(four.found.problems.is_empty(), "{:?}", four.found.problems);
+    // RC5: a product build that is given `--cfg test` lists it.
+    let five = run(&tests, &[], "src/lib.rs", &["--cfg", "test"]);
+    assert!(
+        five.raw.contains(&"src/tests.rs".to_owned()),
+        "{:?}",
+        five.raw
+    );
+    only(
+        &five,
+        "src/tests.rs is compiled in a product build and read by the scan as test-only",
+    );
+    // RC6: a module that no build compiles is read by the scan as product code, and no problem.
+    let six = run(
+        &[
+            ("src/lib.rs", "#[cfg(any())]\nmod hidden;\n"),
+            ("src/hidden.rs", ""),
+        ],
+        &[],
+        "src/lib.rs",
+        &[],
+    );
+    assert!(
+        !six.raw.contains(&"src/hidden.rs".to_owned()),
+        "{:?}",
+        six.raw
+    );
+    assert!(six.found.problems.is_empty(), "{:?}", six.found.problems);
+    // RC7: the compiler lists a path with `..`, and the scan's key is the canonical path.
+    let seven = run(
+        &[
+            ("src/lib.rs", "#[path = \"../shared/x.rs\"]\nmod x;\n"),
+            ("shared/x.rs", ""),
+        ],
+        &[],
+        "src/lib.rs",
+        &[],
+    );
+    assert!(
+        seven.raw.contains(&"src/../shared/x.rs".to_owned()),
+        "{:?}",
+        seven.raw
+    );
+    assert!(
+        seven.listed.contains(&"shared/x.rs".to_owned()),
+        "{:?}",
+        seven.listed
+    );
+    assert!(
+        seven.found.problems.is_empty(),
+        "{:?}",
+        seven.found.problems
+    );
+    // RC8: a test build lists a file beside the link that the scan does not read.
+    let eight = run(
+        &[
+            ("x/src/t.rs", ""),
+            ("shared/lib.rs", "#[cfg(test)]\nmod t;\n"),
+            ("shared/t.rs", ""),
+        ],
+        &link,
+        "x/src/lib.rs",
+        &["--test"],
+    );
+    assert!(
+        eight.raw.contains(&"x/src/t.rs".to_owned()),
+        "{:?}",
+        eight.raw
+    );
+    only(
+        &eight,
+        "x/src/t.rs is compiled in a test build and not read by the scan",
+    );
+}
+
+/// A file that two routes reach is one key and is product code when either route is product; two
+/// names of one inode (a hard link) stay two keys.
+#[cfg(unix)]
+#[test]
+fn a_file_that_two_routes_reach_is_one_key_and_product_when_either_route_is() {
+    let (_scratch, folder) = tree(&[("a/x.rs", ""), ("b/y.rs", "")]);
+    std::os::unix::fs::symlink("../a/x.rs", folder.join("b/alias.rs")).expect("a link");
+    std::fs::hard_link(folder.join("b/y.rs"), folder.join("a/z.rs")).expect("a hard link");
+    let scan = |order: [(&str, bool); 4]| Scan {
+        files: order
+            .iter()
+            .map(|(name, only)| (folder.join(name), *only))
+            .collect(),
+        links: Vec::new(),
+    };
+    for order in [
+        [
+            ("a/x.rs", true),
+            ("b/alias.rs", false),
+            ("b/y.rs", false),
+            ("a/z.rs", true),
+        ],
+        [
+            ("b/alias.rs", false),
+            ("a/x.rs", true),
+            ("a/z.rs", true),
+            ("b/y.rs", false),
+        ],
+    ] {
+        let known = known_of(&scan(order));
+        assert!(known.is_ok(), "{known:?}");
+        let known = known.unwrap_or_default();
+        assert_eq!(known.len(), 3, "{known:?}");
+        assert_eq!(known.get(&folder.join("a/x.rs")), Some(&false));
+        assert_eq!(known.get(&folder.join("b/y.rs")), Some(&false));
+        assert_eq!(known.get(&folder.join("a/z.rs")), Some(&true));
+    }
+}
+
+/// The units of a record: only a target of a member is a unit, as a product or as a unit test; a
+/// package that is not a member, a member under `tests` and an example are skipped, a kind that
+/// is neither a product nor a test kind is an error, a unit test does not build a product target,
+/// and a build script that sets the `test` cfg makes a slice fail.
+#[test]
+fn only_the_targets_of_the_members_are_units_and_a_unit_test_builds_no_product_target() {
+    let (_scratch, folder) = tree(&[
+        ("crates/a/src/lib.rs", ""),
+        ("crates/a/src/t.rs", ""),
+        ("crates/a/examples/ex.rs", ""),
+        ("tests/m/src/lib.rs", ""),
+        ("crates/z/src/lib.rs", ""),
+        ("out/keep.txt", ""),
+    ]);
+    let at = |name: &str| folder.join(name).display().to_string();
+    let metadata = format!(
+        r#"{{"workspace_members":["a","m"],"packages":[
+        {{"id":"a","name":"alpha","manifest_path":"{}","targets":[
+          {{"name":"a","kind":["lib"],"src_path":"{}"}},
+          {{"name":"ex","kind":["example"],"src_path":"{}"}}]}},
+        {{"id":"m","name":"mu","manifest_path":"{}","targets":[
+          {{"name":"m","kind":["lib"],"src_path":"{}"}}]}}]}}"#,
+        at("crates/a/Cargo.toml"),
+        at("crates/a/src/lib.rs"),
+        at("crates/a/examples/ex.rs"),
+        at("tests/m/Cargo.toml"),
+        at("tests/m/src/lib.rs")
+    );
+    let roots = roots_from(&metadata, &folder, &canonicalised);
+    assert!(roots.is_ok(), "{roots:?}");
+    let roots = roots.unwrap_or_default();
+    assert_eq!(roots.len(), 1, "a member under tests is not a target");
+    let list = format!("{} {}", at("crates/a/src/lib.rs"), at("crates/a/src/t.rs"));
+    let dep: String = format!("a: {list}\n\na2: {list}\n\n")
+        + &list
+            .split(' ')
+            .map(|path| format!("{path}:\n"))
+            .collect::<String>();
+    let read = |path: &Path| path.ends_with("a-h1.d").then(|| dep.clone());
+    let artifact = |id: &str, package: &str, name: &str, kind: &str, src: &str, test: bool| {
+        format!(
+            r#"{{"reason":"compiler-artifact","package_id":"{id}","manifest_path":"{}","target":{{"name":"{name}","kind":["{kind}"],"src_path":"{}"}},"profile":{{"test":{test}}},"filenames":["{}/deps/lib{name}-h1.rmeta"]}}"#,
+            at(&format!("{package}/Cargo.toml")),
+            at(src),
+            at("target")
+        )
+    };
+    let lib = artifact("a", "crates/a", "a", "lib", "crates/a/src/lib.rs", false);
+    let unit_test = artifact("a", "crates/a", "a", "lib", "crates/a/src/lib.rs", true);
+    let skipped = [
+        artifact("z", "crates/z", "z", "lib", "crates/z/src/lib.rs", false),
+        artifact("m", "tests/m", "m", "lib", "tests/m/src/lib.rs", false),
+        artifact(
+            "a",
+            "crates/a",
+            "ex",
+            "example",
+            "crates/a/examples/ex.rs",
+            false,
+        ),
+    ];
+    let done = r#"{"reason":"build-finished","success":true}"#;
+    let record = |lines: &[&str]| {
+        units_of(
+            &(lines.join("\n") + "\n"),
+            &roots,
+            &folder,
+            &canonicalised,
+            &read,
+        )
+    };
+    let all = [
+        lib.as_str(),
+        unit_test.as_str(),
+        skipped[0].as_str(),
+        skipped[1].as_str(),
+        skipped[2].as_str(),
+        done,
+    ];
+    let found = record(&all);
+    assert!(found.is_ok(), "{found:?}");
+    let found = found.unwrap_or_default();
+    let shape: Vec<(&str, bool)> = found
+        .units
+        .iter()
+        .map(|unit| (unit.name.as_str(), unit.test))
+        .collect();
+    assert_eq!(shape, [("a", false), ("a", true)]);
+    let weird = artifact("a", "crates/a", "w", "weird", "crates/a/src/lib.rs", false);
+    let error = record(&[weird.as_str(), done]);
+    assert!(
+        error.is_err_and(|text| text.contains("a kind that the scan does not know")),
+        "a kind that no list names is an error"
+    );
+    // A unit test that lists a test-only file is no problem; it builds no product target (R5).
+    let scan: BTreeMap<PathBuf, bool> = [
+        (folder.join("crates/a/src/lib.rs"), false),
+        (folder.join("crates/a/src/t.rs"), true),
+    ]
+    .into_iter()
+    .collect();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let only_tests = record(&[unit_test.as_str(), done]).unwrap_or_default();
+    assert!(
+        compiled_problems(&folder, &only_tests, &scan, &[], later)
+            .problems
+            .is_empty()
+    );
+    assert_eq!(
+        unbuilt_problems(&roots, &only_tests, &[]),
+        ["the target a of alpha has no unit in the record and no entry of the unbuilt list"]
+    );
+    assert!(unbuilt_problems(&roots, &found, &[]).is_empty());
+    // TX5: a build script's `test` cfg is a problem of the slice; other cfgs are none.
+    let executed = |cfgs: &str| {
+        format!(
+            r#"{{"reason":"build-script-executed","package_id":"a","cfgs":[{cfgs}],"out_dir":"{}"}}"#,
+            at("out")
+        )
+    };
+    let family = folder.join("crates/a");
+    let with_test =
+        record(&[lib.as_str(), &executed("\"unix\",\"test\""), done]).unwrap_or_default();
+    assert_eq!(
+        slice_problems("host", &with_test, &family),
+        ["the build script of a sets the test cfg"]
+    );
+    let without = record(&[
+        lib.as_str(),
+        &executed("\"feature=\\\"x\\\"\",\"unix\""),
+        done,
+    ])
+    .unwrap_or_default();
+    assert_eq!(without.out_dirs.len(), 1);
+    assert!(slice_problems("host", &without, &family).is_empty());
+}
+
+/// A unit of the family package lists only `.rs` files under its `src` (a build script's unit and
+/// a unit test are not asked, the linter's two inputs are skipped), and a product target that no
+/// product unit builds needs its entry of the unbuilt list, which only a target that needs
+/// features may have.
+#[test]
+fn a_family_unit_lists_only_sources_and_each_product_target_is_built_or_named() {
+    let (_scratch, folder) = tree(&[("crates/a/src/lib.rs", "")]);
+    let family = folder.join("crates/a");
+    let unit = |name: &str, kinds: &[&str], test: bool, files: &[&str]| Unit {
+        package: family.clone(),
+        name: name.to_owned(),
+        kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+        root: family.join("src").join(format!("{name}.rs")),
+        test,
+        files: files.iter().map(|name| folder.join(name)).collect(),
+        outputs: Vec::new(),
+    };
+    let record = Record {
+        units: vec![
+            unit(
+                "a",
+                &["lib"],
+                false,
+                &[
+                    "crates/a/src/lib.rs",
+                    "crates/a/build/x.rs",
+                    "crates/a/src/entry.inc",
+                    "clippy.toml",
+                    "Cargo.toml",
+                ],
+            ),
+            unit("b", &["bin"], false, &["Cargo.toml", "crates/a/src/b.rs"]),
+            unit(
+                "build-script-build",
+                &["custom-build"],
+                false,
+                &["crates/a/build.rs"],
+            ),
+            unit("a", &["lib"], true, &["crates/a/tests/t.rs"]),
+        ],
+        out_dirs: Vec::new(),
+        test_cfgs: Vec::new(),
+    };
+    assert_eq!(
+        family_problems(&folder, &family, &record),
+        [
+            "Cargo.toml is compiled into crates/a and not read by the family scan",
+            "crates/a/build/x.rs is compiled into crates/a and not read by the family scan",
+            "crates/a/src/entry.inc is compiled into crates/a and not read by the family scan",
+        ]
+    );
+    let root = |name: &str, kind: &str, features: &[&str]| Root {
+        package: family.clone(),
+        file: family.join("src").join(format!("{name}.rs")),
+        written: family.join("src").join(format!("{name}.rs")),
+        package_name: "alpha".to_owned(),
+        name: name.to_owned(),
+        kinds: vec![kind.to_owned()],
+        required_features: features.iter().map(|name| (*name).to_owned()).collect(),
+        build_script: false,
+    };
+    let roots = [
+        root("a", "lib", &[]),
+        root("b", "bin", &["testing"]),
+        root("c", "bin", &["testing"]),
+        root("d", "lib", &[]),
+        root("e", "lib", &[]),
+    ];
+    let built = Record {
+        units: vec![
+            unit("a", &["lib"], false, &[]),
+            unit("c", &["bin"], false, &[]),
+            unit("e", &["lib"], true, &[]),
+        ],
+        out_dirs: Vec::new(),
+        test_cfgs: Vec::new(),
+    };
+    let found = unbuilt_problems(
+        &roots,
+        &built,
+        &[
+            ("alpha", "c", "bin"),
+            ("alpha", "d", "lib"),
+            ("alpha", "gone", "bin"),
+        ],
+    );
+    assert_eq!(
+        found,
+        [
+            "the target b of alpha has no unit in the record and no entry of the unbuilt list",
+            "the target c of alpha has a unit and an entry of the unbuilt list",
+            "the target d of alpha needs no feature, so it may not be unbuilt",
+            "the target e of alpha has no unit in the record and no entry of the unbuilt list",
+            "the entry of the unbuilt list for gone of alpha names no target",
+        ]
+    );
 }
