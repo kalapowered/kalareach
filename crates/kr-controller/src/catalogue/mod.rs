@@ -3804,6 +3804,8 @@ mod tests {
 }
 
 #[cfg(test)]
+mod capability_record_tests;
+#[cfg(test)]
 mod declared_placement_tests;
 
 // The stand-in proxy of the suites that run it from `tests/`; the model files' tests use it too.

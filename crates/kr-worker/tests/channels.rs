@@ -3592,3 +3592,59 @@ async fn kr_req_12_26_a_prompt_on_a_closed_queue_is_refused_proven_unsent() {
         "a closed queue is one failure of the application's adapter"
     );
 }
+
+/// One golden of `fixtures/capability-record/producers.json`.
+fn capability_golden(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/capability-record/producers.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let file: serde_json::Value = serde_json::from_str(&text).expect("the goldens parse");
+    assert!(file["records"][name].is_object(), "no golden {name}");
+    file["records"][name]["json"].clone()
+}
+
+/// The approval and queue records of one channel's instance, as the channel writes them when the
+/// application relays an approval and again when the channel closes, each with the clock's reading
+/// replaced by a fixed one.
+async fn channel_records() -> Vec<(String, kr_protocol::broker::InstanceCapabilityRecord)> {
+    let broker = memory_broker();
+    register(&broker, 2);
+    let package = Package::laid_out();
+    package.bind(&broker, 2);
+    let mut channel = Channel::open(
+        package.launch(&broker, 2, Some(fixture::QUALIFIED_VERSION)),
+        2,
+        launched(2),
+    );
+    interpreted(&broker, &mut channel, "abcde").await;
+    let mut found = Vec::new();
+    let mut read = |stage: &str| {
+        for name in ["agent.approval", "agent.prompt.queue"] {
+            let mut record = capability(&broker, 2, name).expect("the channel's record");
+            assert_ne!(record.observed_at.get(), 0, "{name}: read from the clock");
+            record.observed_at = TimestampMs::new(1_760_000_000_000);
+            found.push((format!("broker-channel-{stage}-{name}"), record));
+        }
+    };
+    read("available");
+    channel.close().await;
+    assert!(matches!(channel.ended().await, ChannelEnd::Ended { .. }));
+    read("withdrawn");
+    found
+}
+
+/// KR-REQ-11.15: the records a channel writes for its instance are pinned as they leave, while the
+/// application's channel is loaded and after it closes.
+#[tokio::test]
+async fn kr_req_11_15_a_channels_records_are_pinned_while_it_is_loaded_and_after_it_closes() {
+    let found = channel_records().await;
+    assert_eq!(found.len(), 4);
+    for (name, record) in &found {
+        assert_eq!(
+            serde_json::to_value(record).expect("serialises"),
+            capability_golden(name),
+            "{name}: the record the channel writes is its golden"
+        );
+    }
+}

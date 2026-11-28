@@ -4066,3 +4066,49 @@ async fn a_gateway_selection_does_not_vouch_for_an_unsettled_hook_thread() {
         "a turn's end in a thread the bridge cannot vouch for completes nothing"
     );
 }
+
+/// One golden of `fixtures/capability-record/producers.json`.
+fn capability_golden(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/capability-record/producers.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let file: serde_json::Value = serde_json::from_str(&text).expect("the goldens parse");
+    assert!(file["records"][name].is_object(), "no golden {name}");
+    file["records"][name]["json"].clone()
+}
+
+/// The five records a gateway connection's tables give the instance, then the same five after the
+/// connection ends, each with the clock's reading replaced by a fixed one.
+fn gateway_records(world: &World) -> Vec<(String, kr_protocol::broker::InstanceCapabilityRecord)> {
+    let mut found = Vec::new();
+    for (stage, ended) in [("renewed", false), ("withdrawn", true)] {
+        if ended {
+            world.broker.close_connection(world.connection);
+        }
+        for name in GATEWAY_CAPABILITIES {
+            let mut record = world.record(name);
+            assert_ne!(record.observed_at.get(), 0, "{name}: read from the clock");
+            record.observed_at = TimestampMs::new(1_760_000_000_000);
+            found.push((format!("broker-gateway-{stage}-{name}"), record));
+        }
+    }
+    found
+}
+
+/// KR-REQ-11.15: the records a gateway connection writes for its instance are pinned as they
+/// leave, while its tables hold and after the connection ends (the usable ones become
+/// temporarily unavailable with the connection's own reason).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kr_req_11_15_a_gateway_connections_records_are_pinned_while_it_holds_and_after_it_ends() {
+    let world = World::new(1 << 20);
+    let found = gateway_records(&world);
+    assert_eq!(found.len(), 10);
+    for (name, record) in &found {
+        assert_eq!(
+            serde_json::to_value(record).expect("serialises"),
+            capability_golden(name),
+            "{name}: the record the gateway writes is its golden"
+        );
+    }
+}

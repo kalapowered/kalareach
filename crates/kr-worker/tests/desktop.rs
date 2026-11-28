@@ -2073,3 +2073,129 @@ fn per_user_startup_names_the_platform_service_mechanism_and_reports_what_a_logo
         "and no document was written to say otherwise"
     );
 }
+
+/// One desktop capability golden of `fixtures/capability-record/producers.json`.
+fn capability_golden(name: &str) -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/capability-record/producers.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let file: serde_json::Value = serde_json::from_str(&text).expect("the goldens parse");
+    assert!(file["records"][name].is_object(), "no golden {name}");
+    file["records"][name]["json"].clone()
+}
+
+/// The records `report` writes for a desktop on `server`, with what depends on the host's clock and
+/// boot replaced by fixed values.
+fn pinned_report(
+    server: DisplayServer,
+    availability: DesktopAvailability,
+) -> Vec<kr_protocol::desktop::CapabilityRecord> {
+    let login = desktop::Login {
+        kind: DesktopSessionKind::LinuxLogind,
+        platform_session: Some("2".to_owned()),
+        generation: Some(7),
+        generation_source: kr_protocol::desktop::DesktopGenerationSource::LinuxSessionLeader,
+        anchor: None,
+        graphic_access: true,
+        remote: false,
+        availability,
+        display_server: server,
+        compositor: Some("sway".to_owned()),
+    };
+    let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
+    let context = desktop::from_login(&login, WorkerProfile::DesktopBound, boot);
+    let mut records = desktop::capability::report(
+        EnvironmentId::new(Uuid::from_bytes([5; 16])),
+        None,
+        context,
+        CapabilityRevision::new(2),
+    )
+    .records;
+    for record in &mut records {
+        assert_ne!(record.observed_at_ms.get(), 0, "read from the clock");
+        record.observed_at_ms = kr_protocol::scalars::TimestampMs::new(1_760_000_000_000);
+        record.subject.desktop_session_id = kr_protocol::scalars::Nullable::some(
+            kr_protocol::ids::DesktopSessionId::new("desktop-1").expect("an identifier"),
+        );
+    }
+    records
+}
+
+/// KR-REQ-11.15: the records `report` builds are pinned as they leave, with the triggers in the
+/// order they are written (not sorted), the display server's own subject and its absent identity,
+/// and the application launch that has not been checked.
+#[test]
+fn the_desktop_report_is_pinned_with_its_triggers_in_the_order_it_writes_them() {
+    let locked = pinned_report(DisplayServer::Quartz, DesktopAvailability::Locked);
+    let by = |records: &[kr_protocol::desktop::CapabilityRecord], name: &str| {
+        records
+            .iter()
+            .find(|record| record.capability.as_str() == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("a record for {name}"))
+    };
+    let capture = by(&locked, capabilities::SCREEN_CAPTURE);
+    assert_eq!(
+        capture.invalidation,
+        vec![
+            kr_protocol::desktop::CapabilityInvalidation::DesktopGeneration,
+            kr_protocol::desktop::CapabilityInvalidation::WorkerProfile,
+            kr_protocol::desktop::CapabilityInvalidation::OsPermission,
+            kr_protocol::desktop::CapabilityInvalidation::BinaryIdentity,
+        ],
+        "the written order is on the wire"
+    );
+    let server = by(&locked, capabilities::DISPLAY_SERVER);
+    let launch = by(
+        &pinned_report(DisplayServer::X11, DesktopAvailability::Available),
+        capabilities::APPLICATION_LAUNCH,
+    );
+    for (name, record) in [
+        ("desktop-report-quartz-locked-screen-capture", &capture),
+        ("desktop-report-quartz-locked-display-server", &server),
+        ("desktop-report-x11-application-launch", &launch),
+    ] {
+        assert_eq!(
+            serde_json::to_value(record).expect("serialises"),
+            capability_golden(name),
+            "{name}: the record report builds is its golden"
+        );
+    }
+}
+
+/// KR-REQ-11.15: the support bundle's export of a record `report` built, with its reason and a
+/// facility identity, keeps the words this build composed; the same record read back leaves as the
+/// class and length of its sentences, because a sentence that is read is not this build's own.
+#[test]
+fn the_support_bundle_export_of_a_report_record_is_pinned_composed_and_read_back() {
+    use kr_protocol::hostinfo::export::ForExport as _;
+
+    let mut record = pinned_report(DisplayServer::Quartz, DesktopAvailability::Locked)
+        .into_iter()
+        .find(|record| record.capability.as_str() == capabilities::SCREEN_CAPTURE)
+        .expect("a screen record");
+    let facility = tempfile::NamedTempFile::new().expect("a file");
+    std::fs::write(facility.path(), b"a facility the identity names").expect("writes");
+    record.identity.version = kr_protocol::scalars::Nullable(
+        desktop::capability::facility_identity(facility.path().to_str().expect("a path")),
+    );
+    assert!(record.identity.version.0.is_some(), "a facility identity");
+    assert!(record.disabled_reason.0.is_some(), "and a reason");
+    let read_back: kr_protocol::desktop::CapabilityRecord =
+        serde_json::from_value(serde_json::to_value(&record).expect("serialises")).expect("reads");
+    let composed = serde_json::to_value(record.for_export()).expect("serialises");
+    let read = serde_json::to_value(read_back.for_export()).expect("serialises");
+    assert_eq!(
+        composed,
+        capability_golden("desktop-export-composed"),
+        "the record this build composed leaves as its words"
+    );
+    assert_eq!(
+        read,
+        capability_golden("desktop-export-read-back"),
+        "the record that was read leaves as class and length"
+    );
+    assert_ne!(composed["identity"]["version"], read["identity"]["version"]);
+    assert_ne!(composed["disabled_reason"], read["disabled_reason"]);
+}
