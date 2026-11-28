@@ -240,6 +240,24 @@ impl Timed for Placed {
     }
 }
 
+/// Runs the decisions waiting on a person through the filter's reach and not its age test.
+///
+/// A decision that is still pending is current state, so it is carried whatever its age, provided
+/// the grant reaches the session's content at all. The filter says whether it does:
+/// [`HistoryFilter::first_moment`] names a moment only for a viewer that may see the session and
+/// reaches retained content. A grant that does not is given none of them: the filter drops each,
+/// and tells a count of it only as it does for any other item.
+fn admit_current(
+    filter: &HistoryFilter,
+    items: Vec<ContextItem>,
+    withheld: &mut Vec<WithheldRun>,
+) -> Vec<ContextItem> {
+    if filter.first_moment(Surface::VoiceContext).is_some() {
+        return items;
+    }
+    admit(filter, items, withheld)
+}
+
 /// Runs one run of items through the filter and records what it kept back.
 fn admit(
     filter: &HistoryFilter,
@@ -330,7 +348,7 @@ pub fn filtered(snapshot: SessionSnapshot, grant: &Grant) -> GatheredContext {
         session_description,
         working_directory: admit_one(&filter, snapshot.working_directory, &mut withheld),
         active_application: admit_one(&filter, snapshot.active_application, &mut withheld),
-        pending_decisions: admit(&filter, snapshot.pending_decisions, &mut withheld),
+        pending_decisions: admit_current(&filter, snapshot.pending_decisions, &mut withheld),
         recent_messages: admit(&filter, snapshot.recent_messages, &mut withheld),
         selected,
         resources: snapshot.resources,
@@ -541,6 +559,81 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["after the bound"]
         );
+    }
+
+    /// KR-REQ-15.20: a decision waiting on a person is current state, so a grant that reaches the
+    /// session's content at all is carried it whatever its age, while a message from before the
+    /// bound is kept back and not counted.
+    #[tokio::test]
+    async fn a_pending_decision_is_carried_whatever_its_age() {
+        let facts = Facts(SessionSnapshot {
+            pending_decisions: vec![
+                ContextItem::new("question: old", 100),
+                ContextItem::new("question: recent", 2_500),
+            ],
+            recent_messages: vec![ContextItem::new("before the bound", 500)],
+            ..SessionSnapshot::default()
+        });
+        let gathered = FilteredContext::new(Arc::new(facts))
+            .gather(&ContextRequest {
+                session_id: session_id(),
+                grant: device_grant(1_000),
+                selected: CanonicalSet::from_iter([]),
+            })
+            .await
+            .expect("the gathering runs");
+
+        assert_eq!(
+            gathered
+                .pending_decisions
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["question: old", "question: recent"]
+        );
+        assert!(gathered.recent_messages.is_empty());
+        assert!(
+            gathered.withheld.is_empty(),
+            "what the bound keeps back is not counted: {:?}",
+            gathered.withheld
+        );
+    }
+
+    /// KR-REQ-15.20: only the age of a decision is not asked about. A grant with no retained
+    /// history, and a grant that cannot view the session, reach no decision: each is kept back, and
+    /// neither is told a number, as for any other item.
+    #[tokio::test]
+    async fn a_grant_that_reaches_no_content_is_carried_no_decision() {
+        let no_history = {
+            let mut grant = device_grant(1_000);
+            grant.history.lower_bound_ms = Nullable::null();
+            grant
+        };
+        let no_view = {
+            let mut grant = device_grant(1_000);
+            grant.actions = CanonicalSet::from_iter([]);
+            grant
+        };
+        for grant in [no_history, no_view] {
+            let facts = Facts(SessionSnapshot {
+                pending_decisions: vec![ContextItem::new("question: old", 100)],
+                ..SessionSnapshot::default()
+            });
+            let gathered = FilteredContext::new(Arc::new(facts))
+                .gather(&ContextRequest {
+                    session_id: session_id(),
+                    grant,
+                    selected: CanonicalSet::from_iter([]),
+                })
+                .await
+                .expect("the gathering runs");
+            assert!(gathered.pending_decisions.is_empty(), "{gathered:?}");
+            assert!(
+                gathered.withheld.is_empty(),
+                "a grant that reaches no content is not told how much it is kept from: {:?}",
+                gathered.withheld
+            );
+        }
     }
 
     /// KR-REQ-15.20: what a model wrote of a session is shown, labelled, only to a grant whose

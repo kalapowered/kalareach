@@ -214,6 +214,25 @@ impl World {
         value.to_typed().expect("decodes")
     }
 
+    /// Cancels `question` from the answering surface, so that it is no longer pending.
+    fn cancel(&self, question: &kr_protocol::question::Question) {
+        self.worker()
+            .service
+            .questions()
+            .cancel(
+                &kr_protocol::question::QuestionCancelParams {
+                    session_id: self.session_id,
+                    question_id: question.question_id,
+                    expected_revision: question.revision,
+                },
+                kr_worker::questions::Now {
+                    utc_ms: kr_ipc::now_ms(),
+                    boot_ms: kr_ipc::clock::boot_elapsed_ms(),
+                },
+            )
+            .expect("the question is cancelled");
+    }
+
     /// Pins `name` on the session, as the person at this machine does.
     async fn pin(&self, name: &str) {
         self.adopted
@@ -406,11 +425,9 @@ fn withheld(result: &VoiceContextResult, reason: &str) -> Option<u64> {
 /// the daemon holds of it (its description and its directory) and what its worker holds (the last
 /// twenty semantic messages of its agents, oldest first, and the decisions waiting on a person),
 /// under the requesting device's own history bound, which the shared filter applies and does not
-/// count: what lies before the bound is kept out without a number.
-///
-/// Narrower than the specification: a pending decision created before the grant's history bound
-/// stays withheld, though section 10 would admit a current decision the grant names. This case
-/// names none, so the narrowing is not exercised; it is stated in `docs/voice/README.md`.
+/// count: what lies before the bound is kept out without a number. The bound is for history: the
+/// decisions waiting on a person are current state and are carried whatever their age, which
+/// `a_pending_decision_older_than_the_grants_bound_is_in_the_context` shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_default_context_carries_both_halves_of_a_session_under_the_devices_bound() {
     let world = World::start().await;
@@ -481,6 +498,187 @@ async fn the_default_context_carries_both_halves_of_a_session_under_the_devices_
         "the run the bound withheld is not told: {result:?}"
     );
     assert!(result.provenance.from_ms.get() >= started, "{result:?}");
+    world.stop().await;
+}
+
+/// KR-REQ-15.20: a pending decision is current state and not history, so its summary is in the
+/// default context whatever its age. A question and an approval asked before the device's history
+/// bound are carried beside one asked after it. What is history is still held to the bound: a
+/// message from before it is kept back by the shared filter, which does not count it, and the
+/// selection's own second check has nothing to drop. The selection's interval names where its
+/// content came from, so it reaches back to the oldest decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pending_decision_older_than_the_grants_bound_is_in_the_context() {
+    let world = World::start().await;
+    let agent = world.agent();
+    let started = world.started_ms;
+
+    world.worker().ask_at("old", started - 5_000);
+    world.worker().offer_approval_at(
+        agent,
+        Arc::new(Upstream::default()),
+        None,
+        TimestampMs::new(started - 4_000),
+    );
+    world.worker().ask("fresh");
+    world.said(agent, "old note", started - 1_000);
+    world.said(agent, "new note", started + 10);
+
+    let result = world.context().await;
+    let selection = &result.selection;
+    let decisions = &selection.pending_decisions;
+    assert_eq!(decisions.len(), 3, "{result:?}");
+    assert!(decisions[0].contains("(old)"), "{result:?}");
+    assert!(
+        decisions[1].contains("session/request_permission"),
+        "{result:?}"
+    );
+    assert!(decisions[2].contains("(fresh)"), "{result:?}");
+
+    // The message from before the bound is history, and the bound keeps it back.
+    assert_eq!(
+        selection.recent_messages,
+        vec!["message: new note".to_owned()],
+        "{result:?}"
+    );
+    // The shared filter kept it out and does not say how many: that number would say how much
+    // history there is from before the bound. The selection's own second check had nothing left to
+    // drop, and it counts nothing either way.
+    assert!(
+        !result
+            .withheld
+            .iter()
+            .any(|run| run.reason.contains("bound")),
+        "the run the bound withheld is not told: {result:?}"
+    );
+    assert_eq!(
+        result.provenance.from_ms.get(),
+        started - 5_000,
+        "{result:?}"
+    );
+    world.stop().await;
+}
+
+/// KR-REQ-15.20 and KR-REQ-24.27: privacy mode's cutoff still holds for a decision older than the
+/// bound. A decision that stayed pending through a change of privacy mode was produced before the
+/// change, so it is kept out and counted as that and not as outside the bound; a decision asked
+/// after the change is carried. The control is the same read before the change, which carries both
+/// old decisions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_pending_decision_across_a_privacy_change_stays_out() {
+    let world = World::start().await;
+    let agent = world.agent();
+    let started = world.started_ms;
+    world.worker().ask_at("old", started - 5_000);
+    world.worker().offer_approval_at(
+        agent,
+        Arc::new(Upstream::default()),
+        None,
+        TimestampMs::new(started - 4_000),
+    );
+
+    let control = world.context().await;
+    assert_eq!(control.selection.pending_decisions.len(), 2, "{control:?}");
+
+    world.adopted.set_privacy(true).await;
+    world.adopted.set_privacy(false).await;
+    world.worker().ask_at("after", kr_ipc::now_ms().get() + 5);
+
+    let result = world.context().await;
+    assert_eq!(result.selection.pending_decisions.len(), 1, "{result:?}");
+    assert!(
+        result.selection.pending_decisions[0].contains("(after)"),
+        "{result:?}"
+    );
+    assert_eq!(
+        withheld(&result, kr_controller::voice::AT_OR_BEFORE_PRIVACY_CHANGE),
+        Some(2),
+        "the two old decisions are counted as from before the change: {result:?}"
+    );
+    assert!(
+        result
+            .withheld
+            .iter()
+            .all(|run| !run.reason.contains("bound")),
+        "nothing is counted as outside the bound: {result:?}"
+    );
+    world.stop().await;
+}
+
+/// KR-REQ-15.20: the cap still holds when the decisions are old. Four hundred approvals from before
+/// the bound are more than eight thousand tokens as the client writes them, so the selection keeps
+/// whole decisions to the cap, counts the rest as over it, and what the phone sends stays within
+/// it. Every approval the worker held is either carried or counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_old_pending_decisions_still_fit_the_cap() {
+    let world = World::start().await;
+    let agent = world.agent();
+    let started = world.started_ms;
+    world.worker().offer_approvals_at(
+        agent,
+        Arc::new(Upstream::default()),
+        None,
+        TimestampMs::new(started - 5_000),
+        400,
+    );
+
+    let result = world.context().await;
+    let selection = &result.selection;
+    assert!(selection.truncated, "{result:?}");
+    assert!(selection.pending_decisions.len() > 20, "{result:?}");
+    let dropped = withheld(&result, OVER_CAP).unwrap_or(0);
+    assert_eq!(
+        selection.pending_decisions.len() as u64 + dropped,
+        400,
+        "{result:?}"
+    );
+    assert!(
+        result
+            .withheld
+            .iter()
+            .all(|run| !run.reason.contains("bound")),
+        "nothing is counted as outside the bound: {result:?}"
+    );
+    assert!(
+        selection.text_tokens <= kr_protocol::voice::VOICE_CONTEXT_TOKEN_CAP,
+        "{result:?}"
+    );
+    let sent: usize = kr_client::services::voice_pacing::call_start_appends(selection)
+        .iter()
+        .map(String::len)
+        .sum();
+    assert!(
+        sent <= kr_protocol::voice::VOICE_CONTEXT_TOKEN_CAP as usize,
+        "{sent} bytes go out"
+    );
+    world.stop().await;
+}
+
+/// KR-REQ-15.20: only a decision that is still pending is current state. A question that was
+/// cancelled is not a decision waiting on a person, whatever its age: neither the old one nor the
+/// recent one is carried, and the pending old one beside them is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_that_is_no_longer_pending_is_not_carried_whatever_its_age() {
+    let world = World::start().await;
+    let started = world.started_ms;
+    let old_gone = world.worker().ask_at("old-gone", started - 5_000);
+    let recent_gone = world.worker().ask_at("recent-gone", started + 50);
+    world.worker().ask_at("old-open", started - 4_000);
+    world.cancel(&old_gone);
+    world.cancel(&recent_gone);
+
+    let result = world.context().await;
+    assert_eq!(result.selection.pending_decisions.len(), 1, "{result:?}");
+    assert!(
+        result.selection.pending_decisions[0].contains("(old-open)"),
+        "{result:?}"
+    );
+    assert!(
+        texts(&result)
+            .iter()
+            .all(|text| !text.contains("old-gone") && !text.contains("recent-gone")),
+        "{result:?}"
+    );
     world.stop().await;
 }
 

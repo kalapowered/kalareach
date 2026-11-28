@@ -29,7 +29,8 @@ pub type VoiceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a
 ///
 /// The moment is not decoration. The coordinator applies the grant's history lower bound to every
 /// item it is handed, so an item that cannot say when it was produced is an item that cannot be
-/// admitted.
+/// admitted. A decision waiting on a person is the one kind it does not test for age: the moment
+/// still places it in the selection's interval.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextItem {
     /// The text.
@@ -102,7 +103,8 @@ pub struct GatheredContext {
     pub working_directory: Option<ContextItem>,
     /// The active application.
     pub active_application: Option<ContextItem>,
-    /// Summaries of the decisions waiting on a person, newest last.
+    /// Summaries of the decisions waiting on a person, newest last. They are current state, so the
+    /// coordinator does not hold them to the bound's age.
     pub pending_decisions: Vec<ContextItem>,
     /// Semantic messages, oldest first. The coordinator keeps the last twenty.
     pub recent_messages: Vec<ContextItem>,

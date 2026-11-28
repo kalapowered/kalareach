@@ -23,9 +23,11 @@
 //! # What a decision is
 //!
 //! A question a verified source asked, and an approval a decoder gave meaning to, each while it can
-//! still be answered. A decision that was created before the grant's history bound stays outside
-//! it, though section 10 would admit a current decision the grant names: this is the narrower
-//! reading, and a voice grant names none.
+//! still be answered. Such a decision is current state and not history, so it is carried whatever
+//! its age: the history filter is asked whether the grant reaches the session's content, and not
+//! when the decision was created. One that has been answered, cancelled or has ended is a record
+//! like any other and is not read as a decision. A decision that stayed pending through a change
+//! of privacy mode is kept out by the privacy cutoff above, whatever the grant's bound.
 
 use crate::privacy::{CutoffSource, Published};
 use kr_protocol::agent::AgentSnapshotEntry;

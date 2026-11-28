@@ -18,6 +18,10 @@
 //! when the grant changed during the read, so a count the host made is always made under the
 //! grant the answer is served under.
 //!
+//! A decision still waiting on a person is current state and not history, so the age test of the
+//! bound is not asked of it: it is carried whatever its age. A grant with no retained history has
+//! no bound to test against and is given no decision, as it is given no item of any other kind.
+//!
 //! # Stripping is secondary
 //!
 //! [`SecretPatterns`] replaces the shapes an operator configured. Section 15 ¶12 is explicit that
@@ -321,9 +325,9 @@ fn is_name_character(character: char) -> bool {
 ///
 /// `grant` is the requesting device's, and is the only scope this selection uses. An item outside
 /// its history lower bound is dropped and not counted, whatever its class, because a number would
-/// say how much history lies before the bound; an item of a class the person did not select, at or
-/// after the bound, is dropped and counted; and the cap is applied last, over the whole
-/// selection. The cap is on what the
+/// say how much history lies before the bound, except that a pending decision is not held to the
+/// bound's age; an item of a class the person did not select, at or after the bound, is dropped
+/// and counted; and the cap is applied last, over the whole selection. The cap is on what the
 /// client sends, so each item is charged its text and [`ITEM_FRAMING_BYTES`], and the selection
 /// as a whole [`OPENING_FRAMING_BYTES`]; the count a selection reports is its text alone.
 #[must_use]
@@ -344,18 +348,23 @@ pub fn select_context(
     // The bound the host already applied, applied again to what it handed over. What lies before
     // it is dropped and not counted, whatever its class: a number would say how much history there
     // is before the bound. A grant with no lower bound sees no retained history at all, which is
-    // the strictest reading and the one section 10 states.
-    let reaches =
-        |item: &ContextItem| lower_bound.is_some_and(|bound| item.produced_at_ms >= bound);
+    // the strictest reading and the one section 10 states. `held_to_age` is whether the bound's age
+    // test applies to the item. History is held to it. A decision still waiting on a person is
+    // current state, so its age is not asked about; the rest of the bound is: a grant with no
+    // retained history is given no item of any kind.
+    let reaches = |item: &ContextItem, held_to_age: bool| {
+        lower_bound.is_some_and(|bound| !held_to_age || item.produced_at_ms >= bound)
+    };
 
     let admit = |item: &ContextItem,
+                 held_to_age: bool,
                  over_cap: &mut u64,
                  stripped_total: &mut u32,
                  budget: &mut Budget,
                  from_ms: &mut u64,
                  to_ms: &mut u64|
      -> Option<String> {
-        if !reaches(item) {
+        if !reaches(item, held_to_age) {
             return None;
         }
         let (text, replaced) = patterns.strip(&item.text);
@@ -376,7 +385,7 @@ pub fn select_context(
                   from_ms: &mut u64,
                   to_ms: &mut u64|
      -> String {
-        item.and_then(|item| admit(item, over_cap, stripped_total, budget, from_ms, to_ms))
+        item.and_then(|item| admit(item, true, over_cap, stripped_total, budget, from_ms, to_ms))
             .unwrap_or_default()
     };
 
@@ -409,6 +418,7 @@ pub fn select_context(
     for item in &gathered.pending_decisions {
         if let Some(text) = admit(
             item,
+            false,
             &mut over_cap,
             &mut stripped_total,
             &mut budget,
@@ -427,6 +437,7 @@ pub fn select_context(
     for item in &gathered.recent_messages[keep_from..] {
         if let Some(text) = admit(
             item,
+            true,
             &mut over_cap,
             &mut stripped_total,
             &mut budget,
@@ -439,7 +450,7 @@ pub fn select_context(
 
     let mut selected: Vec<VoiceSelectedContent> = Vec::new();
     for SelectedItem { class, item } in &gathered.selected {
-        if !reaches(item) {
+        if !reaches(item, true) {
             // Before the bound, or no bound at all: dropped without a count, selected or not.
             continue;
         }
@@ -451,6 +462,7 @@ pub fn select_context(
         }
         if let Some(text) = admit(
             item,
+            true,
             &mut over_cap,
             &mut stripped_total,
             &mut budget,
@@ -755,6 +767,99 @@ mod tests {
         assert!(
             selection.withheld.is_empty(),
             "an item before the bound adds no count: {:?}",
+            selection.withheld
+        );
+    }
+
+    /// A decision waiting on a person is current state, so the bound's age test does not hold it
+    /// back, while the same bound still keeps back a message of the same age.
+    #[test]
+    fn a_pending_decision_older_than_the_grants_bound_is_selected() {
+        let gathered = GatheredContext {
+            pending_decisions: vec![ContextItem::new("apply the diff to main?", 10)],
+            recent_messages: vec![ContextItem::new("an old message", 10)],
+            ..GatheredContext::default()
+        };
+        let selection = select_context(
+            &gathered,
+            &grant(Some(1_000)),
+            &CanonicalSet::from_iter([]),
+            &SecretPatterns::default(),
+        );
+        assert_eq!(
+            selection.selection.pending_decisions,
+            vec!["apply the diff to main?".to_owned()]
+        );
+        assert!(selection.selection.recent_messages.is_empty());
+        assert!(
+            selection.withheld.is_empty(),
+            "what the bound keeps back is not counted: {:?}",
+            selection.withheld
+        );
+    }
+
+    /// The age test is all a decision is excused from: a grant with no retained history is
+    /// selected no decision, and is not told how much it is kept from.
+    #[test]
+    fn a_grant_with_no_retained_history_selects_no_pending_decision() {
+        let selection = select_context(
+            &gathered(),
+            &grant(None),
+            &CanonicalSet::from_iter([]),
+            &SecretPatterns::default(),
+        );
+        assert!(selection.selection.pending_decisions.is_empty());
+        assert!(
+            selection.withheld.is_empty(),
+            "a grant with no retained history is not told how much it is kept from: {:?}",
+            selection.withheld
+        );
+    }
+
+    /// An old decision is still stripped, and the cap still holds with many of them.
+    #[test]
+    fn old_pending_decisions_are_still_stripped_and_capped() {
+        let mut decisions: Vec<_> = (0..400u64)
+            .map(|i| ContextItem::new(format!("q{i}"), 10 + i))
+            .collect();
+        // Built from parts so that no credential-shaped literal stands in the source.
+        let token = ["sk", "-abcdefghijklmnopqrstuvwxyz0123"].concat();
+        decisions.insert(0, ContextItem::new(format!("deploy with {token}?"), 9));
+        let total = decisions.len() as u64;
+        let gathered = GatheredContext {
+            pending_decisions: decisions,
+            ..GatheredContext::default()
+        };
+        let selection = select_context(
+            &gathered,
+            &grant(Some(1_000)),
+            &CanonicalSet::from_iter([]),
+            &SecretPatterns::default(),
+        );
+        let carried = &selection.selection;
+        assert!(carried.truncated);
+        assert!(carried.text_tokens <= VOICE_CONTEXT_TOKEN_CAP);
+        assert_eq!(carried.secrets_stripped, 1);
+        assert!(
+            carried
+                .pending_decisions
+                .iter()
+                .all(|text| !text.contains("abcdefghijklmnop")),
+            "{carried:?}"
+        );
+        assert!(!carried.pending_decisions.is_empty());
+        let over = selection
+            .withheld
+            .iter()
+            .find(|run| run.reason == OVER_CAP)
+            .expect("what the cap dropped is counted");
+        assert_eq!(
+            carried.pending_decisions.len() as u64 + over.count.get(),
+            total
+        );
+        assert!(
+            selection.withheld.iter().all(|run| run.reason == OVER_CAP),
+            "an old decision is not counted as kept back by the bound: {:?}",
             selection.withheld
         );
     }

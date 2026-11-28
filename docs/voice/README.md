@@ -46,10 +46,11 @@ The first:
 - The scope comes from the device's grant and from nothing else. There is no call shape that asks
   for the host owner's wider history: the seam takes a grant, and the owner's own authority is not
   a grant.
-- The coordinator applies the grant's history lower bound again to every item it is handed. A host
-  that filtered incorrectly does not get that mistake past the coordinator, and what the second
-  check drops is dropped without a count. No answer says how many entries a caller's history bound
-  cut, because that number would say how much history lies before it.
+- The coordinator applies the grant's history lower bound again to every item it is handed, except
+  that it does not ask how old a decision waiting on a person is. A host that filtered incorrectly
+  does not get that mistake past the coordinator, and what the second check drops is dropped
+  without a count. No answer says how many entries a caller's history bound cut, because that
+  number would say how much history lies before it.
 - Every item carries the moment its content was **produced**, which is what the bound is checked
   against. A fact the host cannot place in time is named as missing rather than carried under the
   moment it was read, so a retained summary of a session that closed long ago cannot pass a bound
@@ -290,9 +291,11 @@ worker cannot give is reported as withheld, with its reason, and the rest is sti
 
 Both halves go into one selection. The shared history filter is applied to every item, then one
 cap, one set of secret patterns and one set of counts cover everything the selection carries. A
-decision that was created before the grant's history bound stays withheld, though the specification
-would admit a current decision that the grant names. That is the narrower reading, and a voice
-grant names none.
+decision waiting on a person is current state and not history, so it is carried whatever its age,
+including one created before the grant's history bound. The filter still decides whether the grant
+reaches the session at all: a grant that cannot view the session, or has no retained history, is
+given no decision. A decision that stayed pending through a change of privacy mode is kept out as
+the next paragraphs say, and the secret patterns and the cap apply to every decision.
 
 Of the four things the default leaves out (file contents, environment variables, raw terminal
 scrollback and attachment bytes), a person may select two: environment variables and terminal
