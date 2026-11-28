@@ -77,6 +77,105 @@ async fn every_worker_the_host_walks_is_counted_as_not_having_confirmed_a_limit(
     silent.serving.abort();
 }
 
+/// A reservation recorded in `registry` the way a create records one, and nothing more.
+fn reserved(registry: &mut crate::registry::Registry, token: u8) -> crate::registry::Reservation {
+    registry
+        .reserve(
+            &kr_protocol::ids::ActorId::new(format!("local:{}", kr_ipc::paths::current_uid()))
+                .expect("a principal"),
+            kr_ipc::new_uuid(),
+            kr_protocol::scalars::Digest256::from_bytes([token; 32]),
+            &[0xa0],
+            kr_protocol::scalars::TimestampMs::new(1),
+        )
+        .expect("a reservation")
+        .reservation
+}
+
+/// A reservation that a worker claimed, which holds the key of that worker.
+fn claimed(registry: &mut crate::registry::Registry, token: u8) -> crate::registry::Reservation {
+    let reservation = reserved(registry, token);
+    registry
+        .set_phase(
+            reservation.reservation_id,
+            crate::registry::LaunchPhase::Spawned,
+        )
+        .expect("the launch is spawned");
+    registry
+        .claim_rendezvous(
+            reservation.reservation_id,
+            kr_protocol::scalars::AuthorisationKey::from_bytes([token; 32]),
+        )
+        .expect("the worker claims it")
+}
+
+/// KR-REQ-09.22: the walk that finds the sessions whose worker may still run also reads the
+/// reservations that no worker row shows. A worker that claimed its reservation and was lost before
+/// its ready report has no row, and a reservation that was fenced after a claim has none either, so
+/// the start of a daemon finds those sessions only by this walk: a claimed reservation, and a fenced
+/// one that holds a worker's key. A fenced reservation that nobody claimed handed no one a
+/// specification, and a launch that this run made is not a session of an earlier run.
+#[test]
+fn the_walk_finds_a_session_by_its_reservation_when_no_worker_row_shows_it() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut registry = crate::registry::Registry::open(
+        directory.path().join("registry.sqlite3"),
+        kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid()),
+    )
+    .expect("a registry");
+    let a_claim = claimed(&mut registry, 1);
+    let fenced_after_a_claim = claimed(&mut registry, 2);
+    registry
+        .fence(fenced_after_a_claim.reservation_id)
+        .expect("the claimed reservation is fenced");
+    let fenced_before_any_claim = reserved(&mut registry, 3);
+    registry
+        .fence(fenced_before_any_claim.reservation_id)
+        .expect("the reservation is fenced");
+    let made_by_this_run = claimed(&mut registry, 4);
+    assert!(
+        registry.workers().expect("reads").is_empty(),
+        "no worker row shows any of these sessions"
+    );
+
+    // At the start of a daemon no launch is its own.
+    let at_the_start = super::configuration::sessions_with_a_worker(&registry, |_| false)
+        .expect("the registry reads");
+    assert!(
+        at_the_start.contains(&a_claim.session_id),
+        "a claimed reservation: {at_the_start:?}"
+    );
+    assert!(
+        at_the_start.contains(&fenced_after_a_claim.session_id),
+        "a reservation fenced after its claim: {at_the_start:?}"
+    );
+    assert!(
+        !at_the_start.contains(&fenced_before_any_claim.session_id),
+        "a reservation fenced before any claim: {at_the_start:?}"
+    );
+    assert!(
+        at_the_start.contains(&made_by_this_run.session_id),
+        "no launch is this run's yet: {at_the_start:?}"
+    );
+    assert_eq!(at_the_start.len(), 3, "{at_the_start:?}");
+
+    // Later, the daemon says which launches it made.
+    let made_here = made_by_this_run.reservation_id;
+    let later = super::configuration::sessions_with_a_worker(&registry, |reservation_id| {
+        reservation_id == made_here
+    })
+    .expect("the registry reads");
+    assert!(
+        !later.contains(&made_by_this_run.session_id),
+        "a launch of this run is not a session of an earlier run: {later:?}"
+    );
+    assert_eq!(
+        later.len(),
+        2,
+        "the claimed one and the one fenced after its claim: {later:?}"
+    );
+}
+
 /// KR-REQ-09.22: a registry that cannot be read gives a count that says it is unknown, on the four
 /// rows that carry words, and not a count of none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

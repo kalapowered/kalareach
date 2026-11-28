@@ -1778,10 +1778,10 @@ fn says(words: &Option<String>, part: &str) -> bool {
 
 /// KR-REQ-09.22: the words about connections that are already open stay on a row whose limit was
 /// lower and is at its maximum again, until the daemon restarts with no running session that an
-/// earlier run started; a daemon that never held a lower number never prints them. The host does not
-/// know its connections' history, so the words can stand with no connection that was made under
-/// the lower number. A restart ends the daemon's own connections only: what a session's worker
-/// keeps open is the next case's.
+/// earlier run started. A daemon that never held a lower number prints them only while such a
+/// session is open (the next case). The host does not know its connections' history, so the words
+/// can stand with no connection that was made under the lower number. A restart ends the daemon's
+/// own connections; it need not end what a session's worker keeps open, which is the next case's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_words_about_open_connections_stay_after_a_limit_is_raised_until_a_restart() {
     const INPUT: &str = "limits.input_frame_bytes";
@@ -1851,36 +1851,23 @@ const OPEN_CONNECTIONS: [(&str, &str); 4] = [
     ("limits.send_queue_bytes", "connections already open keep"),
 ];
 
-/// The four rows that carry words say what connections that are already open keep, though every
-/// number is its compiled maximum.
-async fn the_words_stand_at_the_maximum(
+/// The words of the four rows that carry words, in the order of [`OPEN_CONNECTIONS`]. A case reads
+/// them with this and asserts on what it gets, in its own body.
+async fn the_words_of_the_four_rows(
     controller: &kr_controller::service::Controller,
-    restart: &str,
-) {
-    assert_eq!(
-        controller.limits_in_force().accepted,
-        kr_controller::config::AcceptedLimits::default(),
-        "the daemon starts at the maximum after the {restart} restart"
-    );
-    for (key, part) in OPEN_CONNECTIONS {
-        let words = limit_words(controller, key).await;
-        assert!(
-            says(&words, part),
-            "{key}, {restart} restart: a worker of an earlier run may hold a connection accepted \
-             under a lower number: {words:?}"
-        );
+) -> Vec<Option<String>> {
+    let mut words = Vec::new();
+    for (key, _) in OPEN_CONNECTIONS {
+        words.push(limit_words(controller, key).await);
     }
-    assert_eq!(
-        limit_words(controller, "limits.attachments_per_host").await,
-        None
-    );
+    words
 }
 
-/// KR-REQ-09.22: a restart does not end a session worker's own connections, so a limit that was
+/// KR-REQ-09.22: a restart need not end a session worker's own connections, so a limit that was
 /// lower and is at its maximum again keeps the words about connections that are already open for as
 /// long as a session that an earlier run started is still open, and loses them once that session has
 /// ended. A worker keeps its endpoint across a daemon's restart, and a connection it accepted under
-/// the lower number stays open until it reconnects.
+/// the lower number can stay open until it reconnects.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_words_about_open_connections_stay_while_a_worker_of_an_earlier_run_is_open() {
     let temp = kr_ipc::testing::TempHost::create();
@@ -1908,12 +1895,33 @@ async fn the_words_about_open_connections_stay_while_a_worker_of_an_earlier_run_
     drop(controller);
 
     // The restart, and then a second one while the same worker is still open: it is a session of
-    // an earlier run at each of them.
-    let controller = start_controller(&environment, environment_id).await;
-    the_words_stand_at_the_maximum(&controller, "first").await;
-    drop(controller);
-    let controller = start_controller(&environment, environment_id).await;
-    the_words_stand_at_the_maximum(&controller, "second").await;
+    // an earlier run at each of them, so each of the four rows says what connections that are
+    // already open keep, though every number is its compiled maximum.
+    let mut controller = start_controller(&environment, environment_id).await;
+    for restart in ["first", "second"] {
+        assert_eq!(
+            controller.limits_in_force().accepted,
+            kr_controller::config::AcceptedLimits::default(),
+            "the daemon starts at the maximum after the {restart} restart"
+        );
+        let rows = the_words_of_the_four_rows(&controller).await;
+        for ((key, part), words) in OPEN_CONNECTIONS.into_iter().zip(&rows) {
+            assert!(
+                says(words, part),
+                "{key}, {restart} restart: a worker of an earlier run may hold a connection \
+                 accepted under a lower number: {words:?}"
+            );
+        }
+        assert_eq!(
+            limit_words(&controller, "limits.attachments_per_host").await,
+            None,
+            "{restart} restart: the attachment row has no words"
+        );
+        if restart == "first" {
+            drop(controller);
+            controller = start_controller(&environment, environment_id).await;
+        }
+    }
 
     // The worker ends, and the daemon confirms it: no connection of that session is open.
     worker.kill().expect("the recorded process ends");
