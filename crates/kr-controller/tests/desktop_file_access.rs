@@ -40,7 +40,8 @@ use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{ActionId, BuildId, EnvironmentId};
 use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
-use kr_protocol::scalars::Nullable;
+use kr_protocol::scalars::{Nullable, TimestampMs};
+use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(90);
 
@@ -59,6 +60,78 @@ async fn shown(
         .expect("environment.capabilities succeeds")
         .to_typed()
         .expect("a result of the declared shape")
+}
+
+/// What is wrong with the findings as the answer to a request for the read check on `file` made at
+/// `asked_at`: nothing when the list is empty.
+fn problems_with(
+    found: &EnvironmentCapabilitiesResult,
+    file: &str,
+    asked_at: TimestampMs,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if found.checks.state != CapabilityChecksState::Current {
+        problems.push(format!(
+            "the checks ended as {:?}, failure {:?}",
+            found.checks.state, found.checks.failure
+        ));
+    }
+    match found.checks.started_at_ms.as_ref() {
+        Some(started) if started.get() >= asked_at.get() => {}
+        other => problems.push(format!(
+            "the run began at {other:?}, which is not at or after this request at {asked_at:?}"
+        )),
+    }
+    if found.checks.session_id.as_ref().is_none() {
+        problems.push("no session is named as having performed the checks".to_owned());
+    }
+    match found.desktop.record(capabilities::AUTHORISED_FILE_READ) {
+        None => problems.push("the read check has no record".to_owned()),
+        Some(read) => {
+            if read.subject.session_id.as_ref() != found.checks.session_id.as_ref() {
+                problems.push(format!(
+                    "the read record is about session {:?}, not the run's session {:?}",
+                    read.subject.session_id, found.checks.session_id
+                ));
+            }
+            if read.identity.binary.as_ref().map(String::as_str) != Some(file) {
+                problems.push(format!(
+                    "the read record is for {:?}, not the nominated file",
+                    read.identity.binary
+                ));
+            }
+            if read.evidence_source != CapabilityEvidenceSource::DisclosedProbe {
+                problems.push(format!(
+                    "the read record comes from {:?}, not a disclosed probe",
+                    read.evidence_source
+                ));
+            }
+            if read.observed_at_ms.get() < asked_at.get() {
+                problems.push(format!(
+                    "the read record was observed at {:?}, before this request at {asked_at:?}",
+                    read.observed_at_ms
+                ));
+            }
+            if read.state == CapabilityState::PermissionRequired
+                && read.disabled_reason.as_ref().is_none()
+            {
+                problems.push("a refusal says why, and this one does not".to_owned());
+            }
+        }
+    }
+    // Only the read ran. A host whose sessions run in a desktop profile performs the screen,
+    // accessibility and application checks as well, and each of those raises a prompt of its own.
+    for record in &found.desktop.records {
+        if record.capability.as_str() != capabilities::AUTHORISED_FILE_READ
+            && record.evidence_source == CapabilityEvidenceSource::DisclosedProbe
+        {
+            problems.push(format!(
+                "{} was performed, and this case asks for the read check alone",
+                record.capability.as_str()
+            ));
+        }
+    }
+    problems
 }
 
 /// KR-REQ-03.02: asks the running host for the read check on a nominated file and writes what the
@@ -147,70 +220,276 @@ async fn the_read_check_of_a_running_host_names_what_the_platform_decided() {
     // The findings are written above whatever they say. What is accepted is the record of this
     // request: a run that began after it was asked, that ended current, in the session whose
     // worker read the file nominated here, as a disclosed probe.
-    let mut problems = Vec::new();
-    if found.checks.state != CapabilityChecksState::Current {
-        problems.push(format!(
-            "the checks ended as {:?}, failure {:?}",
-            found.checks.state, found.checks.failure
-        ));
-    }
-    match found.checks.started_at_ms.as_ref() {
-        Some(started) if started.get() >= asked_at.get() => {}
-        other => problems.push(format!(
-            "the run began at {other:?}, which is not at or after this request at {asked_at:?}"
-        )),
-    }
-    if found.checks.session_id.as_ref().is_none() {
-        problems.push("no session is named as having performed the checks".to_owned());
-    }
-    match found.desktop.record(capabilities::AUTHORISED_FILE_READ) {
-        None => problems.push("the read check has no record".to_owned()),
-        Some(read) => {
-            if read.subject.session_id.as_ref() != found.checks.session_id.as_ref() {
-                problems.push(format!(
-                    "the read record is about session {:?}, not the run's session {:?}",
-                    read.subject.session_id, found.checks.session_id
-                ));
-            }
-            if read.identity.binary.as_ref() != Some(&file) {
-                problems.push(format!(
-                    "the read record is for {:?}, not the nominated file",
-                    read.identity.binary
-                ));
-            }
-            if read.evidence_source != CapabilityEvidenceSource::DisclosedProbe {
-                problems.push(format!(
-                    "the read record comes from {:?}, not a disclosed probe",
-                    read.evidence_source
-                ));
-            }
-            if read.observed_at_ms.get() < asked_at.get() {
-                problems.push(format!(
-                    "the read record was observed at {:?}, before this request at {asked_at:?}",
-                    read.observed_at_ms
-                ));
-            }
-            if read.state == CapabilityState::PermissionRequired
-                && read.disabled_reason.as_ref().is_none()
-            {
-                problems.push("a refusal says why, and this one does not".to_owned());
-            }
-        }
-    }
-    // Only the read ran. A host whose sessions run in a desktop profile performs the screen,
-    // accessibility and application checks as well, and each of those raises a prompt of its own.
-    for record in &found.desktop.records {
-        if record.capability.as_str() != capabilities::AUTHORISED_FILE_READ
-            && record.evidence_source == CapabilityEvidenceSource::DisclosedProbe
-        {
-            problems.push(format!(
-                "{} was performed, and this case asks for the read check alone",
-                record.capability.as_str()
-            ));
-        }
-    }
+    let problems = problems_with(&found, &file, asked_at);
     assert!(
         problems.is_empty(),
         "the findings written to {out} are not the answer to this request: {problems:#?}"
     );
+}
+
+/// The file the fixture's request nominates.
+const FILE: &str = "/srv/archive/reports/quarterly-summary.txt";
+/// When the fixture's request was made, in milliseconds.
+const ASKED_AT: u64 = 1_700_000_000_000;
+const ENVIRONMENT: &str = "6f0d8b52-3c1e-4a57-9b1d-2a8e5f4c7d10";
+const SESSION: &str = "c3a1e9d4-7b52-4f0a-8e6d-1b9c2f5a7e33";
+const OTHER_SESSION: &str = "0d94b7a2-5e18-4c63-a2f9-8b3e6d1c4a57";
+
+/// What a host holds after the read check, in the shape of the findings this case writes: the
+/// platform refused the file, the read record carries no binary, and the run began after the
+/// request. Each case below edits one thing of it.
+fn findings() -> Value {
+    json!({
+        "environment_id": ENVIRONMENT,
+        "desktop": {
+            "desktop": {
+                "desktop_session_id": null,
+                "kind": "none",
+                "platform_session": null,
+                "login_generation": null,
+                "generation_source": "unavailable",
+                "os_user": "tester",
+                "uid": "4242",
+                "boot_identity": {
+                    "source": "macos_boot_session_uuid",
+                    "value": "Zml4dHVyZS1ib290LWlkZW50aXR5"
+                },
+                "graphic_access": false,
+                "remote": false,
+                "availability": "unknown",
+                "container": "host",
+                "display_server": "none",
+                "compositor": null,
+                "worker_profile": "headless_user"
+            },
+            "records": [
+                {
+                    "capability": "desktop.accessibility",
+                    "version": "1",
+                    "subject": {
+                        "environment_id": ENVIRONMENT,
+                        "desktop_session_id": null,
+                        "session_id": null,
+                        "application": null,
+                        "terminal": null
+                    },
+                    "revision": "5",
+                    "state": "temporarily_unavailable",
+                    "evidence_source": "platform_query",
+                    "identity": {
+                        "binary": null,
+                        "version": null,
+                        "package": null,
+                        "schema": null,
+                        "profile": "headless_user"
+                    },
+                    "invalidation": ["desktop_generation", "worker_profile"],
+                    "disabled_reason": "this execution context has no graphical login session's access, which is what the headless profile means",
+                    "observed_at_ms": "1700000000200"
+                },
+                {
+                    "capability": "desktop.authorised_file_read",
+                    "version": "1",
+                    "subject": {
+                        "environment_id": ENVIRONMENT,
+                        "desktop_session_id": null,
+                        "session_id": SESSION,
+                        "application": null,
+                        "terminal": null
+                    },
+                    "revision": "5",
+                    "state": "permission_required",
+                    "evidence_source": "disclosed_probe",
+                    "identity": {
+                        "binary": null,
+                        "version": null,
+                        "package": null,
+                        "schema": null,
+                        "profile": "headless_user"
+                    },
+                    "invalidation": [
+                        "binary_identity",
+                        "os_permission",
+                        "desktop_generation",
+                        "worker_profile"
+                    ],
+                    "disabled_reason": "this context performed the operation and the operating system refused it: the platform refused to open [path withheld, 46 bytes]: [message withheld, 36 bytes]. the filesystem's own permissions on that path is granted per signed application, and this one does not hold it",
+                    "observed_at_ms": "1700000000150"
+                }
+            ]
+        },
+        "default_worker_profile": "headless_user",
+        "persistence": [],
+        "power": {
+            "setting": "off",
+            "active": false,
+            "reason": null,
+            "mechanism": "macos_power_assertion",
+            "power_source": "unknown",
+            "sessions_with_work": "0",
+            "pending_requests": "0",
+            "since_ms": null,
+            "holder": null,
+            "withheld_reason": null
+        },
+        "checks": {
+            "state": "current",
+            "started_at_ms": "1700000000100",
+            "finished_at_ms": "1700000000160",
+            "session_id": SESSION,
+            "failure": null
+        }
+    })
+}
+
+/// The read record of a findings document.
+fn read_record(findings: &mut Value) -> &mut Value {
+    findings["desktop"]["records"]
+        .as_array_mut()
+        .expect("the records are a list")
+        .iter_mut()
+        .find(|record| record["capability"] == capabilities::AUTHORISED_FILE_READ)
+        .expect("the fixture has a read record")
+}
+
+/// What `problems_with` finds in the fixture after `edit` has changed it.
+fn problems_after(edit: impl FnOnce(&mut Value)) -> Vec<String> {
+    let mut document = findings();
+    edit(&mut document);
+    let found: EnvironmentCapabilitiesResult =
+        serde_json::from_value(document).expect("the edited findings keep the declared shape");
+    problems_with(&found, FILE, TimestampMs::new(ASKED_AT))
+}
+
+#[test]
+fn the_record_the_worker_writes_is_accepted() {
+    let problems = problems_after(|_| {});
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn a_record_that_names_a_binary_is_refused() {
+    let problems = problems_after(|document| {
+        read_record(document)["identity"]["binary"] = json!("/opt/tools/helper");
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("names a binary"), "{problems:#?}");
+}
+
+#[test]
+fn a_record_that_holds_the_files_name_is_refused() {
+    let problems = problems_after(|document| {
+        read_record(document)["disabled_reason"] =
+            json!("the platform refused to open quarterly-summary.txt");
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("file's name"), "{problems:#?}");
+}
+
+#[test]
+fn a_record_whose_binary_is_the_file_is_refused_for_both() {
+    let problems = problems_after(|document| {
+        read_record(document)["identity"]["binary"] = json!(FILE);
+    });
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("names a binary")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("file's name")),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn a_record_of_another_session_is_refused() {
+    let problems = problems_after(|document| {
+        read_record(document)["subject"]["session_id"] = json!(OTHER_SESSION);
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("about session"), "{problems:#?}");
+}
+
+#[test]
+fn findings_that_name_no_session_are_refused() {
+    let problems = problems_after(|document| {
+        document["checks"]["session_id"] = Value::Null;
+        read_record(document)["subject"]["session_id"] = Value::Null;
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("no session"), "{problems:#?}");
+}
+
+#[test]
+fn a_run_that_began_before_the_request_is_refused() {
+    let problems = problems_after(|document| {
+        document["checks"]["started_at_ms"] = json!((ASKED_AT - 1).to_string());
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("the run began"), "{problems:#?}");
+}
+
+#[test]
+fn a_record_observed_before_the_request_is_refused() {
+    let problems = problems_after(|document| {
+        read_record(document)["observed_at_ms"] = json!((ASKED_AT - 1).to_string());
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("was observed at"), "{problems:#?}");
+}
+
+#[test]
+fn a_record_that_is_not_a_disclosed_probe_is_refused() {
+    let problems = problems_after(|document| {
+        read_record(document)["evidence_source"] = json!("platform_query");
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(
+        problems[0].contains("not a disclosed probe"),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn a_second_disclosed_probe_is_refused() {
+    let problems = problems_after(|document| {
+        document["desktop"]["records"][0]["evidence_source"] = json!("disclosed_probe");
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("was performed"), "{problems:#?}");
+}
+
+#[test]
+fn a_refusal_that_gives_no_reason_is_refused() {
+    let problems = problems_after(|document| {
+        read_record(document)["disabled_reason"] = Value::Null;
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("says why"), "{problems:#?}");
+}
+
+#[test]
+fn checks_that_did_not_end_current_are_refused() {
+    let problems = problems_after(|document| {
+        document["checks"]["state"] = json!("running");
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("the checks ended as"), "{problems:#?}");
+}
+
+#[test]
+fn findings_without_a_read_record_are_refused() {
+    let problems = problems_after(|document| {
+        document["desktop"]["records"]
+            .as_array_mut()
+            .expect("the records are a list")
+            .retain(|record| record["capability"] != capabilities::AUTHORISED_FILE_READ);
+    });
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("no record"), "{problems:#?}");
 }
