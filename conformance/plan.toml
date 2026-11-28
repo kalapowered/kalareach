@@ -738,9 +738,9 @@ reading = 'cargo'
 command = ['cargo', 'test', '--locked', '-p', 'kr-worker', '--test', 'windows_endpoint']
 
 [[step]]
-id = 'rust-the-listener-the-transport-and-the-broker-over-the'
+id = 'rust-the-listener-the-transport-the-broker-the-gateway-'
 group = 'rust'
-what = 'the listener, the transport and the broker over the launch endpoint'
+what = 'the listener, the transport, the broker, the gateway and the live ownership'
 platforms = ['windows']
 reading = 'cargo'
 command = [
@@ -757,6 +757,8 @@ command = [
     'broker',
     '--test',
     'gateway',
+    '--test',
+    'live_ownership',
 ]
 
 [[step]]

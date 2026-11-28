@@ -20,7 +20,7 @@ the daemon's attention, barrier, configuration and diagnostics :: cargo test --l
 the Windows boundary's cases that need no guest :: cargo test --locked -p kr-boundary-windows -- --show-output
 the forwarder :: cargo test --locked -p kr-hook -- --show-output
 the launch endpoint, the registration and the credential :: cargo test --locked -p kr-worker --test windows_endpoint -- --show-output
-the listener, the transport and the broker over the launch endpoint :: cargo test --locked -p kr-worker --test listener --test transport --test broker --test gateway -- --show-output
+the listener, the transport, the broker, the gateway and the live ownership :: cargo test --locked -p kr-worker --test listener --test transport --test broker --test gateway --test live_ownership -- --show-output
 the agent mutations through the dispatch path :: cargo test --locked -p kr-worker --test agent_service -- --show-output
 which handles a started process holds :: cargo test --locked -p kr-worker --test windows_inheritance --test windows_environment --test windows_pipes -- --show-output
 the connector the worker reads from an installed package :: cargo test --locked -p kr-worker --test connectors -- --show-output
