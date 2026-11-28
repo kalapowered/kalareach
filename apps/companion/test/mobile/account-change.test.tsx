@@ -16,6 +16,7 @@ import { MobileApp } from '../../src/mobile/MobileApp'
 import { usePairedFiles } from '../../src/mobile/usePairedFiles'
 import type { AccountView } from '../../src/model/account'
 import { startDraft, type DraftAttachment } from '../../src/model/drafts'
+import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
 import { FILES_OF_EARLIER_SIGN_IN_REMOVED, SIGN_IN_AGAIN } from '../../src/model/transfer-words'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -245,6 +246,45 @@ describe('files picked on the phone, when the account changes before their turn'
       expect(screen.getByText('two.pdf')).toBeInTheDocument()
     } finally {
       listed.mockRestore()
+      reading.mockRestore()
+    }
+  })
+
+  it('takes the card of a file whose read failed before the account changed off the composer, with its name and size', async () => {
+    const { controls, person, input } = await opened()
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(() => Promise.reject(new Error('EFAULT')))
+    try {
+      await person.upload(input, new File([new Uint8Array(12)], 'photo.jpg', { type: 'image/jpeg' }))
+      expect(await screen.findByText(UNREADABLE_WORDS)).toBeInTheDocument()
+      expect(screen.getByText('photo.jpg')).toBeInTheDocument()
+
+      controls.account.set(signedIn('aa'))
+      await waitFor(() => {
+        expect(screen.queryByTestId('m-upload')).toBeNull()
+      })
+      expect(screen.queryByText(/photo\.jpg/)).toBeNull()
+      expect(screen.getByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
+    } finally {
+      reading.mockRestore()
+    }
+  })
+
+  it('takes the card of a file the person cancelled before the account changed off the composer, with its name and size', async () => {
+    const { controls, person, input } = await opened()
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(() => new Promise<ArrayBuffer>(() => undefined))
+    try {
+      await person.upload(input, new File([new Uint8Array(12)], 'photo.jpg', { type: 'image/jpeg' }))
+      await person.click(await screen.findByRole('button', { name: 'Cancel sending photo.jpg' }))
+      expect(await screen.findByText('Cancelled.')).toBeInTheDocument()
+      expect(screen.getByText('photo.jpg')).toBeInTheDocument()
+
+      controls.account.set(signedIn('aa'))
+      await waitFor(() => {
+        expect(screen.queryByTestId('m-upload')).toBeNull()
+      })
+      expect(screen.queryByText(/photo\.jpg/)).toBeNull()
+      expect(screen.getByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
+    } finally {
       reading.mockRestore()
     }
   })

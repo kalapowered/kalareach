@@ -366,9 +366,12 @@ function sameFiles(a: Draft, b: Draft): boolean {
   return JSON.stringify(ids(a)) === JSON.stringify(ids(b))
 }
 
-/** Whether a file on a composer is one this window's uploads made to the host in `environmentId`: it carries that host's handle or is going up. */
+/**
+ * Whether a file on a composer is one this window's uploads made to the host in `environmentId`: it
+ * carries that host's handle, or it has no handle because it is going up, failed or was cancelled.
+ */
 function isUploadTo(file: DraftAttachment, environmentId: string): boolean {
-  return file.handle === null ? file.upload === 'uploading' : file.handle.environment_id === environmentId
+  return file.handle === null ? file.upload !== 'uploaded' : file.handle.environment_id === environmentId
 }
 
 /** Whether the store has anything to keep of a draft. */
@@ -750,8 +753,8 @@ export class DraftBook {
 
   /**
    * Takes off every composer the files that came from this window's uploads to the host in
-   * `environmentId`: the ones whose handle is that host's and the ones still going up. A file of any
-   * other host stays. The text is left exactly as it is and nothing is discarded in the store of kept
+   * `environmentId`: the ones whose handle is that host's and the ones that have no handle because
+   * they are still going up, failed or were cancelled. A file of any other host stays. The text is left exactly as it is and nothing is discarded in the store of kept
    * drafts; what is changed goes through `setDrafts`, so the stored drafts lose the handles too. A
    * prompt sent before this and refused afterwards does not put those files back. Answers how many
    * files were taken off.
