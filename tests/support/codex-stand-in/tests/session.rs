@@ -1212,6 +1212,43 @@ async fn the_server_runs_the_command_a_turn_asks_for_once_and_only_where_it_is_a
     remove_tree(&directory);
 }
 
+/// Whether a shell line may hold `folder` as it stands: its characters are ASCII letters and digits
+/// and `/`, `.`, `_` and `-`. Any other character (a blank, a quote, `$`, a backquote, `;`, `*`, a
+/// newline) can make a shell read a path as several words or as a command, so a case that puts a
+/// path into a shell line first refuses a path that holds one.
+#[cfg(unix)]
+fn shell_safe(folder: &std::path::Path) -> Result<(), String> {
+    let text = folder
+        .to_str()
+        .ok_or_else(|| format!("{folder:?} is not text"))?;
+    match text
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')))
+    {
+        None => Ok(()),
+        Some(found) => Err(format!(
+            "{text:?} holds {found:?}, which is not a letter, a digit or one of / . _ -"
+        )),
+    }
+}
+
+/// A fresh folder `name` in `base`, as its canonical path, for a case that puts the path into shell
+/// lines. A path that a shell line could not hold whole is refused here, before any shell runs; the
+/// canonical path is the one the lines hold, so a link into such a folder is refused too.
+#[cfg(unix)]
+fn a_folder_for_shell_lines(
+    base: &std::path::Path,
+    name: &str,
+) -> Result<std::path::PathBuf, String> {
+    let made = base.join(name);
+    remove_tree(&made);
+    std::fs::create_dir_all(&made).map_err(|error| format!("{made:?} is not made: {error}"))?;
+    let folder = std::fs::canonicalize(&made)
+        .map_err(|error| format!("{made:?} has no path of its own: {error}"))?;
+    shell_safe(&folder)?;
+    Ok(folder)
+}
+
 /// A turn whose input asks to run a command is put to the person only where the pinned release asks
 /// under its on-request policy and read-only sandbox: for a forced removal, which the release
 /// flags itself, and for a write by redirection, which the release asks about because the model
@@ -1222,14 +1259,23 @@ async fn the_server_runs_the_command_a_turn_asks_for_once_and_only_where_it_is_a
 /// that records the folder it ran in and its words and removes nothing. A command that runs with
 /// no question and gives a bare operand names an entry of that folder, never of the place the
 /// suite runs in, and the record shows that it ran there with the words that were typed.
+///
+/// The commands put the folder's path into shell lines, so the case refuses, before any command
+/// runs, a temporary directory whose path holds anything but letters, digits and `/`, `.`, `_`, `-`.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_server_puts_a_command_to_the_person_only_where_the_pinned_release_asks() {
     use std::os::unix::fs::PermissionsExt as _;
-    let directory = std::env::temp_dir().join(format!("kr-si-asks-{}", std::process::id()));
-    remove_tree(&directory);
-    std::fs::create_dir_all(&directory).expect("a directory");
-    let directory = std::fs::canonicalize(&directory).expect("the directory's own path");
+    let directory = a_folder_for_shell_lines(
+        &std::env::temp_dir(),
+        &format!("kr-si-asks-{}", std::process::id()),
+    )
+    .unwrap_or_else(|reason| {
+        panic!(
+            "the case's folder is refused before any command runs: {reason}; \
+             set TMPDIR to a path of letters, digits and / . _ -"
+        )
+    });
     let written = directory.join("written");
     let absent = directory.join("absent");
     let record = directory.join("rm-record");
@@ -1301,6 +1347,38 @@ async fn the_server_puts_a_command_to_the_person_only_where_the_pinned_release_a
         "the removals that run with no question ran in the case's folder, with the typed words"
     );
     remove_tree(&directory);
+}
+
+/// A folder whose path holds what a shell reads as more than one word, or as a command, is refused
+/// by the name of the first such character, whatever it is: a blank, a quote, `$(...)`, a backquote,
+/// `;` or `*`. A link into such a folder is refused as well, because the commands name the folder by
+/// its canonical path. Nothing here starts a command.
+#[cfg(unix)]
+#[test]
+fn a_folder_for_shell_lines_is_refused_where_its_path_holds_what_a_shell_reads() {
+    let root = std::env::temp_dir().join(format!("kr-si-refuse-{}", std::process::id()));
+    remove_tree(&root);
+    std::fs::create_dir_all(&root).expect("a root");
+    for name in [
+        "with blank",
+        "with'quote",
+        "$(command)",
+        "`command`",
+        "one;two",
+        "star*",
+    ] {
+        let reason = a_folder_for_shell_lines(&root, name)
+            .expect_err(&format!("a folder named {name:?} is refused"));
+        assert!(reason.contains(" holds "), "{name:?}: {reason}");
+    }
+    let away = root.join("away with blank");
+    std::fs::create_dir_all(&away).expect("a folder with a blank in its path");
+    let link = root.join("linked");
+    std::os::unix::fs::symlink(&away, &link).expect("a link");
+    let reason = a_folder_for_shell_lines(&link, "inner")
+        .expect_err("a folder below a link into a folder with a blank is refused");
+    assert!(reason.contains(" holds "), "{reason}");
+    remove_tree(&root);
 }
 
 /// A command the pinned release runs with no question is run by the server, with no request for an
