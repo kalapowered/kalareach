@@ -155,9 +155,12 @@ stricter one, and `fixtures/cbor/map-ordering.json` pins the case.
 ### Digests and signing input
 
 A domain-separated signing input is `CBOR([domain, element, ...])`, encoded canonically. Every
-signature in the protocol covers this shape, so no signature covers a fragment of a message and none
-covers a re-serialised diagnostic document. A few digests and associated-data strings that are not
-signatures take the domain as raw bytes in front of the value instead, as the table below says.
+signature in the protocol covers this shape except two: the service description and the release
+matrix that a managed service signs cover the map `CBOR({domain: value})`, whose one key is the
+domain. In both forms a signature covers the canonical encoding of the whole value under a stated
+domain, so no signature covers a fragment of a message and none covers a re-serialised diagnostic
+document. A few digests and associated-data strings that are not signatures take the domain as raw
+bytes in front of the value instead, as the table below says.
 
 A collection inside a signed object cannot normalise on the way through, or the transcript would
 cover bytes the peer never sent. Sets on the wire therefore use `CanonicalSet`, which serialises in
