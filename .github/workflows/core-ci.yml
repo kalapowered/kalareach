@@ -294,8 +294,23 @@ jobs:
 
       # `kr-cli`'s upgrade suite is two test targets that build only with its feature, so the lint
       # asks for it: nothing else keeps them clean.
+      #
+      # Cargo also prints each unit's outputs as JSON (the rendered diagnostics stay on the log), and
+      # the reach scan compares the files that the compiler listed for each unit with the files it
+      # reads: this record is its host slice.
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets --features kr-cli/upgrade-suite -- -D warnings
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/compiler-records"
+          echo "KR_COMPILER_RECORDS=$RUNNER_TEMP/compiler-records" >> "$GITHUB_ENV"
+          cargo clippy --locked --workspace --all-targets --features kr-cli/upgrade-suite --message-format=json-render-diagnostics -- -D warnings > "$RUNNER_TEMP/compiler-records/host.json"
+
+      # The Windows slice of the same comparison: the signal door's crate for the Windows target,
+      # whose cross compiler and target the retained-surface suite already installs on this leg.
+      - name: Clippy for the Windows target
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --keep-going -p kr-ipc --all-targets --target x86_64-pc-windows-gnu --message-format=json-render-diagnostics -- -D warnings > "$RUNNER_TEMP/compiler-records/windows.json"
 
       # The step grows with the tests. It took 120 to 166 minutes in each of the last seven runs in
       # which the job passed, and twice it ran to its limit of 110 minutes without finishing. A
@@ -339,6 +354,10 @@ jobs:
           # batch that it passed without proving anything. Here a runner that cannot show one fails
           # it.
           KR_REQUIRE_SEGMENTATION: "1"
+          # The reach scan compares the compiler's file lists (the two Clippy records above) with
+          # the files it reads, and stands down with a printed reason where this is unset, which
+          # would let a runner pass without running it. Here a missing or unfinished record fails it.
+          KR_REQUIRE_COMPILER_RECORDS: "host,windows"
         run: cargo test --locked --workspace
 
       # The cases that start a daemon through test trees made without a service manager are ignored
