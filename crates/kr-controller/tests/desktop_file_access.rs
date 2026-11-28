@@ -268,8 +268,10 @@ const SESSION: &str = "c3a1e9d4-7b52-4f0a-8e6d-1b9c2f5a7e33";
 const OTHER_SESSION: &str = "0d94b7a2-5e18-4c63-a2f9-8b3e6d1c4a57";
 
 /// What a host holds after the read check, in the shape of the findings this case writes: the
-/// platform refused the file, the read record carries no binary, and the run began after the
-/// request. Each case below edits one thing of it.
+/// platform refused the file, the read record is the one the worker writes for the read (no
+/// binary, version or package, the route's name as its schema, the three invalidations of a
+/// probe, a refusal that withholds the path), and the run began after the request. Each case
+/// below edits one thing of it.
 fn findings() -> Value {
     json!({
         "environment_id": ENVIRONMENT,
@@ -315,7 +317,7 @@ fn findings() -> Value {
                         "schema": null,
                         "profile": "headless_user"
                     },
-                    "invalidation": ["desktop_generation", "worker_profile"],
+                    "invalidation": ["desktop_generation", "worker_profile", "binary_identity"],
                     "disabled_reason": "this execution context has no graphical login session's access, which is what the headless profile means",
                     "observed_at_ms": "1700000000200"
                 },
@@ -336,16 +338,15 @@ fn findings() -> Value {
                         "binary": null,
                         "version": null,
                         "package": null,
-                        "schema": null,
+                        "schema": "authorised-file-read",
                         "profile": "headless_user"
                     },
                     "invalidation": [
                         "binary_identity",
-                        "os_permission",
                         "desktop_generation",
                         "worker_profile"
                     ],
-                    "disabled_reason": "this context performed the operation and the operating system refused it: the platform refused to open [path withheld, 46 bytes]: [message withheld, 36 bytes]. the filesystem's own permissions on that path is granted per signed application, and this one does not hold it",
+                    "disabled_reason": "this context performed the operation and the operating system refused it: the platform refused to open [path withheld, 42 bytes]: [message withheld, 36 bytes]. No privacy permission is known for that path: a privacy protection of the operating system refuses this account",
                     "observed_at_ms": "1700000000150"
                 }
             ]
