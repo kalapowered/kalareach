@@ -7182,6 +7182,9 @@ async fn an_updated_host_that_asked_to_delete_a_cancelled_generation() -> Asked 
 
     let mut updated = Updated::new().await;
     let served = kr_service_stand_in::serve().await;
+    // Backup storage is on for the account, as it is for a host that has set backups up there:
+    // a carrier whose service says it is off sends nothing.
+    served.web().set_backup(true);
     assert!(
         updated.host.stop_the_daemon().await,
         "the daemon of this release stops while the store is written"
@@ -7267,7 +7270,9 @@ async fn the_daemon_of_this_release_deletes_a_cancelled_generation_a_service_hol
     };
     assert!(
         result.deleted,
-        "the service confirmed every object: {result:?}"
+        "the service confirmed every object ({} status reads and {} deletions reached it): {result:?}",
+        asked.served.web().requests_to("/api/storage/status"),
+        asked.served.web().requests_to("/api/storage/object/delete"),
     );
     let Asked {
         updated,
