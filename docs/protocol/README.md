@@ -18,8 +18,8 @@ Four pieces make it up:
   backup-manifest and storage methods are JSON documents that `crates/kr-client/src/services` builds
   and that the managed service reads; [the service credential](#the-service-credential) says how
   they are signed.
-- `packages/protocol` is the generated TypeScript package with a codec that produces the same
-  bytes.
+- `packages/protocol` is the TypeScript package: the types generated from the schema, and a codec
+  that produces the same bytes.
 - `fixtures/` holds the vectors both languages are tested against.
 
 Rust is canonical. The JSON Schema comes from the Rust types, and the TypeScript types come from the
@@ -184,6 +184,7 @@ protocol, and a second table after the first names those.
 | `kr-pair/spake2-ed25519/1`, `kr-pair/host`, `kr-pair/client` | The short-code pairing transcript and the two role identities of the key exchange | `pairing.rs` |
 | `kr-pair/verify/1`, `kr-pair/direct/1`, `kr-pair/direct-verify/1` | The short-code verification value; the direct-mode transcript and its verification value | `pairing.rs` |
 | `kr-pair/host-bundle/1`, `kr-pair/client-bundle/1`, `kr-pair/finish/1` | The signed device bundle of each side; the binding tag of `pair.finish` | `pairing.rs` |
+| `kr-pair/device-id/1` | The identity a committed device is given: the first 16 bytes of the SHA-256 digest of `CBOR([domain, invitation identifier, authorisation key])`, which the candidate computes again from what it holds | `crates/kr-pairing/src/identity.rs` |
 | `kr-pair/owner-confirm/1`, `kr-pair/issue-invitation/1` | An owner-confirmation proof; an owner's confirmation to issue an invitation | `pairing.rs`, `invitation.rs` |
 | `kr-pair/confirm-device/short-code/1`, `kr-pair/confirm-device/direct/1` | The action digest of a device confirmation, one for each entry mode, so a confirmation for one cannot approve a candidate that arrived by the other | `kr-pairing` |
 | `kr-pair/1/client-confirm`, `kr-pair/1/host-confirm`, `kr-pair/1/client-to-host`, `kr-pair/1/host-to-client`, `kr-pair/1/iroh-bind` | The HKDF-SHA256 information strings of the five keys one pairing attempt derives: the client's and the host's confirmation keys, the key of each direction's bundle and the key of the `pair.finish` tag that binds the transcript to the two iroh endpoints | `pairing.rs` |
@@ -198,6 +199,7 @@ protocol, and a second table after the first names those.
 | `kr-shell-bridge/1` | The first member of the bootstrap transcript, `CBOR([domain, session_id, endpoint, shell_process, integration_version])`, over which a shell's bridge computes an HMAC-SHA-256 under the bootstrap secret and the worker verifies it ([the shell integration reference](../shell-integration/README.md)) | `crates/kr-shell-integration/src/contract/transport.rs` |
 | `kr-relay/lease/1`, `kr-relay/revoke/1`, `kr-relay/receipt/1`, `kr-relay/instance/1` | A relay lease, its revocation, a consumption receipt and an instance registration | `relay.rs` |
 | `kr-service-request/1`, `kr-service-request/1/host` | A service request signed by an installation; one signed by a host | `service.rs` |
+| `kalareach-service-description-v1`, `kr-release-matrix/1` | The service description and the release matrix that a managed service signs. Each is the one key of the map `CBOR({domain: value})` that the signature covers, not the first element of an array ([the transport reference](../transport/README.md), [the cryptography reference](../crypto/README.md#domain-separation)) | `crates/kr-client/src/services/description.rs`, `matrix.rs` |
 | `kr-push-registration/1`, `kr-push-sender/1`, `kr-push-sender-renewal/1`, `kr-push-sender-revocation/1` | A registration answer; the immutable half of a sender record; a renewal proof; a revocation | `push.rs` |
 | `kr-push-delivery/1`, `kr-push-token/1`, `kr-push-credential/1`, `kr-push-request/1` | Digests: a delivery request, a provider token, a delivery credential's bearer and a signed push request body | `push.rs` |
 | `kr-voice/confirm/1`, `kr-voice/action/1` | A voice confirmation signature; a voice action digest | `voice.rs` |
@@ -342,7 +344,8 @@ text string. Other enums are internally tagged: a map with a tag member beside t
 The tag member is `kind` (`QuestionAnswer`, `NodeOutput`, `DestinationSecret`), `state`
 (`SessionOpenResult`, `AccountState`, `PrivacyCompletion`, the catalogue, backup setup and bundle
 states), `read` (`BackupReadParams` and `BackupReadResult`), `operation` (`ChangeOperation` of the
-contact skill) or `type` (the rendezvous frames), and the schema of each type names it. A sender that writes `{"input": {...}}` where the schema says
+contact skill), `outcome` (`ReportedOutcome`, what an offer to an agent came to) or `type` (the
+rendezvous frames), and the schema of each type names it. A sender that writes `{"input": {...}}` where the schema says
 `{"kind": "input", ...}` is refused. The externally tagged form is kept for the rest because an
 internally tagged variant buffers its content, which hides unknown fields on a variant that carries
 none and changes the representation of the scalars inside it.
@@ -397,7 +400,8 @@ optional fields a receiver does not know: a type opts in with the schema keyword
 `x-kalareach-read-only-metadata` and without `deny_unknown_fields`, and the check removes an
 undeclared field there before typed decoding and never delivers it. `HostInfoResult`,
 `EnvironmentListResult`, `EnvironmentSummary`, `HostPrivacyState`, `DefaultShellMode`,
-`ShellLaunchSurfaceResult` and `LaunchOffer` are read-only metadata. A field a newer host adds
+`ShellLaunchSurfaceResult`, `ShellLaunchCommandsListResult` and `LaunchOffer` are read-only
+metadata. A field a newer host adds
 to one of them is optional, absent when unset, and an older client ignores it. A test holds that no
 parameter schema, envelope, handshake message, signed object, event or write result reaches a
 read-only metadata type, so an ignored field is never one a signature or a digest covers.
@@ -647,9 +651,9 @@ Reading the fields:
 
 - An empty `required_rights` list is not "no check". It means scoped read authority and nothing
   more: a valid, unexpired, unrevoked grant covering the named environment and the named resource.
-  Only nine reads use it: `host.info`, `environment.list`, `environment.capabilities`,
-  `host.doctor`, `environment.inventory`, `plugin.list`, `plugin.capabilities`, `project.read` and
-  `workspace.read`. It is not a universal prerequisite:
+  Only ten reads use it: `host.info`, `environment.list`, `environment.capabilities`,
+  `host.doctor`, `environment.inventory`, `plugin.list`, `plugin.capabilities`, `transfer.streams`,
+  `project.read` and `workspace.read`. It is not a universal prerequisite:
   pairing presents a transcript proof, a service method presents a service credential, and a
   private-IPC method presents its caller token, none of which involve a grant.
 - The entries of `sync.compare_exchange` and `backup.manifest` list only the service credential. The
@@ -1226,6 +1230,7 @@ ordering cases test what they claim to test.
 | `cbor/digests.json` | A signed object with its digest, and a domain-separated signing input |
 | `protocol/frames.json` | Encoded `hello`, mutation, receipt, error, notification and stream header, with their frames |
 | `protocol/transcripts.json` | The `kr-connect/1` transcript and the mutation digest |
+| `protocol/session-roles.json` | The four session roles in order of authority, each with the actions the host writes into a grant made for it; the host's test and the companion's test read it |
 | `relay/leases.json` | A two-way lease on a two-relay route, a sponsored single-relay lease inside its grace, and a revocation |
 | `relay/receipts.json` | Two consumption receipts of one reservation, showing the cumulative count |
 | `relay/instances.json` | A relay instance registration and an announced key rotation |
@@ -1233,7 +1238,7 @@ ordering cases test what they claim to test.
 | `relay/requests.json` | The body a host signs to ask the relay service to make its signed-in account the payer, with the bytes its digest covers |
 | `crypto/relay.json` | Ed25519 signatures over those objects, by the relay instance key and the service admission key |
 | `accounts/leases.json` | The signing input of the membership lease and the two policy-authority objects (the policy itself is in `service/services.json`), with the role ceilings and lifetimes |
-| `service/services.json` | Canonical request bodies with the bodies refused, the mailbox claim and limits, key identifiers, the settings-sync request cases and limits, and the exact signed bytes of a mailbox item, a revocation request, an authority revision record, a sync object record, a conflict copy, a backup writer record, a backup generation publication and an organisation's policy |
+| `service/services.json` | Canonical request bodies with the bodies refused, the mailbox claim and limits, key identifiers, the settings-sync request cases and limits, and the exact signed bytes of a mailbox item, a revocation request, an authority revision record, a sync object record, a conflict copy, a backup writer record, a backup generation publication and an organisation's policy, and the plaintext of a recovery bundle without and with a device's settings |
 | `service/requests.json` | Signed service requests by an installation and by a host, one payload under the two domains, and the accepted origins and freshness window |
 | `push/push.json` | The six fixed alert sentences, the signing input and digests of the push objects, the rate policy and the request methods |
 | `metrics/host.json` | The closed labels of the host's own metrics; the Rust metrics tests hold it |

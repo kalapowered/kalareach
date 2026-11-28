@@ -72,7 +72,14 @@ session ends, the session closes with `desktop_lost` and you create a new one.
 
 `kr doctor` and `environment.capabilities` report the answer for the host you are on rather than
 the one this table says you probably have. The answer names the service mechanism it is about, and
-a claim that a headless session survives logout also names what makes it survive.
+a claim that a headless session survives logout also names what makes it survive. Both profiles are
+reported, whichever one the host creates sessions with, and each answer is one of five values:
+`ends_at_logout`, `survives_logout`, `available_by_choice`, `no_service_manager` or
+`not_established`. A `desktop_bound` session always reports `ends_at_logout`. A headless session
+reports `ends_at_logout` on Windows, `survives_logout` or `available_by_choice` on Linux according to
+whether lingering is enabled, and `not_established` on macOS; a daemon that fell back to a detached
+process reports `no_service_manager` on Linux and `not_established` on macOS, as the next paragraph
+says.
 
 A Unix daemon that found no per-user service manager when it started (on macOS, no graphical
 domain) falls back to a detached process: a worker leads a session of its own, and the plugin

@@ -146,9 +146,10 @@ the editor rather than through the terminal.
 **Root shell, session root shell.** A session's initial interactive shell, started by its worker
 on the session's pseudo-terminal. When it exits or is ended by a signal, the session closes. *Root*
 names its place at the top of the session, not a privilege: a root shell is not a superuser shell.
-It runs as the environment's operating-system user, and the host raises no privilege for it or for
-anything it starts; only a person inside the session who runs a privilege-elevation tool changes
-that, for the program they run.
+It runs as the environment's operating-system user and has that user's rights, whichever user that
+is: the word *root* adds none. The host raises no privilege for it or for anything it starts; only a
+person inside the session who runs a privilege-elevation tool changes that, for the program they
+run.
 
 **Session** (`session_id`). A KalaReach terminal session: one root shell on one pseudo-terminal,
 owned by one worker. A new execution always has a new session identifier.

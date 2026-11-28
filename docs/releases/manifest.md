@@ -82,8 +82,10 @@ for `-N`, which it compares exactly, and also refuses each of the others with `=
 startup files in is the shell's, and a login Bash reaches `.bashrc` only where its login file
 sources it, which is why the host also puts an entry in the first login file. A person who moves a
 startup directory moves the entry with it, and the location says so in the shell's own words
-(`${ZDOTDIR:-$HOME}/.zshrc`). The member is made from the host's own tables of where it puts an
-entry, so a change to one is a change to the other. The qualification corpus drives each shell
+(`${ZDOTDIR:-$HOME}/.zshrc`). The arguments are the package's own: its identity record states them
+under `flags`, copied from `shells/<shell>/manifest.json`, and a record that states none, or states
+others than that file does, stops the manifest. The files are made from the host's own tables of
+where it puts an entry, so a change to one is a change to the other. The qualification corpus drives each shell
 through its startup files and holds the order they ran in, which the member does not restate.
 
 ## Agents
