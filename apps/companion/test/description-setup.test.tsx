@@ -15,7 +15,7 @@ import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort, Settled } from '../src/host/port'
-import { PROGRESS_EVERY_MS } from '../src/setup/descriptions'
+import { CONDITIONS_EVERY_MS, PROGRESS_EVERY_MS } from '../src/setup/descriptions'
 
 function open(port: HostPort, initialPlace: Place): RenderResult {
   return render(
@@ -636,16 +636,17 @@ describe('the setup card for session descriptions', () => {
   })
 
   // The host's answer to a press covers the read that follows it and no other: once that read is
-  // answered, a read that is refused leaves nothing read, as it does for any other state. Nothing is
-  // followed here (descriptions are off), so the only reads are the two that the presses cause.
+  // answered, a read that is refused leaves nothing read, as it does for any other state. No press
+  // comes between the two reads here: descriptions are on, so the host is asked about now and then,
+  // and the read that the host refuses is the one that this asking makes after the host is lost.
   it('says the setup could not be read when a read is refused after the one that followed a press was answered', async () => {
-    const person = userEvent.setup()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     const { port, controls } = fakeHost()
     controls.changeDescriptionSetup({
       download: 'verified',
       fetched_bytes: '1561318368',
       can_cancel: false,
-      enabled: false
+      enabled: true
     })
     let answered = 0
     const counting: HostPort = {
@@ -660,7 +661,7 @@ describe('the setup card for session descriptions', () => {
     await toHostStep()
     await screen.findByRole('switch', { name: 'Keep going on battery power' })
     const before = answered
-    await person.click(screen.getByRole('switch', { name: 'Keep going on battery power' }))
+    await userEvent.click(screen.getByRole('switch', { name: 'Keep going on battery power' }))
     await waitFor(() => {
       expect(screen.getByRole('switch', { name: 'Keep going on battery power' })).toHaveAttribute(
         'aria-checked',
@@ -675,10 +676,13 @@ describe('the setup card for session descriptions', () => {
       controls.setConnected(false)
     })
 
-    await person.click(screen.getByRole('switch', { name: 'Keep going on battery power' }))
-    await waitFor(() => {
-      expect(screen.queryByTestId('setup-model-unread')).not.toBeNull()
+    // The next read is the one that the asking makes, and the host refuses it. It is the only read
+    // in this span: the next one is a further cadence on.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONDITIONS_EVERY_MS)
+      await vi.advanceTimersByTimeAsync(0)
     })
+    expect(screen.queryByTestId('setup-model-unread')).not.toBeNull()
     expect(screen.getByTestId('setup-model-unread')).toHaveTextContent('could not be read')
   })
 
