@@ -175,8 +175,8 @@ impl WithheldReason {
     ///
     /// One shape is counted that the sentences above do not cover: a grant with no bound and no
     /// `session.view`. It has no date to test, so what it cannot see is [`Self::NoSessionView`] and
-    /// is counted. No path that serves a caller builds that shape today: a grant's null bound is
-    /// read as its own start before the grant reaches this filter.
+    /// is counted. No caller builds that shape: the agent snapshot and the voice context require
+    /// `session.view`, and a delivery scope's null bound is read as its own start first.
     ///
     /// The match has no wildcard: a reason added later has to be placed here.
     #[must_use]

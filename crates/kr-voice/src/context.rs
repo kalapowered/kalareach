@@ -320,9 +320,10 @@ fn is_name_character(character: char) -> bool {
 /// Selects the bounded context of section 15 ¶12 from what the host gathered.
 ///
 /// `grant` is the requesting device's, and is the only scope this selection uses. An item outside
-/// its history lower bound is dropped and not counted, because a number would say how much history
-/// lies before the bound; a class the person did not select is dropped and counted; and the cap
-/// is applied last, over the whole selection. The cap is on what the
+/// its history lower bound is dropped and not counted, whatever its class, because a number would
+/// say how much history lies before the bound; an item of a class the person did not select, at or
+/// after the bound, is dropped and counted; and the cap is applied last, over the whole
+/// selection. The cap is on what the
 /// client sends, so each item is charged its text and [`ITEM_FRAMING_BYTES`], and the selection
 /// as a whole [`OPENING_FRAMING_BYTES`]; the count a selection reports is its text alone.
 #[must_use]
@@ -340,6 +341,13 @@ pub fn select_context(
     let mut from_ms = u64::MAX;
     let mut to_ms = 0u64;
 
+    // The bound the host already applied, applied again to what it handed over. What lies before
+    // it is dropped and not counted, whatever its class: a number would say how much history there
+    // is before the bound. A grant with no lower bound sees no retained history at all, which is
+    // the strictest reading and the one section 10 states.
+    let reaches =
+        |item: &ContextItem| lower_bound.is_some_and(|bound| item.produced_at_ms >= bound);
+
     let admit = |item: &ContextItem,
                  over_cap: &mut u64,
                  stripped_total: &mut u32,
@@ -347,12 +355,7 @@ pub fn select_context(
                  from_ms: &mut u64,
                  to_ms: &mut u64|
      -> Option<String> {
-        // The bound the host already applied, applied again to what it handed over. What lies
-        // before it is dropped and not counted: a number would say how much history there is
-        // before the bound. A grant with no lower bound sees no retained history at all, which is
-        // the strictest reading and the one section 10 states.
-        let bound = lower_bound?;
-        if item.produced_at_ms < bound {
+        if !reaches(item) {
             return None;
         }
         let (text, replaced) = patterns.strip(&item.text);
@@ -436,6 +439,10 @@ pub fn select_context(
 
     let mut selected: Vec<VoiceSelectedContent> = Vec::new();
     for SelectedItem { class, item } in &gathered.selected {
+        if !reaches(item) {
+            // Before the bound, or no bound at all: dropped without a count, selected or not.
+            continue;
+        }
         if !selected_classes.contains(class) {
             // Excluded until the person selects it. A host that offered it anyway is not the
             // person selecting it.
@@ -702,11 +709,52 @@ mod tests {
         assert!(selection.selection.recent_messages.is_empty());
         assert_eq!(selection.selection.text_tokens, 0);
         assert!(
-            selection
-                .withheld
-                .iter()
-                .all(|run| run.reason == NOT_SELECTED),
+            selection.withheld.is_empty(),
             "a grant with no retained history is not told how much it is kept from: {:?}",
+            selection.withheld
+        );
+    }
+
+    #[test]
+    fn an_unselected_item_is_counted_only_when_the_bound_reaches_it() {
+        // The gathered item of a class the person did not select is at 2_200, before the bound
+        // here; a second one of another class is after it. Only the second is counted: the first
+        // lies before the bound, and a number for it would say how much history is before it.
+        let mut gathered = gathered();
+        gathered.selected.push(SelectedItem {
+            class: VoiceContextClass::TerminalScrollback,
+            item: ContextItem::new("scrollback the person did not choose", 3_000),
+        });
+        let selection = select_context(
+            &gathered,
+            &grant(Some(2_500)),
+            &CanonicalSet::from_iter([]),
+            &SecretPatterns::default(),
+        );
+        assert!(selection.selection.selected.is_empty());
+        let counted: Vec<u64> = selection
+            .withheld
+            .iter()
+            .filter(|run| run.reason == NOT_SELECTED)
+            .map(|run| run.count.get())
+            .collect();
+        assert_eq!(
+            counted,
+            [1],
+            "only the item the bound reaches is counted: {:?}",
+            selection.withheld
+        );
+
+        // Nothing the bound reaches: nothing is counted, whatever the class.
+        let selection = select_context(
+            &gathered,
+            &grant(Some(4_000)),
+            &CanonicalSet::from_iter([]),
+            &SecretPatterns::default(),
+        );
+        assert!(
+            selection.withheld.is_empty(),
+            "an item before the bound adds no count: {:?}",
             selection.withheld
         );
     }

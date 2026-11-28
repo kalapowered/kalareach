@@ -91,8 +91,8 @@ pub trait HistoryFilter {
 /// The shared host-side filter, deciding an entry by the moment it was observed.
 ///
 /// A replay asks it before an entry spends any of the page's budget, so what it withholds is
-/// counted rather than paid for, and an entry is placed at its own time rather than at the time
-/// of the read.
+/// never paid for, and is counted only where [`HistoryFilter::is_counted_when_withheld`] says so;
+/// an entry is placed at its own time rather than at the time of the read.
 impl HistoryFilter for crate::history_filter::HistoryFilter {
     fn admits(&self, _cursor: StreamCursor, entry: &AgentSnapshotEntry) -> bool {
         self.admit_at(
