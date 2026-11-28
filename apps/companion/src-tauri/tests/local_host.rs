@@ -67,6 +67,9 @@ enum Workers {
     None,
     /// The product's own worker, as a process of its own that the test's tree ends.
     Live,
+    /// The product's own worker, placed in the tree and named by the daemon as the program it
+    /// starts, from which a creation starts nothing.
+    Placed,
 }
 
 /// Whether the application is given a connection to the daemon when the test starts.
@@ -214,6 +217,7 @@ impl Host {
                 Box::new(DetachedSupervisor::new()),
                 worker_binary(tree.root()),
             ),
+            Workers::Placed => (Box::new(RefusingSupervisor), worker_binary(tree.root())),
         };
         let controller = Controller::start(ControllerSetup {
             paths: environment.clone(),
@@ -287,6 +291,7 @@ impl Host {
                 companion_tauri::commands::launch_commands_remove,
                 companion_tauri::commands::question_kept,
                 companion_tauri::commands::question_settle,
+                companion_tauri::commands::setup_identity,
             ])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("an application");
@@ -434,6 +439,47 @@ async fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
 fn refused_by_the_host(refusal: &Value) -> bool {
     let message = refusal["message"].as_str().unwrap_or_default();
     refusal["code"].is_string() && !message.contains("those are not this operation's parameters")
+}
+
+/// KR-REQ-03.28: the setup assistant reads the signature of the file the host on this machine
+/// starts as its worker, through the command the page calls. The host names that file in
+/// `host.info`, the answer says which file it read, and on a platform with a signing tool what the
+/// tool said of it. A worker built here and placed in the tree is not signed by a team, so it is
+/// not a stable identity for a grant.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_setup_identity_names_the_file_the_host_starts_as_its_worker_and_reads_its_signature() {
+    let host = Host::start_with(None, Workers::Placed, Link::Made).await;
+    let program = host.tree.root().join("kr-worker").display().to_string();
+    let identity = host
+        .call("setup_identity", json!({}))
+        .await
+        .expect("the identity is read");
+
+    let helper = &identity["helper"];
+    assert_eq!(helper["status"], "named", "{identity}");
+    assert_eq!(helper["program"], program.as_str(), "{identity}");
+    assert_eq!(helper["stable"], false, "{identity}");
+    assert_eq!(
+        identity["host_environment"],
+        host.environment_id(),
+        "{identity}"
+    );
+    let signature = &helper["signature"];
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            signature["read"], true,
+            "the tool read the file: {identity}"
+        );
+        assert_eq!(signature["ad_hoc"], true, "{identity}");
+    } else {
+        assert_eq!(signature["read"], false, "{identity}");
+        assert!(
+            signature["refusal"]
+                .as_str()
+                .is_some_and(|said| said.contains("no signing tool")),
+            "{identity}"
+        );
+    }
 }
 
 /// KR-REQ-13.01: the attention inbox is read from the host with the parameters the page writes,
