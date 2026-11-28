@@ -6037,9 +6037,9 @@ cannot account for is still a copy; and so is object ciphertext a service acknow
 generation whose descriptor was never published, because those bytes are there whether or not an
 archive was ever completed from them. The backup service marks an archive deletable when the
 person's own deletion of it would be accepted now (below), and not deletable when it would not. The
-ciphertext of a generation whose descriptor was never published is deletable once privacy mode has
-cancelled its production, and not before: while its production is not over, a publication of it may
-still follow. It is not deletable either when a publication of that generation ever left this host,
+ciphertext of a generation whose descriptor was never published is deletable once its production is
+cancelled, by privacy mode or because the host gave up a generation it could never send or publish,
+and not before: while its production is not over, a publication of it may still follow. It is not deletable either when a publication of that generation ever left this host,
 because a descriptor that left may still land and name those objects. The entry's kind says which,
 and a person who wants a copy removed that this host cannot ask for asks the service that holds it.
 A notification the push gateway took, or may have taken, and that this
@@ -6117,9 +6117,12 @@ withdrawn.
 
 For a backup generation the host's store decides, in the write that records the request. The
 generation belongs to the archive of this host's setup, and the writer that signed it is still
-enrolled. It is published, or its production ended with the outcome unknown while a newer generation
+enrolled. It is published; or its production ended with the outcome unknown while a newer generation
 of the archive is published, because a publication of it landing later would otherwise name objects
-that are gone. No attempt or upload of it is open, and no other generation names one of its objects.
+that are gone; or its production was cancelled after a service took its ciphertext and no
+publication of it ever left this host, since cancelled production never resumes and nothing can name
+those objects later. No attempt or upload of it is open, and no other generation names one of its
+objects.
 The line privacy mode draws under a generation, and the fence while it stands, are not reasons to
 refuse. The store writes down a deletion of every object of the generation in one transaction before
 any request leaves, and the carrier then sends the requests, under a fence too. While a fence stands
