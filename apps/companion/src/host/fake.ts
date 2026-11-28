@@ -1001,6 +1001,15 @@ export interface FakeHostControls {
   settleOwedVoice(): void
   /** Changes what the pairing screen shows, as native code would publish it. */
   setPairing(change: Partial<PairingView>): void
+  /**
+   * Holds every stop of the pairing screen from now on, as native code does while the owner of a
+   * stop waits for an attempt to end. `answer` ends the hold and publishes the idle screen, as the
+   * owner's reset does, and answers each held stop. `refuse` ends the hold and rejects each held
+   * stop with `words`, and publishes nothing: a stop that was refused changed no screen.
+   */
+  holdStop(): { answer(): void; refuse(words: string): void }
+  /** How many stops the pairing screen has asked native code for. */
+  readonly stops: { count: number }
   /** Changes where notifications stand, as native code would publish it. */
   setPush(view: Omit<PushView, 'revision'>): void
   /** The references the person turned notifications on for, in order. */
@@ -1405,6 +1414,9 @@ export function fakeHost(
   }
   const intakes: IntakeSource[] = []
   const settingsOpened = { count: 0 }
+  const stops = { count: 0 }
+  /** While set, a stop waits here for `holdStop`'s answer or refusal. */
+  let heldStops: { resolve: () => void; reject: (failure: unknown) => void }[] | null = null
   const cameraAccessNow: { access: CameraAccess } = { access: 'prompt' }
   const cameraAsked = { count: 0 }
   const keptAwake = { on: false }
@@ -3111,6 +3123,13 @@ export function fakeHost(
       return Promise.resolve()
     },
     pairingStop: () => {
+      stops.count += 1
+      if (heldStops !== null) {
+        const held = heldStops
+        return new Promise<void>((resolve, reject) => {
+          held.push({ resolve, reject })
+        })
+      }
       publishPairing({ invitation: null, state: { state: 'idle' } })
       return Promise.resolve()
     },
@@ -4545,6 +4564,22 @@ export function fakeHost(
     settleOwedVoice() {
       voice.owed = voice.owed.filter((owed) => owed.kind !== 'revocation')
     },
+    holdStop() {
+      const held: { resolve: () => void; reject: (failure: unknown) => void }[] = []
+      heldStops = held
+      return {
+        answer() {
+          heldStops = null
+          publishPairing({ invitation: null, state: { state: 'idle' } })
+          for (const stop of held) stop.resolve()
+        },
+        refuse(words) {
+          heldStops = null
+          for (const stop of held) stop.reject(new FakeHostError('RESOURCE_UNAVAILABLE', words).toPayload())
+        }
+      }
+    },
+    stops,
     setPairing(change) {
       publishPairing(change)
       // A host the test named follows the pairing: another host in use is a choice, and a host the

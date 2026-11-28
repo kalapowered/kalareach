@@ -1326,3 +1326,270 @@ describe("the owner's confirmations", () => {
     expect(await screen.findByLabelText('2 waiting for confirmation')).toBeInTheDocument()
   })
 })
+
+/** What the stop line says from the press until ten seconds pass without an answer. */
+const STOPPING_LINE = 'Stopping the attempt.'
+
+/** What it says when ten seconds have passed and the stop has not answered. */
+const LATE_LINE =
+  'This application has not confirmed that the stop is complete. If a system window asks for a password or a permission, answer it. If nothing changes, quit this application and open it again. The attempt may continue, and you can try to stop it again.'
+
+const WAITING_FOR_THE_HOST: AttemptState = {
+  state: 'awaiting_approval',
+  value: 'f3c1 46fd',
+  expires_at_ms: IN_FIVE_MINUTES,
+  rights: [],
+  authority: 'view sessions',
+  grant_expires_at_ms: null
+}
+
+/** The turns that let a settled promise reach the page, when a test's timers are faked. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+  })
+}
+
+/** Lets `ms` pass in a test whose timers are faked. */
+function pass(ms: number): void {
+  act(() => {
+    vi.advanceTimersByTime(ms)
+  })
+}
+
+describe('stopping an attempt', () => {
+  it('shows at once that the attempt is being stopped and keeps the control from a second press', async () => {
+    const { controls } = start()
+    await screen.findByLabelText('Pairing code')
+    const stop = controls.holdStop()
+    attempt(controls, WAITING_FOR_THE_HOST)
+    fireEvent.click(await screen.findByTestId('stop-waiting'))
+    expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+    expect(screen.queryByTestId('stop-waiting')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('stop-waiting')).toHaveAccessibleDescription(STOPPING_LINE)
+    expect(screen.queryByTestId('stop-waiting')?.getAttribute('aria-describedby')).toBe(
+      screen.queryByTestId('stop-line')?.id
+    )
+    fireEvent.click(screen.getByTestId('stop-waiting'))
+    expect(controls.stops.count).toBe(1)
+    act(() => {
+      stop.answer()
+    })
+  })
+
+  it('says that the attempt has not ended yet after ten seconds, promises no time and keeps waiting', async () => {
+    vi.useFakeTimers()
+    try {
+      const { controls } = start()
+      await settle()
+      const stop = controls.holdStop()
+      attempt(controls, WAITING_FOR_THE_HOST)
+      pass(5_000)
+      fireEvent.click(screen.getByTestId('stop-waiting'))
+      pass(9_999)
+      expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+      expect(screen.queryByTestId('stop-line')).not.toHaveTextContent('has not confirmed')
+      pass(1)
+      const late = screen.queryByTestId('stop-line')?.textContent
+      expect(late).toBe(LATE_LINE)
+      expect(late).not.toMatch(/second|minute|soon/i)
+      expect(screen.queryByTestId('stop-waiting')).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.queryByTestId('stop-waiting')).toHaveAccessibleDescription(LATE_LINE)
+      fireEvent.click(screen.getByTestId('stop-waiting'))
+      expect(controls.stops.count).toBe(1)
+      act(() => {
+        stop.answer()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('removes the line at an answer before ten seconds and shows nothing after it', async () => {
+    vi.useFakeTimers()
+    try {
+      const { controls } = start()
+      await settle()
+      const stop = controls.holdStop()
+      attempt(controls, WAITING_FOR_THE_HOST)
+      fireEvent.click(screen.getByTestId('stop-waiting'))
+      pass(9_000)
+      expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+      act(() => {
+        stop.answer()
+      })
+      await settle()
+      // A later attempt shows its own screen, with the control as it stands then.
+      attempt(controls, WAITING_FOR_THE_HOST)
+      pass(20_000)
+      expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+      expect(screen.queryByTestId('stop-waiting')).not.toHaveAttribute('aria-disabled', 'true')
+      expect(controls.stops.count).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replaces the late line with the answer', async () => {
+    vi.useFakeTimers()
+    try {
+      const { controls } = start()
+      await settle()
+      const stop = controls.holdStop()
+      attempt(controls, WAITING_FOR_THE_HOST)
+      fireEvent.click(screen.getByTestId('stop-waiting'))
+      pass(10_000)
+      expect(screen.queryByTestId('stop-line')).toHaveTextContent(LATE_LINE)
+      act(() => {
+        stop.answer()
+      })
+      await settle()
+      expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+      expect(
+        screen.queryByText(
+          'Stopped. The host keeps the request until it expires or the owner declines it.'
+        )
+      ).not.toBeNull()
+      // A later attempt shows its own screen: neither the late words nor an inert control come back.
+      attempt(controls, WAITING_FOR_THE_HOST)
+      pass(20_000)
+      expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+      expect(screen.queryByTestId('stop-waiting')).not.toHaveAttribute('aria-disabled', 'true')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says the native words of a refused stop, clears the line and stops again on the next press', async () => {
+    vi.useFakeTimers()
+    try {
+      const { controls } = start()
+      await settle()
+      const stop = controls.holdStop()
+      attempt(controls, WAITING_FOR_THE_HOST)
+      fireEvent.click(screen.getByTestId('stop-waiting'))
+      pass(1_000)
+      act(() => {
+        stop.refuse('the attempt ended, but this computer could not confirm that what it stored is cleared')
+      })
+      await settle()
+      expect(screen.queryByText(/could not confirm that what it stored is cleared/)).not.toBeNull()
+      expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+      expect(screen.queryByTestId('stop-waiting')).not.toHaveAttribute('aria-disabled', 'true')
+      // The next press stops again, with a wait of its own: the refused stop's timer is gone, so the
+      // new line is not late until ten seconds after this press.
+      const again = controls.holdStop()
+      fireEvent.click(screen.getByTestId('stop-waiting'))
+      pass(9_500)
+      expect(controls.stops.count).toBe(2)
+      expect(screen.queryByTestId('stop-line')).toHaveTextContent(STOPPING_LINE)
+      expect(screen.queryByTestId('stop-line')).not.toHaveTextContent('has not confirmed')
+      pass(1_000)
+      expect(screen.queryByTestId('stop-line')?.textContent).toBe(LATE_LINE)
+      act(() => {
+        again.answer()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shares one guard between Stop waiting at both screens, Cancel, Escape, Done and the failure action', async () => {
+    const { controls } = start()
+    await screen.findByLabelText('Pairing code')
+    const invitation = {
+      mode: 'direct' as const,
+      origin_host: null,
+      names_another_origin: false,
+      rights: ['session.view'],
+      authority: 'view sessions',
+      grant_expires_at_ms: null,
+      expires_at_ms: IN_FIVE_MINUTES
+    }
+    const callers: {
+      readonly testId: string
+      readonly show: () => void
+      readonly press: (control: HTMLElement) => void
+    }[] = [
+      {
+        testId: 'stop-waiting',
+        show: () => {
+          attempt(controls, WAITING_FOR_THE_HOST)
+        },
+        press: (control) => fireEvent.click(control)
+      },
+      {
+        testId: 'stop-waiting',
+        show: () => {
+          attempt(controls, { state: 'reconnecting', value: null, expires_at_ms: null })
+        },
+        press: (control) => fireEvent.click(control)
+      },
+      {
+        testId: 'cancel-invitation',
+        show: () => {
+          act(() => {
+            controls.setPairing({ invitation })
+          })
+        },
+        press: (control) => fireEvent.click(control)
+      },
+      {
+        testId: 'cancel-invitation',
+        show: () => {
+          act(() => {
+            controls.setPairing({ invitation })
+          })
+        },
+        press: (control) => fireEvent.keyDown(control, { key: 'Escape' })
+      },
+      {
+        testId: 'pairing-done',
+        show: () => {
+          attempt(controls, {
+            state: 'paired',
+            host: {
+              name: 'studio',
+              owner: false,
+              authority: 'view sessions',
+              grant_expires_at_ms: null
+            }
+          })
+        },
+        press: (control) => fireEvent.click(control)
+      },
+      {
+        testId: 'failure-action',
+        show: () => {
+          attempt(controls, ended('service_unreachable', 2))
+        },
+        press: (control) => fireEvent.click(control)
+      }
+    ]
+    let asked = 0
+    for (const caller of callers) {
+      const stop = controls.holdStop()
+      caller.show()
+      const control = await screen.findByTestId(caller.testId)
+      caller.press(control)
+      caller.press(control)
+      asked += 1
+      expect(controls.stops.count, caller.testId).toBe(asked)
+      expect(screen.queryByTestId('stop-line'), caller.testId).toHaveTextContent(STOPPING_LINE)
+      expect(
+        screen.queryByTestId(caller.testId)?.getAttribute('aria-describedby'),
+        caller.testId
+      ).toBe(screen.queryByTestId('stop-line')?.id)
+      expect(screen.queryByTestId(caller.testId), caller.testId).toHaveAttribute(
+        'aria-disabled',
+        'true'
+      )
+      act(() => {
+        stop.answer()
+      })
+      await waitFor(() => {
+        expect(screen.queryByTestId('stop-line')).toBeEmptyDOMElement()
+      })
+    }
+  })
+})
