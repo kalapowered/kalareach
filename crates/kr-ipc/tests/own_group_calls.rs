@@ -1839,7 +1839,8 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
     .join(",");
     let roots =
         roots_from(&metadata("\"a\",\"t\"", &packages), root, &same).expect("the metadata is read");
-    assert_eq!(roots.len(), 4, "{roots:?}");
+    // The two targets of `lib.rs` are two roots (their kinds differ); the reach reads the file once.
+    assert_eq!(roots.len(), 5, "{roots:?}");
     assert_eq!(
         reach_from(&roots),
         Reach {
