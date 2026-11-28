@@ -26,6 +26,16 @@ const CLAUDE_PROGRAM: &str = "codex-stand-in";
 /// arguments it was started with.
 const TYPED_PROGRAM: &str = "argv-stand-in";
 
+/// The program placed under the name `claude`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Program {
+    /// A program this workspace builds.
+    Built(&'static str),
+    /// A copy of the system's shell, typed with a script of the case's own under the package's
+    /// command integration.
+    Shell,
+}
+
 /// The version the generation lists the placed program as: the one the pinned build reports.
 pub(super) const CLAUDE_VERSION: &str = "2.1.278";
 
@@ -95,6 +105,15 @@ pub(super) struct Variant {
 }
 
 impl Variant {
+    /// The default variant with a person typing `claude`: the host's configuration turns the
+    /// package's command integration on.
+    pub(super) fn typed() -> Self {
+        Self {
+            typed: true,
+            ..Self::default()
+        }
+    }
+
     /// A variant whose installation was given every capability the release asks for, and whose
     /// owner then withdrew `capability`.
     fn withdrawn(capability: PluginCapability) -> Self {
@@ -312,11 +331,11 @@ fn in_a_host(case: &str, variant: &Variant, body: impl FnOnce(&Context, &Host<'_
         }
     };
     let mut ctx = Context::new(shell, Route::StandIn, Run::start(case), runtime());
-    ctx.claude_code = Some(if variant.typed {
+    ctx.claude_code = Some(Program::Built(if variant.typed {
         TYPED_PROGRAM
     } else {
         CLAUDE_PROGRAM
-    });
+    }));
     ctx.place();
     if variant.script {
         std::fs::write(&ctx.executable, "#!/bin/sh\nexit 0\n").expect("a script as the program");

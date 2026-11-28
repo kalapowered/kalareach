@@ -191,6 +191,11 @@ mod stand_in;
 #[path = "gateway/claude_recipe.rs"]
 mod claude_recipe;
 
+/// Part 14.35a: the end of an agent's turn, reported by its own hook, is one review, one item and
+/// one change, read from a paired device.
+#[path = "gateway/turn_end.rs"]
+mod turn_end;
+
 /// The variable naming the build list entry of a real agent; without it the agent is the stand-in.
 const BUILD_VARIABLE: &str = "KR_AGENTS_GATEWAY_BUILD";
 
@@ -1568,9 +1573,9 @@ struct Context {
     /// The programs of the stand-in route that every typed launch may run, by their place below
     /// the run's directory, each recorded when it was placed.
     placed_files: Vec<PathBuf>,
-    /// The program built by this workspace that is placed under the name `claude`, for a case that
-    /// applies the claude-code package's recipe (stand-in route); none for every other case.
-    claude_code: Option<&'static str>,
+    /// The program that is placed under the name `claude`, for a case that applies the claude-code
+    /// package's recipe (stand-in route); none for every other case.
+    claude_code: Option<claude_recipe::Program>,
 }
 
 impl Context {
@@ -1751,11 +1756,19 @@ impl Context {
                 let tools = run.root().join("t");
                 kr_ipc::paths::create_private_tree(run.root(), &tools)
                     .expect("a directory for the programs");
-                run.place_built(
-                    self.claude_code.expect("the program placed as claude"),
-                    &tools.join("claude"),
-                    &["--version"],
-                );
+                match self.claude_code.expect("the program placed as claude") {
+                    claude_recipe::Program::Built(name) => {
+                        run.place_built(name, &tools.join("claude"), &["--version"]);
+                    }
+                    claude_recipe::Program::Shell => {
+                        // A copy, not a link: a placed file is recorded as the one file it is.
+                        let _ = kr_ipc::testing::place_and_start_once(
+                            Path::new("/bin/bash"),
+                            &tools.join("claude"),
+                            &["--version"],
+                        );
+                    }
+                }
                 run.note_placed(Path::new(claude_recipe::CLAUDE_PLACE))
                     .unwrap_or_else(|why| panic!("{ISOLATION_UNPROVEN} {why}"));
                 placed_files.push(PathBuf::from(claude_recipe::CLAUDE_PLACE));
@@ -1927,7 +1940,12 @@ impl Context {
                 matches!(self.route, Route::StandIn),
                 "the claude-code recipe cases run on the stand-in route only"
             );
-            return claude_recipe::host(self, &claude_recipe::Variant::default());
+            let variant = if self.claude_code == Some(claude_recipe::Program::Shell) {
+                claude_recipe::Variant::typed()
+            } else {
+                claude_recipe::Variant::default()
+            };
+            return claude_recipe::host(self, &variant);
         }
         Host::start_prepared(
             &self.run,
@@ -4780,6 +4798,10 @@ struct Setup {
     /// What the case says of a restart of the control daemon after its agent started: the host
     /// records the run's tree when the agent starts for a case that declares one.
     restart: Restart,
+    /// The agent is a copy of the shell placed as `claude` and typed under the claude-code
+    /// package's command integration, which serves no gateway (14.35a). It runs on the stand-in
+    /// route alone: a real route has no arm of the part.
+    hooked: bool,
 }
 
 /// The stand-in's variants in a case's second session's shell: none where the second session
@@ -4995,7 +5017,21 @@ fn run_case_with(
     body: impl FnOnce(&Context, &Session<'_>) -> serde_json::Value,
 ) {
     let real_route = chosen.generation.is_some();
-    if let Some(why) = nothing_to_run(&chosen.subject, case, setup.manual, probe_only) {
+    let nothing = if setup.hooked && real_route {
+        Some(
+            "the part has no arm on a real route: its agent is a stand-in typed under the \
+             claude-code integration"
+                .to_owned(),
+        )
+    } else {
+        nothing_to_run(
+            &chosen.subject,
+            case,
+            setup.manual || setup.hooked,
+            probe_only,
+        )
+    };
+    if let Some(why) = nothing {
         if let Some(path) = std::env::var_os(RESULT_VARIABLE).filter(|value| !value.is_empty()) {
             not_run_outcome(case, test, &why, real_route, &chosen.subject).append(Path::new(&path));
         }
@@ -5048,6 +5084,7 @@ fn run_case_on(
     ctx.upgrade = setup.upgrade;
     ctx.forge = setup.forge;
     ctx.manual = setup.manual;
+    ctx.claude_code = setup.hooked.then_some(claude_recipe::Program::Shell);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ctx.place();
         let session = if setup.upgrade || setup.second {

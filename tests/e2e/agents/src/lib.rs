@@ -19,6 +19,7 @@
 //! | `a_second_process_on_the_same_saved_conversation_...` | 7 | a second process on one saved conversation is another execution, not merged |
 //! | `forged_titles_transcripts_identifiers_and_hook_input_...` | 8a | forged titles, transcript paths, session identifiers and hook input leave the host's state unchanged |
 //! | `a_path_typed_at_the_agent_is_terminal_input_...` | 14.03a | a path typed at the agent's prompt is terminal input that reaches its composer |
+//! | `a_turn_that_ends_in_a_typed_claude_code_is_one_review_...` | 14.35a | the end of an agent's turn, reported by its own hook, is one review, one inbox item and one change since the visit, read from a paired device |
 //!
 //! # The host and the agent
 //!
@@ -114,6 +115,8 @@ pub mod stub;
 pub mod subject;
 #[cfg(unix)]
 pub mod transfer;
+#[cfg(unix)]
+pub mod turn_end;
 
 /// The variable naming the JSON file that describes the build under test.
 pub const BUILD_VARIABLE: &str = "KR_AGENTS_BUILD";
