@@ -151,8 +151,8 @@ export function useDescriptionSetup(port: HostPort, shown: boolean): Description
   const newest = useRef(0)
   const mounted = useRef(true)
   const writing = useRef(false)
-  // The setup that a write's answer gave, until the next read settles: the read that follows the
-  // write is refused without taking it away, and no later read is.
+  // The setup that a write's answer gave, until the next read settles or the next write begins: the
+  // read that follows that write is refused without taking it away, and no later read is.
   const confirmed = useRef<DescriptionSetup | null>(null)
 
   useEffect(() => {
@@ -209,6 +209,9 @@ export function useDescriptionSetup(port: HostPort, shown: boolean): Description
       if (writing.current) return
       writing.current = true
       setRefusal(null)
+      // A press ends the cover of the one before it: that cover was for the read that followed the
+      // earlier press, and says nothing about the read that follows this one.
+      confirmed.current = null
       void ask()
         .then((settled) => {
           // The host's own word on what the write did: it carries the setup as it now stands. A

@@ -540,6 +540,43 @@ describe('the setup card for session descriptions', () => {
     expect(screen.queryByTestId('setup-model-cancel')?.textContent).toBe('Cancel the download')
   })
 
+  // The host's answer to a press covers the read that follows that press, and a later press ends the
+  // cover: its read is refused here, and the first press's answer says nothing about it.
+  it('says the setup could not be read when the read after a second press is refused, whatever the first press confirmed', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    open(loseHostAfterDownload(port, controls), { view: 'setup' })
+    await toHostStep()
+    await screen.findByTestId('setup-model-download')
+    const held = controls.hold('descriptionSetup')
+
+    // The first press is answered with the setup as it stands, and the read that follows waits.
+    await person.click(screen.getByRole('switch', { name: 'Describe my sessions' }))
+    await waitFor(() => {
+      expect(held.count).toBe(1)
+    })
+    expect(screen.getByRole('switch', { name: 'Describe my sessions' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+
+    // The second press starts the fetch. The host says that it runs, and is lost; the read that
+    // follows this press is refused while the first one is still waiting.
+    await person.click(screen.getByTestId('setup-model-download'))
+    await waitFor(() => {
+      expect(held.count).toBe(2)
+    })
+    expect(controls.descriptionDownloads).toEqual([{ action: 'start' }])
+    await act(async () => {
+      held.answer(1)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-unread')).not.toBeNull()
+    })
+    expect(screen.getByTestId('setup-model-unread')).toHaveTextContent('could not be read')
+    held.release()
+  })
+
   // The host's answer to a press covers the read that follows it and no other: once that read is
   // answered, a read that is refused leaves nothing read, as it does for any other state. Nothing is
   // followed here (descriptions are off), so the only reads are the two that the presses cause.
