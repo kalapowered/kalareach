@@ -1155,6 +1155,64 @@ fn a_registry_at_20_is_refused_as_a_version_no_release_wrote_and_no_table_is_mad
     assert!(boot_schema(&path).is_empty());
 }
 
+/// KR-REQ-23.45: no release writes schema version 24, so a registry that records it is refused as
+/// such by a daemon's start and by an update that brings a registry forward, whether the file
+/// holds the version or only the write-ahead log beside it does, and a reader sees the same version,
+/// schema and rows after the refusal. The reader refuses a file at 24 by its version too, in its own
+/// words: it reads 25 and 26, and it refuses a log that holds writes before it reads a version, so
+/// that look is made at a file with no log.
+#[test]
+fn a_registry_at_24_is_refused_as_a_version_no_release_wrote_on_every_path() {
+    let environment = kr_protocol::ids::EnvironmentId::new(Uuid::from_bytes([7; 16]));
+    for logged in [false, true] {
+        for opener in [Opener::Open, Opener::BringForward] {
+            let what = format!("{opener:?} with a log: {logged}");
+            let temp = tempfile::tempdir().expect("a directory on the internal disk");
+            let path = if logged {
+                registry_with_a_log(temp.path(), 24)
+            } else {
+                let path = temp.path().join("registry.db");
+                registry_left_at(&path, 24, false);
+                path
+            };
+            let before = what_a_reader_sees(&path);
+            assert_eq!(before.0, 24, "read as a reader reads it: {what}");
+            let refusal = match opener {
+                Opener::Open => open_registry(&path).map(drop),
+                Opener::BringForward => {
+                    kr_controller::registry::Registry::bring_forward(&path, environment).map(drop)
+                }
+            }
+            .expect_err(&format!("{what}: a registry at 24 is refused"))
+            .to_string();
+            assert!(
+                refusal.contains("schema version 24") && refusal.contains("no release wrote"),
+                "{what}: {refusal}"
+            );
+            assert_eq!(
+                what_a_reader_sees(&path),
+                before,
+                "{what}: the refusal changed something a reader sees"
+            );
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("a directory on the internal disk");
+    let path = temp.path().join("registry.db");
+    registry_left_at(&path, 24, false);
+    let before = what_a_reader_sees(&path);
+    let refusal = match kr_controller::registry::Registry::open_to_read(&path, environment) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("the reader refuses a registry at 24"),
+    };
+    assert!(refusal.contains("schema version 24"), "{refusal}");
+    assert_eq!(
+        what_a_reader_sees(&path),
+        before,
+        "reading left the file as it was"
+    );
+}
+
 /// KR-REQ-23.45: a registry file that this build refuses is left byte for byte as it was, also when
 /// it lacks a table that an ordinary writer makes as it opens the file: the version is read, and the
 /// refusal made, before any table is. The file here is at 20, which no release wrote, at 17, which
