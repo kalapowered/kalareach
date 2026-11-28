@@ -717,6 +717,48 @@ fn as_the_release_before_writes_it(
     format!("{{\n  \"version\": {version},{rest}")
 }
 
+/// Whether a store that records `found` is above what the release before reads, so that a rollback
+/// to it is refused: it reads what it writes, and no more unless its listing says it reads through.
+fn is_above_what_the_release_before_reads(found: i64, listed: &ReleaseStore) -> bool {
+    found > i64::from(listed.reads_through.unwrap_or(listed.version))
+}
+
+/// KR-REQ-24.29: a store is put back for the release before only when it is above what that release
+/// reads, which is its read-through version where it lists one and the version it writes
+/// otherwise. A release that writes version 8 and reads through 9 reads a store at 9 as it finds
+/// it, so the store stays as the daemon of this release wrote it.
+#[test]
+fn a_store_the_release_before_reads_through_is_not_put_back_for_it() {
+    let writes_8 = ReleaseStore {
+        store: "backup".to_owned(),
+        scope: StoreScope::Environment,
+        path: "backup.sqlite".to_owned(),
+        recording: Recording::SqliteTable {
+            table: "schema_version".to_owned(),
+        },
+        version: 8,
+        migrates_from: 6,
+        reads_through: None,
+    };
+    let reads_through_9 = ReleaseStore {
+        reads_through: Some(9),
+        ..writes_8.clone()
+    };
+    assert!(!is_above_what_the_release_before_reads(8, &writes_8));
+    assert!(
+        is_above_what_the_release_before_reads(9, &writes_8),
+        "a store at 9 is above a release that writes 8 and reads nothing above it"
+    );
+    assert!(
+        !is_above_what_the_release_before_reads(9, &reads_through_9),
+        "a release that reads through 9 reads a store at 9 as it finds it"
+    );
+    assert!(
+        is_above_what_the_release_before_reads(10, &reads_through_9),
+        "a store at 10 is above what a release that reads through 9 reads"
+    );
+}
+
 impl Updated {
     /// Puts the registry, the attention store, the privacy record, the plugin catalogue, the
     /// change-set store and the workflow journal back to the versions the release before lists for
@@ -729,9 +771,9 @@ impl Updated {
     /// rollback to go on calls this first: it leaves each store as the earlier release's own tables
     /// name it, as the registry's own cases leave a file at an earlier version. The daemon of this
     /// build stays as it is until the rollback stops it, and the release before opens each file at
-    /// the version it writes. A store that is not above the version the release before lists is
-    /// left as it is. Each store has a function of its own, and its comment says when it is
-    /// removed.
+    /// the version it writes. A store that is not above the highest version the release before
+    /// reads (the one it lists as read through, else the one it writes) is left as it is. Each
+    /// store has a function of its own, and its comment says when it is removed.
     fn puts_the_stores_back_for_the_release_before(&self) {
         let environment = self.host.tree.environment();
         let registry = environment.registry_database();
@@ -748,7 +790,7 @@ impl Updated {
                     store,
                     path,
                     read_version,
-                    self.listed_by_the_release_before(store),
+                    self.the_release_before_lists(store),
                     put_back,
                 );
             };
@@ -793,6 +835,10 @@ impl Updated {
             "PRAGMA user_version",
             put_the_workflows_back,
         );
+    }
+
+    fn the_release_before_lists(&self, store: &str) -> &ReleaseStore {
+        listing_in(&self.one.manifest.stores, store)
     }
 
     fn listed_by_the_release_before(&self, store: &str) -> i64 {
@@ -1568,14 +1614,18 @@ fn put_the_accepted_document_back(path: &Path, listed: u32) {
         .expect("the registry takes the document the release before accepts");
 }
 
+/// The listing `stores`, the stores a release declares it reads, hold for `store`.
+fn listing_in<'a>(stores: &'a [ReleaseStore], store: &str) -> &'a ReleaseStore {
+    stores
+        .iter()
+        .find(|listed| listed.store == store)
+        .unwrap_or_else(|| panic!("the release before lists its {store}"))
+}
+
 /// The version `stores`, the stores a release declares it reads, list for `store`: the version the
 /// release writes.
 fn listed_in(stores: &[ReleaseStore], store: &str) -> i64 {
-    let listed = stores
-        .iter()
-        .find(|listed| listed.store == store)
-        .unwrap_or_else(|| panic!("the release before lists its {store}"));
-    i64::from(listed.version)
+    i64::from(listing_in(stores, store).version)
 }
 
 /// The file of the plugin catalogue in `environment`.
@@ -1619,16 +1669,17 @@ fn catalogue_changesets_and_workflows_versions_of(host: &Host) -> (i64, i64, i64
     )
 }
 
-/// Puts the store at `path` back to the version `listed` with `put_back` when the version it
-/// records, which `read_version` reads, is above `listed`. A store that is not above `listed` is
-/// left as it is.
+/// Puts the store at `path` back to the version `listing` lists with `put_back` when the version it
+/// records, which `read_version` reads, is above what the release that lists it reads. A store
+/// that is not above that is left as it is.
 fn put_a_store_back_when_above(
     store: &str,
     path: &Path,
     read_version: &str,
-    listed: i64,
+    listing: &ReleaseStore,
     put_back: fn(&Path, i64),
 ) {
+    let listed = i64::from(listing.version);
     let connection =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .unwrap_or_else(|error| panic!("the {store} opens: {error}"));
@@ -1639,7 +1690,7 @@ fn put_a_store_back_when_above(
         .query_row(read_version, [], |row| row.get(0))
         .unwrap_or_else(|error| panic!("the {store} records its version: {error}"));
     drop(connection);
-    if found > listed {
+    if is_above_what_the_release_before_reads(found, listing) {
         put_back(path, listed);
     }
 }
@@ -4178,7 +4229,7 @@ async fn install_plugin(host: &Host, stores: &[ReleaseStore]) {
         "catalogue",
         &catalogue_database_of(&environment),
         "PRAGMA user_version",
-        listed_in(stores, "catalogue"),
+        listing_in(stores, "catalogue"),
         put_the_catalogue_back,
     );
 }
@@ -7253,8 +7304,8 @@ async fn an_updated_host_that_asked_to_delete_a_cancelled_generation() -> Asked 
 /// KR-REQ-24.29, KR-ACC-033: the daemon of this release asks the storage service to delete the
 /// ciphertext of a generation whose production was cancelled after the service took it and before a
 /// descriptor was published, which the release before could not ask. The service deletes every
-/// object, the store records the deletion, and the store the update brought to this release's
-/// version holds nothing else that changed.
+/// object, the store records one deletion for each, and the store records the version this
+/// release writes.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs once this build writes version 9"]
 async fn the_daemon_of_this_release_deletes_a_cancelled_generation_a_service_holds_only_ciphertext_of()
