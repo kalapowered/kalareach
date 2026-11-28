@@ -2259,6 +2259,10 @@ mod a_transfer_left_unanswered;
 #[cfg(test)]
 mod a_transfer_on_a_closed_route;
 
+/// The voice service of a host whose route to its services is closed.
+#[cfg(test)]
+mod a_voice_on_a_closed_route;
+
 /// What an answer that another copy of an action recorded goes back under, where each service
 /// looks for it after the door's own look.
 #[cfg(test)]

@@ -270,6 +270,14 @@ impl VoiceModule {
         }
     }
 
+    /// Has the service say `sentence` where it has no voice service, in place of the sentence of
+    /// a host that selected none.
+    #[must_use]
+    pub fn with_closed_because(mut self, sentence: String) -> Self {
+        self.coordinator = self.coordinator.with_closed_because(sentence);
+        self
+    }
+
     /// The managed broker's origin this service names to a device whose voice session starts,
     /// or an empty string where it names none.
     #[must_use]
