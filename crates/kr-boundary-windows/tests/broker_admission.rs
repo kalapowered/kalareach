@@ -1398,7 +1398,8 @@ fn broker_admission_a_tree_beyond_the_bounds_of_the_walk_is_refused_as_too_large
         (100_000, 64, Duration::from_secs(60)),
         "the bounds of the walk"
     );
-    // The tree has five objects: .git, config, HEAD, objects and refs, at most two levels deep.
+    // The tree has six objects: its root, .git, config, HEAD, objects and refs, at most two levels
+    // deep below the root.
     let project = Project::make_private(&scratch, "small", &person.sid);
     let client = person.as_client();
     let hold = held(&person, &project.root);
@@ -1416,11 +1417,11 @@ fn broker_admission_a_tree_beyond_the_bounds_of_the_walk_is_refused_as_too_large
         )
     };
     let minute = Duration::from_secs(60);
-    within(5, 3, minute).expect("five objects, three levels and a minute are enough");
+    within(6, 3, minute).expect("six objects, three levels and a minute are enough");
     for (what, outcome) in [
-        ("four objects", within(4, 3, minute)),
-        ("two levels", within(5, 2, minute)),
-        ("no time", within(5, 3, Duration::ZERO)),
+        ("five objects, the root counted", within(5, 3, minute)),
+        ("two levels", within(6, 2, minute)),
+        ("no time", within(6, 3, Duration::ZERO)),
     ] {
         let refusal = outcome.expect_err(&format!("{what} are too few"));
         assert_eq!(refusal.rule, RULE_TOO_LARGE, "{what}");

@@ -215,7 +215,7 @@ const ANCESTOR_RIGHTS: [Right; 4] = [
 /// How far admission walks a tree before it refuses the tree as too large.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The most objects the walk visits.
+    /// The most objects the tree may hold, its root included.
     pub objects: usize,
     /// The deepest level below the tree's root.
     pub depth: usize,
@@ -652,8 +652,9 @@ impl Checking<'_> {
         })?;
         let mut refusal: Option<Refusal> = None;
         let started = Instant::now();
+        // The root is an object of the tree, so the walk may visit one object fewer than the bound.
         let bounds = Bounds {
-            objects: self.limits.objects,
+            objects: self.limits.objects.saturating_sub(1),
             depth: self.limits.depth,
         };
         let outcome = walk(root, bounds, &mut |entry: &Entry<'_>| {
