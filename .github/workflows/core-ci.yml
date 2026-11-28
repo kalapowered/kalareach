@@ -3251,6 +3251,8 @@ jobs:
   # Nothing here holds a certificate, a profile or a secret. It runs in parallel with the other
   # macOS jobs, so a run holds nine hosted macOS runners at once: three of the macos job's legs, the
   # shipped-programs, PowerShell, shell-package and reference jobs, the companion's and this one.
+  # After the simulator is shut down it also runs the unit tests of the Swift package that holds the
+  # application's session, call link and QR reading code, on the runner's own macOS.
   #
   # As the Android job, it saves no cache, and its time is the cost of that.
   #
@@ -3263,15 +3265,17 @@ jobs:
   # deadlines of 240 seconds, 960 in all, and a run that waits that long should still reach its own
   # error line; the application took 2.9 minutes at most (run 44320859061). The steps that only set
   # up or read, none of which took more than 2.4 minutes, have 5, and the disk's free-up 8, as in the
-  # macOS jobs; the evidence upload has 3, its pause 2 and its second try 3. All the limits add up to
-  # 160 of the job's 163 minutes, which leaves 3 for the set-up and clean-up that no step limit
-  # counts. The whole job took 38.9 minutes at most (run 44746966889).
+  # macOS jobs; the evidence upload has 3, its pause 2 and its second try 3. The step that runs the
+  # package's unit tests has 10, an estimate: no hosted run of it exists yet, and a run on a Mac took
+  # 40 seconds with a cold build; the first hosted run sets it to twice its time, rounded up. All the
+  # limits add up to 170 of the job's 173 minutes, which leaves 3 for the set-up and clean-up that no
+  # step limit counts. The whole job took 38.9 minutes at most (run 44746966889), before this step.
   ios:
     name: ios
     # Skipped, and shown as skipped, only in a manual run that turns off both the macOS jobs and this one.
     if: github.event_name != 'workflow_dispatch' || inputs.macos || inputs.ios
     runs-on: macos-15
-    timeout-minutes: 163
+    timeout-minutes: 173
     steps:
       - name: Check out
         timeout-minutes: 5
@@ -3415,6 +3419,20 @@ jobs:
         run: |
           xcrun simctl shutdown "$KR_SIMULATOR"
           xcrun simctl delete "$KR_SIMULATOR"
+
+      # The unit tests of the Swift package under native/platform/ios/Session: `xcodebuild test` of
+      # the package's own scheme on this runner's macOS, with no simulator and no application. They
+      # read the repository's pairing fixtures by the path of their own source files. The result tree
+      # is written under the evidence directory, which the upload below keeps. The step runs whatever
+      # the steps above did, so that each answer is read on its own.
+      - name: Run the session package's unit tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          bash scripts/ios-session-tests.sh --results="$kr_artifacts/ios-session/unit-tests.json"
 
       - name: Keep the iOS evidence
         id: keep-the-ios-evidence
