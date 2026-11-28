@@ -2204,7 +2204,7 @@ fn pair_rows<'c>(reported: &[(usize, Vec<&'c js::Case>)]) -> Vec<Vec<Row<'c>>> {
 }
 
 /// The name of one test a run reported at one place: the file and the titles the run gave it. A
-/// test that more than one project runs names its project. Rows of one table can share a title; each
+/// test whose case has a project names it. Rows of one table can share a title; each
 /// is a test of its own, told apart by its place among the rows with that title, and by its step when
 /// two steps report rows that do not pair. The command that selects the title runs them all. A name
 /// is what a reader sees, and does not tell tests apart: [`Identity`] does.

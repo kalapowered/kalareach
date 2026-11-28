@@ -109,8 +109,9 @@ fn core_plan_names_neither_key_on_any_step() {
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
-/// `config` or a `covers` that is not a path or a pattern inside the package's tree, or that a step
-/// of another reading names, is refused with the key's name.
+/// `config` that is not the relative path of an existing file of the package, a `covers` pattern that
+/// is empty, absolute or holds `..`, a backslash or a pattern character the plan's patterns do not
+/// have, and either key on a step of another reading are refused with the key's name.
 #[test]
 fn a_config_or_covers_that_names_nothing_usable_is_refused() {
     let refused = |extra: &str, words: &str| {
