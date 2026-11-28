@@ -641,6 +641,14 @@ async fn replay(broker: &Broker, lane: &ObservationLane, binding: BrokerBindingI
             lane.abandon_replay(binding, NotRestored::Interrupted);
             return true;
         }
+        // The window may have lost or evicted an entry above the state while an earlier piece was
+        // awaited: what the component is owed is then more than the window can vouch for, and the
+        // replay ends here, not after the pieces this step still holds.
+        let mut probe = progress;
+        if lane.replay_step(binding, &mut probe, 0).is_err() {
+            lane.abandon_replay(binding, NotRestored::CutShort);
+            return true;
+        }
         let place = Place {
             seq: piece.entry.seq(),
             piece: piece.piece,
