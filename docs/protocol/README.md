@@ -158,13 +158,16 @@ stricter one, and `fixtures/cbor/map-ordering.json` pins the case.
 
 A domain-separated signing input is `CBOR([domain, element, ...])`, encoded canonically. Every
 signature in the protocol covers this shape except two: the service description and the release
-matrix that a managed service signs cover the map `CBOR({domain: value})`, whose one key is the
-domain. In both forms a signature covers the canonical encoding of a stated value under a stated
-domain, never bare bytes and never a diagnostic rendering. The two keyed values are rebuilt member
-by member from a JSON reply; a member outside them, such as the matrix's notes, its `serve` answer
-and the key published beside it, or a description member the host does not know, is not signed and
-is not acted on. A few digests and associated-data strings that are not signatures take the domain
-as raw bytes in front of the value instead, as the table below says.
+matrix cover the map `CBOR({domain: value})`, whose one key is the domain. The managed service signs
+both, and a service that a person runs signs its own description. In both forms a signature covers
+the canonical encoding of a stated value under a stated domain, never bare bytes and never a
+diagnostic rendering. The client rebuilds the two keyed values member by member from the reply, and
+the description also from the origin it asked. A member outside them is not signed and never becomes
+part of what the client uses: the matrix's notes, its `serve` answer and the key published beside it
+are not read, and a description member the host does not know is counted, or refused as a
+misspelling when it is within two edits of a name the host reads. A few digests and
+associated-data strings that are not signatures take the domain as raw bytes in front of the value
+instead, as the table below says.
 
 A collection inside a signed object cannot normalise on the way through, or the transcript would
 cover bytes the peer never sent. Sets on the wire therefore use `CanonicalSet`, which serialises in
@@ -206,7 +209,7 @@ protocol, and a second table after the first names those.
 | `kr-shell-bridge/1` | The first member of the bootstrap transcript, `CBOR([domain, session_id, endpoint, shell_process, integration_version])`, over which a shell's bridge computes an HMAC-SHA-256 under the bootstrap secret and the worker verifies it ([the shell integration reference](../shell-integration/README.md)) | `crates/kr-shell-integration/src/contract/transport.rs` |
 | `kr-relay/lease/1`, `kr-relay/revoke/1`, `kr-relay/receipt/1`, `kr-relay/instance/1` | A relay lease, its revocation, a consumption receipt and an instance registration | `relay.rs` |
 | `kr-service-request/1`, `kr-service-request/1/host` | A service request signed by an installation; one signed by a host | `service.rs` |
-| `kalareach-service-description-v1`, `kr-release-matrix/1` | The service description and the release matrix that a managed service signs. Each is the one key of the map `CBOR({domain: value})` that the signature covers, not the first element of an array ([the transport reference](../transport/README.md), [the cryptography reference](../crypto/README.md#domain-separation)) | `crates/kr-client/src/services/description.rs`, `matrix.rs` |
+| `kalareach-service-description-v1`, `kr-release-matrix/1` | The service description and the release matrix that the managed service signs, or, for its description, a service that a person runs. Each is the one key of the map `CBOR({domain: value})` that the signature covers, not the first element of an array ([the transport reference](../transport/README.md), [the cryptography reference](../crypto/README.md#domain-separation)) | `crates/kr-client/src/services/description.rs`, `matrix.rs` |
 | `kr-push-registration/1`, `kr-push-sender/1`, `kr-push-sender-renewal/1`, `kr-push-sender-revocation/1` | A registration answer; the immutable half of a sender record; a renewal proof; a revocation | `push.rs` |
 | `kr-push-delivery/1`, `kr-push-token/1`, `kr-push-credential/1`, `kr-push-request/1` | Digests: a delivery request, a provider token, a delivery credential's bearer and a signed push request body | `push.rs` |
 | `kr-voice/confirm/1`, `kr-voice/action/1` | A voice confirmation signature; a voice action digest | `voice.rs` |

@@ -106,10 +106,11 @@ checked: the bytes must decode as a canonical array whose first element is the c
 three transcripts the specification writes as arrays reach a signature that way. The one other shape
 is `SigningTranscript::keyed`, which builds `CBOR({domain: value})`, the domain being the map's one
 key. The managed service signs its service description in that shape under
-`kalareach-service-description-v1` and its release matrix under `kr-release-matrix/1`; nothing else
-in this repository uses it. This table lists the domains that the cryptographic primitives sign or
-derive under. [The protocol reference](../protocol/README.md#digests-and-signing-input) lists every
-domain of the protocol, which is the longer list.
+`kalareach-service-description-v1` and its release matrix under `kr-release-matrix/1`, and a service
+that a person runs signs its own description the same way; nothing else in this repository uses it.
+This table lists the domains that the cryptographic primitives sign or derive under.
+[The protocol reference](../protocol/README.md#digests-and-signing-input) lists every domain of the
+protocol, which is the longer list.
 
 | Domain | Covers |
 | --- | --- |

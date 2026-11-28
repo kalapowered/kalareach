@@ -58,9 +58,10 @@ states](README.md#receipt-states).
 **Domain.** The name that separates one kind of signed or digested value, derived key or
 associated-data string from another, such as `kr-connect/1` or `kr-mutation/1`. In a signature it
 is the first element of the signing input `CBOR([domain, element, ...])`; the managed service signs
-its service description and its release matrix over the map `CBOR({domain: value})` instead, whose
-one key it is. It is what stops a signature over one kind of statement being read as a signature
-over another.
+its service description and its release matrix, and a service that a person runs signs its own
+description, over the map `CBOR({domain: value})` instead, whose one key it is. It is what stops a
+signature, digest, derived key or associated-data string made for one kind of value being taken for
+another's.
 
 **Editor fence.** The proof that a session's root editor belongs to one exchange: the root process
 with the kernel's record of when it started, the prompt generation, the reader revision, the input
