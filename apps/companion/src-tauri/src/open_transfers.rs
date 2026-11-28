@@ -506,7 +506,8 @@ struct Live {
     /// admitted when the send keeps a copy, and cleared by the send once the copy is placed. No
     /// start takes an upload that carries it, so that nothing sends from memory and writes a
     /// journal entry that names a copy that may never come; the send's own start follows the copy.
-    /// A failed copy write leaves it set: no start takes the upload; `copy_gone` or `kept` ends it.
+    /// A failed copy write leaves it set and no start takes the upload: the send's own end takes an
+    /// `Admitted` upload out of the desk, and `copy_gone` or `kept` ends one that a cleanup holds.
     copy_pending: AtomicBool,
 }
 

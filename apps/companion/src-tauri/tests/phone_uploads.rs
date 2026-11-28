@@ -5201,7 +5201,7 @@ async fn kr_req_13_12_a_panic_in_the_task_of_a_send_leaves_no_admitted_upload() 
 /// cleanup holding its upload keeps: the cleanup waits for the task, the entry and the copy stand
 /// until its work begins, and no sender starts for the upload that the cleanup kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_refused_send_leaves_the_copy_a_kept_entry_names() {
+async fn kr_req_13_12_a_send_whose_task_panics_leaves_the_copy_a_kept_entry_names() {
     a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: false,
         fault: Some(testing::Fault::PanicInSend),
