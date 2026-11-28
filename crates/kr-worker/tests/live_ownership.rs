@@ -10,10 +10,8 @@
 //! plugin, a process of its own, is refused that identifier: the broker restores one only to the
 //! launch that made it, so a new execution never answers what an earlier one was asked. A worker's
 //! death is a real one: this test binary is run again as a child process that writes its journal
-//! and its question ledger as the worker does and is killed with `SIGKILL`, and the archive then
-//! takes the journal over and recovers it.
-
-#![cfg(unix)]
+//! and its question ledger as the worker does and is killed (`SIGKILL`, or `TerminateProcess` on
+//! Windows), and the archive then takes the journal over and recovers it.
 
 use std::io::{BufRead as _, Write as _};
 use std::process::{Command, Stdio};
@@ -1032,10 +1030,19 @@ fn kr_req_24_06_a_workers_death_ends_what_it_held_live_and_leaves_its_dispatch_u
     // The worker dies: nothing is released, nothing is flushed and nothing is closed.
     worker.kill().expect("the worker is killed");
     let ended = worker.wait().expect("the worker is reaped");
+    #[cfg(unix)]
     assert_eq!(
         std::os::unix::process::ExitStatusExt::signal(&ended),
         Some(9),
         "the worker ended by SIGKILL: {ended}"
+    );
+    // `Child::kill` ends a process on Windows with `TerminateProcess` and the code 1. A worker half
+    // that ended by itself, by a panic or by returning, has another code.
+    #[cfg(windows)]
+    assert_eq!(
+        ended.code(),
+        Some(1),
+        "the worker ended by TerminateProcess: {ended}"
     );
 
     let ownership = archive
