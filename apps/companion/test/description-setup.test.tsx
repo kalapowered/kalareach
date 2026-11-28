@@ -476,6 +476,64 @@ describe('the setup card for session descriptions', () => {
     held.release()
   })
 
+  // A read that began before the host's answer can settle right after the answer has been taken and
+  // before the read that the answer causes has begun: it must not take the answer's place either.
+  it('keeps the host’s confirmation of a cancelled fetch when a read that began earlier settles between the answer and the read that follows it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    // The host's answer to the press is kept back until the test gives it, and the host is lost as
+    // soon as it has answered, so the read that follows the press is refused.
+    let giveAnswer: () => void = () => undefined
+    const keepingTheAnswer: HostPort = {
+      ...port,
+      descriptionDownload: (params) =>
+        new Promise((resolve, reject) => {
+          void port.descriptionDownload(params).then((settled) => {
+            controls.setConnected(false)
+            giveAnswer = () => {
+              resolve(settled)
+            }
+          }, reject)
+        })
+    }
+    open(keepingTheAnswer, { view: 'setup' })
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+    const held = controls.hold('descriptionSetup')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROGRESS_EVERY_MS)
+    })
+    await waitFor(() => {
+      expect(held.count).toBe(1)
+    })
+
+    await userEvent.click(screen.getByTestId('setup-model-cancel'))
+    await waitFor(() => {
+      expect(controls.descriptionDownloads).toEqual([{ action: 'cancel' }])
+    })
+    // The answer and the read that began first arrive together, the answer first: the read says that
+    // the fetch still runs, and settles before the read that follows the answer has begun.
+    await act(async () => {
+      giveAnswer()
+      held.answer(0)
+    })
+    await waitFor(() => {
+      expect(held.count).toBe(2)
+    })
+    await act(async () => {
+      held.answer(1)
+    })
+    expect(screen.queryByTestId('setup-model-status')?.textContent).toBe('Not downloaded')
+    expect(screen.queryByTestId('setup-model-cancel')).toBeNull()
+    expect(screen.queryByTestId('setup-model-lost')).toBeNull()
+    held.release()
+  })
+
   // An answer that says the fetch still runs, or that carries no result, does not say that the press
   // did what it asked: the card stays as it was, not confirmed, and keeps the control.
   it('keeps a fetch not confirmed, with its control, when the host answers a press that it still runs', async () => {

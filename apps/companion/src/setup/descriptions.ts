@@ -215,9 +215,11 @@ export function useDescriptionSetup(port: HostPort, shown: boolean): Description
       void ask()
         .then((settled) => {
           // The host's own word on what the write did: it carries the setup as it now stands. A
-          // fetch it still reports as running is not confirmed. The read that follows this write is
-          // newer than every read that began before the answer, so none of them can take it away.
+          // fetch it still reports as running is not confirmed. Every read that began before this
+          // answer is made older here, in the callback that takes the answer, because one of them can
+          // settle before the read that follows the write begins.
           if (!mounted.current || settled.value === null || settled.value.download === 'running') return
+          newest.current += 1
           confirmed.current = settled.value
           setSetup(settled.value)
           setFailure(null)
