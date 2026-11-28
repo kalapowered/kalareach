@@ -1617,6 +1617,60 @@ async fn a_confirmation_is_refused_until_a_pass_of_this_run_has_read_the_feed() 
         check.detail()
     );
 
+    // KR-REQ-10.02: a start whose route is closed reads no feed at all, and the device the wait
+    // owes is still named first, with the feed's own clause after it and the feed's own remedy.
+    let origin = rig.served.origin().to_owned();
+    let rig = restarted_closed(rig, Some(&origin)).await;
+    assert!(
+        matches!(
+            rig.host.controller().started_outbound(),
+            Ok(kr_controller::config::Outbound::Closed(_))
+        ) && rig.host.controller().startup().route_closed.is_some(),
+        "the route is closed"
+    );
+    let owed = revoked.1.device_id.to_string();
+    let refused = rig
+        .the_owner_tries_to_confirm()
+        .await
+        .expect_err("a closed route refuses the confirmation while the device is live");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    let (device_at, clause_at) = (
+        refused.message.find(&owed),
+        refused.message.find("route to its services is closed"),
+    );
+    assert!(
+        matches!((device_at, clause_at), (Some(device), Some(clause)) if device < clause),
+        "the device is named first and the feed clause after it: {refused:?}"
+    );
+    assert!(
+        matches!(rig.the_record(), Found::Record(_)),
+        "the record stands"
+    );
+    let check = rig
+        .the_restored_policy_check()
+        .await
+        .expect("the doctor says the policy waits");
+    let (device_at, clause_at) = (
+        check.detail().find(&owed),
+        check.detail().find("route to its services is closed"),
+    );
+    assert!(
+        matches!((device_at, clause_at), (Some(device), Some(clause)) if device < clause),
+        "the doctor names the device first and the feed clause after it: {}",
+        check.detail()
+    );
+    let remedy = check.remedy().expect("a remedy");
+    assert!(
+        remedy.contains("Follow the remedy of the configuration-proxy check")
+            && !remedy.contains("Then run `kr host policy --confirm` at this machine"),
+        "the feed's remedy outranks the targets': {remedy}"
+    );
+    let rig = rig
+        .restarted(false, |tree| {
+            net_support::write_feed_document(tree, Some(&origin));
+        })
+        .await;
+
     // Passes go on until one reads the feed through: the feed's four refusals end, the registry
     // takes the revocation, and the host catches up.
     within("a pass reads the feed through", async {
@@ -8931,6 +8985,135 @@ async fn before_this_run_has_compared_its_feed_the_route_that_keeps_an_owner_is_
     assert!(
         refused.message.contains(&file.display().to_string()),
         "the refusal gives the route and the record's full path once the host has caught up: {refused:?}"
+    );
+    let check = rig
+        .the_restored_policy_check()
+        .await
+        .expect("the doctor says the host waits");
+    assert!(
+        check
+            .remedy()
+            .is_some_and(|remedy| remedy.contains("pair a new owner device")),
+        "and the doctor gives the steps: {:?}",
+        check.remedy()
+    );
+
+    // KR-REQ-10.02: a start whose route is closed, and one over a document it cannot use, read no
+    // feed, so no run has compared the registry with it: the owner device stays owed, and the steps
+    // that remove the record are withheld as they are before an open run's first comparison. The
+    // remedy is the feed's own, and neither says that the host catches up by itself nor gives the
+    // owner device's pairing route.
+    let origin = rig.served.origin().to_owned();
+    let rig = restarted_closed(rig, Some(&origin)).await;
+    assert!(
+        matches!(
+            rig.host.controller().started_outbound(),
+            Ok(kr_controller::config::Outbound::Closed(_))
+        ) && rig.host.controller().startup().route_closed.is_some(),
+        "the route is closed"
+    );
+    let refused = rig
+        .the_owner_tries_to_confirm()
+        .await
+        .expect_err("a closed route leaves the owner device owed");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(
+        refused.message.contains(&kept.to_string())
+            && refused.message.contains("route to its services is closed")
+            && refused
+                .message
+                .contains("do not remove the record of the restore yet")
+            && !refused.message.contains(&file.display().to_string()),
+        "the refusal names the owner device and the closed route and gives no route to the record: {refused:?}"
+    );
+    let check = rig
+        .the_restored_policy_check()
+        .await
+        .expect("the doctor says the host waits");
+    assert!(
+        check.detail().contains(&kept.to_string())
+            && check.detail().contains("route to its services is closed")
+            && check.detail().contains(
+                "the steps that keep one are given once a scan of this run has read the \
+                 authority feed through"
+            )
+            && !check.detail().contains("the remedy gives the steps"),
+        "the doctor says the closed route and promises no steps now: {}",
+        check.detail()
+    );
+    let remedy = check.remedy().expect("a remedy");
+    assert!(
+        remedy.contains("Follow the remedy of the configuration-proxy check")
+            && remedy.contains("Do not remove the file `restored-policy.cbor`"),
+        "the closed route's remedy: {remedy}"
+    );
+    assert!(
+        !remedy.contains("pair a new owner device")
+            && !remedy.contains("catches up with its authority feed by itself"),
+        "no pairing route and no catch-up by itself: {remedy}"
+    );
+
+    let rig = rig
+        .restarted(false, net_support::write_unusable_document)
+        .await;
+    assert!(
+        rig.host.controller().startup().unusable.is_some(),
+        "the document cannot be used"
+    );
+    let refused = rig
+        .the_owner_tries_to_confirm()
+        .await
+        .expect_err("an unusable document leaves the owner device owed");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(
+        refused.message.contains(&kept.to_string())
+            && refused
+                .message
+                .contains("started over a configuration document it could not use")
+            && refused
+                .message
+                .contains("do not remove the record of the restore yet")
+            && !refused.message.contains(&file.display().to_string()),
+        "the refusal names the owner device and the document and gives no route to the record: {refused:?}"
+    );
+    let check = rig
+        .the_restored_policy_check()
+        .await
+        .expect("the doctor says the host waits");
+    assert!(
+        check.detail().contains(&kept.to_string())
+            && check.detail().contains(
+                "the steps that keep one are given once a scan of this run has read the \
+                 authority feed through"
+            )
+            && !check.detail().contains("the remedy gives the steps"),
+        "the doctor promises no steps now: {}",
+        check.detail()
+    );
+    let remedy = check.remedy().expect("a remedy");
+    assert!(
+        remedy.contains("does not know which authority feed it should read")
+            && remedy.contains("Do not remove the file `restored-policy.cbor`"),
+        "the unusable document's remedy: {remedy}"
+    );
+    assert!(
+        !remedy.contains("pair a new owner device")
+            && !remedy.contains("catches up with its authority feed by itself"),
+        "no pairing route and no catch-up by itself: {remedy}"
+    );
+
+    // An open start with the feed reachable reads it through, and the route comes back.
+    let rig = rig
+        .restarted(false, |tree| {
+            net_support::write_feed_document(tree, Some(&origin));
+        })
+        .await;
+    rig.until_the_carrier_is_idle().await;
+    rig.until_the_carrier_is_idle().await;
+    let refused = rig.the_confirmation_is_refused().await;
+    assert!(
+        refused.message.contains(&file.display().to_string()),
+        "an open run that has read the feed through gives the route and the record's path: {refused:?}"
     );
     let check = rig
         .the_restored_policy_check()
