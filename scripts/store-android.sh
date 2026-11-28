@@ -44,6 +44,8 @@ kr_store_tag=store-android
 . "$here/scripts/lib/store-build.sh"
 # shellcheck source=scripts/lib/android-avd.sh
 . "$here/scripts/lib/android-avd.sh"
+# shellcheck source=scripts/lib/artifacts-dir.sh
+. "$here/scripts/lib/artifacts-dir.sh"
 
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 java_home="${KR_JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
@@ -87,7 +89,8 @@ if [ "$mode" = device ]; then
     version_code="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).versionCode))' "$record")"
     bundle="$device_dir/$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).file)' "$record")"
     [ -f "$bundle" ] || { kr_store_say "no bundle at $bundle"; exit 2; }
-    shots="${KR_STORE_SHOTS:-/tmp/kr-store-android}"
+    kr_artifacts_shots KR_STORE_SHOTS store-android
+    shots="$kr_shots"
     leg="$device_dir/device"
     mkdir -p "${leg:?}" "${shots:?}"
     log="$leg/leg.log"

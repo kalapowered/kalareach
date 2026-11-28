@@ -152,6 +152,8 @@ struct Setup<'a> {
     /// The emulator's program runs its first line only after a moment, as it does on a loaded
     /// machine, so that what a script does before the emulator has run is what a case sees.
     emulator_starts_late: bool,
+    /// None of the screenshot variables is set, as when a person runs a script by hand.
+    default_shots: bool,
 }
 
 impl Run {
@@ -494,7 +496,7 @@ fn run_with(
             fs::Permissions::from_mode(0o644),
         )
         .expect("readable");
-        let shots = root.join("shots");
+        let shots = root.join("scratch/shots");
         fs::create_dir_all(&shots).expect("a directory");
         fs::write(shots.join("earlier.png"), "a picture\n").expect("a picture");
         fs::set_permissions(&shots, fs::Permissions::from_mode(0o755)).expect("readable");
@@ -676,19 +678,26 @@ fn run_with(
         // is outside every temporary root, and under `env_clear` this folder is the only root a Mac
         // run has besides `/tmp`.
         .env("KR_TEST_ARTIFACTS_DIR", root.join("scratch/artefacts"))
-        .env("KR_MOBILE_SCREENSHOT_DIR", root.join("scratch"))
-        .env("KR_PAIRING_SHOTS", root.join("shots"))
         // A port nothing answers on, so that a machine that has an emulator's controller up does not
         // refuse the pairing script's cases; the case that wants a taken port names one.
         .env("KR_PAIRING_GRPC_PORT", free_port().to_string())
-        .env("KR_PUSH_SHOTS", root.join("scratch"))
-        .env("KR_STANDING_SHOTS", root.join("scratch"))
-        .env("KR_TEXT_SIZE_SHOTS", root.join("scratch"))
         .env("KR_MOBILE_SETTLE", "0")
         .env("KR_SECRETS_DIR", root.join("secrets"))
         .env("KR_STORE_ROOT", root.join("store"))
         .env("KR_JAVA_HOME", root.join("java"))
         .env("KR_BUNDLETOOL", tools.join("bundletool"));
+    if !setup.default_shots {
+        for (name, folder) in [
+            ("KR_MOBILE_SCREENSHOT_DIR", "scratch/screenshots"),
+            ("KR_PAIRING_SHOTS", "scratch/shots"),
+            ("KR_PUSH_SHOTS", "scratch/screenshots"),
+            ("KR_STANDING_SHOTS", "scratch/screenshots"),
+            ("KR_STORE_SHOTS", "scratch/screenshots"),
+            ("KR_TEXT_SIZE_SHOTS", "scratch/screenshots"),
+        ] {
+            command.env(name, root.join(folder));
+        }
+    }
     for (name, value) in script.env.iter().chain(extra.iter()) {
         command.env(name, value);
     }
@@ -1235,7 +1244,7 @@ fn the_pairing_runs_output_is_for_its_owner_alone() {
     );
     let mut problems = Vec::new();
     let mut files = 0;
-    for folder in ["scratch/artefacts/pairing-device-android", "shots"] {
+    for folder in ["scratch/artefacts/pairing-device-android", "scratch/shots"] {
         let mut pending = vec![run.directory.path().join(folder)];
         while let Some(path) = pending.pop() {
             let mode = fs::metadata(&path)
@@ -1268,6 +1277,205 @@ fn the_pairing_runs_output_is_for_its_owner_alone() {
         problems.join("\n"),
         run.output
     );
+}
+
+/// KR-REQ-27.03: where each device script that starts an Android emulator keeps its screenshots. The
+/// variable that names the folder, and the folder under the evidence directory (`screenshots/`) that
+/// a script uses where the variable is not set.
+const SHOTS: [(&str, &str, &str); 9] = [
+    (
+        "scripts/e2e-mobile.sh",
+        "KR_MOBILE_SCREENSHOT_DIR",
+        "mobile",
+    ),
+    (
+        "scripts/e2e-voice-device.sh",
+        "KR_MOBILE_SCREENSHOT_DIR",
+        "mobile",
+    ),
+    (
+        "scripts/e2e-pairing-device.sh",
+        "KR_PAIRING_SHOTS",
+        "pairing-phone",
+    ),
+    (
+        "scripts/e2e-pairing-issuer-device.sh",
+        "KR_PAIRING_SHOTS",
+        "pairing-issuer",
+    ),
+    (
+        "scripts/e2e-android-release.sh",
+        "KR_PAIRING_SHOTS",
+        "pairing-phone",
+    ),
+    ("scripts/e2e-push-device.sh", "KR_PUSH_SHOTS", "push-phone"),
+    (
+        "scripts/store-android.sh",
+        "KR_STORE_SHOTS",
+        "store-android",
+    ),
+    (
+        "apps/companion/e2e/standing-emulator.sh",
+        "KR_STANDING_SHOTS",
+        "standing",
+    ),
+    (
+        "apps/companion/e2e/system-text-size-android.sh",
+        "KR_TEXT_SIZE_SHOTS",
+        "text-size",
+    ),
+];
+
+/// A folder outside every temporary root of a run, on both the systems the cases run on.
+const OUTSIDE: &str = "/etc/kr-shots-refused";
+
+fn script_at(path: &str) -> &'static Script {
+    SCRIPTS
+        .iter()
+        .find(|script| script.path == path)
+        .expect("a script of the cases")
+}
+
+/// A run with no screenshot variable keeps its screenshots with the rest of its evidence: the script
+/// makes `screenshots/<folder>` under the evidence directory, where a run on a runner uploads it,
+/// and not a folder of the system's own temporary space.
+#[test]
+fn a_device_script_whose_screenshot_variable_is_not_set_keeps_its_screenshots_in_the_evidence_directory()
+ {
+    let mut problems = Vec::new();
+    for (path, variable, folder) in SHOTS {
+        let run = run_with(
+            script_at(path),
+            &[KALAREACH],
+            None,
+            &[],
+            &Setup {
+                default_shots: true,
+                ..Setup::default()
+            },
+        );
+        let kept = run
+            .directory
+            .path()
+            .join("scratch/artefacts/screenshots")
+            .join(folder);
+        if !kept.is_dir() {
+            problems.push(format!(
+                "{path}: {variable} is not set and {} was not made\n{}",
+                kept.display(),
+                run.output
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A screenshot variable that a person sets is read as the evidence directory is: a folder outside
+/// the temporary roots is refused in the reader's words, which name the variable, before the script
+/// starts a device or makes the folder.
+#[test]
+fn a_device_script_refuses_a_screenshot_variable_that_names_a_folder_outside_the_temporary_roots() {
+    let mut problems = Vec::new();
+    for (path, variable, _) in SHOTS {
+        let run = run(script_at(path), &[KALAREACH], None, &[(variable, OUTSIDE)]);
+        let words = format!(
+            "the screenshot folder '{OUTSIDE}' ({variable}) is refused: it is not inside a temporary root"
+        );
+        if run.status != Some(1) || !run.output.contains(&words) || !run.started().is_empty() {
+            problems.push(format!(
+                "{path}: {variable}={OUTSIDE} gave status {:?} and started {:?}\n{}",
+                run.status,
+                run.started(),
+                run.output
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The two iOS scripts hand their screenshot folder to the program that takes the pictures, and
+/// reach it before they touch a simulator, so a program that records what it was given stands in for
+/// it. Returns the case's directory, the status, what the script printed and what the program saw.
+fn ios_script(
+    path: &str,
+    variable: &str,
+    set: Option<&str>,
+) -> (TempDir, Option<i32>, String, String) {
+    let directory = TempDir::new().expect("a directory");
+    let root = directory.path();
+    let tree = root.join("tree");
+    let tools = root.join("tools");
+    let record = root.join("calls.log");
+    fs::write(&record, "").expect("a record");
+    copy_into(&tree, path);
+    copy_directory_into(&tree, "scripts/lib");
+    let harness = tree.join("apps/companion/dist-harness");
+    fs::create_dir_all(&harness).expect("a directory");
+    fs::write(harness.join("harness.html"), "").expect("a page");
+    fs::create_dir_all(root.join("home")).expect("a directory");
+    fs::create_dir_all(root.join("scratch")).expect("a directory");
+    stand_in(
+        &tools,
+        "node",
+        &record,
+        &format!(
+            "echo \"{variable}=${{{variable}:-}}\" >>\"{}\"",
+            record.display()
+        ),
+    );
+    let mut command = Command::new("/bin/bash");
+    command
+        .arg(tree.join(path))
+        .current_dir(&tree)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", tools.display()))
+        .env("HOME", root.join("home"))
+        .env("TMPDIR", root.join("scratch"))
+        .env("KR_TEST_ARTIFACTS_DIR", root.join("scratch/artefacts"));
+    if let Some(value) = set {
+        command.env(variable, value);
+    }
+    let output = to_its_end(command, SCRIPT_ENDS_WITHIN);
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    let seen = fs::read_to_string(&record).expect("the record");
+    (directory, output.status.code(), text, seen)
+}
+
+#[test]
+fn the_ios_scripts_keep_their_screenshots_in_the_evidence_directory_and_refuse_a_folder_outside_the_roots()
+ {
+    for (path, variable, folder) in [
+        (
+            "apps/companion/e2e/standing-simulator.sh",
+            "KR_STANDING_SHOTS",
+            "standing",
+        ),
+        (
+            "apps/companion/e2e/system-text-size.sh",
+            "KR_TEXT_SIZE_SHOTS",
+            "text-size",
+        ),
+    ] {
+        let (directory, status, text, seen) = ios_script(path, variable, None);
+        let kept = directory
+            .path()
+            .join("scratch/artefacts/screenshots")
+            .join(folder);
+        let expected = format!("/scratch/artefacts/screenshots/{folder}\n");
+        assert_eq!(status, Some(0), "{path}: {text}");
+        assert!(
+            seen.contains(&format!("{variable}=")) && seen.ends_with(&expected),
+            "{path}: the checks were given {seen:?}, not a folder ending {expected:?}"
+        );
+        assert!(kept.is_dir(), "{path}: {} was not made", kept.display());
+
+        let (_directory, status, text, seen) = ios_script(path, variable, Some(OUTSIDE));
+        let words = format!("the screenshot folder '{OUTSIDE}' ({variable}) is refused");
+        assert_eq!(status, Some(1), "{path}: {text}");
+        assert!(text.contains(&words), "{path}: {text}");
+        assert!(!seen.contains("node"), "{path}: the checks started: {seen}");
+    }
 }
 
 fn pairing_script() -> &'static Script {

@@ -16,7 +16,7 @@
 #   bash <lease script> <label> apps/companion/e2e/system-text-size-android.sh <path of the .apk>
 #
 # Environment: the virtual device is always KalaReach_API_36_Play, and a KR_ANDROID_AVD that names another is refused;
-# KR_TEXT_SIZE_SHOTS is where its screenshots go (default /tmp). Every command goes to the one
+# KR_TEXT_SIZE_SHOTS is where its screenshots go (default screenshots/text-size in the artefact directory). Every command goes to the one
 # emulator this script starts, named by its own serial: ANDROID_SERIAL is cleared, so a phone that
 # is connected is never touched, and an emulator that was already running is refused, because its
 # settings are not this script's to change. The font scale is put back as it was found.
@@ -31,6 +31,11 @@ emulator=$sdk/emulator/emulator
 [ -x "$adb" ] && [ -x "$emulator" ] || { echo "no Android platform tools or emulator"; exit 3; }
 command -v timeout >/dev/null || { echo "the timeout command is needed (coreutils)"; exit 3; }
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/android-avd.sh"
+# shellcheck source=scripts/lib/artifacts-dir.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/artifacts-dir.sh"
+kr_artifacts_shots KR_TEXT_SIZE_SHOTS text-size
+mkdir -p "${kr_shots:?}"
+export KR_TEXT_SIZE_SHOTS="$kr_shots"
 avd=$(kr_android_avd "$emulator") || { echo "$avd"; exit 3; }
 if timeout --foreground -k 10 60 "$adb" devices | grep -q '^emulator-'; then
   echo "an emulator is already running: its font scale is not this script's to change"
@@ -105,7 +110,7 @@ dev shell am start -n to.kala.reach/.MainActivity >/dev/null
 
 # Not `exec`: the shell stays to stop the emulator when the checks end, and the checks run beside it so
 # that an interruption stops them as well.
-ADB=$adb SERIAL=$serial SHOTS=${KR_TEXT_SIZE_SHOTS:-/tmp} node --input-type=module - <<'JS' &
+ADB=$adb SERIAL=$serial SHOTS=$KR_TEXT_SIZE_SHOTS node --input-type=module - <<'JS' &
 import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'

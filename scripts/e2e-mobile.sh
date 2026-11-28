@@ -10,7 +10,8 @@
 #
 # It never starts a simulator or an emulator that is already running, and it stops only what it
 # started itself. The emulator is KalaReach's own virtual device (scripts/lib/android-avd.sh), and
-# one that is already running is used only when it is that device. Screenshots go under /tmp;
+# one that is already running is used only when it is that device. Screenshots go to
+# KR_MOBILE_SCREENSHOT_DIR, which is screenshots/mobile in the artefact directory where it is not set;
 # everything else goes to the artefact directory.
 #
 # A platform that is not available here is a run that did not happen: the script exits 3 and says
@@ -29,14 +30,15 @@ companion="$here/apps/companion"
 . "$here/scripts/lib/artifacts-dir.sh"
 kr_artifacts_dir
 artefacts="$kr_artifacts/companion-mobile"
-shots="${KR_MOBILE_SCREENSHOT_DIR:-/tmp}"
+kr_artifacts_shots KR_MOBILE_SCREENSHOT_DIR mobile
+shots="$kr_shots"
 port="${KR_MOBILE_PORT:-4188}"
 want="${1:-both}"
 
 # shellcheck source=scripts/lib/android-avd.sh
 . "$here/scripts/lib/android-avd.sh"
 
-mkdir -p "$artefacts"
+mkdir -p "${artefacts:?}" "${shots:?}"
 
 say() { printf '== %s\n' "$*"; }
 

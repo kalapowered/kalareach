@@ -69,7 +69,8 @@ artefacts="$kr_artifacts/release-tls-android"
 # The packages (about 95 MB each) are kept on the internal disk, not with the run's records.
 cache="${HOME}/Library/Caches/kalareach-tests/release-tls"
 mkdir -p "${cache:?}"
-shots="${KR_PAIRING_SHOTS:-/tmp/kr-pair-phone}"
+kr_artifacts_shots KR_PAIRING_SHOTS pairing-phone
+shots="$kr_shots"
 mkdir -p "${artefacts:?}" "${shots:?}"
 app_id=to.kala.reach
 log="$artefacts/run.log"

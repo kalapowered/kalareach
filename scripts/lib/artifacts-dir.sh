@@ -9,6 +9,11 @@
 #   kr_artifacts_dir          sets kr_artifacts to the evidence directory
 #   kr_artifacts_dir_if_set   the same, but kr_artifacts is empty and nothing is made where the
 #                             variable is not set (for a report that only looks at the directory)
+#   kr_artifacts_shots NAME FOLDER
+#                             sets kr_shots to the folder where a device script keeps its screenshots:
+#                             the folder that the variable NAME names, read as the evidence directory
+#                             is, or, where NAME is not set, screenshots/FOLDER in the evidence
+#                             directory; the script makes the folder
 #
 # Both export KR_TEST_ARTIFACTS_DIR with the resolved value, so a program the script starts reads
 # the same directory, and both end the script with status 1 and the words below when the value is
@@ -261,6 +266,8 @@ _kr_artifacts_refuse() {
     _kr_what="$2"
     [ -z "$3" ] || _kr_what="the temporary folder '$3' is refused: $2"
     printf '%s\n' "kr-artifacts: no directory of this run's own can be made for its evidence: ${_kr_what}. It has to be an absolute path to a folder inside one of this platform's temporary roots (${_kr_roots}). Point TMPDIR (on Windows, TEMP: a TMPDIR that is /tmp, or /tmp/, is passed over there) at such a folder, or set KR_TEST_ARTIFACTS_DIR to a folder under one of the roots." >&2
+  elif [ -n "${_kr_artifacts_for:-}" ]; then
+    printf '%s\n' "kr-artifacts: the screenshot folder '$1' (${_kr_artifacts_for}) is refused: $2. It has to be an absolute path inside one of this platform's temporary roots (${_kr_roots}). Set it to a folder under one of them, or leave it unset and the screenshots go under the evidence directory." >&2
   else
     printf '%s\n' "kr-artifacts: the evidence directory '$1' (KR_TEST_ARTIFACTS_DIR) is refused: $2. It has to be an absolute path inside one of this platform's temporary roots (${_kr_roots}). Set it to a folder under one of them, or leave it unset and the run makes a directory of its own." >&2
   fi
@@ -428,4 +435,28 @@ kr_artifacts_dir_if_set() {
     # shellcheck disable=SC2034 # The script that sources this file reads it.
     kr_artifacts=""
   fi
+}
+
+# kr_artifacts_shots NAME FOLDER: sets kr_shots to the folder where a device script keeps its
+# screenshots. Where the variable that NAME names is set, that is the folder it names, read as
+# KR_TEST_ARTIFACTS_DIR is: a value outside this platform's temporary roots is refused, in words that
+# name the variable, and the script ends with status 1. Where it is not set, the folder is
+# screenshots/FOLDER in the evidence directory, so the run's screenshots are kept with its evidence;
+# the directory is read (and made) by kr_artifacts_dir where that has not run. The folder is not made.
+kr_artifacts_shots() {
+  local _kr_artifacts_for="$1" _kr_dir _kr_caseless=0
+  # Every comparison below is by exact letters, as in kr_artifacts_dir.
+  if shopt -q nocasematch; then _kr_caseless=1; fi
+  shopt -u nocasematch
+  if [ "${!1+set}" = set ]; then
+    _kr_dir="$(_kr_artifacts_confine "${!1}")" || exit 1
+  else
+    # The words of a refusal of the evidence directory name that variable, not this one.
+    _kr_artifacts_for=""
+    [ -n "${kr_artifacts:-}" ] || kr_artifacts_dir
+    _kr_dir="$kr_artifacts/screenshots/$2"
+  fi
+  # shellcheck disable=SC2034 # The script that sources this file reads it.
+  kr_shots="$_kr_dir"
+  if [ "$_kr_caseless" = 1 ]; then shopt -s nocasematch; fi
 }

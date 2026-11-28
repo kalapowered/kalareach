@@ -18,7 +18,7 @@
 #                          paired once the host approves it (KR-REQ-10.36, 10.37, 10.38)
 #   another service        a code QR that names another service raises the system's alert with that
 #                          service's name before anything is contacted: Cancel contacts nothing, and
-#                          accepting contacts it once (KR-REQ-10.17); screenshots under /tmp
+#                          accepting contacts it once (KR-REQ-10.17); screenshots under the artefact directory
 #   owner confirmations    the paired phone is an owner device: the host's own request appears on the
 #                          phone's Attention tab, and the phone's ceremony (Face ID on the simulator;
 #                          the screen lock's PIN on the emulator) confirms it. A cancelled prompt
@@ -71,7 +71,7 @@
 # host is serving. The phone keeps a connection to each host it is paired with, so that count shows contact
 # with a host, not the choice of it: a message sent in a host's session shows that. No case of the default leg
 # runs in it.
-# KR_PAIRING_SHOTS is where the screenshots go (default /tmp/kr-pair-phone); KR_PAIRING_GRPC_PORT is the
+# KR_PAIRING_SHOTS is where the screenshots go (default screenshots/pairing-phone in the artefact directory); KR_PAIRING_GRPC_PORT is the
 # port of the Android emulator's controller (default 8754), which must be free: the camera is moved
 # through it, so a port that already answers would move another emulator's.
 # KR_IOS_PACKAGES names an absolute folder that the iOS test build keeps the Swift packages in, so
@@ -115,7 +115,8 @@ esac
 . "$here/scripts/lib/host-program.sh"
 kr_artifacts_dir
 artefacts="$kr_artifacts/pairing-device${leg:+-$leg}-$platform"
-shots="${KR_PAIRING_SHOTS:-/tmp/kr-pair-phone}"
+kr_artifacts_shots KR_PAIRING_SHOTS pairing-phone
+shots="$kr_shots"
 cache="${HOME}/Library/Caches/kalareach-tests/pairing-device"
 # The output may hold a phone's log with an invitation's secret in it, so its folders are made for this
 # account alone (the umask above) before anything is captured, those that were there are brought to it,

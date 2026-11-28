@@ -919,6 +919,89 @@ fn a_report_that_only_looks_makes_nothing_where_the_variable_is_not_set() {
     assert!(!refused.status.success());
 }
 
+/// The shell reader's entry for a device script's screenshot folder: where the variable it names is
+/// not set the folder is `screenshots/<folder>` under the evidence directory, and a set value is read
+/// as the evidence directory is, in words that name that variable and not the evidence directory's.
+/// The system's own bash runs it as well as the first bash of the search path.
+#[cfg(unix)]
+#[test]
+fn the_screenshot_entry_reads_a_set_value_as_the_evidence_directory_is_and_defaults_under_it() {
+    const SHOTS: &str = "KR_SHOTS_PROBE";
+    let script = r#". "$1"
+        kr_artifacts_shots KR_SHOTS_PROBE pairing
+        printf 'shots=[%s]\n' "$kr_shots""#;
+    for bash in ["bash", "/bin/bash"] {
+        let temporary = tempfile::tempdir().expect("a temporary folder");
+        let evidence = temporary.path().join("evidence");
+        let run = |evidence: Option<&OsStr>, shots: Option<&OsStr>| {
+            let mut run = Command::new(bash);
+            run.args(["-c", script, "bash"])
+                .arg(repository().join("scripts/lib/artifacts-dir.sh"))
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("TMPDIR", temporary.path());
+            if let Some(evidence) = evidence {
+                run.env(VARIABLE, evidence);
+            }
+            if let Some(shots) = shots {
+                run.env(SHOTS, shots);
+            }
+            let output = run.output().expect("runs the reader");
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        };
+        let temporary_real = real(temporary.path());
+
+        // Not set: under the evidence directory, and nothing is made.
+        let (ok, out, words) = run(Some(evidence.as_os_str()), None);
+        let expected = format!(
+            "shots=[{}]",
+            temporary_real
+                .join("evidence/screenshots/pairing")
+                .display()
+        );
+        assert!(ok && out.trim() == expected, "{bash}: {out}{words}");
+        assert!(!evidence.exists(), "{bash}: the entry makes no folder");
+
+        // Set inside a root: the folder it names, resolved.
+        let named = temporary.path().join("kept");
+        let (ok, out, words) = run(Some(evidence.as_os_str()), Some(named.as_os_str()));
+        let expected = format!("shots=[{}]", temporary_real.join("kept").display());
+        assert!(ok && out.trim() == expected, "{bash}: {out}{words}");
+
+        // Set outside the roots, empty or relative: refused, naming the variable.
+        for (value, why) in [
+            ("/etc/kr-shots", "it is not inside a temporary root"),
+            ("", "it is empty"),
+            ("kept", "it is not an absolute path"),
+        ] {
+            let (ok, out, words) = run(Some(evidence.as_os_str()), Some(OsStr::new(value)));
+            assert!(!ok && !out.contains("shots="), "{bash}: {value:?}: {out}");
+            assert!(
+                words.contains(&format!(
+                    "the screenshot folder '{value}' ({SHOTS}) is refused: {why}"
+                )) && words
+                    .contains("leave it unset and the screenshots go under the evidence directory")
+                    && !words.contains(VARIABLE),
+                "{bash}: {value:?}: {words}"
+            );
+        }
+
+        // An evidence directory that is refused is refused in the evidence directory's own words.
+        let (ok, out, words) = run(Some(OsStr::new("/etc/kr-evidence")), None);
+        assert!(!ok && !out.contains("shots="), "{bash}: {out}");
+        assert!(
+            words.contains(&format!(
+                "the evidence directory '/etc/kr-evidence' ({VARIABLE}) is refused"
+            )) && !words.contains("screenshot folder"),
+            "{bash}: {words}"
+        );
+    }
+}
+
 /// The store script's device leg keeps its output under the store's own folder, which is outside
 /// every temporary root, and runs the release check with an evidence folder its reader accepts.
 /// The temporary folder ends with a separator, as macOS's does, and the system's own bash runs the

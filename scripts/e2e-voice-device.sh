@@ -53,7 +53,8 @@ companion="$here/apps/companion"
 . "$here/scripts/lib/artifacts-dir.sh"
 kr_artifacts_dir
 artefacts="$kr_artifacts/voice-device"
-shots="${KR_MOBILE_SCREENSHOT_DIR:-/tmp}"
+kr_artifacts_shots KR_MOBILE_SCREENSHOT_DIR mobile
+shots="$kr_shots"
 port="${KR_VOICE_TEST_PORT:-4188}"
 want="${1:-all}"
 
@@ -65,7 +66,7 @@ esac
 # shellcheck source=scripts/lib/android-avd.sh
 . "$here/scripts/lib/android-avd.sh"
 
-mkdir -p "${artefacts:?}"
+mkdir -p "${artefacts:?}" "${shots:?}"
 log="$artefacts/e2e-voice-device.log"
 : >"${log:?}"
 
