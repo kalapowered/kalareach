@@ -448,6 +448,9 @@ mod a_device_upload;
 mod a_draft_a_device_writes;
 
 #[cfg(test)]
+mod a_prompt_stamp;
+
+#[cfg(test)]
 mod a_draft_a_device_ends;
 
 #[cfg(test)]

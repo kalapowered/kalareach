@@ -4757,7 +4757,7 @@ pub(super) fn an_empty_draft(
 }
 
 /// A new draft that names no session and holds one published attachment.
-fn a_draft_holding_an_attachment(
+pub(super) fn a_draft_holding_an_attachment(
     controller: &crate::service::Controller,
     environment_id: kr_protocol::ids::EnvironmentId,
     actor: &kr_protocol::ids::ActorId,
@@ -4853,7 +4853,7 @@ fn a_create_naming(
 }
 
 /// A prompt a device makes to the scripted session, naming `draft_id`.
-fn a_prompt_naming(
+pub(super) fn a_prompt_naming(
     world: &crate::service::a_close_a_worker_never_answers::Silent,
     connection: &super::RemoteConnection,
     method: Method,
@@ -4883,7 +4883,7 @@ fn a_prompt_naming(
 }
 
 /// A device that may view a session and prompt its agent, paired with `controller`.
-fn prompting_and_viewing(
+pub(super) fn prompting_and_viewing(
     controller: &crate::service::Controller,
     byte: u8,
 ) -> crate::service::net::devices::DeviceRecord {
@@ -6741,7 +6741,7 @@ async fn a_prompt_whose_deadline_passes_before_its_draft_is_recorded_records_not
 
 /// A prompt a caller at this machine makes to the scripted session as `action_id`, naming a draft
 /// or carrying its text inline, under a window issued to `admission`'s connection.
-fn a_local_prompt(
+pub(super) fn a_local_prompt(
     world: &crate::service::a_close_a_worker_never_answers::Silent,
     admission: &crate::authority::AdmittedMutation,
     action_id: ActionId,

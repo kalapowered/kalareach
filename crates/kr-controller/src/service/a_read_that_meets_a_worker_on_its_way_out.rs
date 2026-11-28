@@ -94,6 +94,9 @@ pub(super) struct Scripted {
     accepts_prompts: AtomicBool,
     /// Where it holds the next prompt submission it is forwarded, once a test has set one.
     holding_a_prompt: std::sync::Mutex<Option<End>>,
+    /// Where it holds the next prompt it is forwarded with no lifetime, the one that asks whether
+    /// it holds a receipt, once a test has set one.
+    holding_a_probe: std::sync::Mutex<Option<End>>,
     /// Where it holds the next close it is forwarded, once a test has set one, before it takes the
     /// close up.
     holding_a_close: std::sync::Mutex<Option<End>>,
@@ -236,6 +239,7 @@ impl Scripted {
             receipts_only: std::sync::Mutex::new(BTreeMap::new()),
             accepts_prompts: AtomicBool::new(false),
             holding_a_prompt: std::sync::Mutex::new(None),
+            holding_a_probe: std::sync::Mutex::new(None),
             holding_a_close: std::sync::Mutex::new(None),
             holding_an_announcement: std::sync::Mutex::new(None),
             installed: std::sync::Mutex::new(None),
@@ -452,6 +456,19 @@ impl Scripted {
         let (go, going) = oneshot::channel();
         *self
             .holding_a_prompt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(End { arrived, go: going });
+        (arrival, go)
+    }
+
+    /// Has this worker hold the next prompt it is forwarded with no lifetime, which asks whether it
+    /// holds a receipt for the action, before it answers. The first half says that the probe has
+    /// arrived, and the worker answers it once the second is sent or dropped.
+    pub(super) fn hold_the_next_probe(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (arrived, arrival) = oneshot::channel();
+        let (go, going) = oneshot::channel();
+        *self
+            .holding_a_probe
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(End { arrived, go: going });
         (arrival, go)
@@ -1091,6 +1108,15 @@ fn serve_scripted(
                                 )
                                 .expect("a digest");
                                 if forwarded.accepted_deadline_boot_ms.get() == 0 {
+                                    let probing = script
+                                        .holding_a_probe
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .take();
+                                    if let Some(probing) = probing {
+                                        let _ = probing.arrived.send(());
+                                        let _ = probing.go.await;
+                                    }
                                     vec![script.prompt_without_a_lifetime(
                                         &forwarded.mutation,
                                         &forwarded.actor.actor_id,
