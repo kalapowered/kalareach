@@ -804,7 +804,7 @@ prompt, an attachment or a method of its own is refused as `UNSUPPORTED_CAPABILI
 marker, a plan for another operation than the declared one is refused as `INVALID_ARGUMENT`, a
 package's action is refused on a Claude Code channel, and only one connector table in the bundled
 generation declares operations, the Codex 0.4.0 table (`prompt_submit`, `turn_steer` and
-`turn_cancel`), so the cancellation action of each other bundled package is refused as
+`turn_cancel`), so each other bundled cancellation action is refused as
 `UNSUPPORTED_CAPABILITY` ([Agent methods](../host/README.md#agent-methods)).
 
 1. The first pass is the admission. The request goes through everything any mutation goes through

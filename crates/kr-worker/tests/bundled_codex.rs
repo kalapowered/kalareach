@@ -266,9 +266,9 @@ fn bundle() -> PathBuf {
 /// here.
 ///
 /// Everything is read from `bundled-plugins/`: the index that lists the build, the package it lists
-/// the build for, and the table that package declares. The index lists one Codex build, for macOS on
-/// arm64 and for none of the five other systems and architectures tried. The package declares the
-/// application server the gateway serves the terminal through, and its table's qualified range
+/// the build for, and the table that package declares. The index lists one Codex build, for macOS
+/// on arm64 and for none of the five other systems and architectures tried. The package declares
+/// the application server the gateway serves the terminal through, and its table's qualified range
 /// admits that build's version. The table compiler then takes the build's digest and compiles the
 /// table, and it refuses a digest that no listed build has, a second digest that no listed build
 /// has (the bytes of an interpreter's script, which stands for the launcher npm puts on the path),
@@ -337,10 +337,10 @@ fn the_shipped_codex_table_compiles_for_the_listed_build_and_refuses_other_diges
         checked.report.findings
     );
 
-    // A source built here by hand, in the shape an installation hands the worker (the catalogue
-    // crate's `an_admitted_package_carries_the_builds_named_for_this_hosts_platform` shows that
-    // hand-off): every capability the entry asks for, and the builds the index lists for macOS on
-    // arm64.
+    // A source built here by hand, in the shape an installation hands the worker: every capability
+    // the entry asks for, and the builds the index lists for macOS on arm64. The catalogue crate's
+    // `an_admitted_package_carries_the_builds_named_for_this_hosts_platform` shows the builds that
+    // an admission carries, not the whole hand-off.
     let source = |qualified: Vec<QualifiedExecutable>| ConnectorSource {
         package_digest,
         package_dir: directory.clone(),
