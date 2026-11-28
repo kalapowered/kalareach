@@ -139,9 +139,10 @@ export interface DescriptionSetupState {
  * Every write is followed by a read, because what a person is told is the host's answer and not the
  * request that was made. A write's own answer counts as the host's word when it carries the setup as
  * it stands and says that no fetch runs: it is shown at once, every read that began before it is
- * made older, and the one read that follows that write, if refused, does not take it away. The next
- * press ends that cover. An answer that says the fetch still runs, or carries no setup, confirms
- * nothing, and the card stays as it was until a read answers. A read that answers after a newer one
+ * made older, and the newest read after it, if refused, does not take it away: that is the read
+ * that follows the write, or a read of the cadence that began while it was out. The next press ends
+ * that cover. An answer that says the fetch still runs, or carries no setup, confirms nothing, and
+ * the card stays as it was until a read answers. A read that answers after a newer one
  * began, or after the screen has gone, changes nothing. A press on any control is ignored
  * while a write is waiting for the host, because the card does not yet show what that write did. No
  * control is disabled while the host answers, so a person on the keyboard or with a screen reader
@@ -154,8 +155,10 @@ export function useDescriptionSetup(port: HostPort, shown: boolean): Description
   const newest = useRef(0)
   const mounted = useRef(true)
   const writing = useRef(false)
-  // The setup that a write's answer gave, until the next read settles or the next write begins: the
-  // read that follows that write is refused without taking it away, and no later read is.
+  // The setup that a write's answer gave, until the newest read settles or the next write begins.
+  // If that read is refused it does not take the setup away; no read after it is spared. It is the
+  // read that follows the write, or a read of the cadence that began while that read was out: the
+  // read that follows the write is then older, and its refusal is ignored.
   const confirmed = useRef<DescriptionSetup | null>(null)
 
   useEffect(() => {
@@ -169,9 +172,11 @@ export function useDescriptionSetup(port: HostPort, shown: boolean): Description
    * Reads the setup, showing the answer of the newest read only. A read that is refused while the
    * last answer said that a fetch was running keeps that answer: the fetch may still run on the
    * host, so the card goes on asking, as it does while the host answers, and a person can still ask
-   * the host to stop it. Any other refused read leaves the card with nothing read, except the one
-   * that follows a write whose answer the card shows: that answer is newer than anything the read
-   * could have refused to say.
+   * the host to stop it. Any other refused read leaves the card with nothing read, except the
+   * newest read after a write whose answer the card shows: the read that follows the write, or a
+   * read of the cadence that began while it was out, which is then the newest. That answer is
+   * newer than anything such a read could have refused to say. The card hides one refusal in this
+   * way, and shows the host's newest answer.
    */
   const read = useCallback((): Promise<void> => {
     newest.current += 1
