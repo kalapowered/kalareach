@@ -1038,7 +1038,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// A file that a product build reads and that is not read as code: its key (a path from the
 /// checkout with `/`, or `out:<package>/<path from the build script's folder>`), the SHA-256 of its
-/// bytes (none only for a file that no product unit lists) and why.
+/// bytes (none only for a file that no product unit lists, and for a generated file, whose bytes
+/// follow the build's environment) and why.
 struct Pin {
     key: String,
     sha256: Option<String>,
@@ -1047,7 +1048,88 @@ struct Pin {
 }
 
 /// The pinned files of the product.
-const DATA_FILES: [(&str, Option<&str>, &str); 0] = [];
+const DATA_FILES: [(&str, Option<&str>, &str); 16] = [
+    (
+        "bundled-plugins/targets/packages/kalareach/claude-code/0.5.0/README.md",
+        Some("3134eb0cfde9e7c2c6a3f0c3301fc307c34e415c96bca6976407559f7e089fde"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:57",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/codex/0.2.1/README.md",
+        Some("e276b90ffb7c32c01b8c8bad288852435643ffd60dc57b3067e1d56322cce971"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:120",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/example-declarative/0.1.0/README.md",
+        Some("8696fa4d9de1f26d0b021aff9a30545d086a30fff8f6298ba7d84f13dbbfec8e"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:162",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/gemini-cli/0.5.0/README.md",
+        Some("48ffece46c598c4532e00ed13cda2223932eeaa76dda8738842770748807f8b3"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:190",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/kimi-cli/0.1.1/README.md",
+        Some("5c1b2634dc9b0ba424264c22c52c3d1d7afc2616239db04db3403809d8946824"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:253",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/kimi-code-cli/0.2.1/README.md",
+        Some("53f57fd74212cc387a3091577ae75d3bc8181b6e48b735b4bc2888fd22fdccb6"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:295",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/opencode-attach/0.1.1/README.md",
+        Some("9fd3c38181f8889baf776474ddc6eb881f419a38124a1f42613ec275010bd825"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:337",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/opencode/0.2.1/README.md",
+        Some("8bb98bdafb200588b3ce3761b25c490f28cec70ea4a622a6e6a7ca5b314682bb"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:379",
+    ),
+    (
+        "bundled-plugins/targets/packages/kalareach/qoder-cli/0.5.0/README.md",
+        Some("bbe7aea4ee59d8c6712bbc6526384de9d48ff76857e437be4c96ed3403168c9b"),
+        "a bundled plugin's readme, included as bytes at crates/kr-plugin-catalogue/src/bundled_files.rs:421",
+    ),
+    (
+        "crates/kr-describe/profiles/minicpm5-2b-q4-k-m.json.sig",
+        Some("2f9b106bf2faadc79b1e8e1a11ed181fb9bf0ac72b7f6babbd750b97da95d82d"),
+        "a profile's signature, included as text at crates/kr-describe/src/profile.rs:794",
+    ),
+    (
+        "fixtures/plugins/catalogue/development/targets/packages/kalareach/example-declarative/0.1.0/README.md",
+        Some("8696fa4d9de1f26d0b021aff9a30545d086a30fff8f6298ba7d84f13dbbfec8e"),
+        "the example plugin's readme, included as bytes at crates/kr-worker/src/broker/connectors.rs:1109",
+    ),
+    (
+        "skills/kalareach-contact/SKILL.md",
+        Some("3c6b2cc0915d85d8e6811fa31ae1cdd45e21b54dc55f3c23fa8be6d975a2fbdd"),
+        "the contact skill's text, included at crates/kr-controller/src/agent_tools.rs:46; it starts with a front matter",
+    ),
+    (
+        "skills/kalareach-contact/TOOLS.md",
+        Some("ceb683dfca34a8a54e243d62788ad0cbf8c3ab159de7f9fc42ba7fb8fd71132f"),
+        "the contact skill's tool list, included at crates/kr-controller/src/agent_tools.rs:49",
+    ),
+    (
+        "crates/kr-cli/tests/startup.rs",
+        None,
+        "read as text by a unit test at crates/kr-cli/src/host_stop/tests/guide.rs:19; only a test build lists it, so it has no hash",
+    ),
+    (
+        "out:companion-tauri/aa2e526f1f88fa0a23217584974aaaabd32d47342c168c8cf921633943ea0b60",
+        None,
+        "the interface file that tauri::generate_context!() (apps/companion/src-tauri/src/lib.rs:208) writes to the build script's output folder, named by the checksum of its input; generated, not code, and a different interface is another name",
+    ),
+    (
+        "out:companion-tauri/push_gateway_origin",
+        None,
+        "the record that apps/companion/src-tauri/build_push_gateway.rs:52 writes and apps/companion/src-tauri/src/push_origin.rs:37 includes; generated, not code, and its content follows KR_PUSH_GATEWAY_ORIGIN and KR_OFFICIAL_BUILD",
+    ),
+];
 
 fn data_files() -> Vec<Pin> {
     DATA_FILES
@@ -1184,7 +1266,7 @@ fn compiled_problems(
                     Some(pinned) if *pinned != hash => out.problems.push(format!(
                         "a data file changed since it was judged: {key} (pinned {pinned}, now {hash})"
                     )),
-                    None if product => out.problems.push(format!(
+                    None if product && generated.is_none() => out.problems.push(format!(
                         "the pin of {key} has no hash, and a product build lists the file"
                     )),
                     _ => {}
@@ -1370,7 +1452,10 @@ const WINDOWS_TRIPLE: &str = "x86_64-pc-windows-gnu";
 
 /// The targets that the host record does not build, by package name, target name and kind. Each
 /// needs features that no unit of the record turns on.
-const UNBUILT: [(&str, &str, &str); 0] = [];
+const UNBUILT: [(&str, &str, &str); 1] = [
+    // A stand-in program that needs the `testing` feature, which no unit of the host record turns on.
+    ("kr-boundary-windows", "kr-launch-stand-in", "bin"),
+];
 
 /// What a slice's record must be: the units of the Windows slice have the triple's folder among
 /// their outputs and those of the host slice have none (a build script is a host unit in both),
@@ -2588,6 +2673,15 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
         &run(&[(false, everything)], &bare, later),
         "has no hash"
     ));
+    // A generated file is pinned by its key alone: its bytes follow the build's environment (the
+    // push record is written from an environment variable), so no hash can stand for it.
+    let found = run(
+        &[(false, everything)],
+        &[("out:alpha/push.txt", None)],
+        later,
+    );
+    assert!(!has(&found, "push.txt"), "{:?}", found.problems);
+    assert_eq!(found.used.len(), 1);
     // A test build: a refusal is counted and is no problem, a call is a site, an unknown `.rs` is a
     // problem unless a pin names it (with no hash).
     let test_list: &[&str] = &[
