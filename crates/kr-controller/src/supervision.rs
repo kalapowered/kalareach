@@ -6,10 +6,22 @@
 //!
 //! | Platform | How the worker is started | Where its identity comes from |
 //! | --- | --- | --- |
-//! | macOS | a per-session launchd job, bootstrapped into the domain the profile names and started once with `launchctl kickstart -p` | the kickstart output's process identifier, then `proc_pidinfo` |
+//! | macOS | a per-session launchd job, bootstrapped into the domain the profile names and started once with `launchctl kickstart -p`; or nothing, where launchd confirmed no domain | the kickstart output's process identifier, then `proc_pidinfo` |
 //! | Linux with systemd | a transient user *service*, `systemd-run --user --unit=... --collect -p Type=exec -p Restart=no` | `systemctl --user show -p MainPID`, then `/proc/<pid>/stat` |
-//! | other Unix | a detached launch: a worker leads a session of its own, a plain service a process group of its own, and each is reparented when the daemon exits | the spawned child's identifier, then `/proc` or `proc_pidinfo` |
+//! | Linux without systemd and other Unix | a detached launch: a worker leads a session of its own, a plain service a process group of its own, and each is reparented when the daemon exits | the spawned child's identifier, then `/proc` or `proc_pidinfo` |
 //! | Windows | a process the environment's scheduled task's starter creates, in the user's logon session and outside every job this daemon runs in ([`windows`]) | the identity the starter read from the handle that created it |
+//!
+//! On a Mac a shipped build never starts a worker or the plugin runtime as an ordinary child of the
+//! daemon, because a child keeps the daemon's launch context whatever environment it is given. When
+//! the daemon starts it asks launchd about this user's graphical domain and background domain at
+//! once, reading each answer by the exit code of `launchctl print` alone. Where either is there,
+//! the supervisor is launchd, and each launch is a bootstrap into the domain it names: that
+//! bootstrap is the question, so a login that appeared since the daemon started is used at once,
+//! and one that has gone is a failed bootstrap and not a start somewhere else. Where neither is
+//! confirmed, because both are absent or an answer is missing, `NoLaunchdDomain` is the
+//! supervisor: it starts nothing, the doctor's `supervisor` check fails, and it names `kr host
+//! restart`, since the daemon chooses once. The one detached start left on a Mac is the held
+//! `testing` build's, which no shipped build compiles.
 //!
 //! On Windows the daemon creates nothing itself. It hands each launch to the starter of the
 //! environment's scheduled task, which creates the process in the user's logon session, so the
@@ -27,12 +39,18 @@
 //!
 //! launchd keeps a job loaded after its process has exited, until something removes it. So a
 //! worker's job is removed once the worker has ended, by [`retire_worker_job`]: when a closure is
-//! recorded and the kernel then says the worker's process has gone, and, for every job this
-//! environment still has defined, when the daemon starts. A job whose process is still running is
-//! never removed, because removing it would end that process. The other supervisors leave no job
-//! of this kind behind: a systemd transient service is started with `--collect`, so the manager
-//! drops it once its process has ended, whether that process succeeded or failed, and the fallback
-//! supervisor defines no job at all.
+//! recorded and the kernel then says the worker's process has gone, and, for every worker job this
+//! environment still has defined, when the daemon starts. The plugin runtime's job is looked at
+//! again when the launcher retires it and at the next launch of the plugin runtime; the daemon's
+//! start does not sweep it. Both domains are looked at, and the answer is exact about what is left:
+//! after `Gone` there is no job in either domain and no definition where a definition existed; a
+//! job with no definition here is not one this host loaded, and reads `Gone` without a look. After
+//! `Unsettled` the cleanup may be partly done: a job removed from one domain stays removed, and
+//! the definition stays so that the next look finds what is left. A job whose process is still
+//! running is never removed, because removing it would end that process. The other supervisors
+//! leave no job of this kind behind: a systemd transient service is started with `--collect`, so
+//! the manager drops it once its process has ended, whether that process succeeded or failed, and
+//! the fallback supervisor defines no job at all.
 //!
 //! The identity the launcher reports is recorded against the reservation before the worker
 //! connects, and the rendezvous compares it with the connecting peer. That is what stops another
@@ -40,9 +58,10 @@
 //!
 //! The profile decides the login context, not only the environment. A desktop-bound worker is
 //! started in the graphical login session, and a headless one is started outside it: on macOS in
-//! the background domain rather than the graphical one. On Windows a headless worker is in the same
-//! logon session, on a desktop of its own, made on that logon's window station for processes that
-//! show nothing, rather than on the interactive desktop. The fallback supervisor has no domains to
+//! the background domain rather than the graphical one, and refused where launchd confirmed no
+//! domain. On Windows a headless worker is in the same logon session, on a desktop of its own, made
+//! on that logon's window station for processes that show nothing, rather than on the interactive
+//! desktop. The fallback supervisor, on Linux without systemd and other Unix, has no domains to
 //! choose between, so a worker it starts is in whatever login context this daemon is in, and a
 //! headless worker there has the environment stripped rather than a login context of its own.
 //!
@@ -56,6 +75,11 @@
 //! worker gets from being its own job, a service gets the same way. A service that belongs to no
 //! login session is started in the graphical domain and loads under no session type of its own;
 //! only a worker names one, because only a worker has a profile.
+//!
+//! On macOS a service asks launchd at each launch, not once at daemon start: the graphical domain
+//! when it answered, with no session type; otherwise the background domain, with `Background`
+//! written into its definition, which launchd requires of a job loaded there; otherwise it is not
+//! started.
 
 use std::path::{Path, PathBuf};
 
@@ -66,7 +90,15 @@ use kr_shell_integration::host::terminal::{self, Selection, TerminalUnavailable}
 
 use crate::error::{ControllerError, Result};
 
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+pub(crate) mod domains;
 pub mod windows;
+
+#[cfg(target_os = "macos")]
+pub use domains::{
+    NO_DOMAIN_ABSENT, NO_DOMAIN_DESCRIPTION, NO_DOMAIN_REMEDY, NO_DOMAIN_UNANSWERED,
+    NoLaunchdDomain,
+};
 
 /// What a worker needs to be told through its job definition.
 ///
@@ -218,7 +250,8 @@ pub enum JobRetirement {
     /// The job's process is still running, so the job was left exactly as it was.
     StillRunning,
     /// What the service manager holds could not be established, or the removal did not take. The
-    /// definition is kept, so the next look finds the job again.
+    /// cleanup may be partly done: a job already removed from one domain stays removed, and the
+    /// definition is kept, so the next look finds whatever is left.
     Unsettled(String),
 }
 
@@ -425,9 +458,11 @@ pub(crate) fn blocking_start<T>(start: impl FnOnce() -> T) -> T {
 
 /// Chooses the supervisor this host can actually use.
 ///
-/// The choice is made by asking the platform, not by assuming it: a macOS host without a GUI login
-/// session has no bootstrap domain to put a job in, and a Linux host without systemd has no user
-/// manager to ask.
+/// The choice is made by asking the platform, not by assuming it: a Linux host without systemd has
+/// no user manager to ask, and a macOS host is asked about both of this user's launchd domains at
+/// once. launchd is the supervisor where either answered that it is there; where neither did, the
+/// supervisor is `NoLaunchdDomain`, which starts nothing and says so. A Mac never gets a detached
+/// process from this function in a shipped build.
 ///
 /// Windows has no choice to make: every worker and every service is created by the starter of the
 /// environment's scheduled task, so that none is ever in a job this daemon runs in. That supervisor
@@ -437,7 +472,8 @@ pub(crate) fn blocking_start<T>(start: impl FnOnce() -> T) -> T {
 ///
 /// A build with the `testing` feature on macOS chooses the detached process, before it reads
 /// anything of launchd, when the run did not ask for the account's own launchd, and whenever the run
-/// is held to a stand-in service manager, whether it asked or not. No shipped build has the feature.
+/// is held to a stand-in service manager, whether it asked or not. That is the test exception: no
+/// shipped build has the feature, and no other macOS path returns a detached process.
 #[must_use]
 pub fn detect(
     environment: &kr_ipc::paths::EnvironmentPaths,
@@ -451,9 +487,8 @@ pub fn detect(
     }
     #[cfg(target_os = "macos")]
     {
-        if LaunchdSupervisor::available() {
-            return Box::new(LaunchdSupervisor::new());
-        }
+        let _ = (environment, daemon);
+        macos_supervisor(LAUNCHCTL)
     }
     #[cfg(target_os = "linux")]
     {
@@ -461,12 +496,30 @@ pub fn detect(
             return Box::new(SystemdSupervisor::new());
         }
     }
-    fallback(environment, daemon)
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback(environment, daemon)
+    }
+}
+
+/// The macOS supervisor for what the program `launchctl` says of this user's two domains: launchd,
+/// or the supervisor that refuses every launch. A case names a program of its own, which stands in
+/// for `launchctl`.
+#[cfg(target_os = "macos")]
+fn macos_supervisor(launchctl: &str) -> Box<dyn WorkerSupervisor> {
+    let (gui, user) = domains::ask_both(launchctl);
+    match domains::macos_choice(gui, user) {
+        domains::Choice::Launchd => Box::new(LaunchdSupervisor::new()),
+        domains::Choice::NoDomain(found) => Box::new(NoLaunchdDomain::new(found)),
+    }
 }
 
 /// What a daemon that found no service manager of its own to use falls back to: a detached
-/// process.
-#[cfg(unix)]
+/// process. On macOS only a build with the `testing` feature has it.
+#[cfg(any(
+    all(unix, not(target_os = "macos")),
+    all(target_os = "macos", feature = "testing")
+))]
 fn fallback(
     _environment: &kr_ipc::paths::EnvironmentPaths,
     _daemon: &Path,
@@ -521,10 +574,15 @@ impl WorkerSupervisor for NoAccount {
     }
 }
 
-/// The macOS supervisor: a per-session launchd job in the user's GUI domain.
+/// The macOS supervisor: a per-session launchd job, in the user's graphical domain or in the
+/// background domain, whichever the profile of the launch names.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Default)]
 pub struct LaunchdSupervisor;
+
+/// The program every launchd question and command is put through.
+#[cfg(target_os = "macos")]
+const LAUNCHCTL: &str = "/bin/launchctl";
 
 #[cfg(target_os = "macos")]
 impl LaunchdSupervisor {
@@ -534,44 +592,31 @@ impl LaunchdSupervisor {
         Self
     }
 
-    /// Returns true when this host has a GUI bootstrap domain to put a job in.
+    /// Returns true when launchd answered that this user's graphical domain is there.
     ///
-    /// Asked within `SERVICE_MANAGER_BOUND`: a launchd that does not answer is not one this
-    /// host can start a worker through either.
+    /// Asked within `SERVICE_MANAGER_BOUND`: a launchd that does not answer has not confirmed the
+    /// domain.
     #[must_use]
     pub fn available() -> bool {
-        launchctl_within(&["print", &format!("gui/{}", kr_ipc::paths::current_uid())])
-            .is_ok_and(|output| output.status.success())
+        domains::ask(
+            LAUNCHCTL,
+            &domains::Domain::Graphical.target(kr_ipc::paths::current_uid()),
+        ) == domains::DomainAnswer::Present
     }
 
-    /// Returns the bootstrap domain a worker of this profile belongs in.
+    /// Starts a service that is not a worker in `home`, which a question put for this launch chose.
     ///
-    /// The graphical domain is the user's Aqua login session: a job in it has that desktop's
-    /// access and goes away with the login. The background domain is the same user without it,
-    /// which is what a headless profile means on this platform.
-    fn domain(profile: WorkerProfile) -> String {
-        let uid = kr_ipc::paths::current_uid();
-        match profile {
-            WorkerProfile::DesktopBound => format!("gui/{uid}"),
-            WorkerProfile::HeadlessUser => format!("user/{uid}"),
-        }
-    }
-
-    /// Returns the session type a job of this profile may be loaded into.
-    ///
-    /// It is written into the job definition as well as chosen as the domain, so a job that is
-    /// somehow bootstrapped into the other domain does not load there.
-    const fn session_type(profile: WorkerProfile) -> &'static str {
-        match profile {
-            WorkerProfile::DesktopBound => "Aqua",
-            WorkerProfile::HeadlessUser => "Background",
-        }
+    /// The graphical domain is the user's Aqua login session: a job in it goes away with the login.
+    /// The background domain is the same user without it.
+    fn start_service_in(&self, home: domains::Home, launch: &ServiceLaunch) -> LaunchOutcome {
+        self.start_job(launch, home, None)
     }
 
     /// Writes one job definition, for the session type its launch belongs to.
     ///
-    /// A service that is not a worker belongs to no login session and names no type: it is loaded
-    /// wherever it is bootstrapped, which is this user's graphical domain.
+    /// A service that is not a worker names no type where it is loaded into the graphical domain,
+    /// which belongs to no session of its own, and names `Background` where it is loaded into the
+    /// background domain, which launchd refuses a job without.
     fn write_job(launch: &ServiceLaunch, session_type: Option<&str>) -> Result<PathBuf> {
         let label = launch.label.clone();
         let path = job_definition(&launch.jobs_directory, &label);
@@ -630,18 +675,18 @@ impl WorkerSupervisor for LaunchdSupervisor {
         // login's access however little of its environment it was given.
         self.start_job(
             &launch.service(),
-            &Self::domain(launch.profile),
-            Some(Self::session_type(launch.profile)),
+            domains::profile_home(launch.profile),
+            Some(launch.profile),
         )
     }
 
     fn start_service(&self, launch: &ServiceLaunch) -> LaunchOutcome {
-        // A service that is not a worker belongs to no login session, so it names no session type
-        // and is bootstrapped into this user's graphical domain, where the daemon itself is.
-        self.start_job(
+        // A service belongs to no profile, so launchd is asked at each launch which domain is
+        // there, and the job goes to the graphical one first.
+        domains::start_service_with(
             launch,
-            &format!("gui/{}", kr_ipc::paths::current_uid()),
-            None,
+            || domains::ask_both(LAUNCHCTL),
+            |home, launch| self.start_service_in(home, launch),
         )
     }
 
@@ -653,17 +698,22 @@ impl WorkerSupervisor for LaunchdSupervisor {
 
 #[cfg(target_os = "macos")]
 impl LaunchdSupervisor {
-    /// Bootstraps one job into a domain and starts it.
+    /// Bootstraps one job into the domain of `home` and starts it.
+    ///
+    /// `profile` is the worker's, and none for a service, which has no advice to be given about a
+    /// session.
     fn start_job(
         &self,
         launch: &ServiceLaunch,
-        domain: &str,
-        session_type: Option<&str>,
+        home: domains::Home,
+        profile: Option<WorkerProfile>,
     ) -> LaunchOutcome {
         let label = launch.label.clone();
+        let domain = home.domain.target(kr_ipc::paths::current_uid());
+        let domain = domain.as_str();
         // Writing the job definition and loading it start nothing: `RunAtLoad` is false, so until
         // the kickstart there is no process to be uncertain about.
-        let job = match Self::write_job(launch, session_type) {
+        let job = match Self::write_job(launch, home.session_type) {
             Ok(job) => job,
             Err(error) => {
                 return LaunchOutcome::NotStarted {
@@ -674,11 +724,11 @@ impl LaunchdSupervisor {
         // Loading the job starts nothing: `RunAtLoad` is false. A bootstrap that fails therefore
         // leaves nothing running, however it failed.
         if let Err(error) = run(
-            "/bin/launchctl",
+            LAUNCHCTL,
             &["bootstrap", domain, &job.display().to_string()],
         ) {
             return LaunchOutcome::NotStarted {
-                detail: error.detail(),
+                detail: domains::bootstrap_failure(&error.detail(), home.domain, profile),
             };
         }
         // `-p` starts a job that is not running and prints the process identifier. `-k` would kill
@@ -687,7 +737,7 @@ impl LaunchdSupervisor {
         // From here the answer can only be uncertain: a kickstart that fails part way through may
         // still have started the job.
         let output = match run(
-            "/bin/launchctl",
+            LAUNCHCTL,
             &["kickstart", "-p", &format!("{domain}/{label}")],
         ) {
             Ok(output) => output,
@@ -863,8 +913,7 @@ const COLLECT_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// Runs `launchctl` within [`SERVICE_MANAGER_BOUND`], and returns its answer or why there was none.
 #[cfg(target_os = "macos")]
 fn launchctl_within(arguments: &[&str]) -> std::result::Result<std::process::Output, String> {
-    command_within("/bin/launchctl", arguments, SERVICE_MANAGER_BOUND)
-        .map_err(|failure| failure.detail())
+    command_within(LAUNCHCTL, arguments, SERVICE_MANAGER_BOUND).map_err(|failure| failure.detail())
 }
 
 /// Runs one service-manager command, gives it `bound` to answer, and returns its answer or why there
@@ -1386,8 +1435,10 @@ fn program_on_the_path(name: &str) -> Option<PathBuf> {
 
 /// The fallback supervisor: a detached process that leaves this daemon's session or process group.
 ///
-/// This is what a non-systemd Unix host uses, and what a macOS host without a GUI bootstrap domain
-/// falls back to. A worker is made no process group here and leaves this daemon's session and
+/// This is what a Unix host without a per-user service manager of its own uses. A Mac never does
+/// in a shipped build: it starts a job in a launchd domain that answered, or starts nothing, and
+/// only a build with the `testing` feature holds a macOS daemon to this supervisor, for the suites
+/// that must start no launchd job. A worker is made no process group here and leaves this daemon's session and
 /// terminal by its own `setsid` as the first thing it does; a plain service, the plugin runtime
 /// above all, is given a process group of its own and stays in the daemon's session. Neither is
 /// reached by what is aimed at this daemon's group, and each is reparented, to init or to the nearest
@@ -1900,27 +1951,181 @@ mod tests {
         );
     }
 
+    /// A job definition names the session type of the home it goes to: `Background` where a service
+    /// is loaded into the background domain, which launchd refuses a job without, and none where it
+    /// is loaded into the graphical one.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_headless_worker_is_started_outside_the_graphical_login() {
+    fn a_service_definition_names_the_session_type_of_its_home() {
+        let host = kr_ipc::testing::TempHost::create();
+        let mut launch = launch();
+        launch.jobs_directory = host.environment().jobs_dir();
+        let service = launch.service();
+        for (home, named) in [
+            (domains::Home::BACKGROUND, Some("Background")),
+            (domains::Home::GRAPHICAL_SERVICE, None),
+            (domains::Home::GRAPHICAL_WORKER, Some("Aqua")),
+        ] {
+            let job = LaunchdSupervisor::write_job(&service, home.session_type)
+                .expect("writes the job definition");
+            let document = std::fs::read_to_string(&job).expect("reads it back");
+            match named {
+                Some(named) => assert!(
+                    document.contains(&format!(
+                        "<key>LimitLoadToSessionType</key><string>{named}</string>"
+                    )),
+                    "{home:?}: {document}"
+                ),
+                None => assert!(
+                    !document.contains("LimitLoadToSessionType"),
+                    "{home:?}: {document}"
+                ),
+            }
+        }
+    }
+
+    /// launchd's own supervisor is ready: the doctor's `supervisor` check fails only for the
+    /// refusing one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_launchd_supervisor_is_ready() {
+        assert_eq!(LaunchdSupervisor::new().readiness(), Readiness::Ready);
+    }
+
+    /// A worker's job runs in the session type its profile names: the job's program writes what
+    /// `launchctl managername` says of the domain it was bootstrapped into.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_worker_job_is_in_the_domain_its_profile_names() {
+        if kr_ipc::testing::account_launchd::stands_down("a launchd job") {
+            return;
+        }
+        launchd_domains_are_here();
+        let host = kr_ipc::testing::TempHost::create();
+        for (profile, domain, manager) in [
+            (WorkerProfile::HeadlessUser, "user", "Background"),
+            (WorkerProfile::DesktopBound, "gui", "Aqua"),
+        ] {
+            let written = host.root().join(format!("manager-of-{manager}"));
+            let program = host.root().join(format!("write-manager-{manager}"));
+            kr_ipc::testing::place_script(
+                &program,
+                format!(
+                    "#!/bin/sh\n/bin/launchctl managername > \"{}\"\n",
+                    written.display()
+                ),
+            );
+            let mut launch = launch();
+            launch.reservation_id = ReservationId::new(kr_ipc::new_uuid());
+            launch.program = program;
+            launch.jobs_directory = host.environment().jobs_dir();
+            launch.working_directory = host.root().to_path_buf();
+            launch.profile = profile;
+            let label = launch.label();
+            let _own = OwnJob(label.clone());
+            let outcome = LaunchdSupervisor::new().start(&launch);
+            assert!(
+                !matches!(outcome, LaunchOutcome::NotStarted { .. }),
+                "the {profile:?} job was started: {outcome:?}"
+            );
+            until_ended(&format!(
+                "{domain}/{}/{label}",
+                kr_ipc::paths::current_uid()
+            ));
+            assert_eq!(
+                std::fs::read_to_string(&written)
+                    .expect("the job wrote the manager it ran in")
+                    .trim(),
+                manager,
+                "{profile:?}"
+            );
+        }
+    }
+
+    /// The two questions launchd is asked at start are answered as the supervisor reads them: both
+    /// of this user's domains are there on a host with a login, and a domain of a user who never
+    /// has one is not, by the exit code that says so.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchd_answers_both_questions_and_a_domain_that_is_not_there_by_exit_112() {
+        if kr_ipc::testing::account_launchd::stands_down("a launchd job") {
+            return;
+        }
+        launchd_domains_are_here();
+        assert_eq!(
+            domains::ask_both(LAUNCHCTL),
+            (
+                domains::DomainAnswer::Present,
+                domains::DomainAnswer::Present
+            )
+        );
+        assert_eq!(
+            domains::ask(LAUNCHCTL, "gui/1"),
+            domains::DomainAnswer::Absent
+        );
+    }
+
+    /// A service started in the background domain is a `Background` job, and its retirement leaves
+    /// no job in either domain and no definition, and keeps what the job wrote.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_service_in_the_background_domain_is_a_background_job_and_is_retired() {
+        if kr_ipc::testing::account_launchd::stands_down("a launchd job") {
+            return;
+        }
+        launchd_domains_are_here();
+        let host = kr_ipc::testing::TempHost::create();
+        let jobs = host.environment().jobs_dir();
+        let written = host.root().join("manager-of-the-service");
+        let program = host.root().join("write-manager-of-the-service");
+        kr_ipc::testing::place_script(
+            &program,
+            format!(
+                "#!/bin/sh\n/bin/launchctl managername > \"{}\"\n",
+                written.display()
+            ),
+        );
+        let label = format!("kr-plugin-host-{}", ReservationId::new(kr_ipc::new_uuid()));
+        let _own = OwnJob(label.clone());
+        let service = ServiceLaunch {
+            label: label.clone(),
+            program,
+            arguments: Vec::new(),
+            jobs_directory: jobs.clone(),
+            working_directory: host.root().to_path_buf(),
+        };
+        let outcome =
+            LaunchdSupervisor::new().start_service_in(domains::Home::BACKGROUND, &service);
+        assert!(
+            !matches!(outcome, LaunchOutcome::NotStarted { .. }),
+            "the service job was started: {outcome:?}"
+        );
         let uid = kr_ipc::paths::current_uid();
+        until_ended(&format!("user/{uid}/{label}"));
         assert_eq!(
-            LaunchdSupervisor::domain(WorkerProfile::DesktopBound),
-            format!("gui/{uid}"),
-            "a desktop-bound worker belongs in the graphical login session"
-        );
-        assert_eq!(
-            LaunchdSupervisor::domain(WorkerProfile::HeadlessUser),
-            format!("user/{uid}"),
-            "a headless worker belongs outside it, or it would inherit its access"
-        );
-        assert_eq!(
-            LaunchdSupervisor::session_type(WorkerProfile::DesktopBound),
-            "Aqua"
-        );
-        assert_eq!(
-            LaunchdSupervisor::session_type(WorkerProfile::HeadlessUser),
+            std::fs::read_to_string(&written)
+                .expect("the job wrote the manager it ran in")
+                .trim(),
             "Background"
+        );
+
+        assert_eq!(retire_service_job(&jobs, &label), JobRetirement::Gone);
+        for domain in ["gui", "user"] {
+            assert!(
+                matches!(
+                    job_state(&format!("{domain}/{uid}/{label}")),
+                    JobState::NotLoaded
+                ),
+                "{domain} no longer has the job"
+            );
+        }
+        assert!(
+            !job_definition(&jobs, &label).exists(),
+            "its definition went with it"
+        );
+        assert!(
+            job_diagnostics(&jobs, &label).exists(),
+            "what the job wrote is kept"
         );
     }
 
