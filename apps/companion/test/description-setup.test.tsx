@@ -568,6 +568,65 @@ describe('the setup card for session descriptions', () => {
     expect(screen.getByTestId('setup-model-unread')).toHaveTextContent('could not be read')
   })
 
+  // The state of a fetch is asked about only while a card or a summary shows it: a step that shows
+  // neither asks nothing, and the screen's end ends the asking, however long the host does not answer.
+  it('asks about a fetch that runs only while the card or the summary of it is shown', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    let reads = 0
+    const counting: HostPort = {
+      ...port,
+      descriptionSetup: () => {
+        reads += 1
+        return port.descriptionSetup()
+      }
+    }
+    const screenOpened = open(counting, { view: 'setup' })
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+    act(() => {
+      controls.setConnected(false)
+    })
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    }
+
+    // On the card, with the host refusing every read: one read each cadence.
+    const first = reads
+    await advance(3 * PROGRESS_EVERY_MS)
+    expect(reads).toBeGreaterThanOrEqual(first + 2)
+
+    // On a step that shows neither, none.
+    await userEvent.click(screen.getByTestId('setup-step-identity'))
+    const away = reads
+    await advance(5 * PROGRESS_EVERY_MS)
+    expect(reads).toBe(away)
+
+    // Back on the card, the asking goes on.
+    await userEvent.click(screen.getByTestId('setup-step-host'))
+    await advance(2 * PROGRESS_EVERY_MS)
+    expect(reads).toBeGreaterThan(away)
+
+    // The summary shows the same state, so it goes on there too.
+    await userEvent.click(screen.getByTestId('setup-step-ready'))
+    const onSummary = reads
+    await advance(2 * PROGRESS_EVERY_MS)
+    expect(reads).toBeGreaterThan(onSummary)
+
+    // The end of the screen ends it.
+    screenOpened.unmount()
+    const ended = reads
+    await advance(5 * PROGRESS_EVERY_MS)
+    expect(reads).toBe(ended)
+  })
+
   it('says the offer could not be read when the host cannot be reached, and asks again on request', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()

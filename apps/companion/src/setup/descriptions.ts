@@ -130,7 +130,9 @@ export interface DescriptionSetupState {
 
 /**
  * Reads the host's description setup, writes the two settings and the fetch, and follows a fetch
- * that is running until it ends, or until the host answers that it is not running.
+ * that is running until it ends, or until the host answers that it is not running. It follows only
+ * while `shown` is true: the descriptions card and the summary of the setup show the state, and a
+ * step that shows neither asks the host nothing.
  *
  * Every write is followed by a read, because what a person is told is the host's answer and not the
  * request that was made. A write's own answer counts as the host's word when it carries the setup as
@@ -142,7 +144,7 @@ export interface DescriptionSetupState {
  * control is disabled while the host answers, so a person on the keyboard or with a screen reader
  * is not made to leave the control they pressed.
  */
-export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
+export function useDescriptionSetup(port: HostPort, shown: boolean): DescriptionSetupState {
   const [setup, setSetup] = useState<DescriptionSetup | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [refusal, setRefusal] = useState<string | null>(null)
@@ -251,6 +253,7 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
 
   // A fetch that is running is asked about until it ends, and a host that has descriptions on is
   // asked about now and then, because what pauses it, such as the power, changes without a press.
+  // Neither goes on while no step shows the state.
   const following =
     setup?.download === 'running'
       ? PROGRESS_EVERY_MS
@@ -258,7 +261,7 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
         ? CONDITIONS_EVERY_MS
         : null
   useEffect(() => {
-    if (following === null) return undefined
+    if (following === null || !shown) return undefined
     const cadence = readOnCadence(read, following)
     // The answer that began this wait is the one on the screen: the next read is one cadence on.
     const first = setTimeout(cadence.now, following)
@@ -266,7 +269,7 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
       clearTimeout(first)
       cadence.stop()
     }
-  }, [following, read])
+  }, [following, read, shown])
 
   return { setup, failure, refusal, reload, enable, onBattery, download }
 }

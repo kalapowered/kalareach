@@ -229,7 +229,6 @@ export function Setup(): ReactNode {
   const [reads, setReads] = useState(0)
   const [visited, setVisited] = useState<Readonly<Record<string, number>>>({})
   const [install, setInstall] = useState<Readonly<Record<string, boolean>>>({})
-  const descriptions = useDescriptionSetup(port)
   const [effectsOpen, setEffectsOpen] = useState(false)
   // Whether the list of effects was opened to run the checks from it, or only to be read. It stays
   // as it was while the list leaves, so the buttons do not vanish from a sheet on its way out.
@@ -490,6 +489,9 @@ export function Setup(): ReactNode {
   )
 
   const current = steps[step] ?? steps[0]
+  // The host's description setup is asked about while a step shows it: the descriptions card, and
+  // the summary of the setup. It is read once when the screen opens, whichever step is shown.
+  const descriptions = useDescriptionSetup(port, current.id === 'host' || current.id === 'ready')
   const route = routeOf(platform, capabilities?.desktop.desktop.display_server ?? null)
   const listed = disclosedChecks(route)
 
