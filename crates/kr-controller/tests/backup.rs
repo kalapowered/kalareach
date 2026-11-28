@@ -6579,6 +6579,163 @@ fn the_schema_of_version_9_is_the_pin_the_build_that_writes_it_is_held_to() {
     );
 }
 
+/// The pin, in the form `pinned_form` makes.
+fn the_pin() -> Vec<(String, String)> {
+    VERSION_9_SCHEMA
+        .iter()
+        .map(|(object, digest)| ((*object).to_owned(), (*digest).to_owned()))
+        .collect()
+}
+
+/// The rule for which generation's objects are deleted as a store at version 8 holds it.
+const VERSION_8_RELEASE_RULE: &str = "
+                 CREATE TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted
+                 BEFORE INSERT ON releases
+                 WHEN NOT EXISTS (SELECT 1 FROM generations
+                                   WHERE archive_id = NEW.archive_id
+                                     AND backup_generation = NEW.backup_generation
+                                     AND ((production = 'cancelled' AND remote = 'unknown')
+                                          OR (production IN ('complete', 'cancelled')
+                                              AND remote = 'published')))
+                 BEGIN
+                     SELECT RAISE(ABORT, 'only an object of a generation whose production ended \
+                                          with its outcome unknown, or of a published generation \
+                                          whose production is over, is deleted');
+                 END;";
+
+/// Writes a store back to the schema the build before the one that writes version 9 wrote: this
+/// build's with the rule for which generation's objects are deleted as version 8 has it, at
+/// version 8.
+fn as_version_8(state: &std::path::Path) {
+    let connection =
+        rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+    connection
+        .execute_batch(&format!(
+            "DROP TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted;
+             {VERSION_8_RELEASE_RULE}
+             UPDATE schema_version SET version = 8;"
+        ))
+        .expect("the store is written back to version 8");
+    assert_eq!(schema_version(&connection), 8);
+    assert_ne!(
+        pinned_form(&schema_text(&connection)),
+        the_pin(),
+        "a store at version 8 is not the pinned schema"
+    );
+}
+
+/// KR-REQ-24.29: the build that writes version 9 makes a new store hold exactly the pinned schema,
+/// object by object, and records 9. The pin is compared with what the store holds on disk, not
+/// with the text the build derives from its own definition, which starts from the same text.
+#[test]
+#[ignore = "runs once this build writes version 9"]
+fn a_new_store_the_build_writes_is_the_pinned_schema_at_version_9() {
+    let (_root, state) = state_directory();
+    drop(BackupStore::open(&state).expect("a new store"));
+    let connection =
+        rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+    assert_eq!(schema_version(&connection), 9);
+    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(
+        pinned_form(&schema_text(&connection)),
+        the_pin(),
+        "a new store is not the pinned schema"
+    );
+}
+
+/// KR-REQ-24.29: a store the previous build wrote, at version 8, 7 or 6, is brought forward to
+/// exactly the pinned schema at version 9, once, and keeps what it recorded.
+#[test]
+#[ignore = "runs once this build writes version 9"]
+fn a_store_of_an_earlier_version_is_brought_to_the_pinned_schema_at_version_9_and_keeps_what_it_recorded()
+ {
+    for (version, written_back) in [
+        (8, as_version_8 as fn(&std::path::Path)),
+        (7, as_version_7),
+        (6, as_version_6),
+    ] {
+        let (_root, state) = state_directory();
+        let (member, upload) = a_store_with_an_upload_in_flight(&state);
+        let first = BackupGeneration::new(1);
+        let (generations, attempts, objects) = {
+            let store = BackupStore::open(&state).expect("the backup store");
+            (
+                store.generations().expect("a read"),
+                store.attempts().expect("a read"),
+                store.objects(archive_id(), first).expect("a read"),
+            )
+        };
+        written_back(&state);
+
+        let opened = BackupStore::open(&state);
+        assert!(
+            opened.is_ok(),
+            "a version-{version} store is brought forward: {:?}",
+            opened.as_ref().err()
+        );
+        let mut store = opened.expect("opened");
+        assert_eq!(store.generations().expect("a read"), generations);
+        assert_eq!(store.attempts().expect("a read"), attempts);
+        assert_eq!(store.objects(archive_id(), first).expect("a read"), objects);
+        store
+            .record_upload(upload, archive_id(), first, member, "upload-one")
+            .expect("the brought-forward store takes a row");
+        drop(store);
+
+        let connection =
+            rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+        assert_eq!(schema_version(&connection), 9, "from version {version}");
+        assert_eq!(
+            pinned_form(&schema_text(&connection)),
+            the_pin(),
+            "a store brought forward from version {version} is not the pinned schema"
+        );
+        drop(connection);
+
+        // Once: the next open finds this build's store and takes it as it is.
+        BackupStore::open(&state).expect("the store opens again");
+    }
+}
+
+/// A store at version 8 that holds something this build does not define is refused as any other
+/// store is, and the step that would have brought it forward leaves it exactly as it was.
+#[test]
+#[ignore = "runs once this build writes version 9"]
+fn a_version_8_store_holding_a_rule_this_build_never_wrote_is_refused_and_left_at_version_8() {
+    let (_root, state) = state_directory();
+    a_store_with_an_upload_in_flight(&state);
+    as_version_8(&state);
+    let connection =
+        rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+    connection
+        .execute_batch(
+            "CREATE TRIGGER sqliteXforget AFTER INSERT ON writers
+             BEGIN
+                 DELETE FROM outbox WHERE status = 'terminal';
+             END;",
+        )
+        .expect("the added rule is written");
+    let held = schema_text(&connection);
+    drop(connection);
+
+    let message = match BackupStore::open(&state) {
+        Ok(_) => panic!("a version-8 store holding a rule this build never wrote was opened"),
+        Err(refusal) => refusal.to_string(),
+    };
+    assert!(
+        message.contains("sqliteXforget"),
+        "the refusal says what this build does not define: {message}"
+    );
+    let connection =
+        rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+    assert_eq!(schema_version(&connection), 8);
+    assert_eq!(
+        schema_text(&connection),
+        held,
+        "the step left the store as it found it"
+    );
+}
+
 /// KR-REQ-24.29: a store holds what a deletion of one object's ciphertext may be asked of by its
 /// generation's state. Version 8 admits a generation whose outcome is unknown and one that is
 /// published; version 9 admits one more, a generation whose production was cancelled with

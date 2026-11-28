@@ -49,6 +49,12 @@ pub use setup::{Releasable, Setup, SetupCommit, SetupRecord};
 /// whether or not anybody remembered to move this number when that rule changed.
 pub const SCHEMA_VERSION: i64 = 8;
 
+/// Whether this build writes version 9's schema: version 8's with the rule that decides which
+/// generation's objects are deleted widened ([`VERSION_9_RELEASE_RULE`]). Every text that differs
+/// between the two, and the step that takes a version-8 store to version 9, follows this one
+/// condition.
+const WRITES_VERSION_9: bool = SCHEMA_VERSION >= 9;
+
 /// The schema version the previous build wrote, which is this build's schema without the upload
 /// and release tables and their rules.
 ///
@@ -64,6 +70,14 @@ const VERSION_WITHOUT_UPLOADS: i64 = 6;
 /// Remove it, with the step that reads it, on the same condition as [`VERSION_WITHOUT_UPLOADS`].
 const VERSION_WITHOUT_SETUP: i64 = 7;
 
+/// The schema version the build before the one that writes version 9 wrote, which is version 9's
+/// schema with the rule that decides which generation's objects are deleted as it was before it
+/// admitted a generation whose production was cancelled with ciphertext at a service and no
+/// descriptor published.
+///
+/// Remove it, with the step that reads it, on the same condition as [`VERSION_WITHOUT_UPLOADS`].
+const VERSION_WITHOUT_CIPHERTEXT_RELEASE: i64 = 8;
+
 /// The oldest schema version this build brings forward.
 pub const OLDEST_SCHEMA_VERSION: i64 = VERSION_WITHOUT_UPLOADS;
 
@@ -75,11 +89,11 @@ pub const OLDEST_SCHEMA_VERSION: i64 = VERSION_WITHOUT_UPLOADS;
 /// before a descriptor was published. No table, column, index or row changes shape, and every row
 /// this build writes satisfies the wider rule. A store that records version 9 is opened as it is
 /// found: nothing is migrated and no version is written, and it is refused unless its schema is
-/// exactly version 9's. This build never asks for the deletion of such a generation, and nothing
-/// of it writes version 9's rule.
+/// exactly version 9's.
 ///
 /// The build that writes version 9 writes exactly that schema: this build's with
-/// [`VERSION_9_RELEASE_RULE`] in place of this build's rule. A store holding any other
+/// [`VERSION_9_RELEASE_RULE`] in place of this build's rule, and a person's deletion of such a
+/// generation is accepted only under it. A store holding any other
 /// schema under a 9 is one this build refuses. A change to what version 9 holds beyond that rule
 /// takes version 10, which a build before the one that writes it reads ahead.
 pub const READS_THROUGH_SCHEMA_VERSION: i64 = 9;
@@ -818,6 +832,9 @@ impl BackupStore {
             if version == VERSION_WITHOUT_SETUP {
                 return self.migrate_from_version_7();
             }
+            if version == VERSION_WITHOUT_CIPHERTEXT_RELEASE && WRITES_VERSION_9 {
+                return self.migrate_from_version_8();
+            }
             if version == READS_THROUGH_SCHEMA_VERSION {
                 // Written by a later build and read as it is found: nothing is brought forward and
                 // no version is written. What it enforces is still compared, against version 9's.
@@ -974,6 +991,44 @@ impl BackupStore {
         }
         transaction.commit().map_err(ControllerError::registry)
     }
+
+    /// Takes a store the previous build wrote, at schema version 8, to this build's schema, once.
+    ///
+    /// This build's schema is version 8's with one rule replaced: the rule that decides which
+    /// generation's objects are deleted also admits a generation whose production was cancelled
+    /// after a service acknowledged ciphertext of it and before a descriptor was published. No
+    /// table, column, index or row changes shape. What the store holds is compared with this
+    /// build's schema inside the transaction, so a version-8 store holding anything else is
+    /// refused and left as it was found. What it recorded is kept.
+    ///
+    /// Remove this step with [`VERSION_WITHOUT_CIPHERTEXT_RELEASE`].
+    fn migrate_from_version_8(&mut self) -> Result<()> {
+        let expected = definition_this_build_writes()?;
+        let transaction = self
+            .connection
+            .writing()
+            .map_err(ControllerError::registry)?;
+        transaction
+            .run_script(DROP_RELEASE_RULE)
+            .map_err(ControllerError::registry)?;
+        transaction
+            .run_script(RELEASE_RULE_9)
+            .map_err(ControllerError::registry)?;
+        transaction
+            .run(
+                sql!("UPDATE schema_version SET version = ?1"),
+                params![SCHEMA_VERSION],
+            )
+            .map_err(ControllerError::registry)?;
+        let found = read_definition(&transaction)?;
+        if found != expected {
+            // Dropping the transaction rolls it back, so the store stays at version 8.
+            return Err(ControllerError::RegistryUnavailable {
+                detail: first_difference(&found, &expected),
+            });
+        }
+        transaction.commit().map_err(ControllerError::registry)
+    }
 }
 
 /// The schema of version 9, as a database made from nothing holds it: this build's, with the rule
@@ -1090,9 +1145,10 @@ macro_rules! uploads_definition {
 /// identities and instants, as the rest of the store does.
 ///
 /// One text, in [`DEFINITION`] and in the step that brings a version-6 store to this schema, so the
-/// two cannot write these objects differently.
+/// two cannot write these objects differently. It takes the rule for which generation's objects are
+/// deleted as the one text that differs between the version that is written and the one after.
 macro_rules! releases_definition {
-    () => {
+    ($($rule:tt)*) => {
         concat!("
                  CREATE TABLE IF NOT EXISTS releases (
                      archive_id        BLOB NOT NULL,
@@ -1149,7 +1205,7 @@ macro_rules! releases_definition {
                      SELECT RAISE(ABORT, 'an object this host asked the service to delete is never \
                                           named by another generation');
                  END;",
-            release_rule!())
+            $($rule)*)
     };
 }
 
@@ -1308,23 +1364,40 @@ macro_rules! setup_definition {
 /// What a version-6 store gains on its way to this build's schema: the upload table and its rules.
 const UPLOADS: Statement = sql!(uploads_definition!());
 
-/// And the release table and its rules.
-const RELEASES: Statement = sql!(releases_definition!());
+/// And the release table and its rules, with the rule of the version this build writes.
+const RELEASES: Statement = if WRITES_VERSION_9 {
+    RELEASES_OF_VERSION_9
+} else {
+    RELEASES_OF_VERSION_8
+};
+const RELEASES_OF_VERSION_8: Statement = sql!(releases_definition!(release_rule!()));
+const RELEASES_OF_VERSION_9: Statement = sql!(releases_definition!(release_rule_9!()));
 
-/// What a version-7 store gains: the rule that decides which generation's objects are deleted.
-const RELEASE_RULE: Statement = sql!(release_rule!());
+/// What a version-7 store gains: the rule that decides which generation's objects are deleted, as
+/// the version this build writes has it.
+const RELEASE_RULE: Statement = if WRITES_VERSION_9 {
+    RELEASE_RULE_9
+} else {
+    RELEASE_RULE_8
+};
+const RELEASE_RULE_8: Statement = sql!(release_rule!());
 
-/// Version 9's rule, and the statement that removes this build's in its place.
+/// Version 9's rule, and the statement that removes the rule of version 8 in its place.
 const RELEASE_RULE_9: Statement = sql!(release_rule_9!());
-const DROP_RELEASE_RULE: Statement =
-    sql!("DROP TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted;");
+const DROP_RELEASE_RULE: Statement = sql!(
+    "DROP TRIGGER IF EXISTS only_an_object_of_a_generation_no_publication_can_name_is_deleted;"
+);
 
 /// What an earlier store gains: the setup record and the fingerprints of what generations were
 /// made from.
 const SETUP: Statement = sql!(setup_definition!());
 
-/// Everything one backup store is: its tables, its indexes, and the rules it enforces.
-const DEFINITION: Statement = sql!(concat!(
+/// Everything one backup store is, as the text of one version: its tables, its indexes, and the
+/// rules it enforces. It takes the rule for which generation's objects are deleted, which is the
+/// one text that differs between version 8 and version 9.
+macro_rules! definition {
+    ($($rule:tt)*) => {
+        concat!(
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS generations (
                      archive_id         BLOB NOT NULL,
@@ -1733,11 +1806,27 @@ const DEFINITION: Statement = sql!(concat!(
                  END;
                  ",
     uploads_definition!(),
-    releases_definition!(),
+    releases_definition!($($rule)*),
     setup_definition!(),
     "
                  INSERT INTO privacy_state (id, current_generation, enabled) VALUES (0, 0, 0);"
-));
+        )
+    };
+}
+
+/// Everything one backup store is at version 8, which is what a build that writes 8 makes.
+const DEFINITION_OF_VERSION_8: Statement = sql!(definition!(release_rule!()));
+
+/// And at version 9: version 8's with [`VERSION_9_RELEASE_RULE`] in place of its rule of the same
+/// name, character for character.
+const DEFINITION_OF_VERSION_9: Statement = sql!(definition!(release_rule_9!()));
+
+/// Everything one backup store is, as this build writes it.
+const DEFINITION: Statement = if WRITES_VERSION_9 {
+    DEFINITION_OF_VERSION_9
+} else {
+    DEFINITION_OF_VERSION_8
+};
 
 /// Every table, index and trigger one database holds, each with the statement that made it.
 fn read_definition(reader: &impl Reads) -> Result<Vec<(String, String)>> {
