@@ -5042,6 +5042,114 @@ mod tests {
         );
     }
 
+    /// How many rows each table of the journal at `path` holds.
+    fn row_counts(path: &std::path::Path) -> Vec<(String, i64)> {
+        let connection = rusqlite::Connection::open(path).expect("opens");
+        let names: Vec<String> = connection
+            .prepare(
+                "SELECT name FROM sqlite_master
+                  WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .expect("prepares")
+            .query_map([], |row| row.get(0))
+            .expect("reads")
+            .collect::<std::result::Result<_, _>>()
+            .expect("names");
+        names
+            .into_iter()
+            .map(|name| {
+                let rows = connection
+                    .query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| {
+                        row.get(0)
+                    })
+                    .expect("counts the rows");
+                (name, rows)
+            })
+            .collect()
+    }
+
+    /// A journal at the current version and one at the column version, with no store of prompt
+    /// markers beside either, as a release before the markers wrote them, both open with the store
+    /// made empty at its version and its fence at nought. The open adds nothing to the journal's
+    /// rows, and the revisions are those the step from the column version already gives.
+    #[test]
+    fn a_journal_at_version_five_or_six_opens_with_an_empty_store_of_prompt_markers() {
+        for version in [SCHEMA_VERSION, COLUMN_VERSION] {
+            let directory = tempfile::tempdir().expect("a temporary directory");
+            let path = directory.path().join("transfers.sqlite");
+            if version == COLUMN_VERSION {
+                write_a_journal_at_the_column_version(
+                    &path,
+                    &[(1, Some(0x0A), Some(7)), (2, None, None)],
+                );
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut name = PromptMarkers::beside(&path).into_os_string();
+                    name.push(suffix);
+                    let _ = std::fs::remove_file(name);
+                }
+            } else {
+                let mut store = Store::prepare(
+                    rusqlite::Connection::open(&path).expect("opens"),
+                    Revisions::open(&Revisions::beside(&path)),
+                    PromptMarkers::in_memory(),
+                    environment(),
+                )
+                .expect("makes a journal at the current version");
+                store
+                    .insert_draft(&a_draft(1, Some(0x0A), Some(7)), None, None)
+                    .expect("writes a draft");
+                store
+                    .insert_draft(&a_draft(2, None, None), None, None)
+                    .expect("writes a draft");
+            }
+            assert_eq!(recorded_version(&path), version);
+            assert!(
+                !PromptMarkers::beside(&path).exists(),
+                "version {version}: no store of prompt markers beside the journal yet"
+            );
+            let before = row_counts(&path);
+
+            let store = Store::open(&path, environment()).expect("opens");
+            let side = rusqlite::Connection::open(PromptMarkers::beside(&path))
+                .expect("the store of prompt markers is there");
+            let read = |sql: &str| -> i64 {
+                side.query_row(sql, [], |row| row.get(0))
+                    .expect("reads the store of prompt markers")
+            };
+            assert_eq!(
+                read("SELECT version FROM prompt_markers_schema"),
+                crate::prompt_markers::SCHEMA_VERSION,
+                "version {version}"
+            );
+            assert_eq!(
+                read("SELECT COUNT(*) FROM prompt_markers"),
+                0,
+                "version {version}: the store is made empty"
+            );
+            assert_eq!(
+                read("SELECT through_seq FROM prompt_marker_restart"),
+                0,
+                "version {version}: the fence reads nought"
+            );
+            let after = row_counts(&path);
+            for (table, rows) in &before {
+                assert_eq!(
+                    after
+                        .iter()
+                        .find(|(name, _)| name == table)
+                        .map(|(_, rows)| *rows),
+                    Some(*rows),
+                    "version {version}: the open of the store of markers changes no row of {table}"
+                );
+            }
+            assert_eq!(recorded_version(&path), SCHEMA_VERSION);
+            assert_eq!(revision_of(&store, 1), Some(7), "version {version}");
+            assert_eq!(revision_of(&store, 2), None, "version {version}");
+            assert_eq!(side_rows(&path), 1, "version {version}");
+            drop(store);
+        }
+    }
+
     #[test]
     fn the_step_from_the_column_version_fails_closed_when_the_store_of_revisions_is_closed() {
         let directory = tempfile::tempdir().expect("a temporary directory");
