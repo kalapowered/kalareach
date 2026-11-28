@@ -1,0 +1,90 @@
+{
+  "devices": [
+    {
+      "architecture": "arm64",
+      "deviceId": "00000000-0000-0000-0000-000000000000",
+      "deviceName": "My Mac",
+      "modelName": "Mac",
+      "osBuildNumber": "26B131",
+      "osVersion": "27.2.1",
+      "platform": "macOS"
+    }
+  ],
+  "testNodes": [
+    {
+      "children": [
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "duration": "0.21s",
+                  "durationInSeconds": 0.20621895790100098,
+                  "name": "testAPictureWithNoCodeAndBytesThatAreNoPictureGiveNothing()",
+                  "nodeIdentifier": "QrReaderTests/testAPictureWithNoCodeAndBytesThatAreNoPictureGiveNothing()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/companion-session/CompanionScanTests/QrReaderTests/testAPictureWithNoCodeAndBytesThatAreNoPictureGiveNothing",
+                  "nodeType": "Test Case",
+                  "result": "Passed"
+                },
+                {
+                  "duration": "0.034s",
+                  "durationInSeconds": 0.03370106220245361,
+                  "name": "testTheHostsCodeInvitationReadsBackAsTheFixtureHoldsIt()",
+                  "nodeIdentifier": "QrReaderTests/testTheHostsCodeInvitationReadsBackAsTheFixtureHoldsIt()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/companion-session/CompanionScanTests/QrReaderTests/testTheHostsCodeInvitationReadsBackAsTheFixtureHoldsIt",
+                  "nodeType": "Test Case",
+                  "result": "Passed"
+                },
+                {
+                  "children": [
+                    {
+                      "name": "XCTAssertEqual failed: (\"Optional(\"<the direct invitation's text>\")\") is not equal to (\"Optional(\"a different text\")\")",
+                      "nodeType": "Failure Message",
+                      "sourceLocation": {
+                        "filePath": "apps/companion/native/platform/ios/Session/Tests/CompanionScanTests/QrReaderTests.swift",
+                        "lineNumber": 30
+                      }
+                    }
+                  ],
+                  "duration": "6s",
+                  "durationInSeconds": 6.059345006942749,
+                  "name": "testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt()",
+                  "nodeIdentifier": "QrReaderTests/testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/companion-session/CompanionScanTests/QrReaderTests/testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt",
+                  "nodeType": "Test Case",
+                  "result": "Failed"
+                },
+                {
+                  "duration": "0.023s",
+                  "durationInSeconds": 0.02300393581390381,
+                  "name": "testTheLargestCodeStillReadsWhenThePictureIsBroughtDown()",
+                  "nodeIdentifier": "QrReaderTests/testTheLargestCodeStillReadsWhenThePictureIsBroughtDown()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/companion-session/CompanionScanTests/QrReaderTests/testTheLargestCodeStillReadsWhenThePictureIsBroughtDown",
+                  "nodeType": "Test Case",
+                  "result": "Passed"
+                }
+              ],
+              "name": "QrReaderTests",
+              "nodeIdentifierURL": "test://com.apple.xcode/companion-session/CompanionScanTests/QrReaderTests",
+              "nodeType": "Test Suite",
+              "result": "Failed"
+            }
+          ],
+          "name": "CompanionScanTests",
+          "nodeIdentifierURL": "test://com.apple.xcode/companion-session/CompanionScanTests",
+          "nodeType": "Unit test bundle",
+          "result": "Failed"
+        }
+      ],
+      "name": "companion-session-Package",
+      "nodeType": "Test Plan",
+      "result": "Failed"
+    }
+  ],
+  "testPlanConfigurations": [
+    {
+      "configurationId": "1",
+      "configurationName": "Test Scheme Action"
+    }
+  ]
+}

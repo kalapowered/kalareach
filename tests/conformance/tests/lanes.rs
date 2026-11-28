@@ -3,7 +3,10 @@
 //! `tests/fixtures/lane-results/`, with the machine's name and the simulator's identifier taken
 //! out, pruned to the files of the tree in `tests/fixtures/lanes/`). The `-failing` results are
 //! those of the same tests with one assertion broken, and `ios-xcode-26.3.json` is the iOS result
-//! of the Xcode on a hosted runner.
+//! of the Xcode on a hosted runner. `session-xcode.json` and `session-xcode-failing.json` are the
+//! results of the Swift package's own run on a Mac (`scripts/ios-session-tests.sh`), pruned to the
+//! one test file of the tree, `QrReaderTests.swift`, with the machine's identifiers and path taken
+//! out; the failing one has the first case's assertion broken and its message shortened.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,11 +78,30 @@ fn options(platform: Platform) -> Options {
     }
 }
 
-fn step(platform: Platform) -> Step {
+const ANDROID_STEP: &str = "phones-the-android-application-s-unit-tests";
+const IOS_STEP: &str = "phones-the-ios-application-s-unit-tests";
+const SESSION_STEP: &str = "phones-the-ios-session-package-s-unit-tests";
+
+/// The phones step with the id `id`, as the report runs it on `platform`.
+fn step_named(platform: Platform, id: &str) -> Step {
     core_plan()
         .steps(platform, &phones(), &Values::evidence("/tmp/e"), None)
-        .pop()
-        .expect("a phones step")
+        .into_iter()
+        .find(|step| step.id == id)
+        .unwrap_or_else(|| panic!("the phones step {id}"))
+}
+
+/// The step of the application's unit tests on `platform`: the Android step on Linux, the iOS step
+/// on macOS.
+fn step(platform: Platform) -> Step {
+    step_named(
+        platform,
+        if platform == Platform::Linux {
+            ANDROID_STEP
+        } else {
+            IOS_STEP
+        },
+    )
 }
 
 fn executed(step: Step, exit: i32, cases: Result<Vec<Case>, String>) -> Executed {
@@ -226,6 +248,269 @@ fn a_row_the_ios_lane_ran_reads_passed_from_the_classes_and_cases_that_name_it()
             "bash scripts/ios-unit-tests.sh -- -only-testing:KalaReachNativeTests/VoiceCaptureGateTests/testNothingIsCapturedWithoutAPermit"
         )
     );
+}
+
+/// A row's verdict and counts, or nothing where the report holds no such row.
+fn counted(document: &Document, row: &str) -> Option<(Verdict, usize, usize, usize)> {
+    document.identifiers.get(row).map(|record| {
+        (
+            record.verdict,
+            record.counts.passed,
+            record.counts.failed,
+            record.counts.not_run,
+        )
+    })
+}
+
+/// The cases of `QrReaderTests.swift` and the line of the comment that keys each.
+const QR_CASES: [(&str, usize); 4] = [
+    (
+        "testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt",
+        28,
+    ),
+    ("testTheHostsCodeInvitationReadsBackAsTheFixtureHoldsIt", 35),
+    (
+        "testTheLargestCodeStillReadsWhenThePictureIsBroughtDown",
+        42,
+    ),
+    (
+        "testAPictureWithNoCodeAndBytesThatAreNoPictureGiveNothing",
+        49,
+    ),
+];
+
+/// The iOS application's step and the package's step with recorded results (and the exit status the
+/// tool ended with), in the order the report ran them.
+fn both_xcode_steps(
+    session_first: bool,
+    ios: (i32, Vec<Case>),
+    session: (i32, Vec<Case>),
+) -> Vec<Executed> {
+    let ios = executed(step_named(Platform::MacOs, IOS_STEP), ios.0, Ok(ios.1));
+    let session = executed(
+        step_named(Platform::MacOs, SESSION_STEP),
+        session.0,
+        Ok(session.1),
+    );
+    if session_first {
+        vec![session, ios]
+    } else {
+        vec![ios, session]
+    }
+}
+
+fn order(session_first: bool) -> &'static str {
+    if session_first {
+        "the package's step first"
+    } else {
+        "the application's step first"
+    }
+}
+
+/// With two Xcode steps in one run, each lane reads the results of the step that names it, whichever
+/// of the two ran first: the package's four cases read from the package's step, each with its own
+/// key, result, source and command; the application's rows read from the application's step; a
+/// broken assertion in the package fails its row and the run; and the application's results never
+/// stand in for the package's. Not shown: what the reader does on a hosted machine, since the
+/// results are recorded ones.
+#[test]
+fn each_xcode_lane_reads_the_results_of_its_own_step_whichever_ran_first() {
+    let map = map_of(&fixtures().join("lanes"));
+    assert!(map.problems.is_empty(), "{:?}", map.problems);
+    for session_first in [false, true] {
+        let when = order(session_first);
+        let document = assemble(
+            Platform::MacOs,
+            &map,
+            &both_xcode_steps(
+                session_first,
+                (0, xcode("ios.json")),
+                (0, xcode("session-xcode.json")),
+            ),
+        );
+        assert!(document.passed(), "{when}: {:?}", document.problems);
+        assert_eq!(
+            counted(&document, "KR-REQ-15.34"),
+            Some((Verdict::Passed, 22, 0, 4)),
+            "{when}"
+        );
+        assert_eq!(
+            counted(&document, "KR-REQ-01.16"),
+            Some((Verdict::Passed, 4, 0, 0)),
+            "{when}"
+        );
+        let tests = document
+            .identifiers
+            .get("KR-REQ-01.16")
+            .map_or(&[][..], |record| record.tests.as_slice());
+        for (name, line) in QR_CASES {
+            let found = tests
+                .iter()
+                .find(|test| test.test.ends_with(&format!("QrReaderTests.{name}()")));
+            assert!(found.is_some(), "{when}: no record of {name}: {tests:?}");
+            let record = found.expect("the case's record");
+            assert_eq!(record.outcome, Outcome::Passed, "{when}: {record:?}");
+            assert!(
+                record
+                    .source
+                    .ends_with(&format!("QrReaderTests.swift:{line}")),
+                "{when}: {record:?}"
+            );
+            assert_eq!(
+                record.command.as_deref(),
+                Some(
+                    format!(
+                        "bash scripts/ios-session-tests.sh -- -only-testing:CompanionScanTests/QrReaderTests/{name}"
+                    )
+                    .as_str()
+                ),
+                "{when}"
+            );
+        }
+        // One assertion broken in the package: its row and the run fail, the application's do not.
+        let failing = assemble(
+            Platform::MacOs,
+            &map,
+            &both_xcode_steps(
+                session_first,
+                (0, xcode("ios.json")),
+                (65, xcode("session-xcode-failing.json")),
+            ),
+        );
+        assert!(!failing.passed(), "{when}");
+        assert_eq!(
+            counted(&failing, "KR-REQ-01.16"),
+            Some((Verdict::Failed, 3, 1, 0)),
+            "{when}"
+        );
+        assert_eq!(
+            counted(&failing, "KR-REQ-15.34"),
+            Some((Verdict::Passed, 22, 0, 4)),
+            "{when}"
+        );
+    }
+    // The application's results alone leave the package's keys not run.
+    let alone = assemble(
+        Platform::MacOs,
+        &map,
+        &[executed(
+            step_named(Platform::MacOs, IOS_STEP),
+            0,
+            Ok(xcode("ios.json")),
+        )],
+    );
+    assert_eq!(
+        counted(&alone, "KR-REQ-01.16")
+            .map(|(_, passed, failed, not_run)| (passed, failed, not_run)),
+        Some((0, 0, 4))
+    );
+}
+
+/// A class name that files of both Xcode lanes declare is given, in each step's results, to the file
+/// of that step's own lane: the lanes are told apart by the step that reads them, not by the tool.
+#[test]
+fn a_class_both_xcode_lanes_declare_is_given_to_the_file_of_the_step_that_ran_it() {
+    let mut map = map_of(&fixtures().join("lanes"));
+    map.lane_classes
+        .get_mut("apps/companion/native/ios/Tests/LaunchPlanTests.swift")
+        .expect("the application's file that names no row")
+        .push("QrReaderTests".to_owned());
+    // The application's step reports a case of that class too.
+    let mut ios = xcode("ios.json");
+    ios.push(Case {
+        class: "QrReaderTests".to_owned(),
+        name: "testTheApplicationsOwnCase()".to_owned(),
+        selector: "KalaReachNativeTests/QrReaderTests/testTheApplicationsOwnCase".to_owned(),
+        outcome: LibtestOutcome::Passed,
+        note: None,
+    });
+    for session_first in [false, true] {
+        let when = order(session_first);
+        let document = assemble(
+            Platform::MacOs,
+            &map,
+            &both_xcode_steps(
+                session_first,
+                (0, ios.clone()),
+                (0, xcode("session-xcode.json")),
+            ),
+        );
+        assert!(
+            document.problems.is_empty(),
+            "{when}: {:?}",
+            document.problems
+        );
+        assert!(document.passed(), "{when}");
+        assert_eq!(
+            counted(&document, "KR-REQ-01.16"),
+            Some((Verdict::Passed, 4, 0, 0)),
+            "{when}"
+        );
+        assert_eq!(
+            counted(&document, "KR-REQ-15.34"),
+            Some((Verdict::Passed, 22, 0, 4)),
+            "{when}"
+        );
+    }
+}
+
+/// A case that one Xcode step reports and no file of that step's lane declares is a problem of the
+/// result and is listed among the failures outside any row, although a file of the other lane keys
+/// a case of the same class and name.
+#[test]
+fn a_failure_the_other_xcode_lane_has_a_key_for_is_still_a_failure_of_this_step() {
+    let map = map_of(&fixtures().join("lanes"));
+    let mut ios = xcode("ios.json");
+    ios.push(Case {
+        class: "QrReaderTests".to_owned(),
+        name: "testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt()".to_owned(),
+        selector: "KalaReachNativeTests/QrReaderTests/testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt".to_owned(),
+        outcome: LibtestOutcome::Failed,
+        note: None,
+    });
+    for session_first in [false, true] {
+        let when = order(session_first);
+        let document = assemble(
+            Platform::MacOs,
+            &map,
+            &both_xcode_steps(
+                session_first,
+                (65, ios.clone()),
+                (0, xcode("session-xcode.json")),
+            ),
+        );
+        assert!(!document.passed(), "{when}");
+        assert_eq!(
+            document.problems.len(),
+            1,
+            "{when}: {:?}",
+            document.problems
+        );
+        assert!(
+            document.problems[0].contains("QrReaderTests, which no file of the lane declares"),
+            "{when}: {:?}",
+            document.problems
+        );
+        assert_eq!(
+            document.failures_outside_identifiers.len(),
+            1,
+            "{when}: {:?}",
+            document.failures_outside_identifiers
+        );
+        assert!(
+            document.failures_outside_identifiers[0].contains(
+                "QrReaderTests testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt()"
+            ),
+            "{when}: {:?}",
+            document.failures_outside_identifiers
+        );
+        // The package's own row reads its own results.
+        assert_eq!(
+            counted(&document, "KR-REQ-01.16"),
+            Some((Verdict::Passed, 4, 0, 0)),
+            "{when}"
+        );
+    }
 }
 
 #[test]
@@ -629,7 +914,7 @@ fn a_selection_without_the_phones_group_leaves_the_lane_files_out() {
     );
     assert!(document.identifiers.is_empty());
     let document = assemble(Platform::Linux, &map, &[]);
-    assert_eq!(document.identifiers.len(), 5);
+    assert_eq!(document.identifiers.len(), 6);
 }
 
 #[test]

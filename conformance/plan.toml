@@ -100,6 +100,12 @@ reads = 'xcode'
 
 [[lane]]
 group = 'phones'
+files = 'apps/companion/native/platform/ios/Session/Tests/**'
+reason = '''the iOS session package's unit tests run in the macOS report, with Xcode on the Mac itself'''
+reads = 'xcode'
+
+[[lane]]
+group = 'phones'
 files = 'apps/companion/native/android/android/src/androidTest/kotlin/to/kala/reach/companion/push/PushReceiverInstrumentedTest.kt'
 reason = '''no gate builds or runs the Android push receiver's instrumented cases: `scripts/e2e-push-android-receiver.sh` runs them on the emulator'''
 
@@ -2397,6 +2403,18 @@ reading = 'lane'
 lane = 'xcode'
 output = '{evidence}/conformance/ios.json'
 command = ['bash', 'scripts/ios-unit-tests.sh', '--results={output}']
+
+[[step]]
+id = 'phones-the-ios-session-package-s-unit-tests'
+group = 'phones'
+what = '''the iOS session package's unit tests'''
+platforms = ['macos']
+weight = { macos = 40 }
+weighed = '''one run on a Mac with Xcode 27.2 on 2026-11-29, with a cold build; the first hosted run replaces it'''
+reading = 'lane'
+lane = 'xcode'
+output = '{evidence}/conformance/ios-session.json'
+command = ['bash', 'scripts/ios-session-tests.sh', '--results={output}']
 
 [[ignored_run]]
 package = 'kr-shell-integration'
