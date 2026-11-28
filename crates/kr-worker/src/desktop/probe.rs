@@ -865,7 +865,6 @@ fn report_timed(
     facilities: &dyn Facilities,
     seams: &Seams<'_>,
 ) -> Vec<CapabilityRecord> {
-    let observed_at_ms = kr_ipc::now_ms();
     let first = seams.first.clone();
     let profile = first.desktop.worker_profile;
     let mut stopped = false;
@@ -940,13 +939,15 @@ fn report_timed(
                     }
                 }
             };
+            // The time of this check: it has ended, so a person who reads "passed at <time>" reads
+            // when this one passed, and not when the run began.
             record(
                 &ran,
                 &operation.route,
                 subject,
                 profile,
                 revision,
-                observed_at_ms,
+                kr_ipc::now_ms(),
                 identity,
             )
         } else {
@@ -974,7 +975,7 @@ fn report_timed(
                 subject,
                 profile,
                 revision,
-                observed_at_ms,
+                kr_ipc::now_ms(),
                 None,
             )
         };
@@ -3994,6 +3995,73 @@ mod tests {
         assert_eq!(
             state(capabilities::AUTHORISED_FILE_READ),
             CapabilityState::QualifiedAvailable
+        );
+    }
+
+    /// A stand-in whose every check ends only after the clock has moved on from where it began,
+    /// and that notes when each one ended.
+    #[derive(Default)]
+    struct Ending(std::sync::Mutex<Vec<(Check, u64)>>);
+
+    impl Facilities for Ending {
+        fn perform(&self, check: Check, _plan: &Plan, _setting: &Setting<'_>) -> Ran {
+            let began = kr_ipc::now_ms().get();
+            while kr_ipc::now_ms().get() <= began {
+                std::hint::spin_loop();
+            }
+            self.0
+                .lock()
+                .expect("the notes")
+                .push((check, kr_ipc::now_ms().get()));
+            ran(
+                check,
+                Outcome::Performed {
+                    detail: Sentence::new().stated("done"),
+                },
+            )
+        }
+    }
+
+    /// KR-REQ-11.17: each record carries the time its own check ended, so that a person who reads
+    /// "passed at <time>" reads the time of that check and not the time the run began. Two checks
+    /// that act on the desktop and one that does not, so both ways a record is made are read.
+    #[test]
+    fn each_record_is_stamped_when_its_own_check_ends() {
+        let facilities = Ending::default();
+        let checks = [
+            Check::ScreenImage,
+            Check::AuthorisedFileRead,
+            Check::AccessibleElement,
+        ];
+        let records = report(
+            &checks,
+            &subject(),
+            &desktop(),
+            revision(),
+            &Plan::in_directory("."),
+            &facilities,
+        );
+        assert_eq!(records.len(), checks.len(), "one record per check");
+        let ended = facilities.0.lock().expect("the notes");
+        let mut stamps = Vec::new();
+        for (check, end) in ended.iter() {
+            let record = records
+                .iter()
+                .find(|record| record.capability.as_str() == check.capability())
+                .unwrap_or_else(|| panic!("a record for {check:?}"));
+            assert!(
+                record.observed_at_ms.get() >= *end,
+                "{check:?} ended at {end} and its record says {}",
+                record.observed_at_ms.get()
+            );
+            stamps.push(record.observed_at_ms.get());
+        }
+        stamps.sort_unstable();
+        stamps.dedup();
+        assert_eq!(
+            stamps.len(),
+            checks.len(),
+            "each check ended after the one before it, so each record has a time of its own"
         );
     }
 
