@@ -1217,11 +1217,16 @@ fn read_tree(
     })
 }
 
-/// Whether only a test build reads the file `name` (a path from the tree) of `read`.
-fn test_only(read: &BTreeMap<String, bool>, name: &str) -> bool {
-    *read
-        .get(name)
-        .unwrap_or_else(|| panic!("{name} is not read: {read:?}"))
+/// The class of the file `name` (a path from the tree) in a scan: `Some(true)` when only a test build
+/// reads it, `Some(false)` when a product build does, `None` when the scan does not read it, and the
+/// scan's own error when it failed.
+fn class(
+    read: &Result<BTreeMap<String, bool>, String>,
+    name: &str,
+) -> Result<Option<bool>, String> {
+    read.as_ref()
+        .map(|files| files.get(name).copied())
+        .map_err(Clone::clone)
 }
 
 /// A plain module is looked up by the compiler's rule and in no other place: a root and a file that a
@@ -1239,15 +1244,16 @@ fn a_plain_module_is_looked_up_in_the_one_folder_that_the_compiler_names() {
         ],
         &["src/lib.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(test_only(&read, "src/x.rs"));
-    assert!(
-        test_only(&read, "src/x/y.rs"),
+    );
+    assert_eq!(class(&read, "src/x.rs"), Ok(Some(true)));
+    assert_eq!(
+        class(&read, "src/x/y.rs"),
+        Ok(Some(true)),
         "x.rs names y in the folder x"
     );
-    assert!(
-        !test_only(&read, "src/y.rs"),
+    assert_eq!(
+        class(&read, "src/y.rs"),
+        Ok(Some(false)),
         "no declaration names the file beside x.rs"
     );
     let error = read_tree(
@@ -1273,14 +1279,15 @@ fn a_plain_module_is_looked_up_in_the_one_folder_that_the_compiler_names() {
         ],
         &["src/app.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(
-        test_only(&read, "src/z.rs"),
+    );
+    assert_eq!(
+        class(&read, "src/z.rs"),
+        Ok(Some(true)),
         "a root names z in its own folder"
     );
-    assert!(
-        !test_only(&read, "src/app/z.rs"),
+    assert_eq!(
+        class(&read, "src/app/z.rs"),
+        Ok(Some(false)),
         "no declaration names the file in a folder of the root's name"
     );
     // A binary root, in a file and in a folder of its own.
@@ -1296,12 +1303,11 @@ fn a_plain_module_is_looked_up_in_the_one_folder_that_the_compiler_names() {
         ],
         &["src/lib.rs", "src/bin/tool.rs", "src/bin/other/main.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(test_only(&read, "src/bin/helper.rs"));
-    assert!(!test_only(&read, "src/bin/tool/helper.rs"));
-    assert!(test_only(&read, "src/bin/other/part.rs"));
-    assert!(!test_only(&read, "src/bin/other/main/part.rs"));
+    );
+    assert_eq!(class(&read, "src/bin/helper.rs"), Ok(Some(true)));
+    assert_eq!(class(&read, "src/bin/tool/helper.rs"), Ok(Some(false)));
+    assert_eq!(class(&read, "src/bin/other/part.rs"), Ok(Some(true)));
+    assert_eq!(class(&read, "src/bin/other/main/part.rs"), Ok(Some(false)));
     // A file that a `path` attribute names, outside the folders read whole, has its modules in its
     // own folder; a folder of its name is not looked in.
     let ext = [
@@ -1310,10 +1316,10 @@ fn a_plain_module_is_looked_up_in_the_one_folder_that_the_compiler_names() {
         ("ext/leaf.rs", ""),
         ("ext/side/leaf.rs", ""),
     ];
-    let read = read_tree(&ext, &["src/lib.rs"], &["src"]).expect("the tree is read");
-    assert!(!test_only(&read, "ext/side.rs"));
-    assert!(test_only(&read, "ext/leaf.rs"));
-    assert!(!read.contains_key("ext/side/leaf.rs"), "{read:?}");
+    let read = read_tree(&ext, &["src/lib.rs"], &["src"]);
+    assert_eq!(class(&read, "ext/side.rs"), Ok(Some(false)));
+    assert_eq!(class(&read, "ext/leaf.rs"), Ok(Some(true)));
+    assert_eq!(class(&read, "ext/side/leaf.rs"), Ok(None));
     let error = read_tree(
         &[
             ("src/lib.rs", "#[path = \"../ext/side.rs\"] mod side;"),
@@ -1333,9 +1339,8 @@ fn a_plain_module_is_looked_up_in_the_one_folder_that_the_compiler_names() {
         ],
         &["src/lib.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(!test_only(&read, "src/outer/inner.rs"));
+    );
+    assert_eq!(class(&read, "src/outer/inner.rs"), Ok(Some(false)));
     let read = read_tree(
         &[
             ("src/lib.rs", "#[cfg(test)] mod x;"),
@@ -1344,9 +1349,8 @@ fn a_plain_module_is_looked_up_in_the_one_folder_that_the_compiler_names() {
         ],
         &["src/lib.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(test_only(&read, "src/x/outer/inner.rs"));
+    );
+    assert_eq!(class(&read, "src/x/outer/inner.rs"), Ok(Some(true)));
     // `x.rs` and `x/mod.rs` together are not one file.
     let error = read_tree(
         &[
@@ -1379,9 +1383,8 @@ fn a_file_is_read_as_product_code_unless_every_route_to_it_is_test_code() {
         ],
         &["src/lib.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(!test_only(&read, "src/live.rs"));
+    );
+    assert_eq!(class(&read, "src/live.rs"), Ok(Some(false)));
     // Only test routes: the file is test-only.
     let read = read_tree(
         &[
@@ -1393,9 +1396,8 @@ fn a_file_is_read_as_product_code_unless_every_route_to_it_is_test_code() {
         ],
         &["src/lib.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(test_only(&read, "src/live.rs"));
+    );
+    assert_eq!(class(&read, "src/live.rs"), Ok(Some(true)));
     // A file in a folder read whole that no declaration names is product code, and a child of a
     // test-only file is test-only.
     let read = read_tree(
@@ -1407,11 +1409,10 @@ fn a_file_is_read_as_product_code_unless_every_route_to_it_is_test_code() {
         ],
         &["src/lib.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(!test_only(&read, "src/stray.rs"));
-    assert!(test_only(&read, "src/tests.rs"));
-    assert!(test_only(&read, "src/tests/nested.rs"));
+    );
+    assert_eq!(class(&read, "src/stray.rs"), Ok(Some(false)));
+    assert_eq!(class(&read, "src/tests.rs"), Ok(Some(true)));
+    assert_eq!(class(&read, "src/tests/nested.rs"), Ok(Some(true)));
     // A root whose name does not end in `.rs` is read, and so is a file that a `path` attribute names
     // inside a folder read whole.
     let read = read_tree(
@@ -1423,11 +1424,10 @@ fn a_file_is_read_as_product_code_unless_every_route_to_it_is_test_code() {
         ],
         &["src/root.inc", "src/lib.rs"],
         &["src"],
-    )
-    .expect("the tree is read");
-    assert!(!test_only(&read, "src/root.inc"));
-    assert!(!test_only(&read, "src/child.rs"));
-    assert!(!test_only(&read, "src/side.inc"));
+    );
+    assert_eq!(class(&read, "src/root.inc"), Ok(Some(false)));
+    assert_eq!(class(&read, "src/child.rs"), Ok(Some(false)));
+    assert_eq!(class(&read, "src/side.inc"), Ok(Some(false)));
     // A `path` that names no file fails, by the name that it holds.
     let error = read_tree(
         &[("src/lib.rs", "#[path = \"absent.inc\"] mod side;")],
@@ -1874,6 +1874,15 @@ fn the_reader_refuses_each_text_it_cannot_read_and_reads_each_form_of_the_lexer(
             source_scan::read_tokens(&text).map(|tokens| tokens.len()),
             Err(reason),
             "`{text}`"
+        );
+    }
+    // A text that lexes and does not parse as a Rust file is an error of its own, never an empty
+    // reading.
+    for text in ["fn a() { extern(1); }", "let x = ;", "fn a() { 1 + }"] {
+        let error = source_scan::read_file(text).expect_err(text);
+        assert!(
+            error.starts_with(source_scan::NOT_PARSED),
+            "`{text}`: {error}"
         );
     }
     // A group that has no visible bracket is refused too; source text never makes one, so the
