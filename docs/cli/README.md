@@ -3286,17 +3286,25 @@ it asks for a terminal outside every session and a typed word, refuses on a host
 package manager installed and on Windows, and installs no timer. `--policy manual` takes the
 section out and asks for neither.
 
-`kr host update --automatic` is the update that a scheduler of the owner's own runs. It reads the
-document first and does nothing, with exit 0 and the reason said, unless the policy is `automatic`.
-It then takes only a release that carries the root this host holds, lists
-every public major the current release lists, and is above the release this host rolled back from.
-Exit 0: switched, already current, the policy is manual, another update is running, this `kr` is
-not the current release's, the update waits (it exits 9 when a person runs it), the channel could
-not be reached or its metadata has expired. Exit 1: a release the guard refuses, a release that is
-not what the channel signed, metadata the held root did not sign or that is older than before, a
-channel whose root has moved on, a document that cannot be used, a Windows host, and a host whose
-releases a package manager installed. Each run appends one line to `automatic-update.log` in the
-store. See `docs/host/updates.md`, "Updating from a channel".
+`kr host update --automatic` is the automatic form of the update, for a scheduler of the owner's
+own to run: this release installs no timer and no scheduler. It reads the document first and does
+nothing, with exit 0 and the reason said, unless the policy is `automatic`; a manual policy ends
+the run that way on every host, a Windows host and one whose releases a package manager installed
+among them. A `kr` that a package manager put on the search path runs it as the `kr` of the release
+that is current, without admitting its own release first. It then takes only a release that
+carries the root this host holds, lists every public major the current release lists, and is above
+the release this host rolled back from. Exit 0: switched, already current, the policy is manual,
+another update is running, this `kr` is not the current release's, the update waits (it exits 9
+when a person runs it), the channel could not be reached, its metadata has expired or this host's
+clock is behind the last read of it. Exit 1: a release the guard refuses, a release that is not
+what the channel signed or not the one its entry lists, metadata the held root did not sign, that
+is older than before or that is longer than allowed, a channel whose root has moved on, a proxy
+that asks for a login, a disk with no room for the release, a release over 2 GiB, a record of the
+channel or a manifest of the release rolled back from that cannot be read, a document that cannot
+be used (`kr doctor` shows why), and, where the policy is `automatic`, a Windows host or one whose
+releases a package manager installed. A failure that the update has an exit of its own for keeps
+it: 2 and 3. Each run appends one line to `automatic-update.log` in the store. See
+`docs/host/updates.md`, "Updating from a channel".
 
 An environment whose daemon has not run since an earlier schema step does not stop an update: the
 update brings its registry forward before it classes it, and says so. An environment that is no

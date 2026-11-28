@@ -14048,10 +14048,10 @@ export interface NetworkSelection {
    * connection, relay latency probe, captive-portal check (not sent while this host holds a
    * login for the proxy) and Pkarr servers, the rendezvous, delivery and webhooks, mail submission (a `CONNECT` tunnel to the mail server), the
    * managed voice broker and account service, uploads of backups to the managed storage
-   * service, the authority feed, the model's files, and plugin repositories. Nothing on that
-   * list goes around it, so an address it cannot reach fails, and a daemon that started over
-   * a document it could not use sends nothing through these routes until it starts again
-   * over one it can. The host's own name lookups, the endpoint's direct paths, its QUIC
+   * service, the authority feed, the model's files, plugin repositories, and the metadata
+   * and releases of an update channel. Nothing on that list goes around it, so an address it
+   * cannot reach fails, and a daemon that started over a document it could not use sends
+   * nothing through these routes until it starts again over one it can. The host's own name lookups, the endpoint's direct paths, its QUIC
    * address discovery (which connects directly to the relays over UDP to learn this host's
    * public address) and port mapper, local discovery and the Mainline DHT where those are
    * selected, and the Git operations an owner asks for do not use it. It is this machine's
