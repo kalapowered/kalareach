@@ -52,6 +52,17 @@ use crate::lease::LeaseDesk;
 /// How long a pasted invitation is held before it is dropped unused.
 pub const HELD_FOR: Duration = Duration::from_secs(5 * 60);
 
+/// What a start, the start of a held invitation and a change of the service are refused with while
+/// the owner of a stop still waits for the attempt to end.
+const NOT_ENDED: &str = "the attempt has not ended yet";
+
+/// What a stop answers when the attempt ended but the clear of what it stored did not finish.
+const UNCONFIRMED: &str =
+    "the attempt ended, but this computer could not confirm that what it stored is cleared";
+
+/// What a stop answers when the application stopped before the attempt could be ended.
+const UNENDED: &str = "the application stopped before the attempt could be ended";
+
 /// The directory of this computer's tries with each code, under the application's data directory.
 pub const BUDGET_DIRECTORY: &str = "pairing-budget";
 
@@ -158,54 +169,95 @@ impl Held {
     }
 }
 
-/// The attempt on this computer: the task that runs it, and how many stops are ending one.
+/// The attempt on this computer: the task that runs it, and the owner that is ending it.
 #[derive(Default)]
 struct Running {
     task: Option<tauri::async_runtime::JoinHandle<()>>,
-    /// The stops that have taken hold of the attempt and have not yet cleared what it stored. A
-    /// start is refused until none is left, because an attempt admitted before then would lose its
-    /// file and its state to the stop. A count, not a flag, because two stops can overlap.
-    stopping: usize,
+    /// The owner that ends the attempt, and the outcome it tells when it is done. It is set in the
+    /// hold that takes `task` and cleared by the owner's guard once the stored file is cleared and
+    /// the state is reset, so no instant has the task taken, this unset and the old task able to
+    /// write. A start is refused while it is set, because an attempt admitted before then would
+    /// lose its file and its state to the owner.
+    ending: Option<watch::Receiver<Option<Ended>>>,
 }
 
 impl Running {
-    /// Whether an attempt runs, or a stop is still ending one.
-    fn is_busy(&self) -> bool {
-        self.stopping > 0
-            || self
-                .task
-                .as_ref()
-                .is_some_and(|task| !task.inner().is_finished())
-    }
-}
-
-/// One stop in flight. It is counted in the record from its first step to its end. When it is
-/// dropped while it still waits, it hands the aborted task back to the record, so that a start
-/// still finds that attempt running and a later stop still waits for it.
-struct Stopping<'a> {
-    running: &'a Mutex<Running>,
-    task: Option<tauri::async_runtime::JoinHandle<()>>,
-}
-
-impl<'a> Stopping<'a> {
-    fn begin(running: &'a Mutex<Running>) -> Self {
-        let mut record = lock(running);
-        record.stopping += 1;
-        let task = record.task.take();
-        drop(record);
-        Self { running, task }
-    }
-}
-
-impl Drop for Stopping<'_> {
-    fn drop(&mut self) {
-        let mut record = lock(self.running);
-        record.stopping -= 1;
-        if let Some(task) = self.task.take()
-            && !task.inner().is_finished()
-        {
-            record.task = Some(task);
+    /// Why a start, or a change of the service, is refused now: the owner of a stop still waits
+    /// for the attempt to end, or `running_words` when an attempt runs. `None` when neither does.
+    fn refusal(&self, running_words: &'static str) -> Option<CommandError> {
+        if self.ending.is_some() {
+            return Some(CommandError::refused(NOT_ENDED));
         }
+        self.task
+            .as_ref()
+            .is_some_and(|task| !task.inner().is_finished())
+            .then(|| CommandError::refused(running_words))
+    }
+}
+
+/// How the owner's work ended, told to every stop that waits for it.
+#[derive(Clone)]
+enum Ended {
+    /// The attempt's task ended, what it stored is cleared and the state is reset.
+    Cleared,
+    /// The task ended and the records refused to clear what it stored.
+    Refused(CommandError),
+    /// The task ended but the owner stopped before it knew whether the clear was done.
+    Unconfirmed,
+    /// The owner stopped before the task was known to have ended.
+    Unended,
+}
+
+/// The one owner of an attempt's end. It awaits the aborted task, clears what the attempt stored,
+/// resets the state, releases the mark and tells the stops that wait. When it is dropped before it
+/// has an outcome (a panic, or a runtime that closes) its guard does the rest.
+struct Ending {
+    device: Arc<Device>,
+    told: watch::Sender<Option<Ended>>,
+    outcome: Option<Ended>,
+    /// Whether the attempt's task is known to have ended.
+    ended: bool,
+}
+
+impl Ending {
+    /// Ends the attempt: no bound on the wait for `task`, because an abort acts only when the task
+    /// yields, and a task inside a blocking call cannot be ended; the mark stays until it is.
+    async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+        self.ended = true;
+        // Inline, as the records' other writes are: the mark stands until this has returned or
+        // unwound, so no clear can be queued behind a mark that was released.
+        self.outcome = Some(match self.device.pairing.hosts.clear_attempt() {
+            Ok(()) => Ended::Cleared,
+            Err(failure) => Ended::Refused(failed(&failure)),
+        });
+        self.device.progress.send_replace(AttemptState::Idle);
+        let device = Arc::clone(&self.device);
+        drop(self);
+        // Lets what the release woke run first. On the usual path the stop's wake sits in this
+        // worker's LIFO slot and runs before the notice; with the slot off, the budget spent or a
+        // maintenance tick it may not, and nothing here depends on the order: the mark is already
+        // released and the outcome told.
+        tokio::task::yield_now().await;
+        (device.changed)();
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let outcome = self.outcome.take().unwrap_or_else(|| {
+            if self.ended {
+                self.device.progress.send_replace(AttemptState::Idle);
+                Ended::Unconfirmed
+            } else {
+                Ended::Unended
+            }
+        });
+        lock(&self.device.running).ending = None;
+        // An answer always follows the release.
+        self.told.send_replace(Some(outcome));
     }
 }
 
@@ -659,10 +711,9 @@ impl Device {
     /// Returns `INVALID_ARGUMENT` for anything that is not an HTTPS origin, and a refusal while an
     /// attempt runs, because the origin is part of what a code is proved against.
     pub fn set_origin(&self, typed: &str) -> Result<OriginView> {
-        if self.attempt_running() {
-            return Err(CommandError::refused(
-                "the service cannot change while an attempt is running",
-            ));
+        if let Some(refusal) = self.refusal("the service cannot change while an attempt is running")
+        {
+            return Err(refusal);
         }
         let trimmed = typed.trim();
         let trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
@@ -835,8 +886,8 @@ impl Device {
     ///
     /// Returns a refusal when no invitation is held, it is too old, or another attempt runs.
     pub fn start_held(self: &Arc<Self>) -> Result<()> {
-        if self.attempt_running() {
-            return Err(CommandError::refused("an attempt is already running"));
+        if let Some(refusal) = self.refusal("an attempt is already running") {
+            return Err(refusal);
         }
         let held = lock(&self.held)
             .take()
@@ -857,31 +908,72 @@ impl Device {
     /// Ends the attempt on this computer, drops a held invitation, and returns the screen to its
     /// start. A host keeps its side of an attempt until it expires or its owner declines it.
     ///
-    /// A start, and a change of the service, are refused from the first step of a stop to its end,
-    /// as they are while the attempt runs: until then the attempt has not ended, and one admitted
-    /// in that time would lose to the stop's last steps what it stored and its state.
+    /// The first stop takes the attempt's task, aborts it and hands it to one owner, which ends the
+    /// attempt and tells its outcome; a stop only waits for that outcome, and holds no worker while
+    /// it waits. There is no time bound: an abort acts only when the task yields, so a task inside a
+    /// blocking call ends only when that call returns, and the stop does not answer before. A stop
+    /// whose caller gives up its wait changes nothing; a second stop joins the owner. A start, and a
+    /// change of the service, are refused from the first step of a stop until the owner has cleared
+    /// what the attempt stored: one admitted in that time would lose its file and its state to the
+    /// owner. A stop that has answered `Ok` is a barrier against the old attempt's writes; one that
+    /// has not answered is not.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's own words when the stored attempt could not be cleared, and a failure
+    /// when the application ended the owner before it finished. The attempt's task has ended in
+    /// the first case and in the second one that follows its end; a file that stays is resumed at
+    /// the next launch.
     pub async fn stop(self: &Arc<Self>) -> Result<()> {
         // An intake still waiting must hold nothing once this has ended what is held.
         self.void_intakes();
         // What is held now is what the stop is ending. An invitation that a newer intake holds
         // while the stop waits is that intake's own.
         *lock(&self.held) = None;
-        let mut stopping = Stopping::begin(&self.running);
-        if let Some(task) = stopping.task.as_mut() {
-            task.abort();
-            // Once the task has ended nothing more of the attempt is written, so the record of
-            // it can go.
-            let _ = task.await;
+        let mut over = self.end_attempt();
+        // The one wait. The outcome is cloned out of the channel's guard in the same expression:
+        // the guard is not `Send` and must not be held across a later wait.
+        let told = over
+            .wait_for(Option::is_some)
+            .await
+            .map(|told| (*told).clone());
+        match told {
+            Ok(Some(Ended::Cleared)) => Ok(()),
+            Ok(Some(Ended::Refused(refusal))) => Err(refusal),
+            Ok(Some(Ended::Unconfirmed)) => Err(CommandError::local_failure(UNCONFIRMED)),
+            Ok(Some(Ended::Unended) | None) | Err(_) => Err(CommandError::local_failure(UNENDED)),
         }
-        let _ = self.pairing.hosts.clear_attempt();
-        self.progress.send_replace(AttemptState::Idle);
-        drop(stopping);
-        (self.changed)();
-        Ok(())
     }
 
-    fn attempt_running(&self) -> bool {
-        lock(&self.running).is_busy()
+    /// Takes the attempt's task, aborts it and gives it to a new owner, or joins the owner that
+    /// already ends it. Under one hold of the running record, so the task is taken and the mark set
+    /// at the same instant; the owner is made before it is spawned, so a stop dropped before its
+    /// first poll still leaves a guard that tells an outcome.
+    fn end_attempt(self: &Arc<Self>) -> watch::Receiver<Option<Ended>> {
+        let mut running = lock(&self.running);
+        if let Some(over) = &running.ending {
+            return over.clone();
+        }
+        let task = running.task.take();
+        if let Some(task) = &task {
+            task.abort();
+        }
+        let (told, over) = watch::channel(None);
+        running.ending = Some(over.clone());
+        drop(running);
+        let ending = Ending {
+            device: Arc::clone(self),
+            told,
+            outcome: None,
+            ended: false,
+        };
+        tauri::async_runtime::spawn(ending.run(task));
+        over
+    }
+
+    /// Why a start, or a change of the service, is refused now, when it is.
+    fn refusal(&self, running_words: &'static str) -> Option<CommandError> {
+        lock(&self.running).refusal(running_words)
     }
 
     /// What a person is shown of the held invitation, dropping it once it is too old.
@@ -893,15 +985,15 @@ impl Device {
         held.as_ref().map(|held| held.invitation.summary())
     }
 
-    /// Runs one attempt, unless another is running or a stop is still ending one.
+    /// Runs one attempt, unless another is running or the owner of a stop is still ending one.
     fn run<F, Attempt>(self: &Arc<Self>, attempt: F) -> Result<()>
     where
         F: FnOnce(Arc<Pairing>, watch::Sender<AttemptState>) -> Attempt + Send + 'static,
         Attempt: Future<Output = ()> + Send + 'static,
     {
         let mut running = lock(&self.running);
-        if running.is_busy() {
-            return Err(CommandError::refused("an attempt is already running"));
+        if let Some(refusal) = running.refusal("an attempt is already running") {
+            return Err(refusal);
         }
         // What an intake still waiting would hold is no longer wanted: an attempt has begun, and an
         // invitation held beside it is not the one this attempt uses.
