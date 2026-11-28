@@ -7074,6 +7074,79 @@ async fn a_prompt_that_cannot_be_read_back_whole_is_refused_and_replaces_the_dra
     );
 }
 
+/// KR-REQ-15.21: a read-back holds the text whole or the composition is refused, and the text that
+/// would be read back never reads as a confirmation to send: a prompt that is itself a send, with
+/// or without the session, with or without a yes, is refused and held nowhere, and still drops the
+/// draft before it. A prompt that only uses the words is read back whole.
+#[tokio::test]
+async fn a_prompt_that_reads_as_a_send_confirmation_is_refused_and_replaces_the_draft() {
+    let (fixture, voice_session_id) = with_a_draft().await;
+
+    for (name, offset, body) in [
+        ("plain", 3_000, "send it to session 2"),
+        ("affirmed", 5_000, "Yes, send the draft to session one."),
+        ("polite", 7_000, "submit the prompt to session 1, please"),
+        ("unnamed", 9_000, "send it"),
+    ] {
+        let id = u8::try_from(offset / 1_000).expect("a small id");
+        let result = deliver(
+            &fixture,
+            &says(
+                voice_session_id,
+                name,
+                offset,
+                &format!("tell session 1 to {body}"),
+            ),
+            id,
+            NOW,
+        )
+        .await;
+        let (reason, message) = refusal(&result.outcome);
+        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        assert!(
+            !message.contains(body),
+            "{name}: a refusal never quotes the text"
+        );
+        // The draft it replaced is gone, and nothing was held for it.
+        let confirmed = deliver(
+            &fixture,
+            &says(
+                voice_session_id,
+                &format!("confirm-{name}"),
+                confirm_at(offset, "fix the build", 0),
+                "send it to session 1",
+            ),
+            id + 10,
+            NOW + 20_000,
+        )
+        .await;
+        let (reason, message) = refusal(&confirmed.outcome);
+        assert_eq!(reason, VoiceRefusal::NotUnderstood, "{name}");
+        assert!(message.contains("no prompt held"), "{name}: {message}");
+    }
+
+    // The words of a send, inside a prompt that says more, are a prompt like any other.
+    let report = "send the report to session 2 and say it is late";
+    let told = deliver(
+        &fixture,
+        &says(
+            voice_session_id,
+            "report",
+            11_000,
+            &format!("tell session 1 to {report}"),
+        ),
+        11,
+        NOW,
+    )
+    .await;
+    assert_eq!(performed(&told.outcome), read_back(report));
+    assert_eq!(
+        asked(&fixture),
+        vec![VoiceAction::ComposePrompt, VoiceAction::ComposePrompt],
+        "no refused composition reached the host, and nothing was sent"
+    );
+}
+
 /// KR-REQ-15.21: a confirmation that names the session the draft was composed for, said after its
 /// read-back, sends that draft: one proposal carrying the text that was read back and the target
 /// the host gave at composition, bound into the plan. The draft is gone, so a second confirmation

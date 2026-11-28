@@ -630,6 +630,22 @@ fn confirmation(words: &[&str]) -> Result<Option<u64>, Misread> {
     }
 }
 
+/// Whether `text`, said whole, reads as a confirmation to send the composed prompt: with a session
+/// named or without one.
+///
+/// A prompt that reads so is refused where it is composed, because the model reads it aloud and
+/// a person who answers with the same words would have spoken a confirmation of a prompt they only
+/// heard. Whether the words were asked as a question does not matter here, nor a trailing "please".
+pub(crate) fn reads_as_confirmation(text: &str) -> bool {
+    let said = words_of(text);
+    let all: Vec<&str> = said.words.iter().map(String::as_str).collect();
+    let (words, _) = without_politeness(&all);
+    matches!(
+        confirmation(words),
+        Ok(Some(_)) | Err(Misread::NoDestination)
+    )
+}
+
 /// The number the words begin with, and how many words it took, when they begin with one.
 fn number_of(words: &[&str]) -> Option<(u64, usize)> {
     let first = *words.first()?;

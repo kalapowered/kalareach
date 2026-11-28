@@ -76,6 +76,7 @@ use crate::grant::{
 };
 use crate::interpret::{
     DelegationInterpreter, GrammarInterpreter, Misread, PromptBody, VerifiedApprovalAnswer,
+    reads_as_confirmation,
 };
 
 /// What a person is told when this host has no voice service to broker a call through.
@@ -2699,7 +2700,8 @@ impl Coordinator {
     /// comes to a draft, and one that is not later than the newest is refused and changes nothing.
     /// The read-back is never cut and never redacted, because a cut read-back is not the text
     /// that would be sent: a prompt too long to read back whole, or one the secret patterns would
-    /// change, is refused.
+    /// change, is refused. So is a prompt that itself reads as a confirmation to send, which the
+    /// model would speak and a person might repeat.
     async fn begin_composing(
         &self,
         device_id: DeviceId,
@@ -2744,7 +2746,8 @@ impl Coordinator {
         let readback = readback(number, text.as_str());
         let too_long = readback.len() > READBACK_BYTES;
         let secret = self.patterns.strip(&readback).1 > 0;
-        if too_long || secret {
+        let sends = reads_as_confirmation(text.as_str());
+        if too_long || secret || sends {
             self.state
                 .lock()
                 .expect("the coordinator's state")
@@ -2757,6 +2760,10 @@ impl Coordinator {
                         "that prompt is too long to read back whole: with its framing it takes \
                          at most {READBACK_BYTES} bytes. Say a shorter one, or several."
                     )
+                } else if sends {
+                    "that prompt reads as a confirmation to send, so reading it back could be \
+                     taken for one. Say it in other words."
+                        .to_owned()
                 } else {
                     "that prompt holds something that looks like a secret, which is not read back \
                      or held. Say it without it."
