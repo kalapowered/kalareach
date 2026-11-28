@@ -6989,6 +6989,11 @@ async fn composing_a_prompt_reads_it_back_whole_and_sends_nothing() {
             .interpret(&said(performed(&result.outcome)))
             .is_err()
     );
+    // The words round the text hold nothing a person says to send or to confirm.
+    let frame = read_back("").to_lowercase();
+    for word in ["send", "submit", "confirm", "yes", "okay"] {
+        assert!(!frame.contains(word), "the frame holds {word:?}: {frame}");
+    }
     // Nothing a log line or a panic prints carries what was said.
     let printed = format!(
         "{proposals:?} {:?} {:?}",
