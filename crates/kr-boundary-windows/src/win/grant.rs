@@ -127,9 +127,9 @@ struct Granting<'a> {
 
 /// Grants the held tree to the invocation's group: an entry for the group on the tree's root and on
 /// every object below it, each object's `Grant` row written before its change and `GrantComplete`
-/// after the last. The slot's guard is the proof that the caller took the tree's slot before it
-/// admitted the tree. A refusal after some objects were changed leaves their rows in the journal,
-/// which say what a release must undo.
+/// after the last. The caller must take the tree's slot before it admits the tree; `grant` takes the
+/// slot's guard as an argument and does not check that it is the tree's. A refusal after some
+/// objects were changed leaves their rows in the journal, which say what a release must undo.
 ///
 /// # Errors
 ///

@@ -83,8 +83,8 @@ pub enum Role {
 /// of the hold; the folders that hold them are here too, so that none can add a name to one. The
 /// roles cover only the objects that are there when the group's entry is added: the Git folder's
 /// own entry lets the group make a `hooks` or `info` folder that is absent, and the new folder
-/// takes that entry; the hold's end check reports it. A role that is not here gets
-/// [`Reach::Modify`]. This is the one place that says which.
+/// takes that entry; the hold's end check reports what the group makes in it. A role that is not
+/// here gets [`Reach::Modify`]. This is the one place that says which.
 pub const READ_ONLY_ROLES: [Role; 4] = [
     Role::Configuration,
     Role::Hooks,
