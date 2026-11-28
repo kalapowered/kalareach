@@ -224,7 +224,7 @@ impl Journal {
                 if row.cursor > previous.saturating_add(1) && open.is_none() {
                     open = Some(previous + 1);
                 }
-                let read = classify(row, &mut token).map_err(failed)?;
+                let read = read_scanned(row, &mut token).map_err(failed)?;
                 if matches!(read, Row::Unreadable) {
                     open.get_or_insert(row.cursor);
                 } else {
@@ -285,7 +285,7 @@ impl Journal {
 ///
 /// A value this build cannot decode makes a row unreadable and never a fault of the journal: the
 /// reader may be a connection that has no health to note it in, and a gap states it.
-fn classify(row: &Scanned, token: &mut rusqlite::CachedStatement<'_>) -> rusqlite::Result<Row> {
+fn read_scanned(row: &Scanned, token: &mut rusqlite::CachedStatement<'_>) -> rusqlite::Result<Row> {
     if !matches!(row.detail.as_str(), "unknown" | "applied" | "refused") {
         return Ok(Row::Skipped);
     }
