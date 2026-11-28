@@ -1152,9 +1152,14 @@ mod tests {
     /// two parts, with `held` besides. The fillers sort after the capability's name, which
     /// therefore falls in the first part.
     fn environment_of_two_parts(held: &[&str]) -> Vec<(String, String)> {
+        environment_of(PART_NAMES + 2, held)
+    }
+
+    /// A search path, `padding` further exported names and `held` besides, so that the exported
+    /// names fill as many parts as the padding asks for.
+    fn environment_of(padding: usize, held: &[&str]) -> Vec<(String, String)> {
         let mut environment = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
-        environment
-            .extend((0..PART_NAMES + 2).map(|n| (format!("PADDING_{n:02}"), "1".to_owned())));
+        environment.extend((0..padding).map(|n| (format!("PADDING_{n:02}"), "1".to_owned())));
         environment.extend(held.iter().map(|name| ((*name).to_owned(), "1".to_owned())));
         environment
     }
@@ -1735,6 +1740,119 @@ mod tests {
         assert!(
             !off.contains("XTRACE-ON") && !off.contains("VERBOSE-ON"),
             "tracing and echo stay off: {off}"
+        );
+    }
+
+    /// The exported names read the way the harness reads them: one typed line a part, each run by
+    /// its own `zsh`, whose environment also holds the line's capability where
+    /// `capability_in_part(part)` says so, as the shell holds it for a typed line the worker
+    /// attributed in time. The capability is named here as the shell package names it, apart from
+    /// [`LINE_CAPABILITY`]. The names, or why the answer was not read whole.
+    fn exported_names_read_in_parts(
+        zsh: &str,
+        environment: &[(String, String)],
+        capability_in_part: impl Fn(usize) -> bool,
+    ) -> Result<Vec<String>, String> {
+        let mut exported: Vec<String> = Vec::new();
+        let mut said: Option<Snapshot> = None;
+        for part in 0..40 {
+            let mut held = environment.to_vec();
+            if capability_in_part(part) {
+                held.push(("KR_DETACH_TOKEN".to_owned(), "a-capability".to_owned()));
+            }
+            let (answer, _) = zsh_runs(
+                zsh,
+                &held,
+                "",
+                &Expected::exported_line(exported.len(), part),
+                "",
+            );
+            let rows: Vec<String> = answer.lines().map(str::to_owned).collect();
+            let (names, snapshot) = read_exported(part, &exported, said.as_ref(), &rows)?;
+            exported.extend(names);
+            if exported.len() == snapshot.total {
+                checks_the_snapshot(&exported, &snapshot)?;
+                return Ok(exported);
+            }
+            said = Some(snapshot);
+        }
+        Err("the names did not end in forty parts".to_owned())
+    }
+
+    /// The shell holds the line's capability for a typed line only when the worker attributed the
+    /// line in time, and never at its prompt, so parts of one answer can differ by that one name,
+    /// in any arrangement. The answer leaves it out, and is read whole whichever parts held it.
+    #[test]
+    fn the_exported_names_are_read_whole_whichever_parts_the_shell_held_the_line_capability_for() {
+        let Some(zsh) = zsh_for_the_case("parts of the answer") else {
+            return;
+        };
+        let zsh = zsh.as_str();
+        let environment = environment_of(PART_NAMES * 3 + 2, &[]);
+        let baseline = exported_names_read_in_parts(zsh, &environment, |_| false);
+        assert!(baseline.is_ok(), "{baseline:?}");
+        let baseline = baseline.unwrap_or_default();
+        assert!(baseline.len() > 3 * PART_NAMES, "{} names", baseline.len());
+        assert!(!baseline.iter().any(|name| name == LINE_CAPABILITY));
+        // The first part held it and the later ones did not: the shell said it exports one name
+        // more, and then one fewer.
+        assert_eq!(
+            exported_names_read_in_parts(zsh, &environment, |part| part == 0),
+            Ok(baseline.clone()),
+            "the first part held the capability"
+        );
+        // The first part did not and a later one did.
+        assert_eq!(
+            exported_names_read_in_parts(zsh, &environment, |part| part == 1),
+            Ok(baseline.clone()),
+            "the second part held the capability"
+        );
+        assert_eq!(
+            exported_names_read_in_parts(zsh, &environment, |part| part % 2 == 1),
+            Ok(baseline.clone()),
+            "every other part held the capability"
+        );
+        // Every part held it.
+        assert_eq!(
+            exported_names_read_in_parts(zsh, &environment, |_| true),
+            Ok(baseline),
+            "every part held the capability"
+        );
+    }
+
+    /// Only that one name is left out, by its exact name: a name that begins or ends with it, or
+    /// shares its prefix, is read like any other.
+    #[test]
+    fn only_the_exact_name_of_the_line_capability_is_left_out_of_the_answer() {
+        let Some(zsh) = zsh_for_the_case("near names") else {
+            return;
+        };
+        let zsh = zsh.as_str();
+        let near = [
+            "KR_DETACH_TOKEN_2",
+            "KR_DETACH",
+            "XKR_DETACH_TOKEN",
+            "KR_DETACH_TOKEN_",
+        ];
+        let environment = environment_of(12, &near);
+        let names = exported_names_read_in_parts(zsh, &environment, |part| part == 0);
+        assert!(names.is_ok(), "{names:?}");
+        let names = names.unwrap_or_default();
+        for name in near {
+            assert!(names.iter().any(|read| read == name), "{name} is read");
+        }
+        assert!(!names.iter().any(|read| read == LINE_CAPABILITY));
+    }
+
+    /// The name the answer leaves out is the shell package's own name for the line's capability.
+    #[test]
+    fn the_name_left_out_is_the_one_the_shell_package_exports_for_a_line() {
+        let source = include_str!("../../../../shells/zsh/src/kr_bridge_zle.c");
+        assert!(
+            source.contains(&format!(
+                "#define KR_DETACH_TOKEN_VARIABLE \"{LINE_CAPABILITY}\""
+            )),
+            "the shell package names the line's capability {LINE_CAPABILITY}"
         );
     }
 }
