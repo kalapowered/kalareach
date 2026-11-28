@@ -1576,14 +1576,10 @@ describe('stopping an attempt', () => {
       asked += 1
       expect(controls.stops.count, caller.testId).toBe(asked)
       expect(screen.queryByTestId('stop-line'), caller.testId).toHaveTextContent(STOPPING_LINE)
-      expect(
-        screen.queryByTestId(caller.testId)?.getAttribute('aria-describedby'),
-        caller.testId
-      ).toBe(screen.queryByTestId('stop-line')?.id)
-      expect(screen.queryByTestId(caller.testId), caller.testId).toHaveAttribute(
-        'aria-disabled',
-        'true'
-      )
+      const described = screen.queryByTestId(caller.testId)?.getAttribute('aria-describedby')
+      expect(described, caller.testId).toBe(screen.queryByTestId('stop-line')?.id)
+      const inert = screen.queryByTestId(caller.testId)
+      expect(inert, caller.testId).toHaveAttribute('aria-disabled', 'true')
       act(() => {
         stop.answer()
       })

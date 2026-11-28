@@ -1200,7 +1200,9 @@ async fn an_intake_that_was_overtaken_holds_nothing() {
     let (view, ()) = tokio::join!(take_in(&*intake, &device, Source::Camera), async {
         asked(&intake).await;
         device.stop().await.expect("the stop ends");
-        answer.send(true).expect("the intake waits");
+        // The stop voided the intake, which may have ended already, with no one left to hear the
+        // answer; one that still waits is answered, and must hold nothing either way.
+        let _ = answer.send(true);
     });
     assert!(view.cancelled && view.invitation.is_none());
     assert!(device.view().invitation.is_none(), "nothing was restored");
@@ -1279,7 +1281,8 @@ async fn an_intake_that_was_overtaken_holds_nothing() {
         let (view, ()) = tokio::join!(take_in(&*intake, &device, Source::Camera), async {
             asked_of_reader(&intake, before).await;
             device.stop().await.expect("the stop ends");
-            reading.send(late).expect("the intake waits");
+            // As above: an intake that the stop voided may have ended already.
+            let _ = reading.send(late);
         });
         assert!(
             view.cancelled && view.failure.is_none() && view.invitation.is_none() && !view.declined,
@@ -2015,7 +2018,17 @@ async fn real_attempt(data: &std::path::Path) -> Real {
         &Arc::new(Capture::default()),
     );
     device.start_code(&code).expect("started");
-    let state = reached(&device, awaiting).await;
+    // The state is first shown with no expiry; the attempt records the expiry a moment later.
+    let state = reached(&device, |state| {
+        matches!(
+            state,
+            AttemptState::AwaitingApproval {
+                expires_at_ms: Some(_),
+                ..
+            }
+        )
+    })
+    .await;
     assert!(
         matches!(
             state,
