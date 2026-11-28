@@ -579,10 +579,17 @@ fn install_profile(
          is closed first: a profile that is the default starts a session for each window",
     ));
     if roots_from_environment() {
-        output::say(&Shown::said(
+        // Terminal opens the person's shell, whose startup files can set either variable.
+        let startup = if matches!(terminal, ProfileTerminal::AppleTerminal) {
+            ", unless a startup file of the shell Terminal opens sets them"
+        } else {
+            ""
+        };
+        output::say(&shown!(
             "  KR_STATE_DIR or KR_RUNTIME_DIR is set here, and a window opened through the profile \
-             does not have it: that window uses the default roots, and remove finds this record \
+             does not have it: that window uses the default roots{}, and remove finds this record \
              only with the same variable set",
+            Shown::said(startup)
         ));
     }
     readiness.say();

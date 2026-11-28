@@ -827,12 +827,33 @@ kr host terminal-profile remove [<terminal>] [--dry-run]
 ```
 
 A terminal profile is a profile named `KalaReach` in one terminal application's own list of
-profiles. Its command is `<kr> new --attach --hold-on-failure`, so each window or tab opened through
-it creates a session and attaches to it, and each has a session of its own. `<kr>` is the `kr` that
-ran `install`, named through the store's `current` link when it belongs to a release of one, so an
-update leaves the profile pointing at the release that is current. A release from before the
-profile ignores the record and refuses `--hold-on-failure` as a usage error, so every window opened
-through a profile closes at once with that message: run `remove` before going back to one.
+profiles. Its command is `<kr> new --attach --hold-on-failure` (Terminal's entry holds it in the form
+described below), so each window or tab opened through it creates a session and attaches to it, and
+each has a session of its own. `<kr>` is the `kr` that ran `install`, named through the store's
+`current` link when it belongs to a release of one, so an update leaves the profile pointing at the
+release that is current. A release from before the profile ignores the record and refuses
+`--hold-on-failure` as a usage error, so every window opened through a profile closes at once with
+that message: run `remove` before going back to one.
+
+Terminal's entry is the one that has a shell read the command. Terminal splits a command that it
+runs in place of the shell at white space and reads no quote, so a store path with a space, as the
+macOS store's has, would be cut in two. The entry therefore has "Run inside shell" on and holds
+`exec '<kr>' new --attach --hold-on-failure`. Terminal opens the shell it opens for a plain window,
+which is the login shell or the program set under "Shells open with", and that shell reads its
+startup files and then the command. `exec` puts `kr` in the shell's place, so the window still ends
+with its session and `--hold-on-failure` acts as before.
+
+Because that shell starts first, the person's startup files run twice in each window: in that shell,
+and again in the session's own shell. What they export and the directory they set reach the session,
+and so does a `KR_STATE_DIR` or `KR_RUNTIME_DIR` they set, and their run time adds to the window's
+start. A startup file that waits for a key, or that starts another program in place of the shell,
+such as tmux, stops the command or changes it. The shell has to read `exec` and single quotes, as
+sh, bash, zsh, ksh, dash, fish, csh and tcsh do and PowerShell does not, so a Terminal set to open
+PowerShell cannot use this profile. The path is quoted so that no backslash stands inside single
+quotes, where fish, and tcsh with `backslash_quote` set, read one as an escape, and a `!` is written
+outside them, since csh applies history substitution inside. A Terminal entry that an earlier
+release wrote holds the old command, and `status` still reports it as written and unchanged: quit
+Terminal and run `kr host terminal-profile install apple-terminal` again to write the new one.
 
 The profile is an offer. The application's other profiles and its default stay as they were, and the
 profile is not made the default: the person chooses it in the application's menus, and the install
@@ -846,13 +867,14 @@ definition and no login item, and `kr shell install`, `kr host startup` and the 
 login item write no profile. A window opened through the profile creates a session only if the host
 can start one: a managed session needs the startup entry of its shell, and `kr new` needs a control
 daemon running or a way to start one. The command carries no `KR_STATE_DIR` or `KR_RUNTIME_DIR`, so
-a window the application opens uses the default roots. `install` says so when either is set in its
-own environment, and a later `remove` finds the record only with the same variable set.
+a window the application opens uses the default roots, except in Terminal, where the shell's startup
+files may set either. `install` says so when either is set in its own environment, and a later
+`remove` finds the record only with the same variable set.
 
 | Identifier | Application | On | What `install` writes |
 | --- | --- | --- | --- |
 | `iterm2` | iTerm2 | macOS | `KalaReach.json` in iTerm2's `DynamicProfiles` folder, which iTerm2 reloads while it runs |
-| `apple-terminal` | Terminal | macOS | a `KalaReach` entry in the `Window Settings` of Terminal's preferences, copied, fonts and colours included, from the profile the person has chosen as Terminal's default |
+| `apple-terminal` | Terminal | macOS | a `KalaReach` entry in the `Window Settings` of Terminal's preferences, copied, fonts and colours included, from the profile the person has chosen as Terminal's default, with "Run inside shell" on and the command `exec '<kr>' new --attach --hold-on-failure` |
 | `gnome-terminal` | GNOME Terminal | Linux | the keys of one profile under `/org/gnome/terminal/legacy/profiles:/`, and its identifier in the shared `list` |
 | `ptyxis` | Ptyxis | Linux | the keys of one profile under `/org/gnome/Ptyxis/Profiles/`, and its identifier in the shared `profile-uuids` |
 | `konsole` | Konsole | Linux | `KalaReach.profile` in the `konsole` folder of the user's data directory |

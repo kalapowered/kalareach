@@ -423,14 +423,18 @@ produce a refusal the contents check would not have made.
 
 `kr host terminal-profile install` adds a terminal application's profile, and it is a separate offer
 from these entries. The profile's command is `kr new --attach --hold-on-failure`: it makes each
-window or tab a session of its own and writes no startup file and no `exec kr` line, so nothing in
-the person's shell startup changes and a shell started outside the profile is not affected. A
-managed session created through the profile is still refused under `SHELL_INTEGRATION_UNSUPPORTED`
-when the shell has no entry that opens the bridge, as described above, and `kr shell install` is
-what adds it. `kr host terminal-profile status` shows whether the entry of the person's shell is
-installed. `kr shell install` and `kr shell remove` read and write `shell-entries.json` alone and
-never touch a profile, and the profile's own record is `terminal-profiles.json` in the same state
-directory.
+window or tab a session of its own and writes no startup file and no `exec kr` line there, so
+nothing in the person's shell startup changes and a shell started outside the profile is not
+affected. Terminal's entry is the exception to the plain command: it holds
+`exec '<kr>' new --attach --hold-on-failure` with "Run inside shell" on, so that the shell Terminal
+opens reads the quotes and `exec` puts `kr` in its place. That shell reads the person's startup
+files before the command, as it does for a plain window, and they run again in the session's own
+shell. A managed session created through the profile is still refused under
+`SHELL_INTEGRATION_UNSUPPORTED` when the shell has no entry that opens the bridge, as described
+above, and `kr shell install` is what adds it. `kr host terminal-profile status` shows whether the
+entry of the person's shell is installed. `kr shell install` and `kr shell remove` read and write
+`shell-entries.json` alone and never touch a profile, and the profile's own record is
+`terminal-profiles.json` in the same state directory.
 
 ## The command hooks
 
