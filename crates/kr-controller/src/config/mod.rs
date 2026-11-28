@@ -319,8 +319,10 @@ pub fn unaccepted(
 /// A connection that was made under a lower number keeps it until it reconnects, and this host does
 /// not know the history of its connections, so a limit that was lower and is at its maximum again
 /// still owes the words about connections that are already open. The flags are held in memory and
-/// never stored: a restart ends every connection, so none that was made under a lower number
-/// outlives it, and a daemon that starts at the maximum has nothing to say.
+/// never stored. A restart ends the daemon's own connections, but not those of a session's worker,
+/// which keeps its endpoint across a restart: so a daemon that starts at the maximum still owes the
+/// words while a session that an earlier run started is open
+/// ([`ceilings::LimitWorkers::earlier_run`]), and has nothing to say once none is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LimitsNarrowed {
     /// The control frame.

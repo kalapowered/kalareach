@@ -1250,6 +1250,11 @@ pub struct Controller {
     /// The limits this host last accepted, with the order they were accepted in. Written by the
     /// acceptance that decides them, under the lock that orders acceptances.
     limits: std::sync::Mutex<crate::config::HeldLimits>,
+    /// The sessions whose worker this daemon found recorded when it started. A worker keeps its own
+    /// connections across a restart of the daemon, so each may still hold one that was accepted
+    /// under a number this run never held; the rows' words about open connections stay while one of
+    /// them is open.
+    earlier_sessions: std::collections::BTreeSet<SessionId>,
     /// The environment's attention store: one inbox, review state and visits across every session.
     attention: Arc<crate::attention::AttentionModule>,
     /// The serial boundary every contact-skill installation passes through.

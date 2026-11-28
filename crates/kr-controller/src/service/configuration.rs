@@ -69,7 +69,11 @@ impl Controller {
             // A registry that cannot be read gives a count that says so: no read is not a count of
             // none, and the rows must not read as if every worker held the value.
             self.workers_lacking_the_limits_in(&registry)
-                .unwrap_or_else(|_| crate::config::ceilings::LimitWorkers::unread())
+                .unwrap_or_else(|_| crate::config::ceilings::LimitWorkers {
+                    // Whether they still run cannot be told, so every one found at the start may.
+                    earlier_run: self.earlier_sessions.len() as u64,
+                    ..crate::config::ceilings::LimitWorkers::unread()
+                })
         };
         crate::config::effective(
             accepted,
@@ -118,13 +122,14 @@ impl Controller {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// How many running sessions cannot say what limits their worker holds, as the registry stands.
+    /// How many running sessions cannot say what limits their worker holds, as the registry stands,
+    /// and how many of them an earlier run of the daemon started.
     ///
-    /// The walk is the local-access one: every recorded worker, and every claimed or fenced
-    /// reservation that this run of the daemon did not make, whose worker may still be alive. No
-    /// worker confirms a limit yet, so each one walked is unconfirmed, and none is counted as
-    /// unable to read the limits at all; the later step that carries the limits to a worker changes
-    /// only the line that decides a worker's state.
+    /// The walk is the local-access one ([`sessions_with_a_worker`]). No worker confirms a limit
+    /// yet, so each one walked is unconfirmed, and none is counted as unable to read the limits at
+    /// all; the later step that carries the limits to a worker changes only the line that decides a
+    /// worker's state. A session found at this run's start, and open still, is one an earlier run
+    /// started.
     ///
     /// # Errors
     ///
@@ -133,26 +138,13 @@ impl Controller {
         &self,
         registry: &crate::registry::Registry,
     ) -> Result<crate::config::ceilings::LimitWorkers> {
-        use crate::registry::LaunchPhase;
-        let mut sessions = std::collections::BTreeSet::new();
-        for worker in registry.workers()? {
-            sessions.insert(worker.session_id);
-        }
-        for phase in [LaunchPhase::Claimed, LaunchPhase::Fenced] {
-            for reservation in registry.reservations_in(phase)? {
-                // A reservation fenced before any worker claimed it handed nobody a specification,
-                // so there is no worker behind it.
-                if phase == LaunchPhase::Fenced && reservation.claimed_key.is_none() {
-                    continue;
-                }
-                if !self.local_access.made_here(reservation.reservation_id) {
-                    sessions.insert(reservation.session_id);
-                }
-            }
-        }
+        let sessions = sessions_with_a_worker(registry, |reservation_id| {
+            self.local_access.made_here(reservation_id)
+        })?;
         Ok(crate::config::ceilings::LimitWorkers {
             unsupported: 0,
             unconfirmed: sessions.len() as u64,
+            earlier_run: sessions.intersection(&self.earlier_sessions).count() as u64,
             unread: false,
         })
     }
@@ -764,6 +756,37 @@ impl Controller {
             physical_memory_bytes: kr_describe::resource::platform::physical_memory_bytes(),
         }
     }
+}
+
+/// The sessions whose worker may still run, as `registry` stands: every recorded worker, and every
+/// claimed or fenced reservation that `made_here` does not say this run of the daemon made, whose
+/// worker may still be alive.
+///
+/// # Errors
+///
+/// Returns a registry error when the rows cannot be read.
+pub(super) fn sessions_with_a_worker(
+    registry: &crate::registry::Registry,
+    made_here: impl Fn(kr_protocol::worker::ReservationId) -> bool,
+) -> Result<std::collections::BTreeSet<kr_protocol::ids::SessionId>> {
+    use crate::registry::LaunchPhase;
+    let mut sessions = std::collections::BTreeSet::new();
+    for worker in registry.workers()? {
+        sessions.insert(worker.session_id);
+    }
+    for phase in [LaunchPhase::Claimed, LaunchPhase::Fenced] {
+        for reservation in registry.reservations_in(phase)? {
+            // A reservation fenced before any worker claimed it handed nobody a specification,
+            // so there is no worker behind it.
+            if phase == LaunchPhase::Fenced && reservation.claimed_key.is_none() {
+                continue;
+            }
+            if !made_here(reservation.reservation_id) {
+                sessions.insert(reservation.session_id);
+            }
+        }
+    }
+    Ok(sessions)
 }
 
 #[cfg(test)]

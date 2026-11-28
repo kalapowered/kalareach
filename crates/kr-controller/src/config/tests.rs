@@ -2959,6 +2959,65 @@ fn a_flag_set_by_a_lower_number_is_kept_when_the_numbers_are_raised() {
     );
 }
 
+/// KR-REQ-09.22: a running session that an earlier run of the daemon started may hold a connection
+/// accepted under a lower number, so each of the four rows says what connections that are already
+/// open keep while one is open, though every number is its maximum and no lower number was in force
+/// since this run started; the words claim no more than the rows' flags do, and come after the
+/// sessions' own.
+#[test]
+fn a_session_of_an_earlier_run_brings_the_words_about_open_connections_to_a_row_at_its_maximum() {
+    let open = "connections already open keep the frame size, input size and send queue they \
+                negotiated until they reconnect";
+    let mutations = "a running session applies a lower value to each change it begins to admit \
+                     after it confirms the value; one change already in admission can complete \
+                     under the earlier value; a client or a paired device that is already \
+                     connected holds itself to the value it was told, so a higher value reaches it \
+                     up to that value at once and beyond it only when it reconnects";
+    let maximum = AcceptedLimits::default();
+    let one_earlier = ceilings::LimitWorkers {
+        earlier_run: 1,
+        ..ceilings::LimitWorkers::default()
+    };
+    for (key, words) in [
+        ("limits.control_frame_bytes", open),
+        ("limits.input_frame_bytes", open),
+        ("limits.outstanding_mutations", mutations),
+        ("limits.send_queue_bytes", open),
+    ] {
+        assert_eq!(
+            limit_words(key, maximum, true, one_earlier).as_deref(),
+            Some(words),
+            "{key}"
+        );
+        assert_eq!(
+            limit_words(key, maximum, true, ceilings::LimitWorkers::default()),
+            None,
+            "{key}: with no session of an earlier run there is nothing to say"
+        );
+    }
+    assert_eq!(
+        limit_words("limits.attachments_per_host", maximum, true, one_earlier),
+        None,
+        "the attachment row carries no such words"
+    );
+    let with_unconfirmed = ceilings::LimitWorkers {
+        unconfirmed: 1,
+        earlier_run: 1,
+        ..ceilings::LimitWorkers::default()
+    };
+    assert_eq!(
+        limit_words("limits.input_frame_bytes", maximum, true, with_unconfirmed).as_deref(),
+        Some(
+            format!(
+                "1 running session has not yet confirmed this value, so its endpoint may still \
+                 hold an earlier one; {open}"
+            )
+            .as_str()
+        ),
+        "the sessions' words come first"
+    );
+}
+
 /// KR-REQ-09.22: a count of the running sessions that could not be taken is said to be unknown on
 /// the four rows that carry words, and is not read as none; it replaces the two counts, and the
 /// number still enforced and the open connections' words follow it.
@@ -2996,6 +3055,7 @@ fn workers_that_could_not_be_counted_are_said_to_be_unknown() {
     let counted_too = ceilings::LimitWorkers {
         unsupported: 2,
         unconfirmed: 3,
+        earlier_run: 0,
         unread: true,
     };
     assert_eq!(

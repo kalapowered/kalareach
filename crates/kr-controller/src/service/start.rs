@@ -531,6 +531,8 @@ impl Controller {
         // The workers an earlier run recorded, with the revision each last acknowledged. What they
         // still hold of the revisions they acknowledged is read back once the start is done
         // ([`Controller::recover_what_workers_hold`]).
+        // The sessions whose worker is recorded now, which no launch of this run is among.
+        let earlier_sessions = super::configuration::sessions_with_a_worker(&registry, |_| false)?;
         let recorded_workers: Vec<(
             kr_protocol::ids::SessionId,
             kr_protocol::ids::AuthorityRevision,
@@ -1531,6 +1533,7 @@ impl Controller {
             sessions_in_force: std::sync::atomic::AtomicU64::new(sessions_in_force),
             description_budgets: std::sync::Mutex::new(description_budgets),
             limits: std::sync::Mutex::new(held_limits),
+            earlier_sessions,
             attention,
             agent_tools: tokio::sync::Mutex::new(()),
             worker_program,

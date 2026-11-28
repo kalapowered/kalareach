@@ -1777,10 +1777,11 @@ fn says(words: &Option<String>, part: &str) -> bool {
 }
 
 /// KR-REQ-09.22: the words about connections that are already open stay on a row whose limit was
-/// lower and is at its maximum again, until the daemon restarts, which ends every connection; a
-/// daemon that never held a lower number never prints them. The host does not know its
-/// connections' history, so the words can stand with no connection that was made under the lower
-/// number.
+/// lower and is at its maximum again, until the daemon restarts with no running session that an
+/// earlier run started; a daemon that never held a lower number never prints them. The host does not
+/// know its connections' history, so the words can stand with no connection that was made under
+/// the lower number. A restart ends the daemon's own connections only: what a session's worker
+/// keeps open is the next case's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_words_about_open_connections_stay_after_a_limit_is_raised_until_a_restart() {
     const INPUT: &str = "limits.input_frame_bytes";
@@ -1830,9 +1831,155 @@ async fn the_words_about_open_connections_stay_after_a_limit_is_raised_until_a_r
     assert_eq!(
         limit_words(&controller, INPUT).await,
         None,
-        "a restart ends them"
+        "a restart with no session from an earlier run leaves nothing open to speak of"
     );
     assert_eq!(limit_words(&controller, MUTATIONS).await, None);
+    drop(controller);
+}
+
+/// The four rows that carry words, with the part each says of the connections that are already open.
+const OPEN_CONNECTIONS: [(&str, &str); 4] = [
+    (
+        "limits.control_frame_bytes",
+        "connections already open keep",
+    ),
+    ("limits.input_frame_bytes", "connections already open keep"),
+    (
+        "limits.outstanding_mutations",
+        "holds itself to the value it was told",
+    ),
+    ("limits.send_queue_bytes", "connections already open keep"),
+];
+
+/// The four rows that carry words say what connections that are already open keep, though every
+/// number is its compiled maximum.
+async fn the_words_stand_at_the_maximum(
+    controller: &kr_controller::service::Controller,
+    restart: &str,
+) {
+    assert_eq!(
+        controller.limits_in_force().accepted,
+        kr_controller::config::AcceptedLimits::default(),
+        "the daemon starts at the maximum after the {restart} restart"
+    );
+    for (key, part) in OPEN_CONNECTIONS {
+        let words = limit_words(controller, key).await;
+        assert!(
+            says(&words, part),
+            "{key}, {restart} restart: a worker of an earlier run may hold a connection accepted \
+             under a lower number: {words:?}"
+        );
+    }
+    assert_eq!(
+        limit_words(controller, "limits.attachments_per_host").await,
+        None
+    );
+}
+
+/// KR-REQ-09.22: a restart does not end a session worker's own connections, so a limit that was
+/// lower and is at its maximum again keeps the words about connections that are already open for as
+/// long as a session that an earlier run started is still open, and loses them once that session has
+/// ended. A worker keeps its endpoint across a daemon's restart, and a connection it accepted under
+/// the lower number stays open until it reconnects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_words_about_open_connections_stay_while_a_worker_of_an_earlier_run_is_open() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    let controller = start_controller(&environment, environment_id).await;
+    controller
+        .apply_configuration(&Change::Limits(Some(ConfiguredLimits {
+            control_frame_bytes: Nullable::some(262_144),
+            input_frame_bytes: Nullable::some(4_096),
+            outstanding_mutations: Nullable::some(4),
+            send_queue_bytes: Nullable::some(2_101_248),
+            ..ConfiguredLimits::default()
+        })))
+        .await
+        .expect("limits inside their ranges");
+    // A session's worker that is running when this daemon ends, and keeps running.
+    let mut worker = a_process_that_waits();
+    let session_id = record_unreachable_worker(&environment, worker.id());
+    // Back to the maximum, which the registry's copy records as the number in force.
+    controller
+        .apply_configuration(&Change::Limits(None))
+        .await
+        .expect("the owner leaves the limits out");
+    drop(controller);
+
+    // The restart, and then a second one while the same worker is still open: it is a session of
+    // an earlier run at each of them.
+    let controller = start_controller(&environment, environment_id).await;
+    the_words_stand_at_the_maximum(&controller, "first").await;
+    drop(controller);
+    let controller = start_controller(&environment, environment_id).await;
+    the_words_stand_at_the_maximum(&controller, "second").await;
+
+    // The worker ends, and the daemon confirms it: no connection of that session is open.
+    worker.kill().expect("the recorded process ends");
+    worker.wait().expect("and is collected");
+    controller
+        .reconcile(session_id)
+        .await
+        .expect("the daemon confirms the end of the session");
+    for (key, part) in OPEN_CONNECTIONS {
+        let words = limit_words(&controller, key).await;
+        assert!(
+            !says(&words, part),
+            "{key}: nothing of the earlier run is open: {words:?}"
+        );
+    }
+    drop(controller);
+}
+
+/// KR-REQ-09.22: when the registry cannot be read, the sessions found at the start may still be
+/// open, so each row says that the count could not be read and keeps the words about connections
+/// that are already open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registry_that_cannot_be_read_keeps_the_words_for_the_sessions_found_at_the_start() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    let mut worker = a_process_that_waits();
+    let controller = start_controller(&environment, environment_id).await;
+    let _session = record_unreachable_worker(&environment, worker.id());
+    drop(controller);
+
+    let controller = start_controller(&environment, environment_id).await;
+    rusqlite::Connection::open(environment.registry_database())
+        .expect("opens the registry's file")
+        .execute_batch("DROP TABLE reservations")
+        .expect("the registry's table goes");
+    for (key, part) in OPEN_CONNECTIONS {
+        let words = limit_words(&controller, key).await;
+        assert!(says(&words, "could not be read"), "{key}: {words:?}");
+        assert!(says(&words, part), "{key}: {words:?}");
+    }
+    worker.kill().expect("the recorded process ends");
+    worker.wait().expect("and is collected");
+    drop(controller);
+}
+
+/// KR-REQ-09.22: a session that came after this daemon started holds no connection from before the
+/// daemon began, so its presence leaves a limit that was never lower with no words about open
+/// connections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_this_run_found_after_its_start_does_not_bring_the_words_back() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let environment = temp.environment();
+    let environment_id = temp.environment_id();
+    let controller = start_controller(&environment, environment_id).await;
+    let mut worker = a_process_that_waits();
+    let _session = record_unreachable_worker(&environment, worker.id());
+    for (key, part) in OPEN_CONNECTIONS {
+        let words = limit_words(&controller, key).await;
+        assert!(
+            !says(&words, part),
+            "{key}: the session came after this daemon started: {words:?}"
+        );
+    }
+    worker.kill().expect("the recorded process ends");
+    worker.wait().expect("and is collected");
     drop(controller);
 }
 

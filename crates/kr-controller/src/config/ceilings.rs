@@ -398,6 +398,11 @@ pub struct LimitWorkers {
     pub unsupported: u64,
     /// Workers that have not yet confirmed the value in force.
     pub unconfirmed: u64,
+    /// Running sessions that an earlier run of this daemon started and that are still open, or
+    /// every one that was open when this run started when the registry could not be read. A
+    /// worker keeps its own connections across a restart of the daemon, so a connection one of
+    /// them accepted under a lower number may still be open, whatever number this run started at.
+    pub earlier_run: u64,
     /// True when the registry could not be read, so neither count above says anything: a count
     /// that could not be taken is not zero.
     pub unread: bool,
@@ -506,9 +511,12 @@ struct Standing {
 }
 
 /// The words of one row, composed in one order: the running sessions that hold an earlier maximum,
-/// those that have not confirmed this value, the number this host is still enforcing, and what
-/// connections that are already open keep. The row has words when its value is below the compiled
-/// maximum or when a running session is owed one of them.
+/// those that have not confirmed this value (one sentence in place of both counts when they could
+/// not be taken), the number this host is still enforcing, and what connections that are already
+/// open keep. The row has words when its value is below the compiled maximum, when a running
+/// session is owed one of them, when a lower number has been in force since the daemon started, or
+/// when a session that an earlier run started is still open and so may hold a connection that was
+/// accepted under a lower one.
 fn row_words(words: Words, standing: &Standing, workers: LimitWorkers) -> Option<Sentence> {
     let Standing {
         value,
@@ -533,7 +541,7 @@ fn row_words(words: Words, standing: &Standing, workers: LimitWorkers) -> Option
     if value != maximum && !decided {
         parts.push(still_enforcing());
     }
-    if narrowed {
+    if narrowed || workers.earlier_run > 0 {
         parts.push(open_connections(words));
     }
     parts
