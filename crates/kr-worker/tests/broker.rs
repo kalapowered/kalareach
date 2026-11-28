@@ -3051,6 +3051,67 @@ fn kr_req_12_02_an_instance_one_path_holds_cannot_be_taken_by_another() {
     );
 }
 
+/// KR-REQ-12.24: an application this host only observed running has no launch record, so it opens
+/// no native connection, whatever a caller presents: not the credential and process of an
+/// instance this host launched, and not the observed process's own identity. A native connection,
+/// like a bridge channel, belongs to a process this host launched; a program the host only saw
+/// may be a shared per-user backend that holds other sessions.
+///
+/// The observed instance is recorded as an adoption records it, with the profile it was seen
+/// running and no process record, and its tables are pinned, so the missing launch record is the
+/// only thing left to refuse it. The launched instance opening under the same inputs is the
+/// control. Not shown here: a backend that a launched process itself talks to; the host never
+/// connects to one.
+#[test]
+fn kr_req_12_24_an_instance_the_host_only_observed_opens_no_native_connection() {
+    let broker = Broker::open(None, session(), JournalHealth::shared()).expect("the broker opens");
+    broker
+        .register_instance(
+            instance(2),
+            IntegrationMode::Gateway,
+            None,
+            Some(managed(instance(2))),
+        )
+        .expect("the launched instance is registered");
+    let observed = process_identity(45, 904);
+    broker
+        .adopt_instance(
+            profile(IntegrationMode::NativeTerminal, [4; 32], "1.0.0"),
+            instance(3),
+            observed.clone(),
+            None,
+        )
+        .expect("the program seen running is adopted");
+    for id in [instance(2), instance(3)] {
+        broker
+            .pin_table(id, installed(), declarative_table(), rich_table())
+            .expect("the installed tables are pinned");
+    }
+
+    let launched = process_identity(41, 900);
+    for (what, presented) in [
+        ("the launched instance's credential and process", &launched),
+        ("the observed process itself", &observed),
+    ] {
+        let refusal = broker
+            .open_native_connection(instance(3), &CREDENTIAL, presented, &package(), "1")
+            .expect_err("an observed instance opens no native connection");
+        assert_eq!(
+            refusal.code(),
+            kr_protocol::error::ErrorCode::PermissionDenied,
+            "{what} does not open one"
+        );
+        assert!(
+            refusal.to_string().contains("did not launch"),
+            "{what}: it is the missing launch record that refuses: {refusal}"
+        );
+    }
+
+    broker
+        .open_native_connection(instance(2), &CREDENTIAL, &launched, &package(), "1")
+        .expect("the launched instance opens under the same inputs");
+}
+
 /// A launch that fails before it commits gives back exactly what it took, whether it failed before
 /// or after its instance was registered, and a retry of the same launch then succeeds.
 #[test]
