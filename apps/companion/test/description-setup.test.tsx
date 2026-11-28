@@ -6,21 +6,43 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within, type RenderResult } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+
+import type { DescriptionSetup } from '@kalareach/protocol'
 
 import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
-import { fakeHost } from '../src/host/fake'
-import type { HostPort } from '../src/host/port'
-import { PROGRESS_EVERY_MS } from '../src/setup/descriptions'
+import { fakeHost, type FakeHostControls } from '../src/host/fake'
+import type { HostPort, Settled } from '../src/host/port'
+import { CONDITIONS_EVERY_MS, PROGRESS_EVERY_MS } from '../src/setup/descriptions'
 
-function open(port: HostPort, initialPlace: Place): void {
-  render(
+function open(port: HostPort, initialPlace: Place): RenderResult {
+  return render(
     <AppProvider port={port} initialPlace={initialPlace}>
       <App />
     </AppProvider>
   )
+}
+
+/**
+ * The port, with the host's answer to a press on the download control passed through `answer`, and
+ * the host lost as soon as that answer is given: the read that follows the press is refused, as it
+ * is when the link ends between the two.
+ */
+function loseHostAfterDownload(
+  port: HostPort,
+  controls: FakeHostControls,
+  answer: (settled: Settled<DescriptionSetup>) => Settled<DescriptionSetup> = (settled) => settled
+): HostPort {
+  return {
+    ...port,
+    descriptionDownload: async (params) => {
+      const settled = await port.descriptionDownload(params)
+      controls.setConnected(false)
+      return answer(settled)
+    }
+  }
 }
 
 afterEach(() => {
@@ -250,10 +272,13 @@ describe('the setup card for session descriptions', () => {
       expect(controls.descriptionDownloads).toHaveLength(1)
       expect(held.count).toBeGreaterThan(0)
     })
-    await person.click(screen.getByTestId('setup-model-cancel'))
+    // The host's answer to the first press says the fetch is cancelled, so the control that stops it
+    // is gone; the next press, on a switch, goes out with the read still held.
+    await person.click(await screen.findByRole('switch', { name: 'Describe my sessions' }))
     await waitFor(() => {
-      expect(controls.descriptionDownloads).toHaveLength(2)
+      expect(controls.descriptionConfigures).toHaveLength(1)
     })
+    expect(controls.descriptionDownloads).toHaveLength(1)
     held.release()
   })
 
@@ -390,6 +415,157 @@ describe('the setup card for session descriptions', () => {
       expect(screen.queryByTestId('setup-model-status')?.textContent).toBe('Not downloaded')
     })
     expect(screen.queryByTestId('setup-model-refused')).toBeNull()
+  })
+
+  // The host's answer to a press is its own word on what the press did: a fetch it says is cancelled
+  // is shown as cancelled, and a read that is refused after it does not say otherwise.
+  it('shows a fetch that the host confirmed cancelled, with no control to cancel it, when the read after the press is refused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    open(loseHostAfterDownload(port, controls), { view: 'setup' })
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+
+    await userEvent.click(screen.getByTestId('setup-model-cancel'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-status')?.textContent).toBe('Not downloaded')
+    })
+    expect(controls.descriptionDownloads).toEqual([{ action: 'cancel' }])
+    expect(screen.queryByTestId('setup-model-cancel')).toBeNull()
+    expect(screen.queryByTestId('setup-model-lost')).toBeNull()
+    expect(screen.queryByTestId('setup-model-unread')).toBeNull()
+  })
+
+  // A read that began before the host's answer says what the host said before it.
+  it('does not let a read that began before the host confirmed a fetch cancelled replace that answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    open(port, { view: 'setup' })
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+    const held = controls.hold('descriptionSetup')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROGRESS_EVERY_MS)
+    })
+    await waitFor(() => {
+      expect(held.count).toBe(1)
+    })
+
+    await userEvent.click(screen.getByTestId('setup-model-cancel'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-status')?.textContent).toBe('Not downloaded')
+    })
+    // The read that began first answers now, with the fetch still running.
+    await act(async () => {
+      held.answer(0)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByTestId('setup-model-status')?.textContent).toBe('Not downloaded')
+    expect(screen.queryByTestId('setup-model-cancel')).toBeNull()
+    held.release()
+  })
+
+  // An answer that says the fetch still runs, or that carries no result, does not say that the press
+  // did what it asked: the card stays as it was, not confirmed, and keeps the control.
+  it('keeps a fetch not confirmed, with its control, when the host answers a press that it still runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    open(
+      loseHostAfterDownload(port, controls, (settled) => ({
+        ...settled,
+        value: settled.value === null ? null : { ...settled.value, download: 'running', can_cancel: true }
+      })),
+      { view: 'setup' }
+    )
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+
+    await userEvent.click(screen.getByTestId('setup-model-cancel'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-lost')).not.toBeNull()
+    })
+    expect(controls.descriptionDownloads).toEqual([{ action: 'cancel' }])
+    expect(screen.queryByTestId('setup-model-status')?.textContent).toBe(
+      'Downloading, not confirmed'
+    )
+    expect(screen.queryByTestId('setup-model-cancel')?.textContent).toBe('Cancel the download')
+  })
+
+  it('keeps a fetch not confirmed, with its control, when the answer to a press carries no result', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    open(
+      loseHostAfterDownload(port, controls, (settled) => ({
+        ...settled,
+        value: null,
+        answer_lost: true
+      })),
+      { view: 'setup' }
+    )
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+
+    await userEvent.click(screen.getByTestId('setup-model-cancel'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-lost')).not.toBeNull()
+    })
+    expect(controls.descriptionDownloads).toEqual([{ action: 'cancel' }])
+    expect(screen.queryByTestId('setup-model-status')?.textContent).toBe(
+      'Downloading, not confirmed'
+    )
+    expect(screen.queryByTestId('setup-model-cancel')?.textContent).toBe('Cancel the download')
+  })
+
+  // The host's answer to a press covers the read that follows it and no other: once that read is
+  // answered, a later read that is refused leaves nothing read, as it does for any other state.
+  it('says the setup could not be read when a read is refused after the one that followed a press was answered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'verified',
+      fetched_bytes: '1561318368',
+      can_cancel: false,
+      enabled: false
+    })
+    open(port, { view: 'setup' })
+    await toHostStep()
+    await userEvent.click(await screen.findByRole('switch', { name: 'Describe my sessions' }))
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Describe my sessions' })).toHaveAttribute(
+        'aria-checked',
+        'true'
+      )
+    })
+    act(() => {
+      controls.setConnected(false)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONDITIONS_EVERY_MS)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-unread')).not.toBeNull()
+    })
+    expect(screen.getByTestId('setup-model-unread')).toHaveTextContent('could not be read')
   })
 
   it('says the offer could not be read when the host cannot be reached, and asks again on request', async () => {

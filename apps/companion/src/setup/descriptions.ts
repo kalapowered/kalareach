@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DescriptionPause, DescriptionSetup } from '@kalareach/protocol'
 
 import { readOnCadence } from '../app/cadence'
-import { failureMessage, type HostPort } from '../host/port'
+import { failureMessage, type HostPort, type Settled } from '../host/port'
 import { readableBytes } from './host'
 import { technical, type Wording } from '../model/wording'
 
@@ -133,10 +133,14 @@ export interface DescriptionSetupState {
  * that is running until it ends, or until the host answers that it is not running.
  *
  * Every write is followed by a read, because what a person is told is the host's answer and not the
- * request that was made. A read that answers after a newer one began, or after the screen has gone,
- * changes nothing. A press on any control is ignored while a write is waiting for the host, because
- * the card does not yet show what that write did. No control is disabled while the host answers, so
- * a person on the keyboard or with a screen reader is not made to leave the control they pressed.
+ * request that was made. A write's own answer counts as the host's word when it carries the setup as
+ * it stands and says that no fetch runs: it is shown at once, and the one read that follows it, if
+ * refused, does not take it away. An answer that says the fetch still runs, or carries no setup,
+ * confirms nothing, and the card stays as it was until a read answers. A read that answers after a
+ * newer one began, or after the screen has gone, changes nothing. A press on any control is ignored
+ * while a write is waiting for the host, because the card does not yet show what that write did. No
+ * control is disabled while the host answers, so a person on the keyboard or with a screen reader
+ * is not made to leave the control they pressed.
  */
 export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
   const [setup, setSetup] = useState<DescriptionSetup | null>(null)
@@ -145,6 +149,9 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
   const newest = useRef(0)
   const mounted = useRef(true)
   const writing = useRef(false)
+  // The setup that a write's answer gave, until the next read settles: the read that follows the
+  // write is refused without taking it away, and no later read is.
+  const confirmed = useRef<DescriptionSetup | null>(null)
 
   useEffect(() => {
     mounted.current = true
@@ -157,7 +164,9 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
    * Reads the setup, showing the answer of the newest read only. A read that is refused while the
    * last answer said that a fetch was running keeps that answer: the fetch may still run on the
    * host, so the card goes on asking, as it does while the host answers, and a person can still ask
-   * the host to stop it. Any other refused read leaves the card with nothing read.
+   * the host to stop it. Any other refused read leaves the card with nothing read, except the one
+   * that follows a write whose answer the card shows: that answer is newer than anything the read
+   * could have refused to say.
    */
   const read = useCallback((): Promise<void> => {
     newest.current += 1
@@ -166,11 +175,16 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
       .descriptionSetup()
       .then((answer) => {
         if (!mounted.current || mine !== newest.current) return
+        confirmed.current = null
         setSetup(answer)
         setFailure(null)
       })
       .catch((error: unknown) => {
         if (!mounted.current || mine !== newest.current) return
+        if (confirmed.current !== null) {
+          confirmed.current = null
+          return
+        }
         setSetup((last) => (last?.download === 'running' ? last : null))
         setFailure(failureMessage(error))
       })
@@ -189,11 +203,20 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
   }, [read])
 
   const write = useCallback(
-    (ask: () => Promise<unknown>) => {
+    (ask: () => Promise<Settled<DescriptionSetup>>) => {
       if (writing.current) return
       writing.current = true
       setRefusal(null)
       void ask()
+        .then((settled) => {
+          // The host's own word on what the write did: it carries the setup as it now stands. A
+          // fetch it still reports as running is not confirmed. The read that follows this write is
+          // newer than every read that began before the answer, so none of them can take it away.
+          if (!mounted.current || settled.value === null || settled.value.download === 'running') return
+          confirmed.current = settled.value
+          setSetup(settled.value)
+          setFailure(null)
+        })
         .catch((error: unknown) => {
           if (mounted.current) setRefusal(failureMessage(error))
         })
