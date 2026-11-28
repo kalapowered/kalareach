@@ -14,7 +14,8 @@
 //! One flow holds every claim, and the page of the whole session is read, so that a review of a
 //! turn that was never to be reviewed is counted:
 //!
-//! 1. A `SessionStart` for the first thread selects it.
+//! 1. A `SessionStart` for the first thread selects it, and the script holds until the case has
+//!    read the thread as selected.
 //! 2. Two `Stop` reports for that selected thread, each failing one condition of the worker's
 //!    rule: one from a forwarder beneath a shell that stays (not the agent's own child), one from
 //!    a forwarder forked before the `SessionStart` (so not started after the binding began).
@@ -59,6 +60,14 @@ later() {
     [ "$n" -lt 100000 ] || { say "no-later-tick"; exit 3; }
   done
 }
+wait_for() {
+  local n=0
+  until [ -e "$1" ]; do
+    n=$((n + 1))
+    [ "$n" -lt 1200 ] || { say "no-$1"; exit 4; }
+    sleep 0.1
+  done
+}
 start() {
   mkfifo "$1.in"
   if [ "$2" = grand ]; then
@@ -86,10 +95,12 @@ feed() {
 /// A forwarder forked before the `SessionStart` that begins the binding, its input held.
 const EARLY_START: &str = "start early direct\n";
 
-/// The `SessionStart` of the first thread.
+/// The `SessionStart` of the first thread, and a hold until the case has read the thread as
+/// selected: the two reports that follow are judged against a binding that is known to name it.
 const FIRST: &str = r#"
 start first direct
 feed first "$(payload "$t1" SessionStart ',"source":"startup"')"
+wait_for one
 "#;
 
 /// The two reports for the first thread that are not the agent's own turn's end.
@@ -112,12 +123,7 @@ const POSITIVE: &str = r#"
 later "$tick_second"
 start stop direct
 feed stop "$(payload "$t2" Stop '')"
-n=0
-until [ -e go ]; do
-  n=$((n + 1))
-  [ "$n" -lt 1200 ] || { say "no-go"; exit 4; }
-  sleep 0.1
-done
+wait_for go
 start again direct
 feed again "$(payload "$t2" Stop '')"
 say done
@@ -200,6 +206,16 @@ fn read_page(ctx: &Context, remote: &Remote, session_id: SessionId) -> Result<Pa
         &inbox.items,
         &changed.changes,
     ))
+}
+
+/// Lets the script go on past the point where it waits for the file `name`, which is made in the
+/// working directory the case holds.
+fn open_gate(ctx: &Context, name: &str) {
+    ctx.work
+        .as_ref()
+        .expect("the working directory was recorded")
+        .create_new(ctx.run.root(), ctx.run.pin(), name, b"go\n")
+        .unwrap_or_else(|why| panic!("the {name} file: {why}"));
 }
 
 /// Reads the page until `holds`, within the liveness bound, and returns the last page read: the case
@@ -304,6 +320,7 @@ fn gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_on
                     |binding| thread_of(binding).as_deref() == Some(first.as_str()),
                 )
                 .unwrap_or_else(|why| panic!("the hook's thread was not selected: {why}"));
+            open_gate(ctx, "one");
             let page = page_within(ctx, remote, session_id, |page| {
                 !page.reviews.is_empty() && !page.items.is_empty() && !page.changes.is_empty()
             });
@@ -375,11 +392,7 @@ fn gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_on
                 acknowledged_read.is_ok(),
                 "the acknowledgement: {acknowledged_read:?}"
             );
-            ctx.work
-                .as_ref()
-                .expect("the working directory was recorded")
-                .create_new(ctx.run.root(), ctx.run.pin(), "go", b"go\n")
-                .unwrap_or_else(|why| panic!("the go file: {why}"));
+            open_gate(ctx, "go");
             let later = page_within(ctx, remote, session_id, |page| {
                 page.reviews
                     .iter()
