@@ -185,7 +185,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           . scripts/lib/artifacts-dir.sh
           kr_artifacts_dir
-          bash scripts/e2e-wsl.sh /c/wsl-acceptance.log
+          bash scripts/e2e-wsl.sh "$kr_artifacts/wsl-acceptance.log"
 
       - name: Keep the acceptance's own record
         if: always()
@@ -193,9 +193,10 @@ jobs:
         with:
           name: wsl-acceptance
           # The Windows daemon this run starts keeps its keys in a directory of its own, and that
-          # directory is not part of the record.
+          # directory is not part of the record. The acceptance's log is written in the evidence
+          # directory, so that is the whole path. A run that fails before the script starts leaves
+          # nothing, so the upload warns and does not fail.
           path: |
-            C:\wsl-acceptance.log
             ${{ env.KR_TEST_ARTIFACTS_DIR }}
             !**/windows-state/**
           if-no-files-found: warn
