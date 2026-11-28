@@ -149,6 +149,11 @@ pub enum Reason {
     Unread,
 }
 
+/// What a doctor check that a closed route explains tells the person to do: the remedy of the
+/// check that names the setting, then the restart that applies the change.
+pub const CLOSED_FORM_REMEDY: &str = "Follow the remedy of the configuration-proxy check, then run \
+     `kr host stop`; the daemon uses what it changes from its next start.";
+
 /// A setting this host cannot follow, with where it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Closed {
@@ -224,6 +229,39 @@ impl Closed {
              nothing to a service until it starts again with a setting it can use; `kr doctor` \
              says how",
             self.sentence()
+        )
+    }
+
+    /// The tail of a doctor check that this closure explains (clause T of the sentences a person
+    /// reads), appended to `detail`.
+    #[must_use]
+    pub fn tail_in(
+        &self,
+        detail: kr_protocol::hostinfo::export::Sentence,
+    ) -> kr_protocol::hostinfo::export::Sentence {
+        self.said_in(detail.stated("because this host's route to its services is closed ("))
+            .stated(")")
+    }
+
+    /// The check of a service the configuration document selects and this closure leaves
+    /// unreached: `before` and `after` are what it says on each side of the tail, and the remedy
+    /// is the one every closed form shares.
+    #[must_use]
+    pub fn unreached_check(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        before: &'static str,
+        after: &'static str,
+    ) -> kr_protocol::hostinfo::DoctorCheck {
+        use kr_protocol::hostinfo::export::Sentence;
+
+        kr_protocol::hostinfo::DoctorCheck::new(
+            id,
+            title,
+            kr_protocol::hostinfo::DoctorStatus::Warning,
+            self.tail_in(Sentence::new().stated(before)).stated(after),
+            Some(CLOSED_FORM_REMEDY),
         )
     }
 
