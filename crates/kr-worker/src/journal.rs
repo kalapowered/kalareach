@@ -3802,7 +3802,7 @@ impl Journal {
     /// notes nothing, because a missed acknowledgement is safe (the daemon asks again and the rows
     /// stay held) and a fault would fence the broker for a write the session does not need. The
     /// exception is an error that names a store that cannot be trusted, which goes through
-    /// [`faulted`] as for any essential write.
+    /// `faulted` as for any essential write.
     ///
     /// # Errors
     ///
