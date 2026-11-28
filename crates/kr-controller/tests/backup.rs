@@ -6736,10 +6736,17 @@ fn a_version_8_store_holding_a_rule_this_build_never_wrote_is_refused_and_left_a
     );
 }
 
-/// Makes a store at version 8, changes it with `change`, and opens it: the open is refused, the
-/// refusal names `object`, and the store is left at version 8 with the schema `change` gave it.
-fn a_changed_version_8_store_is_refused_and_left(change: &str, object: &str) {
-    let (_root, state) = state_directory();
+/// A store at version 8 that `change` altered, what opening it said, and the schema `change` gave it.
+struct ChangedVersion8 {
+    _root: tempfile::TempDir,
+    state: std::path::PathBuf,
+    held: Vec<(String, String)>,
+    refusal: Option<String>,
+}
+
+/// Makes a store at version 8, changes it with `change`, and opens it.
+fn a_version_8_store_changed_by(change: &str) -> ChangedVersion8 {
+    let (root, state) = state_directory();
     a_store_with_an_upload_in_flight(&state);
     as_version_8(&state);
     let connection =
@@ -6749,21 +6756,25 @@ fn a_changed_version_8_store_is_refused_and_left(change: &str, object: &str) {
         .expect("the version-8 store is changed");
     let held = schema_text(&connection);
     drop(connection);
+    let refusal = BackupStore::open(&state)
+        .err()
+        .map(|refusal| refusal.to_string());
+    ChangedVersion8 {
+        _root: root,
+        state,
+        held,
+        refusal,
+    }
+}
 
-    let message = match BackupStore::open(&state) {
-        Ok(_) => panic!("a version-8 store whose deletion rule was changed was opened"),
-        Err(refusal) => refusal.to_string(),
-    };
-    assert!(
-        message.contains(object),
-        "the refusal names the rule that is not version 8's: {message}"
-    );
+/// The store `changed` made is at version 8 with the schema `change` gave it, as it was found.
+fn the_step_left_the_changed_store_as_it_found_it(changed: &ChangedVersion8) {
     let connection =
-        rusqlite::Connection::open(state.join("backup.sqlite")).expect("the backup store");
+        rusqlite::Connection::open(changed.state.join("backup.sqlite")).expect("the backup store");
     assert_eq!(schema_version(&connection), 8);
     assert_eq!(
         schema_text(&connection),
-        held,
+        changed.held,
         "the step left the store as it found it"
     );
 }
@@ -6774,10 +6785,20 @@ fn a_changed_version_8_store_is_refused_and_left(change: &str, object: &str) {
 #[ignore = "runs once this build writes version 9"]
 fn a_version_8_store_without_the_rule_for_which_objects_are_deleted_is_refused_and_left_at_version_8()
  {
-    a_changed_version_8_store_is_refused_and_left(
+    let changed = a_version_8_store_changed_by(
         "DROP TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted;",
-        "only_an_object_of_a_generation_no_publication_can_name_is_deleted",
     );
+    assert!(
+        changed.refusal.is_some(),
+        "a version-8 store without its deletion rule was opened"
+    );
+    assert!(
+        changed.refusal.as_deref().is_some_and(|message| message
+            .contains("only_an_object_of_a_generation_no_publication_can_name_is_deleted")),
+        "the refusal names the rule that is missing: {:?}",
+        changed.refusal
+    );
+    the_step_left_the_changed_store_as_it_found_it(&changed);
 }
 
 /// A store at version 8 whose rule of that name admits more than version 8's is refused and left:
@@ -6786,7 +6807,7 @@ fn a_version_8_store_without_the_rule_for_which_objects_are_deleted_is_refused_a
 #[ignore = "runs once this build writes version 9"]
 fn a_version_8_store_whose_rule_for_which_objects_are_deleted_is_another_text_is_refused_and_left_at_version_8()
  {
-    a_changed_version_8_store_is_refused_and_left(
+    let changed = a_version_8_store_changed_by(
         "DROP TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted;
          CREATE TRIGGER only_an_object_of_a_generation_no_publication_can_name_is_deleted
          BEFORE INSERT ON releases
@@ -6796,8 +6817,18 @@ fn a_version_8_store_whose_rule_for_which_objects_are_deleted_is_another_text_is
          BEGIN
              SELECT RAISE(ABORT, 'a generation this host admitted is deleted');
          END;",
-        "only_an_object_of_a_generation_no_publication_can_name_is_deleted",
     );
+    assert!(
+        changed.refusal.is_some(),
+        "a version-8 store whose deletion rule is another text was opened"
+    );
+    assert!(
+        changed.refusal.as_deref().is_some_and(|message| message
+            .contains("only_an_object_of_a_generation_no_publication_can_name_is_deleted")),
+        "the refusal names the rule that is not version 8's: {:?}",
+        changed.refusal
+    );
+    the_step_left_the_changed_store_as_it_found_it(&changed);
 }
 
 /// KR-REQ-24.29: a store holds what a deletion of one object's ciphertext may be asked of by its
