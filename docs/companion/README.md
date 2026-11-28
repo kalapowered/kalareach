@@ -151,7 +151,7 @@ written before the agent was read keeps the first conversation it learns.
 
 A file dropped onto the window or pasted into the composer, when files are offered, is on the draft from that moment. The application sends it to the host running on this computer through the transfer service, and it stays on the draft whether the sending succeeds or fails. When a file is dropped, the platform gives its path to native code directly, so the page never holds its bytes. When a file is pasted, it goes to the page, which hands its bytes to native code if the file is at most 64 MiB, and native code sends it by the same upload. When the host has made a small picture of an image, that picture is shown next to the file's name.
 
-Files are offered only while the application is in contact with the host on this computer and holds the rights to upload a file and to send a prompt. A host that this device is paired with takes no file from it, so over one no file is offered. A phone reaches a host only by pairing, so the pickers of the phone layout are disabled, and while a host is connected the reason is displayed next to them.
+Files are offered only while the application is in contact with the host and holds the rights to upload a file and to send a prompt. The desktop layout offers none over a host that this device is paired with. A phone reaches a host only by pairing, so its pickers are offered while it is in contact with that host and holds both rights, and are disabled otherwise; while a host is connected the reason is displayed next to them. A phone hands native code one picked file at a time, across every session, and refuses a file larger than 64 MiB on iOS or 48 MiB on Android when it is picked. Native code sends the file to the host in chunks and keeps it across a lost connection.
 
 Once a file is uploaded, the application binds it on the host as a manual terminal workflow and shows the path the host gives, with the time that path stops holding. The path can be selected and copied. It is not quoted for any shell, so the person quotes it for their own shell and gives it to the agent in the terminal. The application inserts nothing into an agent's composer. If the host refuses the path, or does not say whether it gave one, the file stays on the draft, the screen says so in words, and a button asks again.
 
@@ -493,8 +493,9 @@ the value the phone shows equal to the host's, the phone paired once the host ap
 alert a code for another service raises, with Cancel contacting nothing and accepting contacting
 that service once. On the emulator it also shows the scanner kept out of screenshots and fitted to
 the largest text size, and the attachment picker on a phone whose camera the system has refused for
-good: a host this phone is paired with takes no file from it, so every source is disabled and the
-screen says nothing of the camera. It then shows the paired phone as an owner device: the host asks
+good: a paired phone is offered files only while it is in contact with its host and holds the
+rights to upload a file and to send a prompt; where it is offered none, every source is disabled and
+the screen says nothing of the camera. It then shows the paired phone as an owner device: the host asks
 it to confirm one of its own requests and, separately, a second device it would add. A cancelled
 prompt confirms nothing and leaves the request listed and the invitation behind it refused. On the
 simulator the alert is cancelled once, and the system's Face ID is then sent a face that does not
