@@ -6037,9 +6037,12 @@ cannot account for is still a copy; and so is object ciphertext a service acknow
 generation whose descriptor was never published, because those bytes are there whether or not an
 archive was ever completed from them. The backup service marks an archive deletable when the
 person's own deletion of it would be accepted now (below), and not deletable when it would not. The
-ciphertext of a generation whose descriptor was never published is not deletable: its store records
-no deletion of such objects, the entry's kind says so, and a person who wants that copy removed asks
-the service that holds it. A notification the push gateway took, or may have taken, and that this
+ciphertext of a generation whose descriptor was never published is deletable once privacy mode has
+cancelled its production, and not before: while its production is not over, a publication of it may
+still follow. It is not deletable either when a publication of that generation ever left this host,
+because a descriptor that left may still land and name those objects. The entry's kind says which,
+and a person who wants a copy removed that this host cannot ask for asks the service that holds it.
+A notification the push gateway took, or may have taken, and that this
 host will not present again is listed and is deletable while its device is still paired and still
 holds the registration the notification was sent under, in the one sense the gateway can honour: the
 host asks the gateway to delete what it still holds for it (below). That is a notification the
