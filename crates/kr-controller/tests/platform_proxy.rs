@@ -14,10 +14,23 @@ use std::time::Duration;
 
 use connect_proxy::ConnectProxy;
 use kr_controller::config::Outbound;
+use kr_controller::service::net::NetworkSetup;
 use kr_controller::service::net::platform_proxy::{MacOsSettings, Raw, Reason, Source};
+use kr_controller::service::net::rendezvous::{Bound, Rendezvous};
+use kr_controller::service::net::rendezvous_https::{HttpsRendezvous, RETRY_BUDGET};
+use kr_crypto::secret::SymmetricKey;
+use kr_ipc::client::LocalClient;
+use kr_protocol::envelope::ActionTarget;
+use kr_protocol::error::ErrorCode;
 use kr_protocol::hostinfo::configuration::ConfigurationDocument;
-use kr_protocol::scalars::Nullable;
+use kr_protocol::identity::WorkerProfile;
+use kr_protocol::ids::{ActionId, InvitationId};
+use kr_protocol::local::LocalClientKind;
+use kr_protocol::method::Method;
+use kr_protocol::pairing::{Locator, RendezvousOrigin};
+use kr_protocol::scalars::{Digest256, Nullable, TimestampMs, Uuid};
 use kr_protocol::service::GatewayOrigin;
+use kr_protocol::session::{LaunchProfile, Presentation, SessionCreateParams, ShellMode};
 use net_support::ScriptedSettings;
 
 /// How long an exchange may take before the test gives up on it.
@@ -68,7 +81,7 @@ async fn a_daemon_follows_the_proxy_its_machine_names() {
         .await
         .expect("the message ends");
     assert_eq!(proxy.asked(), vec![format!("POST {address} HTTP/1.1")]);
-    heard_nothing(&hook);
+    assert!(nothing_reached(&hook), "the message went around the proxy");
 
     // And the catalogue's repositories, through the daemon's own transport.
     let _ = fetch_error(
@@ -83,7 +96,130 @@ async fn a_daemon_follows_the_proxy_its_machine_names() {
         asked.len() >= 2 && asked[1..].iter().all(|line| *line == tunnel),
         "the repository is asked for only through the proxy: {asked:?}"
     );
-    heard_nothing(&repository_listener);
+    assert!(
+        nothing_reached(&repository_listener),
+        "the repository was reached around the proxy"
+    );
+}
+
+/// KR-REQ-10.02: a daemon that follows the machine's proxy reserves its locators and opens its room
+/// through it, as `CONNECT` tunnels to the rendezvous, and submits its mail through it, as a
+/// tunnel to the mail server. A proxy that refuses the tunnel leaves each unavailable, and the
+/// server it was asked to reach hears nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_reaches_its_rendezvous_and_its_mail_server_through_the_proxy_its_machine_names() {
+    let proxy = ConnectProxy::refusing(403).await;
+    let named: kr_transport::config::ProxyUrl = proxy.url.parse().expect("a proxy address");
+    let port = i64::from(named.as_url().port().expect("the proxy has a port"));
+    let host = named.as_url().host_str().expect("a host").to_owned();
+    let machine = TempHost::create();
+    write_document(&machine.environment(), &following());
+    let controller = start_following(&machine, &ScriptedSettings::https_proxy(&host, port)).await;
+    assert_eq!(
+        controller.started_outbound().expect("a route"),
+        Outbound::Through(named.clone()),
+        "the route is the machine's proxy"
+    );
+
+    // The rendezvous client a daemon builds from the route: its reservation and its room.
+    let rendezvous = HttpsRendezvous::new(Some(named.clone())).expect("the rendezvous client");
+    let (origin, authority, service) = unreached();
+    let origin = RendezvousOrigin::new(origin).expect("an origin");
+    let locator = Locator::new("abcd").expect("a locator");
+    let reserved = tokio::time::timeout(
+        WATCHDOG,
+        rendezvous.reserve(
+            &origin,
+            &locator,
+            InvitationId::new(Uuid::from_bytes([1; 16])),
+            TimestampMs::new(1_764_003_600_000),
+            Digest256::from_bytes([2; 32]),
+            &Bound::by_time(RETRY_BUDGET),
+        ),
+    )
+    .await
+    .expect("the reservation ends")
+    .expect_err("the proxy refuses the tunnel");
+    assert_eq!(
+        reserved.code(),
+        ErrorCode::RendezvousUnavailable,
+        "{reserved}"
+    );
+    let attached = tokio::time::timeout(
+        WATCHDOG,
+        rendezvous.attach(&origin, &locator, &SymmetricKey::from_bytes([3; 32])),
+    )
+    .await
+    .expect("the attachment ends")
+    .expect_err("the proxy refuses the tunnel")
+    .error;
+    assert_eq!(
+        attached.code(),
+        ErrorCode::RendezvousUnavailable,
+        "{attached}"
+    );
+
+    // And the one the network setup builds from the document and that route.
+    let mut network = ConfigurationDocument::empty().network;
+    network.enabled = Nullable::some(true);
+    let setup = NetworkSetup::from_configuration(
+        &network,
+        std::sync::Arc::new(kr_crypto::store::MemoryStore::new()),
+        Some(named),
+    )
+    .expect("a usable selection")
+    .expect("a host on the network");
+    let rendezvous = setup.rendezvous.expect("a rendezvous client");
+    let (at, named_locator) = (origin.clone(), locator.clone());
+    let reserving = std::sync::Arc::clone(&rendezvous);
+    let reserved = tokio::time::timeout(
+        WATCHDOG,
+        tokio::task::spawn_blocking(move || {
+            reserving.reserve_within(
+                &at,
+                &named_locator,
+                InvitationId::new(Uuid::from_bytes([1; 16])),
+                TimestampMs::new(1_764_003_600_000),
+                Digest256::from_bytes([2; 32]),
+                &Bound::by_time(RETRY_BUDGET),
+            )
+        }),
+    )
+    .await
+    .expect("the reservation ends")
+    .expect("the reservation's thread")
+    .expect_err("the proxy refuses the tunnel");
+    assert_eq!(
+        reserved.code(),
+        ErrorCode::RendezvousUnavailable,
+        "{reserved}"
+    );
+    let tunnel = format!("CONNECT {authority} HTTP/1.1");
+    assert_eq!(
+        proxy.asked(),
+        vec![tunnel.clone(), tunnel.clone(), tunnel],
+        "each reached the rendezvous only through the proxy"
+    );
+    assert!(nothing_reached(&service), "the rendezvous was reached");
+
+    // Mail, by the sender the daemon attached.
+    assert!(controller.attach_managed_delivery().expect("attaches"));
+    let server = listening();
+    let server_port = port_of(&server);
+    let outcome = net_support::submit_mail(&controller, server_port).await;
+    let kr_delivery::external::ExternalOutcome::NotDispatched { detail } = outcome else {
+        panic!("mail was submitted around a proxy that refused the tunnel: {outcome:?}");
+    };
+    assert!(
+        detail.contains("refused the tunnel with status 403"),
+        "the proxy's refusal is the outcome: {detail}"
+    );
+    assert_eq!(
+        proxy.asked().last(),
+        Some(&format!("CONNECT 127.0.0.1:{server_port} HTTP/1.1")),
+        "the mail server was asked for through the proxy"
+    );
+    assert!(nothing_reached(&server), "the mail server was reached");
 }
 
 /// KR-REQ-10.02: the document's own proxy comes first, and a key that is not true reads nothing.
@@ -173,7 +309,12 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
         ),
         ("no reader", Raw::NoReader, Reason::NoReader),
     ];
-    for (what, raw, reason) in rows {
+    // R1 selects the network and the four services; R2 selects the network alone, so that the start
+    // reaches the network step with no service in front of it.
+    for (what, raw, reason, with_services) in rows.into_iter().flat_map(|(what, raw, reason)| {
+        [true, false].map(|with_services| (what, raw.clone(), reason, with_services))
+    }) {
+        let what = format!("{what}, {}", if with_services { "R1" } else { "R2" });
         // Every address a direct route would reach is listened on, and none is answered.
         let relay = listening();
         let publisher = listening();
@@ -193,16 +334,23 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
             Nullable::some(format!("https://127.0.0.1:{}", port_of(&publisher)));
         document.network.pkarr_resolver_url =
             Nullable::some(format!("https://127.0.0.1:{}", port_of(&resolver)));
-        document.storage.origin = Nullable::some(services[0].0.clone());
-        document.authority.origin = Nullable::some(services[1].0.clone());
-        document.mailbox.origin = Nullable::some(services[2].0.clone());
-        document.relay.origin = Nullable::some(services[3].0.clone());
-        document.voice.broker_origin = Nullable::some(services[4].0.clone());
+        if with_services {
+            document.storage.origin = Nullable::some(services[0].0.clone());
+            document.authority.origin = Nullable::some(services[1].0.clone());
+            document.mailbox.origin = Nullable::some(services[2].0.clone());
+            document.relay.origin = Nullable::some(services[3].0.clone());
+            document.voice.broker_origin = Nullable::some(services[4].0.clone());
+        }
         let machine = TempHost::create();
         write_document(&machine.environment(), &document);
         let settings = ScriptedSettings::of(raw);
-        let controller = start_following(&machine, &settings).await;
-
+        let started = start_following_result(&machine, &settings).await;
+        assert!(
+            started.is_ok(),
+            "{what}: the daemon starts: {:?}",
+            started.as_ref().err()
+        );
+        let controller = started.expect("started");
         let started = controller.startup();
         assert_eq!(
             started.route_closed.map(|closed| closed.reason),
@@ -224,6 +372,24 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
         assert!(
             controller.proxy_login_stop_clause().is_none(),
             "{what}: and no login stopped it"
+        );
+        // A session is not refused for a document: the request reaches the supervisor, which
+        // starts no worker in this suite.
+        let (mut client, _serving) = local_client(&controller, &machine).await;
+        let refused = client
+            .mutate(
+                Method::SessionCreate,
+                ActionId::new(kr_ipc::new_uuid()),
+                target(machine.environment_id()),
+                &session_params(machine.environment_id()),
+            )
+            .await
+            .expect("the request reaches the daemon")
+            .expect_err("the supervisor starts no worker");
+        assert_ne!(
+            refused.code,
+            ErrorCode::HostNotConfigured,
+            "{what}: a session is refused for the closed route: {refused:?}"
         );
         assert!(
             controller.attach_managed_delivery().expect("attaches"),
@@ -253,12 +419,15 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
             refused.contains("route to services closed"),
             "{what}: {refused}"
         );
-        heard_nothing(&repository_listener);
+        assert!(
+            nothing_reached(&repository_listener),
+            "{what}: the repository was reached"
+        );
         for listener in [&relay, &publisher, &resolver] {
-            heard_nothing(listener);
+            assert!(nothing_reached(listener), "{what}: the network was reached");
         }
         for (_, _, listener) in &services {
-            heard_nothing(listener);
+            assert!(nothing_reached(listener), "{what}: a service was reached");
         }
         drop(controller);
     }
@@ -280,11 +449,70 @@ async fn start_following(
     host: &TempHost,
     settings: &std::sync::Arc<ScriptedSettings>,
 ) -> std::sync::Arc<kr_controller::service::Controller> {
+    start_following_result(host, settings)
+        .await
+        .expect("the daemon starts")
+}
+
+/// Starts a daemon as `start_following` does, and gives the outcome of the start.
+async fn start_following_result(
+    host: &TempHost,
+    settings: &std::sync::Arc<ScriptedSettings>,
+) -> kr_controller::Result<std::sync::Arc<kr_controller::service::Controller>> {
+    let environment = host.environment();
+    let environment = &environment;
+    let environment_id = host.environment_id();
     kr_controller::testing::with_platform_settings(
         std::sync::Arc::clone(settings) as _,
-        start_controller(&host.environment(), host.environment_id()),
+        kr_controller::testing::taken_over(|| start_controller_once(environment, environment_id)),
     )
     .await
+}
+
+/// Serves the daemon's local socket as the binary does, and connects one client to it. The
+/// serving ends with the guard.
+async fn local_client(
+    controller: &std::sync::Arc<kr_controller::service::Controller>,
+    host: &TempHost,
+) -> (LocalClient, kr_ipc::testing::Serving) {
+    let endpoint = host
+        .environment()
+        .controller_endpoint()
+        .expect("an endpoint");
+    let listener = kr_ipc::endpoint::Listener::bind(&endpoint).expect("binds the client endpoint");
+    let serving = tokio::spawn(std::sync::Arc::clone(controller).serve_clients(listener));
+    let guard = kr_ipc::testing::Serving::guarding(&serving);
+    let client = LocalClient::connect(&endpoint, LocalClientKind::Cli, net_support::build())
+        .await
+        .expect("connects to the control endpoint");
+    (client, guard)
+}
+
+/// A request for a session in no particular shell, in the host's own context.
+fn session_params(environment_id: kr_protocol::ids::EnvironmentId) -> SessionCreateParams {
+    SessionCreateParams {
+        environment_id,
+        presentation: Presentation::Invisible,
+        shell: Nullable::null(),
+        shell_mode: ShellMode::NativeCompat,
+        cwd: Nullable::some("/".to_owned()),
+        dimensions: Nullable::null(),
+        worker_profile: WorkerProfile::HeadlessUser,
+        environment_snapshot: Vec::new(),
+        palette: Nullable::null(),
+        launch_profile: LaunchProfile::default(),
+        terminal: Nullable::null(),
+    }
+}
+
+fn target(environment_id: kr_protocol::ids::EnvironmentId) -> ActionTarget {
+    ActionTarget {
+        environment_id,
+        session_id: Nullable::null(),
+        session_epoch: Nullable::null(),
+        application_instance_id: Nullable::null(),
+        agent_binding_revision: Nullable::null(),
+    }
 }
 
 fn port_of(listener: &std::net::TcpListener) -> u16 {
@@ -312,15 +540,12 @@ fn listening() -> std::net::TcpListener {
     listener
 }
 
-/// Asserts that nothing connected to `listener`.
+/// Whether nothing connected to `listener`.
 ///
 /// It is asked once the request has ended. A connection the client opened for it is complete by
 /// then and waits to be accepted, so nothing is left to arrive.
-fn heard_nothing(listener: &std::net::TcpListener) {
-    match listener.accept() {
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-        heard => panic!("a request reached its destination without the proxy: {heard:?}"),
-    }
+fn nothing_reached(listener: &std::net::TcpListener) -> bool {
+    matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
 }
 
 /// Writes the configuration document the daemon reads when it starts.
@@ -336,17 +561,7 @@ fn write_document(environment: &kr_ipc::paths::EnvironmentPaths, document: &Conf
     .expect("the document");
 }
 
-/// Starts a daemon in-process on `environment`, launching no worker. A daemon dropped a moment ago
-/// holds the environment until its tasks have ended, so the start is made again while it does.
-async fn start_controller(
-    environment: &kr_ipc::paths::EnvironmentPaths,
-    environment_id: kr_protocol::ids::EnvironmentId,
-) -> std::sync::Arc<kr_controller::service::Controller> {
-    kr_controller::testing::taken_over(|| start_controller_once(environment, environment_id))
-        .await
-        .expect("the daemon starts")
-}
-
+/// Starts a daemon in-process on `environment`, launching no worker.
 async fn start_controller_once(
     environment: &kr_ipc::paths::EnvironmentPaths,
     environment_id: kr_protocol::ids::EnvironmentId,
