@@ -19,7 +19,9 @@
 //! | KR-REQ-07.45 | the doctor names the three integrations, on, in the mode an integrated launch runs in |
 //!
 //! It shows what the host adds and exports through the committed route, not what a vendor agent
-//! does with it: no hook, channel or thread selection runs in a stand-in.
+//! does with it: no hook, channel or thread selection runs in a stand-in here. Part 14.35a of the
+//! gateway cases (`tests/gateway/turn_end.rs`) is the one that runs the forwarder from such a
+//! stand-in, for a turn's end.
 //!
 //! # Inputs
 //!

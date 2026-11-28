@@ -84,7 +84,7 @@ feed() {
 "#;
 
 /// A forwarder forked before the `SessionStart` that begins the binding, its input held.
-const EARLY_START: &str = "";
+const EARLY_START: &str = "start early direct\n";
 
 /// The `SessionStart` of the first thread.
 const FIRST: &str = r#"
@@ -93,7 +93,12 @@ feed first "$(payload "$t1" SessionStart ',"source":"startup"')"
 "#;
 
 /// The two reports for the first thread that are not the agent's own turn's end.
-const NEGATIVES: &str = "";
+const NEGATIVES: &str = r#"
+later "$tick_first"
+start grand grand
+feed grand "$(payload "$t1" Stop '')"
+feed early "$(payload "$t1" Stop '')"
+"#;
 
 /// The `SessionStart` of the second thread.
 const SECOND: &str = r#"
@@ -103,7 +108,20 @@ feed second "$(payload "$t2" SessionStart ',"source":"startup"')"
 
 /// The turn's end for the second thread, a tick after its start, and a second end after the
 /// owner acknowledged the first.
-const POSITIVE: &str = "";
+const POSITIVE: &str = r#"
+later "$tick_second"
+start stop direct
+feed stop "$(payload "$t2" Stop '')"
+n=0
+until [ -e go ]; do
+  n=$((n + 1))
+  [ "$n" -lt 1200 ] || { say "no-go"; exit 4; }
+  sleep 0.1
+done
+start again direct
+feed again "$(payload "$t2" Stop '')"
+say done
+"#;
 
 /// The script of the agent: its parts, with the forwarder and the threads named.
 fn script(hook: &Path, first: &str, second: &str) -> String {
@@ -286,15 +304,6 @@ fn gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_on
                     |binding| thread_of(binding).as_deref() == Some(first.as_str()),
                 )
                 .unwrap_or_else(|why| panic!("the hook's thread was not selected: {why}"));
-            let binding = ctx
-                .binding_within(
-                    remote,
-                    session_id,
-                    instance,
-                    "the second thread",
-                    |binding| thread_of(binding).as_deref() == Some(second.as_str()),
-                )
-                .unwrap_or_else(|why| panic!("the second thread was not selected: {why}"));
             let page = page_within(ctx, remote, session_id, |page| {
                 !page.reviews.is_empty() && !page.items.is_empty() && !page.changes.is_empty()
             });
@@ -304,6 +313,12 @@ fn gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_on
                 "one review for the turn the agent ended: {first_read:?}"
             );
             let seen = first_read.expect("judged above");
+            let binding = ctx.binding(remote, session_id, instance);
+            assert_eq!(
+                thread_of(&binding).as_deref(),
+                Some(second.as_str()),
+                "the binding names the thread of the turn that ended"
+            );
             let review = page.reviews[0].clone();
 
             // Every forwarder the script started was delivered: its registration was set, it ended

@@ -5,9 +5,9 @@
 //! one the repository bundles, published in a signed generation of the case's own whose index names
 //! the digest of the one build it qualifies. The host makes the directory the recipe is written in
 //! before its daemon starts and gives the daemon a search path that holds that program and no other
-//! `claude`. Nothing here starts a forwarder, and nothing reads or writes the person's own
-//! `~/.claude`. Each case starts the placed program once, with `--version`, when it places it, and
-//! the cases that type `claude` start it again under that name.
+//! `claude`. Nothing here but part 14.35a (`turn_end.rs`) starts a forwarder, and nothing reads or
+//! writes the person's own `~/.claude`. Each case starts the placed program once, with `--version`,
+//! when it places it, and the cases that type `claude` start it again under that name.
 
 use super::*;
 
