@@ -1684,3 +1684,91 @@ async fn a_host_that_started_over_an_unusable_document_does_not_promise_what_a_s
         "{detail}"
     );
 }
+
+/// The row `network.platform_proxy.origin` of what the daemon reports, when it has one.
+async fn origin_row(
+    controller: &std::sync::Arc<kr_controller::service::Controller>,
+) -> Option<kr_protocol::hostinfo::EffectiveValue> {
+    controller
+        .effective_configuration()
+        .await
+        .values
+        .into_iter()
+        .find(|row| row.key == "network.platform_proxy.origin")
+}
+
+/// The row `network.platform_proxy` of what the daemon reports.
+async fn key_row(
+    controller: &std::sync::Arc<kr_controller::service::Controller>,
+) -> kr_protocol::hostinfo::EffectiveValue {
+    controller
+        .effective_configuration()
+        .await
+        .values
+        .into_iter()
+        .find(|row| row.key == "network.platform_proxy")
+        .expect("the key's own row")
+}
+
+/// KR-REQ-10.02: the proxy a host follows from its machine's settings is a row of its own in the
+/// report, which says what is in force and not what the document or the machine say now: it keeps
+/// the proxy of the start when the key is taken out of the document and when the machine's setting
+/// changes, it is absent where nothing is followed, and its address is a location.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_report_names_the_proxy_a_host_follows_as_it_stood_when_the_host_started() {
+    use kr_protocol::hostinfo::configuration::{ValueEffect, ValueSource};
+    use kr_protocol::hostinfo::export::ContentClass;
+
+    let named: kr_transport::config::ProxyUrl = "http://127.0.0.1:3128".parse().expect("a proxy");
+    let machine = TempHost::create();
+    write_document(&machine.environment(), &following_at(1));
+    let settings = ScriptedSettings::https_proxy("127.0.0.1", 3128);
+    let controller = start_following(&machine, &settings).await;
+
+    let row = origin_row(&controller).await;
+    assert!(row.is_some(), "a followed proxy has its row");
+    let row = row.expect("the row");
+    assert_eq!(row.value(), named.to_string());
+    assert_eq!(row.class(), ContentClass::Location);
+    assert_eq!(row.source, ValueSource::HostConfiguration);
+    assert_eq!(row.origin.0.as_deref(), Some("this Mac's network settings"));
+    assert_eq!(row.effect, ValueEffect::NextStart);
+    assert!(
+        row.about()
+            .contains("the configuration document has no such member"),
+        "{}",
+        row.about()
+    );
+
+    // The key is taken out of the document and the machine names another proxy: no restart.
+    write_document(&machine.environment(), &silent_at(2));
+    settings.set(ScriptedSettings::https_proxy_raw("127.0.0.1", 3129));
+    let row = origin_row(&controller).await.expect("the row stays");
+    assert_eq!(row.value(), named.to_string(), "the proxy in force");
+    assert_eq!(row.source, ValueSource::HostConfiguration);
+    let key = key_row(&controller).await;
+    assert_eq!((key.value(), key.source), ("false", ValueSource::Default));
+
+    // Nothing is followed: the key is off, the document names a proxy, the setting is closed or direct.
+    let mut proxied = following_at(1);
+    proxied.network.proxy_url = Nullable::some("http://127.0.0.1:3199".to_owned());
+    for (document, raw) in [
+        (
+            silent_at(1),
+            ScriptedSettings::https_proxy_raw("127.0.0.1", 3128),
+        ),
+        (
+            proxied,
+            ScriptedSettings::https_proxy_raw("127.0.0.1", 3128),
+        ),
+        (following_at(1), ScriptedSettings::pac_raw()),
+        (following_at(1), ScriptedSettings::direct_raw()),
+    ] {
+        let machine = TempHost::create();
+        write_document(&machine.environment(), &document);
+        let settings = ScriptedSettings::of(raw);
+        let controller = start_following(&machine, &settings).await;
+        let row = origin_row(&controller).await;
+        assert!(row.is_none(), "{row:?}");
+    }
+}

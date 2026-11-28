@@ -42,6 +42,7 @@ fn reported(environment: &kr_ipc::paths::EnvironmentPaths) -> EffectiveConfigura
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     )
 }
 
@@ -367,6 +368,7 @@ fn the_description_budgets_are_reported_with_their_source_and_what_narrowed_them
             limits,
             WorkerProfile::HeadlessUser,
             ceilings::LimitWorkers::default(),
+            &crate::service::net::platform_proxy::Followed::NotFollowed,
         )
     };
 
@@ -498,6 +500,7 @@ fn every_ceiling_key_of_the_report_prints_as_itself() {
         machine,
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     );
     for key in [
         "description_budgets.process_memory_bytes",
@@ -1533,6 +1536,7 @@ fn the_report_names_what_the_rights_ceiling_removes() {
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     );
     let rights = report
         .ceilings
@@ -1579,6 +1583,7 @@ fn a_document_whose_effects_failed_is_reported_as_not_in_force() {
         HardLimits::default(),
         WorkerProfile::HeadlessUser,
         ceilings::LimitWorkers::default(),
+        &crate::service::net::platform_proxy::Followed::NotFollowed,
     );
     let ceiling = report
         .ceilings
@@ -1627,6 +1632,7 @@ fn a_document_whose_effects_failed_is_reported_as_not_in_force() {
             HardLimits::default(),
             WorkerProfile::HeadlessUser,
             ceilings::LimitWorkers::default(),
+            &crate::service::net::platform_proxy::Followed::NotFollowed,
         );
         let produced = checks(&report);
         let remedy = produced
