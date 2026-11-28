@@ -1772,3 +1772,155 @@ async fn the_report_names_the_proxy_a_host_follows_as_it_stood_when_the_host_sta
         assert!(row.is_none(), "{row:?}");
     }
 }
+
+/// What a daemon that follows a proxy its machine names, over a document that selects a storage
+/// service at `origin`, finds of the login stored for it, and what the proxy heard at the start.
+struct LoginHeard {
+    /// What reading the stored login found.
+    item: kr_controller::config::ProxyItem,
+    /// Whether the route holds a login.
+    held: bool,
+    /// What the proxy's own record says each request carried.
+    logins: Vec<connect_proxy::Login>,
+    /// The detail of the network check.
+    detail: String,
+}
+
+/// Starts a daemon that follows the proxy `proxy`, with a login for `password` stored for the proxy
+/// at `stored_for` when it is given, and says what it found.
+async fn what_a_followed_proxy_hears(
+    proxy: &ConnectProxy,
+    stored_for: Option<(&str, &str)>,
+) -> LoginHeard {
+    let named: kr_transport::config::ProxyUrl = proxy.url.parse().expect("a proxy address");
+    let port = i64::from(named.as_url().port().expect("the proxy has a port"));
+    let host = named.as_url().host_str().expect("a host").to_owned();
+    // The storage service gives the start check an address to ask the proxy for.
+    let (origin, _authority, _listener) = unreached();
+    let mut document = following();
+    document.storage.origin = Nullable::some(origin);
+    let machine = TempHost::create();
+    write_document(&machine.environment(), &document);
+    if let Some((origin, password)) = stored_for {
+        let store = kr_crypto::store::open_store_in(&machine.environment().secrets_dir())
+            .expect("the store the daemon keeps its secrets in")
+            .store;
+        let name = kr_controller::service::net::proxy_login::item_name(machine.environment_id())
+            .expect("the item's name");
+        store
+            .set(
+                &name,
+                kr_controller::service::net::proxy_login::item_bytes(
+                    origin,
+                    format!("user:{password}").as_bytes(),
+                )
+                .expose(),
+            )
+            .expect("the item is kept");
+    }
+    let settings = ScriptedSettings::https_proxy(&host, port);
+    let controller = start_following(&machine, &settings).await;
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let checks = the_doctor_now(&mut client).await;
+    LoginHeard {
+        item: controller.startup().proxy_item,
+        held: controller.startup().proxy_login.is_some(),
+        logins: proxy.logins(),
+        detail: check_named(&checks, "configuration-network")
+            .detail()
+            .to_owned(),
+    }
+}
+
+/// KR-REQ-10.02: a login stored for the proxy a machine names is sent to that proxy and to no other.
+/// It is sent when the origin it was stored for is the proxy's own, and not when it was stored for
+/// another port, another scheme or another host: the check of the proxy at the start carries none,
+/// and the diagnostics say that the login was made for another proxy. A proxy that refuses the login
+/// stops the host's requests through it. A login sent to a followed `http` proxy is said to be sent
+/// in clear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_stored_for_the_proxy_a_machine_names_is_sent_to_that_proxy_and_no_other() {
+    use connect_proxy::Login;
+    use kr_controller::config::ProxyItem;
+
+    const PASSWORD: &str = "p4ss-planted-5c1e";
+    let a_proxy = || ConnectProxy::authenticating("user", PASSWORD, "Basic realm=\"proxy\"");
+    let another_proxy_said = "the stored proxy login was made for another proxy";
+
+    // (a) The origin it was stored for is the followed proxy's own: the login is sent, and the
+    // check says (d) that it is sent in clear, as the address of the proxy the host follows is an
+    // http one.
+    let proxy = a_proxy().await;
+    let heard = what_a_followed_proxy_hears(&proxy, Some((&proxy.url, PASSWORD))).await;
+    assert_eq!(heard.item, ProxyItem::Held, "{}", heard.detail);
+    assert!(heard.held, "the route holds the login");
+    assert_eq!(heard.logins, vec![Login::Right], "the check carries it");
+    assert!(
+        heard.detail.contains(
+            "the login is sent in clear to the proxy, because the proxy's address is an http one"
+        ),
+        "the followed proxy is an http one: {}",
+        heard.detail
+    );
+    assert!(!heard.detail.contains(PASSWORD), "{}", heard.detail);
+
+    // (a') Another port, then another scheme: not the proxy this host follows, so none is sent.
+    for (scheme, step) in [("http", 1), ("https", 0)] {
+        let proxy = a_proxy().await;
+        let other = format!("{scheme}://127.0.0.1:{}", proxy_port(&proxy) + step);
+        let heard = what_a_followed_proxy_hears(&proxy, Some((&other, PASSWORD))).await;
+        assert_eq!(
+            heard.item,
+            ProxyItem::ForAnotherProxy,
+            "{other}: {}",
+            heard.detail
+        );
+        assert!(!heard.held, "{other}: the route holds no login");
+        assert_eq!(heard.logins, vec![Login::Absent], "{other}: none is sent");
+        assert!(
+            heard.detail.contains(another_proxy_said),
+            "{other}: {}",
+            heard.detail
+        );
+    }
+
+    // (b) Another host's proxy: none is sent.
+    let proxy = a_proxy().await;
+    let heard =
+        what_a_followed_proxy_hears(&proxy, Some(("http://proxy.example:3128", PASSWORD))).await;
+    assert_eq!(heard.item, ProxyItem::ForAnotherProxy, "{}", heard.detail);
+    assert!(!heard.held, "the route holds no login");
+    assert_eq!(heard.logins, vec![Login::Absent], "none is sent");
+    assert!(
+        heard.detail.contains(another_proxy_said),
+        "{}",
+        heard.detail
+    );
+
+    // (c) A proxy that refuses the login: the host stops its requests through the proxy.
+    let proxy = a_proxy().await;
+    let heard = what_a_followed_proxy_hears(&proxy, Some((&proxy.url, "not-the-password"))).await;
+    assert_eq!(heard.item, ProxyItem::Held, "{}", heard.detail);
+    assert_eq!(
+        heard.logins,
+        vec![Login::Wrong],
+        "the check's own request, and no other"
+    );
+    assert!(
+        heard.detail.contains(
+            "the proxy refused the login this host holds, so this host starts no new request through the proxy"
+        ),
+        "{}",
+        heard.detail
+    );
+}
+
+/// The port of the proxy `proxy`.
+fn proxy_port(proxy: &ConnectProxy) -> u16 {
+    proxy
+        .url
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .expect("the proxy's port")
+}
