@@ -2103,7 +2103,6 @@ fn capability_golden(name: &str) -> (serde_json::Value, Vec<u8>) {
 
 /// One export golden of `producers.json`: the JSON of an exported record. The support bundle
 /// carries JSON, so an export has no canonical bytes.
-#[cfg(unix)]
 fn export_golden(name: &str) -> serde_json::Value {
     let file = capability_goldens();
     assert!(file["records"][name].is_object(), "no golden {name}");
@@ -2222,7 +2221,6 @@ fn the_desktop_report_is_pinned_with_its_triggers_in_the_order_it_writes_them() 
 /// The facilities the cases below plant, each as the capability it serves, the file name that the
 /// X11 lookup finds it under, the bytes it holds and the golden of the record built for it. The
 /// input injection holds the bytes whose digest the export golden has always carried.
-#[cfg(unix)]
 const FACILITIES: [(&str, &str, &[u8], &str); 3] = [
     (
         capabilities::ACCESSIBILITY,
@@ -2245,7 +2243,6 @@ const FACILITIES: [(&str, &str, &[u8], &str); 3] = [
 ];
 
 /// Where the child process of the cases below writes what `report` built for it.
-#[cfg(unix)]
 const FACILITY_REPORT_OUT: &str = "KR_FACILITY_REPORT_OUT";
 
 /// The inner half of `report_with_facilities`: in the process that the outer half starts, it builds
@@ -2255,7 +2252,6 @@ const FACILITY_REPORT_OUT: &str = "KR_FACILITY_REPORT_OUT";
 ///
 /// The lookup of a facility reads the process's search path, and a case cannot change that in
 /// place, because every other case in this binary shares it.
-#[cfg(unix)]
 #[test]
 fn the_facility_report_child_writes_what_report_builds() {
     use kr_protocol::hostinfo::export::ForExport as _;
@@ -2312,18 +2308,21 @@ fn the_facility_report_child_writes_what_report_builds() {
 ///
 /// The process is this test binary again, started for one case, because the search path that the
 /// lookup reads is the process's own.
-#[cfg(unix)]
 fn report_with_facilities() -> (tempfile::TempDir, std::process::Output, serde_json::Value) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let home = tempfile::tempdir().expect("a directory");
     let bin = home.path().join("bin");
     std::fs::create_dir(&bin).expect("a directory for the facilities");
     for (_, tool, bytes, _) in FACILITIES {
         let path = bin.join(tool);
         std::fs::write(&path, bytes).expect("a facility");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("a facility that runs");
+        // A Unix host finds a facility only where a file has an execute bit; any other host
+        // takes the file as it is.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("a facility that runs");
+        }
     }
     let out = home.path().join("report.json");
     let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
@@ -2349,7 +2348,6 @@ fn report_with_facilities() -> (tempfile::TempDir, std::process::Output, serde_j
 /// path of the facility in `binary`, the words of its digest in `identity.version`, the desktop's
 /// own session name and the clock's reading, each checked as written before the case fixes the
 /// ones the host decides.
-#[cfg(unix)]
 #[test]
 fn the_desktop_report_of_a_host_with_its_facilities_is_pinned_with_their_identities() {
     let (home, output, written) = report_with_facilities();
@@ -2412,8 +2410,9 @@ fn the_desktop_report_of_a_host_with_its_facilities_is_pinned_with_their_identit
 /// KR-REQ-11.15: the support bundle's export of a record `report` built from a facility it found,
 /// with its reason and the facility's identity, keeps the words this build composed; the same
 /// record read back leaves as the class and length of its sentences, because a sentence that is
-/// read is not this build's own. The identity is the one `report` wrote: nothing replaces it.
-#[cfg(unix)]
+/// read is not this build's own. Nothing replaces `identity.version`, which is the digest that
+/// `report` wrote; the child run fixes `identity.binary` to a path of a fixed place, after the
+/// facility case above has checked the real one.
 #[test]
 fn the_support_bundle_export_of_a_report_record_is_pinned_composed_and_read_back() {
     let (_home, output, written) = report_with_facilities();
