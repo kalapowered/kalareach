@@ -171,7 +171,7 @@ impl ReleaseMatrixRuntime {
         outbound: &Outbound,
         timer: Arc<dyn Timer>,
     ) -> crate::error::Result<Option<Self>> {
-        let Some(relay) = started.relay.origin() else {
+        let Some(relay) = started.served().relay.origin() else {
             return Ok(None);
         };
         let (Ok(relay), Some(managed)) = (GatewayOrigin::new(relay), managed_origin()) else {
@@ -201,7 +201,7 @@ impl ReleaseMatrixRuntime {
             http,
             pins(),
             kr_protocol::hello::PACKAGE_VERSION,
-            started.network.relay_only(),
+            started.served().network.relay_only(),
             state_dir,
             timer,
         )))

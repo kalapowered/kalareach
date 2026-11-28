@@ -130,7 +130,7 @@ impl Controller {
         // the managed broker otherwise. The own-key provider is never among the managed
         // services this host reports.
         let provider: Option<Arc<dyn kr_client::services::voice::VoiceProviderService>> =
-            if self.started.own_voice.provider().is_some() {
+            if self.started.served().own_voice.provider().is_some() {
                 Some(Arc::clone(&self.own_voice) as _)
             } else {
                 self.clients.managed_inference.clone()
@@ -143,6 +143,7 @@ impl Controller {
             self.sharing.host_device_id(),
             self.paths.environment_id(),
             self.started
+                .served()
                 .voice
                 .broker_origin()
                 .unwrap_or_default()

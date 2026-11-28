@@ -131,7 +131,10 @@ fn the_stored_login_is_used_only_for_the_proxy_it_was_made_for() {
 #[test]
 fn the_start_tests_the_proxy_with_the_first_address_it_can_serve() {
     let started = |network: NetworkSelection| Started {
-        network,
+        declared: kr_controller::config::declared::Declared {
+            network,
+            ..Default::default()
+        },
         ..Started::default()
     };
     let of = |started: &Started| start_target(started);
@@ -170,18 +173,18 @@ fn the_start_tests_the_proxy_with_the_first_address_it_can_serve() {
     // An origin another service names counts, and the managed origin does not count in a test
     // build that has not moved it.
     let mut with_origins = started(NetworkSelection::default());
-    with_origins.authority.origin =
+    with_origins.declared.authority.origin =
         Nullable::some(kr_client::services::account::ACCOUNT_ORIGIN.to_owned());
-    with_origins.storage.origin = Nullable::some("https://storage.example.com".to_owned());
+    with_origins.declared.storage.origin = Nullable::some("https://storage.example.com".to_owned());
     assert_eq!(of(&with_origins), target("storage.example.com", 443));
 
     // A plain-`http` origin is never a target: the next `https` origin is taken, and a document
     // that names only plain-`http` origins has no target.
     let mut plain = started(NetworkSelection::default());
-    plain.authority.origin = Nullable::some("http://127.0.0.1:8080".to_owned());
-    plain.mailbox.origin = Nullable::some("http://mailbox.example.com".to_owned());
+    plain.declared.authority.origin = Nullable::some("http://127.0.0.1:8080".to_owned());
+    plain.declared.mailbox.origin = Nullable::some("http://mailbox.example.com".to_owned());
     assert_eq!(of(&plain), None, "plain-http origins alone give no target");
-    plain.storage.origin = Nullable::some("https://storage.example.com".to_owned());
+    plain.declared.storage.origin = Nullable::some("https://storage.example.com".to_owned());
     assert_eq!(
         of(&plain),
         target("storage.example.com", 443),
@@ -486,7 +489,10 @@ async fn no_login_is_in_any_debug_of_the_start_or_the_network() {
         ..NetworkSelection::default()
     };
     let started = Started {
-        network: selection.clone(),
+        declared: kr_controller::config::declared::Declared {
+            network: selection.clone(),
+            ..Default::default()
+        },
         proxy_login: Some(login.clone()),
         ..Started::default()
     };

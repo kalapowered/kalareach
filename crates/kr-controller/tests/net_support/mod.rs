@@ -1884,6 +1884,76 @@ pub fn write_feed_document(host: &kr_ipc::testing::TempHost, origin: Option<&str
     write_document(host, &document);
 }
 
+/// The proxy settings of a machine, as a suite scripts them: every read answers the same plain
+/// data, and the reads are counted.
+pub struct ScriptedSettings {
+    reading: kr_controller::service::net::platform_proxy::Reading,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl ScriptedSettings {
+    /// Settings that answer `raw` to every read.
+    pub fn of(raw: kr_controller::service::net::platform_proxy::Raw) -> Arc<Self> {
+        Arc::new(Self {
+            reading: kr_controller::service::net::platform_proxy::Reading::Read(raw),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// A Mac with a proxy auto-configuration script set, which this host does not run.
+    pub fn pac() -> Arc<Self> {
+        Self::of(kr_controller::service::net::platform_proxy::Raw::MacOs(
+            kr_controller::service::net::platform_proxy::MacOsSettings {
+                pac_enable: Some(1),
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// A Mac whose network settings name an https proxy.
+    pub fn https_proxy(host: &str, port: i64) -> Arc<Self> {
+        Self::of(kr_controller::service::net::platform_proxy::Raw::MacOs(
+            kr_controller::service::net::platform_proxy::MacOsSettings {
+                https_enable: Some(1),
+                https_host: Some(host.to_owned()),
+                https_port: Some(port),
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// How many times the daemon read them.
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl kr_controller::service::net::platform_proxy::PlatformSettings for ScriptedSettings {
+    fn read(&self) -> kr_controller::service::net::platform_proxy::Reading {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.reading.clone()
+    }
+}
+
+/// Writes the configuration document that follows the platform's proxy settings and selects the
+/// authority feed at `feed` and the relay lease service at `relay`, where each is given.
+pub fn write_following_document(
+    host: &kr_ipc::testing::TempHost,
+    feed: Option<&str>,
+    relay: Option<&str>,
+) {
+    let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
+    document.revision = 1;
+    document.network.platform_proxy = kr_protocol::scalars::Nullable::some(true);
+    document.authority.origin = feed.map_or_else(kr_protocol::scalars::Nullable::null, |origin| {
+        kr_protocol::scalars::Nullable::some(origin.to_owned())
+    });
+    document.relay.origin = relay.map_or_else(kr_protocol::scalars::Nullable::null, |origin| {
+        kr_protocol::scalars::Nullable::some(origin.to_owned())
+    });
+    write_document(host, &document);
+}
+
 /// Writes the configuration document that selects the relay lease service at `origin`, or none,
 /// into a host tree.
 pub fn write_relay_document(host: &kr_ipc::testing::TempHost, origin: Option<&str>) {
