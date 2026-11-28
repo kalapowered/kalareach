@@ -279,6 +279,14 @@ mod tests {
         }
     }
 
+    /// The item as the owner's acknowledgement leaves it.
+    fn acknowledged_item(of: SessionId, revision: u64) -> ItemView {
+        ItemView {
+            acknowledged: true,
+            ..item(of, revision)
+        }
+    }
+
     fn page(reviews: Vec<ReviewState>, items: Vec<ItemView>, changes: usize) -> Page {
         Page {
             reviews,
@@ -410,10 +418,60 @@ mod tests {
             version: 7,
             revision: 3,
         };
-        let items = vec![item(here, 3)];
+        let items = vec![acknowledged_item(here, 3)];
         let done = page(vec![review(here, THREAD, 7, Some(7))], items.clone(), 1);
         assert_eq!(acknowledged(here, THREAD, first, &done), Ok(()));
         let open = page(vec![review(here, THREAD, 7, None)], items, 1);
         assert!(acknowledged(here, THREAD, first, &open).is_err());
+    }
+
+    /// The acknowledgement of a review acknowledges the inbox item that asked for it: a page whose
+    /// item is still open, is not the host's, is another session's, is missing or is doubled is not
+    /// that.
+    #[test]
+    fn an_item_that_the_acknowledgement_left_open_fails_the_check_of_part_14_35a() {
+        let (here, other) = (session(1), session(2));
+        let first = Seen {
+            version: 7,
+            revision: 3,
+        };
+        let reviews = || vec![review(here, THREAD, 7, Some(7))];
+        assert!(
+            acknowledged(
+                here,
+                THREAD,
+                first,
+                &page(reviews(), vec![item(here, 3)], 1)
+            )
+            .is_err()
+        );
+        assert!(acknowledged(here, THREAD, first, &page(reviews(), vec![], 1)).is_err());
+        let untrusted = ItemView {
+            trusted: false,
+            ..acknowledged_item(here, 3)
+        };
+        assert!(acknowledged(here, THREAD, first, &page(reviews(), vec![untrusted], 1)).is_err());
+        let elsewhere = vec![acknowledged_item(other, 3)];
+        assert!(acknowledged(here, THREAD, first, &page(reviews(), elsewhere, 1)).is_err());
+        let two = vec![acknowledged_item(here, 3), acknowledged_item(here, 4)];
+        assert!(acknowledged(here, THREAD, first, &page(reviews(), two, 1)).is_err());
+    }
+
+    /// A second end of the turn is new work: its item is the host's and nobody acknowledged it.
+    #[test]
+    fn a_second_end_whose_item_is_acknowledged_or_untrusted_fails_the_check_of_part_14_35a() {
+        let here = session(1);
+        let first = Seen {
+            version: 7,
+            revision: 3,
+        };
+        let reviews = || vec![review(here, THREAD, 9, Some(7))];
+        let seen = acknowledged_item(here, 5);
+        assert!(second_turn(here, THREAD, first, &page(reviews(), vec![seen], 2)).is_err());
+        let untrusted = ItemView {
+            trusted: false,
+            ..item(here, 5)
+        };
+        assert!(second_turn(here, THREAD, first, &page(reviews(), vec![untrusted], 2)).is_err());
     }
 }
