@@ -1915,6 +1915,101 @@ async fn a_login_stored_for_the_proxy_a_machine_names_is_sent_to_that_proxy_and_
     );
 }
 
+/// KR-REQ-10.02, on a host whose platform has no proxy reader: a daemon that follows the platform's
+/// proxy reads its machine's own store, finds no reader, and closes the route with the platform's
+/// reason. Nothing is scripted. The proxy check and the route check say so, and nothing goes direct.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_whose_platform_has_no_reader_closes_its_route_for_a_key_that_follows_the_platform()
+{
+    use kr_controller::config::{PROXY_CHECK_ID, ROUTE_CHECK_ID};
+
+    const NO_READER: &str =
+        "this host reads no proxy setting on this platform, though network.platform_proxy is true";
+
+    // Every address a direct route would reach is listened on, and none is answered.
+    let relay = listening();
+    let (storage, _, storage_listener) = unreached();
+    let (repository, _, repository_listener) = unreached();
+    let mut document = following();
+    document.network.enabled = Nullable::some(true);
+    document.network.relay_urls =
+        Nullable::some(vec![format!("https://127.0.0.1:{}", port_of(&relay))]);
+    document.storage.origin = Nullable::some(storage);
+    let machine = TempHost::create();
+    write_document(&machine.environment(), &document);
+    let environment = machine.environment();
+    let environment = &environment;
+    let environment_id = machine.environment_id();
+    // No settings are given to the start: the daemon reads what this platform holds.
+    let controller =
+        kr_controller::testing::taken_over(|| start_controller_once(environment, environment_id))
+            .await
+            .expect("the daemon starts");
+
+    let started = controller.startup();
+    assert_eq!(
+        started.route_closed.map(|closed| closed.reason),
+        Some(Reason::NoReader),
+        "a platform with no reader closes the route for its own reason"
+    );
+    assert!(started.unusable.is_none(), "the document is usable");
+    let Outbound::Closed(refusal) = controller.started_outbound().expect("a route") else {
+        panic!("a platform with no reader leaves a route");
+    };
+    assert!(
+        refusal.contains("route to services closed") && refusal.contains(NO_READER),
+        "the refusal says so: {refusal}"
+    );
+    assert!(
+        controller.network_guard().is_none(),
+        "no network endpoint is built"
+    );
+    let refused = fetch_error(
+        controller.catalogue().transport(),
+        &format!("{repository}/1.root.json"),
+    )
+    .await
+    .expect_err("the closed route fetches nothing");
+    assert!(refused.contains("route to services closed"), "{refused}");
+    for listener in [&relay, &storage_listener, &repository_listener] {
+        assert!(nothing_reached(listener), "an address was reached");
+    }
+
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let checks = the_doctor_now(&mut client).await;
+    let remedy = |check: &kr_protocol::hostinfo::DoctorCheck| {
+        check.remedy().is_some_and(|remedy| {
+            remedy.contains("network.proxy_url")
+                && remedy.contains("network.platform_proxy to false")
+        })
+    };
+    let route = check_named(&checks, ROUTE_CHECK_ID);
+    assert_eq!(route.status, DoctorStatus::Warning, "{route:?}");
+    assert!(
+        route.detail().contains(NO_READER) && route.detail().contains("was closed when it started"),
+        "{route:?}"
+    );
+    assert!(remedy(route), "{route:?}");
+    let proxy = check_named(&checks, PROXY_CHECK_ID);
+    assert_eq!(proxy.status, DoctorStatus::Warning, "{proxy:?}");
+    assert!(
+        proxy.detail().contains(NO_READER)
+            && proxy
+                .detail()
+                .contains("it sends no request to a service until it starts again"),
+        "{proxy:?}"
+    );
+    assert!(remedy(proxy), "{proxy:?}");
+    let network = check_named(&checks, "configuration-network");
+    assert!(
+        network
+            .detail()
+            .contains("this host's route to its services is closed (see the check of the proxy)"),
+        "{network:?}"
+    );
+}
+
 /// The port of the proxy `proxy`.
 fn proxy_port(proxy: &ConnectProxy) -> u16 {
     proxy
