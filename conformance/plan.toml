@@ -2298,6 +2298,26 @@ command = [
 ]
 
 [[step]]
+id = 'typescript-the-generated-command-in-the-installed-vitest'
+group = 'typescript'
+what = '''the generated reproduction command of a TypeScript test, run in the installed Vitest'''
+platforms = ['linux']
+reading = 'cargo'
+command = [
+    'cargo',
+    'test',
+    '--locked',
+    '-p',
+    'kr-conformance',
+    '--test',
+    'js_aggregation',
+    '--',
+    '--ignored',
+    '--exact',
+    'the_generated_command_selects_the_case_it_names_in_the_installed_vitest',
+]
+
+[[step]]
 id = 'typescript-packages-protocol-s-tests'
 group = 'typescript'
 what = '''packages/protocol's tests'''
@@ -2682,8 +2702,8 @@ package = 'kr-conformance'
 target = '--test js_aggregation'
 cases = ['the_generated_command_selects_the_case_it_names_in_the_installed_vitest']
 [ignored_run.runs]
-kind = 'by_hand'
-why = 'it runs the installed Vitest on a project of its own, so it runs on a host that has run `pnpm install --frozen-lockfile`'
+kind = 'plan'
+line = 'cargo test --locked -p kr-conformance --test js_aggregation -- --ignored --exact the_generated_command_selects_the_case_it_names_in_the_installed_vitest --show-output'
 
 [[ignored_run]]
 package = 'kr-conformance'
