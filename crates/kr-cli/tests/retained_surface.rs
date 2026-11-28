@@ -126,14 +126,25 @@ struct Same {
     reason: &'static str,
 }
 
-const SAME: &[Same] = &[Same {
-    root: "SessionReadResult",
-    digest: "2d62f8643b64fbdf8ab926957a0959c608a115291fa5f4781e11c7c4d68b3e37",
-    reason: "A member that is absent from the wire unless the worker answered a read of its \
-             session while a storage call held the session. A worker of the retained level \
-             never writes it, and this build reads a result without it as one given with the \
-             session taken, so what that level writes is read as before.",
-}];
+const SAME: &[Same] = &[
+    Same {
+        root: "SessionReadResult",
+        digest: "2d62f8643b64fbdf8ab926957a0959c608a115291fa5f4781e11c7c4d68b3e37",
+        reason: "A member that is absent from the wire unless the worker answered a read of its \
+                 session while a storage call held the session. A worker of the retained level \
+                 never writes it, and this build reads a result without it as one given with the \
+                 session taken, so what that level writes is read as before.",
+    },
+    Same {
+        root: "Sentence",
+        digest: "69c3941fb10879468587c1912048e4f0008bb6f253443d012429316941c82c99",
+        reason: "The rules of a sentence read the export table through the lookup of a field's \
+                 class, and the table gained one row: the optional `worker_program` member of \
+                 the host's answer, exported as a path's class and length. What a sentence may \
+                 carry and what an export states of it are as they were, and a host of the \
+                 retained level never writes the member.",
+    },
+];
 
 /// The rules of the surface, as the roots the walker follows them from:
 ///
