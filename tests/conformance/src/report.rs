@@ -96,6 +96,9 @@ pub struct RunRecord {
     /// The reason given, for a test that step did not run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Whether the step's tool reported the test as passed after a failed attempt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub flaky: bool,
 }
 
 /// One keyed test of one identifier.
@@ -112,6 +115,9 @@ pub struct TestRecord {
     /// Why it did not run, or why the harness ignored it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Whether any of its runs passed after a failed attempt, whatever it came to in the end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub flaky: bool,
     /// Each step that listed it.
     pub runs: Vec<RunRecord>,
     /// The command that reproduces it, where one runs it here.
@@ -140,6 +146,15 @@ pub struct Counts {
     pub not_built: usize,
     /// Known differences.
     pub known_difference: usize,
+    /// Tests with a flaky run, whatever each came to in the end.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub flaky: usize,
+}
+
+/// Whether a count is zero: a count that is zero is left out of the result.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl Counts {
@@ -813,10 +828,11 @@ pub fn assemble(
         // key, the most particular, is the one recorded.
         let mut seen = BTreeSet::new();
         for (place, key) in map.keys.get(&identifier).into_iter().flatten() {
-            for record in resolver.resolve(place, key) {
+            for mut record in resolver.resolve(place, key) {
                 if (options.selection.is_none() || resolver.selected(place))
                     && seen.insert(record.test.clone())
                 {
+                    record.flaky = record.runs.iter().any(|run| run.flaky);
                     tests.push(record);
                 }
             }
@@ -834,6 +850,10 @@ pub fn assemble(
         for test in &tests {
             counts.add(&test.outcome);
             summary.tests.add(&test.outcome);
+            if test.flaky {
+                counts.flaky += 1;
+                summary.tests.flaky += 1;
+            }
             if !test.known_differences.is_empty() {
                 recorded
                     .entry(test.test.clone())
@@ -1180,6 +1200,7 @@ impl<'a> Resolver<'a> {
             command,
             needs: Vec::new(),
             known_differences: Vec::new(),
+            flaky: false,
         };
         let reads = self
             .options
@@ -1207,6 +1228,7 @@ impl<'a> Resolver<'a> {
                 step: index + 1,
                 outcome: Outcome::Failed,
                 reason: Some(why.clone()),
+                flaky: false,
             };
             vec![record(
                 named.clone(),
@@ -1222,6 +1244,7 @@ impl<'a> Resolver<'a> {
                 step: index + 1,
                 outcome: Outcome::NotRun,
                 reason: Some(reason.clone()),
+                flaky: false,
             };
             return vec![record(
                 named,
@@ -1273,21 +1296,25 @@ impl<'a> Resolver<'a> {
                         step: index + 1,
                         outcome: Outcome::Passed,
                         reason: None,
+                        flaky: false,
                     },
                     LibtestOutcome::Failed => RunRecord {
                         step: index + 1,
                         outcome: Outcome::Failed,
                         reason: case.note.clone(),
+                        flaky: false,
                     },
                     LibtestOutcome::Ignored(reason) => RunRecord {
                         step: index + 1,
                         outcome: Outcome::Ignored,
                         reason: reason.clone(),
+                        flaky: false,
                     },
                     LibtestOutcome::Skipped(line) => RunRecord {
                         step: index + 1,
                         outcome: Outcome::NotRun,
                         reason: Some(format!("it returned early and said why: {line}")),
+                        flaky: false,
                     },
                 };
                 // The step's own command, less the words that name the place it leaves its results,
@@ -1366,6 +1393,7 @@ impl<'a> Resolver<'a> {
                 command: None,
                 needs: Vec::new(),
                 known_differences: Vec::new(),
+                flaky: false,
             };
         }
         let mut runs = Vec::new();
@@ -1399,6 +1427,7 @@ impl<'a> Resolver<'a> {
                         program.lines.first().map_or("", String::as_str),
                         program.file
                     )),
+                    flaky: false,
                 }
             } else if let Some(problem) = &binary.problem {
                 RunRecord {
@@ -1407,6 +1436,7 @@ impl<'a> Resolver<'a> {
                     reason: Some(format!(
                         "the run of {target} in this step could not be read: {problem}"
                     )),
+                    flaky: false,
                 }
             } else if let Some(outcome) = binary.tests.get(name) {
                 match outcome {
@@ -1414,11 +1444,13 @@ impl<'a> Resolver<'a> {
                         step: index + 1,
                         outcome: Outcome::Passed,
                         reason: None,
+                        flaky: false,
                     },
                     LibtestOutcome::Failed => RunRecord {
                         step: index + 1,
                         outcome: Outcome::Failed,
                         reason: None,
+                        flaky: false,
                     },
                     LibtestOutcome::Ignored(reason) => RunRecord {
                         step: index + 1,
@@ -1428,11 +1460,13 @@ impl<'a> Resolver<'a> {
                                 .clone()
                                 .unwrap_or_else(|| "ignored without a reason".to_owned()),
                         ),
+                        flaky: false,
                     },
                     LibtestOutcome::Skipped(line) => RunRecord {
                         step: index + 1,
                         outcome: Outcome::NotRun,
                         reason: Some(format!("it returned early and said why: {line}")),
+                        flaky: false,
                     },
                 }
             } else if let Some((_, reason)) = step
@@ -1444,6 +1478,7 @@ impl<'a> Resolver<'a> {
                     step: index + 1,
                     outcome: Outcome::NotRun,
                     reason: Some(reason.clone()),
+                    flaky: false,
                 }
             } else if let Some((_, reason)) = step
                 .skips
@@ -1454,6 +1489,7 @@ impl<'a> Resolver<'a> {
                     step: index + 1,
                     outcome: Outcome::NotRun,
                     reason: Some(reason.clone()),
+                    flaky: false,
                 }
             } else if self.executed[*index]
                 .listed
@@ -1464,6 +1500,7 @@ impl<'a> Resolver<'a> {
                     step: index + 1,
                     outcome: Outcome::NotRun,
                     reason: Some(filtered_reason(step)),
+                    flaky: false,
                 }
             } else {
                 RunRecord {
@@ -1472,6 +1509,7 @@ impl<'a> Resolver<'a> {
                     reason: Some(format!(
                         "this platform's build of {target} has no such test"
                     )),
+                    flaky: false,
                 }
             };
             runs.push(record);
@@ -1501,6 +1539,7 @@ impl<'a> Resolver<'a> {
             needs: self.needs(target, &runs),
             runs,
             known_differences: known,
+            flaky: false,
         }
     }
 
@@ -1750,6 +1789,7 @@ impl<'a> Resolver<'a> {
             needs: Vec::new(),
             runs,
             known_differences: Vec::new(),
+            flaky: false,
         };
         let command = |pattern: String| {
             format!(
@@ -1797,6 +1837,7 @@ impl<'a> Resolver<'a> {
                 step: index + 1,
                 outcome: Outcome::NotRun,
                 reason: Some(format!("the step that runs the package's tests was {why}")),
+                flaky: false,
             };
             return vec![record(
                 format!("{file} {title}"),
@@ -1814,6 +1855,7 @@ impl<'a> Resolver<'a> {
                     "the package's tests did not report: {}",
                     step.error.clone().unwrap_or_default()
                 )),
+                flaky: false,
             };
             return vec![record(
                 format!("{file} {title}"),
@@ -1829,6 +1871,7 @@ impl<'a> Resolver<'a> {
                 step: index + 1,
                 outcome: Outcome::NotRun,
                 reason: Some("the package's test script did not report this test".to_owned()),
+                flaky: false,
             };
             return vec![record(
                 format!("{file} {title}"),
@@ -1851,6 +1894,7 @@ impl<'a> Resolver<'a> {
                         js::Outcome::NotRun => Outcome::NotRun,
                     },
                     reason: case.reason.clone(),
+                    flaky: case.flaky,
                 };
                 // Vitest matches a pattern against the titles joined by ` > `, outermost first.
                 let pattern = format!(
@@ -2351,6 +2395,7 @@ mod tests {
             step: 1,
             outcome,
             reason: None,
+            flaky: false,
         };
         assert_eq!(
             combine(&[run(Outcome::Passed), run(Outcome::Failed)]).map(|c| c.0),
