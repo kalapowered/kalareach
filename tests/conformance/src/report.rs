@@ -23,6 +23,7 @@ use crate::coverage;
 use crate::evidence::{self, Figure, KnownDifference};
 use crate::id::{Family, Identifier};
 use crate::identity::{self, Commit, PackageVersion, System, TerminalProfile, Toolchain};
+use crate::js;
 use crate::lane::{self, Part};
 use crate::libtest::Outcome as LibtestOutcome;
 use crate::limits::Budgets;
@@ -1805,7 +1806,7 @@ impl<'a> Resolver<'a> {
                 Some(unreported),
             )];
         }
-        let Some(results) = &step.vitest else {
+        let Some(report) = &step.js else {
             let run = RunRecord {
                 step: index + 1,
                 outcome: Outcome::Failed,
@@ -1822,7 +1823,8 @@ impl<'a> Resolver<'a> {
                 Some(unreported),
             )];
         };
-        let Some(cases) = results.get(&(file.to_owned(), line)) else {
+        let cases: Vec<&js::Case> = report.at(file, line).collect();
+        if cases.is_empty() {
             let run = RunRecord {
                 step: index + 1,
                 outcome: Outcome::NotRun,
@@ -1835,32 +1837,20 @@ impl<'a> Resolver<'a> {
                 vec![run],
                 Some(unreported),
             )];
-        };
+        }
         cases
             .iter()
-            .zip(case_names(file, cases))
+            .zip(case_names(file, &cases))
             .map(|(case, test)| {
-                let run = match &case.outcome {
-                    LibtestOutcome::Passed => RunRecord {
-                        step: index + 1,
-                        outcome: Outcome::Passed,
-                        reason: None,
+                let run = RunRecord {
+                    step: index + 1,
+                    outcome: match case.outcome {
+                        js::Outcome::Passed => Outcome::Passed,
+                        js::Outcome::Failed => Outcome::Failed,
+                        js::Outcome::Ignored => Outcome::Ignored,
+                        js::Outcome::NotRun => Outcome::NotRun,
                     },
-                    LibtestOutcome::Failed => RunRecord {
-                        step: index + 1,
-                        outcome: Outcome::Failed,
-                        reason: None,
-                    },
-                    LibtestOutcome::Ignored(reason) => RunRecord {
-                        step: index + 1,
-                        outcome: Outcome::Ignored,
-                        reason: reason.clone(),
-                    },
-                    LibtestOutcome::Skipped(line) => RunRecord {
-                        step: index + 1,
-                        outcome: Outcome::NotRun,
-                        reason: Some(format!("it returned early and said why: {line}")),
-                    },
+                    reason: case.reason.clone(),
                 };
                 // Vitest matches a pattern against the titles joined by ` > `, outermost first.
                 let pattern = format!(
@@ -1947,19 +1937,19 @@ impl<'a> Resolver<'a> {
                     failed.insert(format!("step {}: {} {}", index + 1, case.class, case.name));
                 }
             }
-            if let Some(results) = &step.vitest {
-                for ((file, line), cases) in results {
+            if let Some(report) = &step.js {
+                for case in &report.cases {
                     let covered = map.keys.values().flat_map(|places| places.keys()).any(|place| {
-                        matches!(place, Place::TypeScript { file: f, line: l, .. } if f == file && l == line)
+                        matches!(place, Place::TypeScript { file: f, line: l, .. } if *f == case.file && *l == case.line)
                     });
-                    for case in cases {
-                        if case.outcome == LibtestOutcome::Failed && !covered {
-                            failed.insert(format!(
-                                "step {}: {file}:{line} {}",
-                                index + 1,
-                                case.titles.join(" > ")
-                            ));
-                        }
+                    if case.outcome == js::Outcome::Failed && !covered {
+                        failed.insert(format!(
+                            "step {}: {}:{} {}",
+                            index + 1,
+                            case.file,
+                            case.line,
+                            case.titles.join(" > ")
+                        ));
                     }
                 }
             }
@@ -1971,7 +1961,7 @@ impl<'a> Resolver<'a> {
 /// The name of each test a run reported at one place: the file and the titles the run gave it.
 /// Rows of one table can share a title; each is a test of its own, told apart by its place among
 /// the rows with that title, and the command that selects the title runs them all.
-fn case_names(file: &str, cases: &[crate::vitest::Case]) -> Vec<String> {
+fn case_names(file: &str, cases: &[&js::Case]) -> Vec<String> {
     cases
         .iter()
         .enumerate()
@@ -2379,12 +2369,19 @@ mod tests {
 
     #[test]
     fn rows_that_share_a_title_are_told_apart_by_their_place_among_them() {
-        let case = |title: &str| crate::vitest::Case {
+        let case = |title: &str| js::Case {
+            file: "t.test.ts".to_owned(),
+            line: 3,
             titles: vec!["relay".to_owned(), title.to_owned()],
-            outcome: LibtestOutcome::Passed,
+            project: None,
+            identity: None,
+            outcome: js::Outcome::Passed,
+            reason: None,
+            flaky: false,
         };
+        let (sends, stops) = (case("sends"), case("stops"));
         assert_eq!(
-            case_names("t.test.ts", &[case("sends"), case("sends"), case("stops")]),
+            case_names("t.test.ts", &[&sends, &sends, &stops]),
             [
                 "t.test.ts relay > sends (row 1 of the 2 with this title)",
                 "t.test.ts relay > sends (row 2 of the 2 with this title)",

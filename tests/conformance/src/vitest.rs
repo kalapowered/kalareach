@@ -1,33 +1,30 @@
 //! Reads a vitest JSON report: each test's file, the line its call starts on, its titles as the run
 //! expanded them, and its status.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::libtest::Outcome;
+use crate::js::{Case, Outcome, Report};
 
-/// One test a run reported.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Case {
-    /// The titles of the suites it is in, outermost first, and then its own, as the run expanded
-    /// them: a table of tests declared by one call has a title of its own for each row.
-    pub titles: Vec<String>,
-    /// What it came to.
-    pub outcome: Outcome,
-}
+/// Why a test of a failed file that the report holds as skipped or pending is not run: Vitest marks
+/// a test `skipped` both when its author declared it skipped and when its suite's `beforeAll` or its
+/// file failed first, and the report keeps no sign of which.
+const STOPPED: &str = "its file failed, and the report does not show whether this test was \
+                       skipped on purpose or stopped by the failure";
 
-/// One package's results, by the file relative to the repository and the line each test's call
-/// starts on. A table of tests declared by one call has one case per row at the same line.
-pub type Results = BTreeMap<(String, usize), Vec<Case>>;
+/// Why a test the report holds as pending is not run: it had no result when the report was written.
+const PENDING: &str = "the report holds it as pending, with no result";
+
+/// What a failed file with no failed test and no message of its own is, as an error of the report.
+const FILE_FAILED: &str = "the file failed, and the report names no failed test in it";
 
 /// Reads the report at `path`, whose test files are named relative to the repository at `root`.
 ///
 /// # Errors
 ///
 /// Returns why the report could not be read.
-pub fn read(path: &Path, root: &Path) -> Result<Results, String> {
+pub fn read(path: &Path, root: &Path) -> Result<Report, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
     let value: Value = serde_json::from_str(&text)
@@ -40,9 +37,9 @@ pub fn read(path: &Path, root: &Path) -> Result<Results, String> {
 /// # Errors
 ///
 /// Returns the field that is missing.
-pub fn parse(value: &Value, root: &Path) -> Result<Results, String> {
+pub fn parse(value: &Value, root: &Path) -> Result<Report, String> {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
-    let mut results = Results::new();
+    let mut report = Report::default();
     for file in value["testResults"]
         .as_array()
         .ok_or("the report has no test results")?
@@ -55,6 +52,9 @@ pub fn parse(value: &Value, root: &Path) -> Result<Results, String> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        // The report marks a file failed when the file failed or any of its tests did.
+        let file_failed = file["status"].as_str() == Some("failed");
+        let first = report.cases.len();
         for test in file["assertionResults"]
             .as_array()
             .ok_or("a file without results")?
@@ -63,11 +63,15 @@ pub fn parse(value: &Value, root: &Path) -> Result<Results, String> {
                 .as_u64()
                 .and_then(|line| usize::try_from(line).ok())
                 .ok_or("a test without a location; the report needs --includeTaskLocation")?;
-            let outcome = match test["status"].as_str() {
-                Some("passed") => Outcome::Passed,
-                Some("failed") => Outcome::Failed,
-                Some(status) => Outcome::Ignored(Some(format!("{status} in its suite"))),
-                None => Outcome::Failed,
+            let (outcome, reason) = match test["status"].as_str() {
+                Some("passed") => (Outcome::Passed, None),
+                Some("failed") => (Outcome::Failed, None),
+                Some("skipped" | "pending") if file_failed => {
+                    (Outcome::NotRun, Some(STOPPED.to_owned()))
+                }
+                Some("pending") => (Outcome::NotRun, Some(PENDING.to_owned())),
+                Some(status) => (Outcome::Ignored, Some(format!("{status} in its suite"))),
+                None => (Outcome::Failed, None),
             };
             let mut titles: Vec<String> = test["ancestorTitles"]
                 .as_array()
@@ -82,68 +86,34 @@ pub fn parse(value: &Value, root: &Path) -> Result<Results, String> {
                     .ok_or("a test without a title")?
                     .to_owned(),
             );
-            results
-                .entry((relative.clone(), line))
-                .or_default()
-                .push(Case { titles, outcome });
+            report.cases.push(Case {
+                file: relative.clone(),
+                line,
+                titles,
+                project: None,
+                identity: None,
+                outcome,
+                reason,
+                flaky: false,
+            });
+        }
+        // A file that failed and holds no failed test failed in a hook or while it was collected,
+        // which no case carries.
+        if file_failed
+            && !report.cases[first..]
+                .iter()
+                .any(|case| case.outcome == Outcome::Failed)
+        {
+            let message = file["message"].as_str().map_or("", str::trim);
+            report.errors.push(format!(
+                "{relative}: {}",
+                if message.is_empty() {
+                    FILE_FAILED
+                } else {
+                    message
+                }
+            ));
         }
     }
-    Ok(results)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_test_is_read_by_its_file_and_line_with_the_titles_the_run_gave_it() {
-        let value = serde_json::json!({
-            "testResults": [{
-                "name": "/repository/apps/companion/test/a.test.ts",
-                "assertionResults": [
-                    { "ancestorTitles": ["surface"], "title": "draws", "status": "passed",
-                      "location": { "line": 7, "column": 3 } },
-                    { "ancestorTitles": ["surface"], "title": "reads plain", "status": "skipped",
-                      "location": { "line": 12, "column": 3 } },
-                    { "ancestorTitles": ["surface"], "title": "reads rich", "status": "failed",
-                      "location": { "line": 12, "column": 3 } }
-                ]
-            }]
-        });
-        let results = parse(&value, Path::new("/repository")).expect("parses");
-        let case = |titles: &[&str], outcome: Outcome| Case {
-            titles: titles.iter().map(|title| (*title).to_owned()).collect(),
-            outcome,
-        };
-        assert_eq!(
-            results[&("apps/companion/test/a.test.ts".to_owned(), 7)],
-            [case(&["surface", "draws"], Outcome::Passed)]
-        );
-        assert_eq!(
-            results[&("apps/companion/test/a.test.ts".to_owned(), 12)],
-            [
-                case(
-                    &["surface", "reads plain"],
-                    Outcome::Ignored(Some("skipped in its suite".to_owned()))
-                ),
-                case(&["surface", "reads rich"], Outcome::Failed)
-            ]
-        );
-    }
-
-    #[test]
-    fn a_report_without_locations_or_titles_is_refused() {
-        let value = serde_json::json!({
-            "testResults": [{ "name": "/r/a.test.ts", "assertionResults": [
-                { "ancestorTitles": [], "title": "t", "status": "passed" }
-            ] }]
-        });
-        assert!(parse(&value, Path::new("/r")).is_err());
-        let value = serde_json::json!({
-            "testResults": [{ "name": "/r/a.test.ts", "assertionResults": [
-                { "status": "passed", "location": { "line": 1, "column": 1 } }
-            ] }]
-        });
-        assert!(parse(&value, Path::new("/r")).is_err());
-    }
+    report.non_empty()
 }

@@ -95,7 +95,7 @@ fn executed(step: Step, exit: i32, cases: Result<Vec<Case>, String>) -> Executed
         binaries: Vec::new(),
         built: Vec::new(),
         listed: BTreeMap::new(),
-        vitest: None,
+        js: None,
         lane,
         tools: vec![("gradle".to_owned(), "8.14.3".to_owned())],
         error,

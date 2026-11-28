@@ -1,0 +1,7 @@
+tool: vitest
+version: 5.0.1
+node: v22.23.2
+date: 2026-11-28
+command: node node_modules/vitest/vitest.mjs run --root ${ROOT} --reporter=json --outputFile.json=report.json --includeTaskLocation
+sources: ../sources/*.test.ts, copied into ${ROOT} unchanged
+edits: the capture root is written as ${ROOT} in each file name, and each failure message keeps its first line

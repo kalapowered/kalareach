@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::js;
 use crate::lane;
 use crate::libtest::{self, Binary, Recording};
 use crate::plan::{Reading, Step, Tests};
@@ -60,8 +61,8 @@ pub struct Executed {
     /// left out is listed here and absent from the outcomes, and one this platform's build does
     /// not have is absent from both.
     pub listed: BTreeMap<TargetId, BTreeSet<String>>,
-    /// A vitest step's results.
-    pub vitest: Option<vitest::Results>,
+    /// A JavaScript test tool's report, read for a step that reads one.
+    pub js: Option<js::Report>,
     /// A phone lane's cases, as its tool reported them and the exit status agreed with them.
     pub lane: Option<Vec<lane::Case>>,
     /// What the step's script said it ran with, in the `kr-tool: <name>: <value>` lines it prints.
@@ -176,7 +177,7 @@ pub fn execute(step: &Step, number: usize, place: &Place<'_>, packages: &[Packag
         binaries: Vec::new(),
         built: Vec::new(),
         listed: BTreeMap::new(),
-        vitest: None,
+        js: None,
         lane: None,
         tools: Vec::new(),
         error: None,
@@ -314,7 +315,16 @@ pub fn execute(step: &Step, number: usize, place: &Place<'_>, packages: &[Packag
         Reading::Build | Reading::Exit => {}
         Reading::Vitest { .. } => match step.output.as_deref() {
             Some(path) => match vitest::read(Path::new(path), place.root) {
-                Ok(results) => executed.vitest = Some(results),
+                Ok(report) => {
+                    // A report that holds an error is read, and its step has failed all the same.
+                    if !report.errors.is_empty() {
+                        executed.error = Some(format!(
+                            "the report holds errors: {}",
+                            report.errors.join("; ")
+                        ));
+                    }
+                    executed.js = Some(report);
+                }
                 Err(error) => executed.error = Some(error),
             },
             None => executed.error = Some("the step names no output".to_owned()),
@@ -382,7 +392,7 @@ pub fn not_run(step: &Step, number: usize, what: &str, why: &str) -> Executed {
         binaries: Vec::new(),
         built: Vec::new(),
         listed: BTreeMap::new(),
-        vitest: None,
+        js: None,
         lane: None,
         tools: Vec::new(),
         error: Some(format!(

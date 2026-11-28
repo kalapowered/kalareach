@@ -717,7 +717,7 @@ fn a_test_record_takes_its_command_and_what_it_needs_from_the_same_run() {
         )],
         built: vec![target.clone()],
         listed: [(target.clone(), [name.to_owned()].into())].into(),
-        vitest: None,
+        js: None,
         lane: None,
         tools: Vec::new(),
         error: None,
@@ -892,16 +892,19 @@ fn a_typescript_test_whose_step_was_not_run_for_a_set_up_step_is_not_run_with_it
     ran.error = None;
     ran.blocked = None;
     ran.exit = Some(0);
-    ran.vitest = Some(
-        [(
-            (file.to_owned(), 7),
-            vec![kr_conformance::vitest::Case {
-                titles: vec!["keeps its title".to_owned()],
-                outcome: LibtestOutcome::Passed,
-            }],
-        )]
-        .into(),
-    );
+    ran.js = Some(kr_conformance::js::Report {
+        cases: vec![kr_conformance::js::Case {
+            file: file.to_owned(),
+            line: 7,
+            titles: vec!["keeps its title".to_owned()],
+            project: None,
+            identity: None,
+            outcome: kr_conformance::js::Outcome::Passed,
+            reason: None,
+            flaky: false,
+        }],
+        errors: Vec::new(),
+    });
     let document = assemble(ran);
     let record = &document.identifiers["KR-REQ-29.01"];
     assert_eq!(record.verdict, Verdict::Passed, "{record:?}");
@@ -2416,7 +2419,7 @@ fn quiet(step: Step) -> Executed {
         binaries: Vec::new(),
         built: Vec::new(),
         listed: BTreeMap::new(),
-        vitest: None,
+        js: None,
         lane: None,
         tools: Vec::new(),
         error: None,

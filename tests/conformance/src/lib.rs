@@ -16,6 +16,7 @@ pub mod evidence;
 pub mod id;
 pub mod identity;
 pub mod ignored;
+pub mod js;
 pub mod lane;
 pub mod libtest;
 pub mod limits;
