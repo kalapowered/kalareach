@@ -10,6 +10,13 @@
 //! platform's choice: the terminal application for a host that terminal started, and the host
 //! program itself for a host that is its own responsible process.
 //!
+//! The record of the read check names no file: its binary is null and no part of the nominated path
+//! is in it. What ties the findings to the nominated file is the request that carried it, the two
+//! guards made before the request (the default profile is headless and no run is going) and the run
+//! having begun after the request. That holds while nothing else asks this host for a read check,
+//! so use a host for this case alone, and give the file a name that is no word of the record's own
+//! text.
+//!
 //! It is ignored by default because it can raise a prompt on the screen of whoever is at the
 //! machine. Run it by hand against a running host, as this process, with:
 //!
@@ -62,8 +69,28 @@ async fn shown(
         .expect("a result of the declared shape")
 }
 
+/// The part of `file` that a record must not hold: its name, or the whole of `file` where it has
+/// no name.
+fn name_of(file: &str) -> &str {
+    std::path::Path::new(file)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(file)
+}
+
+/// Whether any string anywhere in `value` holds `needle`.
+fn holds(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(needle),
+        Value::Array(items) => items.iter().any(|item| holds(item, needle)),
+        Value::Object(members) => members.values().any(|member| holds(member, needle)),
+        _ => false,
+    }
+}
+
 /// What is wrong with the findings as the answer to a request for the read check on `file` made at
-/// `asked_at`: nothing when the list is empty.
+/// `asked_at`: nothing when the list is empty. The record of the read check is accepted only as the
+/// worker writes it, with no binary and no part of `file` in it.
 fn problems_with(
     found: &EnvironmentCapabilitiesResult,
     file: &str,
@@ -94,11 +121,16 @@ fn problems_with(
                     read.subject.session_id, found.checks.session_id
                 ));
             }
-            if read.identity.binary.as_ref().map(String::as_str) != Some(file) {
+            if read.identity.binary.is_present() {
                 problems.push(format!(
-                    "the read record is for {:?}, not the nominated file",
+                    "the read record names a binary, which the worker leaves null: {:?}",
                     read.identity.binary
                 ));
+            }
+            // The path holds its name, so a record that holds either holds the name.
+            let record = serde_json::to_value(read).expect("the read record serialises");
+            if holds(&record, name_of(file)) {
+                problems.push("the read record holds the nominated file's name".to_owned());
             }
             if read.evidence_source != CapabilityEvidenceSource::DisclosedProbe {
                 problems.push(format!(
@@ -137,9 +169,9 @@ fn problems_with(
 /// KR-REQ-03.02: asks the running host for the read check on a nominated file and writes what the
 /// host then holds. It fails if the host's default profile is not headless, if a run of the checks
 /// was already going, if any check other than the read was performed, or if the record it reads
-/// is not this request's: taken before the request, in another session, for another file or not a
-/// disclosed probe. It passes for every state the read check can end in, so a person reads the
-/// written findings for what the platform decided.
+/// is not this request's: taken before the request, in another session, not a disclosed probe or
+/// one that names a binary or holds the file's name. It passes for every state the read check can
+/// end in, so a person reads the written findings for what the platform decided.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "raises the platform's file-access prompt; run by hand against a running host with KR_FILE_ACCESS_FILE and KR_FILE_ACCESS_OUT"]
 async fn the_read_check_of_a_running_host_names_what_the_platform_decided() {
