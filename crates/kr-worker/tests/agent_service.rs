@@ -3482,7 +3482,7 @@ async fn kr_req_12_09_a_prompt_the_upstream_answers_ends_with_a_typed_result() {
 }
 
 /// KR-REQ-12.09: a prompt admitted while the program's own gateway connection carries the
-/// instance's operations records the typed word. The admission takes it from the connection's
+/// instance's operations holds the typed word. The admission takes it from the connection's
 /// transport, which keeps the trait's default. The result of a prompt carries the word the
 /// transport sets when it answers, not the admission's, so the admission's is read on the
 /// admission itself.
@@ -3512,7 +3512,7 @@ async fn kr_req_12_09_a_prompt_admitted_on_the_connection_records_a_typed_word()
     assert_eq!(
         admitted.provenance(),
         kr_protocol::broker::ActionProvenance::UpstreamTypedRpc,
-        "a prompt the typed connection will carry is recorded as a typed request"
+        "the admission of a prompt the typed connection will carry holds the typed word"
     );
     broker.abandon(&admitted);
 }
