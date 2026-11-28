@@ -764,6 +764,12 @@ with one run, its name ends with the number of its step, and its reason says `ro
 could not be paired across steps`. A table of tests with equal titles that two configurations both
 report shows twice as many records as it has rows.
 
+The result tells two records apart by where the test stands (its file, line, project and titles, and
+the row it is among the step's cases with one key), and never by the name it shows. A test's name
+holds its file and titles, and names the project where the tool gives one. Two tests of one file
+with equal titles at two lines, or one title run under two projects, are two records, each with its
+own outcome and flag.
+
 A keyed test has one run for each step with a readable report that holds it, and the outcomes
 combine as for any test. When another step's readable report holds the test, a step that covers it
 and whose report lacks it adds no run, and neither does a step that never started or left no
