@@ -1968,6 +1968,25 @@ test.describe('the first-start assistant', () => {
     })
   }
 
+  // More contrast takes the same room as reduced transparency (one media rule), and both engines take
+  // the preference from the test tool, so the identity step's walk shows it in each: that step fits the
+  // window less the bar, and is shown whole, ring and all, only where the gap is not kept.
+  test('shows a control that takes focus whole above the setup bar when more contrast is asked for on the identity step at the largest text size, 320 wide', async ({
+    page,
+    browserName
+  }) => {
+    await openForBar(page, 'identity', 320, 568, LARGEST)
+    await page.emulateMedia({ contrast: 'more' })
+    expect(
+      await page.evaluate(() => window.matchMedia('(prefers-contrast: more)').matches),
+      'the window asks for more contrast'
+    ).toBe(true)
+    await settled(page)
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    expect((await barMaterial(page)).edgeShown, 'no soft edge').toBe(false)
+    await expectFocusWhole(page, browserName, TALLER_THAN_THE_ROOM_WITHOUT_THE_EDGE)
+  })
+
   test('measures the room under the setup bar, writes it only when the bar changes and removes it with the view', async ({
     page
   }) => {
