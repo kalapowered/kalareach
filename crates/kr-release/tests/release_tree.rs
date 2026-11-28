@@ -895,6 +895,176 @@ fn a_windows_tree_carries_the_powershell_package_as_files() {
     );
 }
 
+/// What a channel root asks for: for each role the number of keys it names and how many of them
+/// must sign, and how many keys the root holds in all.
+fn root_shape(root: &Path) -> serde_json::Value {
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root).expect("a root")).expect("JSON");
+    let signed = &document["signed"];
+    let mut roles = serde_json::Map::new();
+    for role in ["root", "targets", "snapshot", "timestamp"] {
+        let named = &signed["roles"][role];
+        roles.insert(
+            role.to_owned(),
+            serde_json::json!({
+                "keys": named["keyids"].as_array().expect("key identifiers").len(),
+                "threshold": named["threshold"],
+            }),
+        );
+    }
+    serde_json::json!({
+        "roles": roles,
+        "keys": signed["keys"].as_object().expect("keys").len(),
+    })
+}
+
+/// KR-REQ-08.11, the part about the capability manifest's signature: `release.json`, which lists
+/// `share/terminal-capabilities.json` with its digest, is signed by both targets keys of a root made
+/// for the run, and the release tool's `verify` accepts it; a tree that one key signed is refused
+/// with the threshold's words, and a byte added to the capability manifest after signing is refused
+/// by the digest the signature covers. The run's root has the shape of the committed tester
+/// channel's root (one key for the root role, two targets keys that must both sign, five keys in
+/// all) and is not that root.
+///
+/// KR-REQ-07.86, the part about signed artefacts: the same for a module of the PowerShell package
+/// and for a program: a byte added to either, a program removed and an ordinary file added are each
+/// refused, with the release tool's own counts of the files that differ, are missing and are not
+/// listed, and the tree put back is the control.
+///
+/// Not shown here: that a Windows release's manifest is signed under any channel (none is yet, and
+/// the root here is the run's own); the keys of the tester channel or the production channel; the
+/// published release's signatures; an Authenticode signature on a program or a module; or the
+/// host's own check of the files it installs, which has words of its own. The file check shown is
+/// the release tool's.
+#[test]
+fn a_signed_windows_tree_refuses_a_changed_missing_or_added_file() {
+    let (directory, tree) = windows_tree();
+    let keys = directory.path().join("keys");
+    assert_eq!(
+        root_shape(&keys.join("root.json")),
+        root_shape(&checkout().join("release/tester-channel/root.json")),
+        "the run's root has the shape of the committed tester channel's root"
+    );
+    let tree_argument = tree.to_string_lossy().into_owned();
+    let checkout_argument = checkout().to_string_lossy().into_owned();
+    let root_argument = keys.join("root.json").to_string_lossy().into_owned();
+    let key = |n: u32| {
+        keys.join(format!("targets-{n}.pk8"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let sign = |signing: &[String]| {
+        let mut arguments = vec![
+            "sign".to_owned(),
+            "--tree".to_owned(),
+            tree_argument.clone(),
+            "--checkout".to_owned(),
+            checkout_argument.clone(),
+        ];
+        for path in signing {
+            arguments.push("--key".to_owned());
+            arguments.push(path.clone());
+        }
+        run(&arguments)
+    };
+    let verify = || {
+        run(&[
+            "verify".to_owned(),
+            "--tree".to_owned(),
+            tree_argument.clone(),
+            "--root".to_owned(),
+            root_argument.clone(),
+        ])
+    };
+
+    // One key of a two-key threshold signs, and the tree does not verify against the threshold.
+    let one = sign(&[key(1)]);
+    assert!(one.status.success(), "{}", why(&one));
+    let short = verify();
+    assert!(!short.status.success(), "one key of two signed it");
+    assert!(
+        why(&short).contains("not signed by the number of keys the root names for the role"),
+        "{}",
+        why(&short)
+    );
+
+    // Both sign, and the control passes.
+    let both = sign(&[key(1), key(2)]);
+    assert!(both.status.success(), "{}", why(&both));
+    let control = verify();
+    assert!(control.status.success(), "{}", why(&control));
+
+    // The three files below are listed in what the signature covers.
+    let manifest = manifest_of(&tree);
+    let covered = [
+        "share/terminal-capabilities.json",
+        "shells/psreadline/module/KalaReach.ShellBridge.psd1",
+        "bin/kr.exe",
+    ];
+    for path in covered {
+        assert!(
+            manifest.files.iter().any(|file| file.path.as_str() == path),
+            "{path} is listed in the signed manifest"
+        );
+    }
+
+    // One byte added to each, one at a time and put back after each.
+    for path in covered {
+        let file = tree.join(path);
+        let original = std::fs::read(&file).expect("a file of the tree");
+        let mut edited = original.clone();
+        edited.push(b'\n');
+        std::fs::write(&file, edited).expect("edited");
+        let changed = verify();
+        assert!(
+            !changed.status.success(),
+            "{path} gained a byte after signing and the tree verified"
+        );
+        assert!(
+            why(&changed)
+                .contains("1 of its files differ, 0 listed are missing and 0 are not listed"),
+            "{path}: {}",
+            why(&changed)
+        );
+        std::fs::write(&file, &original).expect("put back");
+        let restored = verify();
+        assert!(restored.status.success(), "{path}: {}", why(&restored));
+    }
+
+    // A program removed from a directory that keeps other files, and put back.
+    let program = tree.join("bin/kr.exe");
+    let original = std::fs::read(&program).expect("a program");
+    std::fs::remove_file(&program).expect("removed");
+    let missing = verify();
+    assert!(
+        !missing.status.success(),
+        "a program was removed after signing and the tree verified"
+    );
+    assert!(
+        why(&missing).contains("0 of its files differ, 1 listed are missing and 0 are not listed"),
+        "{}",
+        why(&missing)
+    );
+    std::fs::write(&program, &original).expect("put back");
+
+    // An ordinary file the manifest does not list, other than the manifest's own file, and removed.
+    let extra = tree.join("share/extra.txt");
+    std::fs::write(&extra, "an ordinary file\n").expect("added");
+    let added = verify();
+    assert!(
+        !added.status.success(),
+        "a file was added after signing and the tree verified"
+    );
+    assert!(
+        why(&added).contains("0 of its files differ, 0 listed are missing and 1 are not listed"),
+        "{}",
+        why(&added)
+    );
+    std::fs::remove_file(&extra).expect("removed");
+    let again = verify();
+    assert!(again.status.success(), "{}", why(&again));
+}
+
 /// KR-REQ-07.16: the flags each shell package is started with are the pins' own, and they are the
 /// ones section 7 states for that shell.
 ///
