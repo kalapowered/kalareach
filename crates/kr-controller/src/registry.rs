@@ -5285,7 +5285,8 @@ mod tests {
             version(&Registry::open(&fresh_path, environment()).expect("opens")),
             SCHEMA_VERSION
         );
-        for from in (SCHEMA_VERSION - 6..SCHEMA_VERSION).filter(|from| ![17, 20, 24].contains(from)) {
+        for from in (SCHEMA_VERSION - 6..SCHEMA_VERSION).filter(|from| ![17, 20, 24].contains(from))
+        {
             let directory = tempfile::tempdir().expect("a directory");
             let path = directory.path().join("registry.sqlite3");
             drop(Registry::open(&path, environment()).expect("a registry"));
