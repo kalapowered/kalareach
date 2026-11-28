@@ -214,12 +214,14 @@ These five keys are optional, and each names nothing when it is absent:
 
 `scripts` and `lane_directories` sit at the top of the plan, so a repository with lanes and no TypeScript can name them. `[typescript] packages` is required when that table is present, and an empty list turns TypeScript discovery off. The scripts, the lanes and the case tables still supply their entries when `manifests` and `packages` are empty.
 
-The loader refuses a path in each of six keys (`[rust] manifests`, `scripts`, `lane_directories`, `[typescript] packages`, `[typescript] compiler_from` and `[terminal_profile] path`), and a script that a step runs, when it:
+The loader refuses a path in each of seven keys (`[rust] manifests`, `scripts`, `lane_directories`, `[typescript] packages`, `[typescript] compiler_from`, `[terminal_profile] path` and the `config` of a Vitest step, which is read as the plan file gives it and then relative to the step's package), and a script that a step runs, when it:
 
 - is empty, is absolute, or holds `..` or `\`;
 - holds a pattern character (`*`, `?`, `[` or `]`), which is refused on every platform before any file is looked for;
-- is absent, or is the other kind of place: a manifest, a script and the profile are regular files, and every other key names a directory;
+- is absent, or is the other kind of place: a manifest, a script, a Vitest `config` and the profile are regular files, and every other key names a directory;
 - is a link, or reaches a place outside the repository through a link.
+
+The `covers` patterns of a Vitest step are patterns and not paths, and the loader refuses one when it is empty, is absolute, holds `..` or `\`, holds `?`, `[` or `]`, or holds a component other than `**` with more than one `*`. A component matches by the text before its first `*` and the text after it, so a second `*` would stand for itself.
 
 The paths of `[applications] lock`, of the `file` of an `[[ignored_run]]` entry and of the `package` of a Vitest step, and the patterns in the `files` of `[[case_table]]` and `[[lane]]`, are older keys that this check does not reach.
 

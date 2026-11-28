@@ -769,8 +769,10 @@ fn outside_refused(operand: &str) -> Option<String> {
 }
 
 /// Why `pattern` is not a pattern of files inside the repository, or `None`: it is not empty, is
-/// relative, holds no `\\` and no `..`, and uses only the pattern characters `*` and `**` that the
-/// plan's patterns have.
+/// relative, holds no `\\` and no `..`, uses only the pattern characters `*` and `**` that the
+/// plan's patterns have, and holds no component with more than one `*` (a component other than `**`
+/// matches by the text before its first `*` and the text after it, so a second `*` would be taken
+/// as a letter).
 fn cover_refused(pattern: &str) -> Option<String> {
     if pattern.is_empty() {
         return Some("is empty".to_owned());
@@ -781,9 +783,13 @@ fn cover_refused(pattern: &str) -> Option<String> {
     if pattern.split('/').any(|part| part == "..") {
         return Some("holds `..`".to_owned());
     }
+    if pattern.contains(['?', '[', ']']) {
+        return Some("holds a pattern character that a plan's patterns do not have".to_owned());
+    }
     pattern
-        .contains(['?', '[', ']'])
-        .then(|| "holds a pattern character that a plan's patterns do not have".to_owned())
+        .split('/')
+        .any(|part| part != "**" && part.matches('*').count() > 1)
+        .then(|| "holds a component with more than one `*`".to_owned())
 }
 
 /// Why the place that exists at `root`/`operand` is not inside `root`, or `None`: a link on its way
@@ -1135,7 +1141,9 @@ impl Plan {
                 } else {
                     format!("{package}/{config}")
                 };
-                if let Some(why) = file_refused(root, &path) {
+                // The path as the plan file gives it is checked before the package's path stands in front of
+                // it, since the command passes it as it is: `/x` would otherwise read as `package//x`.
+                if let Some(why) = outside_refused(config).or_else(|| file_refused(root, &path)) {
                     return refuse(format!(
                         "step `{id}` names the `config` `{config}`, which {why}"
                     ));
