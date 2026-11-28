@@ -2074,23 +2074,48 @@ fn per_user_startup_names_the_platform_service_mechanism_and_reports_what_a_logo
     );
 }
 
-/// One desktop capability golden of `fixtures/capability-record/producers.json`.
-fn capability_golden(name: &str) -> serde_json::Value {
+/// The goldens of `fixtures/capability-record/producers.json`, parsed.
+fn capability_goldens() -> serde_json::Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/capability-record/producers.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    let file: serde_json::Value = serde_json::from_str(&text).expect("the goldens parse");
+    serde_json::from_str(&text).expect("the goldens parse")
+}
+
+/// The bytes that a lower-case hexadecimal text spells.
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hexadecimal"))
+        .collect()
+}
+
+/// One desktop capability golden of `producers.json`: the record's JSON and its canonical CBOR bytes.
+fn capability_golden(name: &str) -> (serde_json::Value, Vec<u8>) {
+    let file = capability_goldens();
+    assert!(file["records"][name].is_object(), "no golden {name}");
+    let wire = file["records"][name]["cbor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no canonical bytes in golden {name}"));
+    (file["records"][name]["json"].clone(), unhex(wire))
+}
+
+/// One export golden of `producers.json`: the JSON of an exported record. The support bundle
+/// carries JSON, so an export has no canonical bytes.
+#[cfg(unix)]
+fn export_golden(name: &str) -> serde_json::Value {
+    let file = capability_goldens();
     assert!(file["records"][name].is_object(), "no golden {name}");
     file["records"][name]["json"].clone()
 }
 
-/// The records `report` writes for a desktop on `server`, with what depends on the host's clock and
-/// boot replaced by fixed values.
-fn pinned_report(
+/// The report `report` builds for a desktop on `server`, as it leaves: the host's clock, its derived
+/// session name and its search path are in it, and the cases check each before they fix it.
+fn built_report(
     server: DisplayServer,
     availability: DesktopAvailability,
-) -> Vec<kr_protocol::desktop::CapabilityRecord> {
+) -> kr_protocol::desktop::DesktopCapabilityReport {
     let login = desktop::Login {
         kind: DesktopSessionKind::LinuxLogind,
         platform_session: Some("2".to_owned()),
@@ -2105,21 +2130,24 @@ fn pinned_report(
     };
     let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
     let context = desktop::from_login(&login, WorkerProfile::DesktopBound, boot);
-    let mut records = desktop::capability::report(
+    desktop::capability::report(
         EnvironmentId::new(Uuid::from_bytes([5; 16])),
         None,
         context,
         CapabilityRevision::new(2),
     )
-    .records;
-    for record in &mut records {
-        assert_ne!(record.observed_at_ms.get(), 0, "read from the clock");
-        record.observed_at_ms = kr_protocol::scalars::TimestampMs::new(1_760_000_000_000);
-        record.subject.desktop_session_id = kr_protocol::scalars::Nullable::some(
-            kr_protocol::ids::DesktopSessionId::new("desktop-1").expect("an identifier"),
-        );
-    }
-    records
+}
+
+/// A record as the cases pin it: the clock's reading and the host's derived session name, which
+/// the case has checked as `report` wrote them, replaced by fixed values. Nothing else changes.
+fn fixed(
+    mut record: kr_protocol::desktop::CapabilityRecord,
+) -> kr_protocol::desktop::CapabilityRecord {
+    record.observed_at_ms = kr_protocol::scalars::TimestampMs::new(1_760_000_000_000);
+    record.subject.desktop_session_id = kr_protocol::scalars::Nullable::some(
+        kr_protocol::ids::DesktopSessionId::new("desktop-1").expect("an identifier"),
+    );
+    record
 }
 
 /// KR-REQ-11.15: the records `report` builds are pinned as they leave, with the triggers in the
@@ -2127,12 +2155,36 @@ fn pinned_report(
 /// and the application launch that has not been checked.
 #[test]
 fn the_desktop_report_is_pinned_with_its_triggers_in_the_order_it_writes_them() {
-    let locked = pinned_report(DisplayServer::Quartz, DesktopAvailability::Locked);
-    let by = |records: &[kr_protocol::desktop::CapabilityRecord], name: &str| {
-        records
+    let locked = built_report(DisplayServer::Quartz, DesktopAvailability::Locked);
+    let x11 = built_report(DisplayServer::X11, DesktopAvailability::Available);
+    for report in [&locked, &x11] {
+        // A host inside a container has no desktop to name, and then there is no name to compare.
+        if desktop::container_environment().reaches_parent_desktop() {
+            assert!(
+                report.desktop.desktop_session_id.0.is_some(),
+                "a login on this host has a derived desktop session name"
+            );
+        }
+        for record in &report.records {
+            let name = record.capability.as_str();
+            assert_ne!(
+                record.observed_at_ms.get(),
+                0,
+                "{name}: read from the clock"
+            );
+            assert_eq!(
+                record.subject.desktop_session_id, report.desktop.desktop_session_id,
+                "{name}: the record names the desktop the report is about"
+            );
+        }
+    }
+    let by = |report: &kr_protocol::desktop::DesktopCapabilityReport, name: &str| {
+        report
+            .records
             .iter()
             .find(|record| record.capability.as_str() == name)
             .cloned()
+            .map(fixed)
             .unwrap_or_else(|| panic!("a record for {name}"))
     };
     let capture = by(&locked, capabilities::SCREEN_CAPTURE);
@@ -2147,53 +2199,250 @@ fn the_desktop_report_is_pinned_with_its_triggers_in_the_order_it_writes_them() 
         "the written order is on the wire"
     );
     let server = by(&locked, capabilities::DISPLAY_SERVER);
-    let launch = by(
-        &pinned_report(DisplayServer::X11, DesktopAvailability::Available),
-        capabilities::APPLICATION_LAUNCH,
-    );
+    let launch = by(&x11, capabilities::APPLICATION_LAUNCH);
     for (name, record) in [
         ("desktop-report-quartz-locked-screen-capture", &capture),
         ("desktop-report-quartz-locked-display-server", &server),
         ("desktop-report-x11-application-launch", &launch),
     ] {
+        let (json, wire) = capability_golden(name);
         assert_eq!(
             serde_json::to_value(record).expect("serialises"),
-            capability_golden(name),
+            json,
             "{name}: the record report builds is its golden"
+        );
+        assert_eq!(
+            kr_cbor::to_canonical_vec(record).expect("encodes"),
+            wire,
+            "{name}: and encodes to its canonical bytes"
         );
     }
 }
 
-/// KR-REQ-11.15: the support bundle's export of a record `report` built, with its reason and a
-/// facility identity, keeps the words this build composed; the same record read back leaves as the
-/// class and length of its sentences, because a sentence that is read is not this build's own.
+/// The facilities the cases below plant, each as the capability it serves, the file name that the
+/// X11 lookup finds it under, the bytes it holds and the golden of the record built for it. The
+/// input injection holds the bytes whose digest the export golden has always carried.
+#[cfg(unix)]
+const FACILITIES: [(&str, &str, &[u8], &str); 3] = [
+    (
+        capabilities::ACCESSIBILITY,
+        "dbus-send",
+        b"an accessibility facility the report names",
+        "desktop-report-x11-facility-accessibility",
+    ),
+    (
+        capabilities::INPUT_INJECTION,
+        "xdotool",
+        b"a facility the identity names",
+        "desktop-report-x11-facility-input-injection",
+    ),
+    (
+        capabilities::SCREEN_CAPTURE,
+        "maim",
+        b"a screen capture facility the report names",
+        "desktop-report-x11-facility-screen-capture",
+    ),
+];
+
+/// Where the child process of the cases below writes what `report` built for it.
+#[cfg(unix)]
+const FACILITY_REPORT_OUT: &str = "KR_FACILITY_REPORT_OUT";
+
+/// The inner half of `report_with_facilities`: in the process that the outer half starts, it builds
+/// the report of an X11 desktop and writes each record as `report` left it, with the same record
+/// fixed, encoded and exported beside it. The record is read back through JSON for the second
+/// export. It is not a case of its own: where nobody asked for the file, it does nothing.
+///
+/// The lookup of a facility reads the process's search path, and a case cannot change that in
+/// place, because every other case in this binary shares it.
+#[cfg(unix)]
 #[test]
-fn the_support_bundle_export_of_a_report_record_is_pinned_composed_and_read_back() {
+fn the_facility_report_child_writes_what_report_builds() {
     use kr_protocol::hostinfo::export::ForExport as _;
 
-    let mut record = pinned_report(DisplayServer::Quartz, DesktopAvailability::Locked)
-        .into_iter()
-        .find(|record| record.capability.as_str() == capabilities::SCREEN_CAPTURE)
-        .expect("a screen record");
-    let facility = tempfile::NamedTempFile::new().expect("a file");
-    std::fs::write(facility.path(), b"a facility the identity names").expect("writes");
-    record.identity.version = kr_protocol::scalars::Nullable(
-        desktop::capability::facility_identity(facility.path().to_str().expect("a path")),
+    let Some(out) = std::env::var_os(FACILITY_REPORT_OUT) else {
+        return;
+    };
+    let report = built_report(DisplayServer::X11, DesktopAvailability::Available);
+    let mut written = Vec::new();
+    for record in report.records {
+        let raw = serde_json::to_value(&record).expect("serialises");
+        let read_at = record.observed_at_ms.get();
+        let mut pinned = fixed(record);
+        // The path of a planted facility is the one thing the folder it is in decides, so the pin
+        // names it as a facility of a fixed place. The case checks the real path before this.
+        if let Some(tool) = FACILITIES
+            .iter()
+            .find(|(capability, ..)| *capability == pinned.capability.as_str())
+            .map(|(_, tool, ..)| tool)
+            && pinned.identity.binary.0.is_some()
+        {
+            pinned.identity.binary = Nullable::some(format!("/usr/bin/{tool}"));
+        }
+        let read_back: kr_protocol::desktop::CapabilityRecord =
+            serde_json::from_value(serde_json::to_value(&pinned).expect("serialises"))
+                .expect("reads");
+        let wire: String = kr_cbor::to_canonical_vec(&pinned)
+            .expect("encodes")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        written.push(serde_json::json!({
+            "capability": pinned.capability.as_str(),
+            "read_at_ms": read_at,
+            "raw": raw,
+            "json": serde_json::to_value(&pinned).expect("serialises"),
+            "cbor": wire,
+            "export_composed": serde_json::to_value(pinned.clone().for_export())
+                .expect("serialises"),
+            "export_read_back": serde_json::to_value(read_back.for_export()).expect("serialises"),
+        }));
+    }
+    let file = serde_json::json!({
+        "desktop_session_id": serde_json::to_value(&report.desktop.desktop_session_id)
+            .expect("serialises"),
+        "records": written,
+    });
+    std::fs::write(out, serde_json::to_vec(&file).expect("serialises")).expect("writes the report");
+}
+
+/// The report of an X11 desktop that `report` builds in a process whose search path holds the three
+/// facilities of `FACILITIES` and nothing else, and no display: the folder holding them, what the
+/// process printed, and what it wrote.
+///
+/// The process is this test binary again, started for one case, because the search path that the
+/// lookup reads is the process's own.
+#[cfg(unix)]
+fn report_with_facilities() -> (tempfile::TempDir, std::process::Output, serde_json::Value) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = tempfile::tempdir().expect("a directory");
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).expect("a directory for the facilities");
+    for (_, tool, bytes, _) in FACILITIES {
+        let path = bin.join(tool);
+        std::fs::write(&path, bytes).expect("a facility");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("a facility that runs");
+    }
+    let out = home.path().join("report.json");
+    let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "the_facility_report_child_writes_what_report_builds",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(FACILITY_REPORT_OUT, &out)
+        .env("PATH", &bin)
+        .env_remove("DISPLAY")
+        .output()
+        .expect("starts the case's second half in a process of its own");
+    let written = std::fs::read(&out)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(serde_json::Value::Null);
+    (home, output, written)
+}
+
+/// KR-REQ-11.15: the records `report` builds for facilities it found are pinned as they leave: the
+/// path of the facility in `binary`, the words of its digest in `identity.version`, the desktop's
+/// own session name and the clock's reading, each checked as written before the case fixes the
+/// ones the host decides.
+#[cfg(unix)]
+#[test]
+fn the_desktop_report_of_a_host_with_its_facilities_is_pinned_with_their_identities() {
+    let (home, output, written) = report_with_facilities();
+    assert!(
+        output.status.success() && written["records"].is_array(),
+        "the second half of the case ran: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(record.identity.version.0.is_some(), "a facility identity");
-    assert!(record.disabled_reason.0.is_some(), "and a reason");
-    let read_back: kr_protocol::desktop::CapabilityRecord =
-        serde_json::from_value(serde_json::to_value(&record).expect("serialises")).expect("reads");
-    let composed = serde_json::to_value(record.for_export()).expect("serialises");
-    let read = serde_json::to_value(read_back.for_export()).expect("serialises");
+    let records = written["records"].as_array().expect("records");
+    assert_eq!(records.len(), 5, "one record for each capability");
+    for entry in records {
+        let name = entry["capability"].as_str().expect("a capability");
+        assert_ne!(
+            entry["read_at_ms"].as_u64().expect("a reading"),
+            0,
+            "{name}: read from the clock"
+        );
+        assert_eq!(
+            entry["raw"]["subject"]["desktop_session_id"], written["desktop_session_id"],
+            "{name}: the record names the desktop the report is about"
+        );
+    }
+    for (capability, tool, _, golden) in FACILITIES {
+        let entry = records
+            .iter()
+            .find(|entry| entry["capability"] == capability)
+            .unwrap_or_else(|| panic!("a record for {capability}"));
+        assert_eq!(
+            entry["raw"]["identity"]["binary"],
+            home.path().join("bin").join(tool).to_str().expect("a path"),
+            "{golden}: the record names the facility the lookup found"
+        );
+        let (json, wire) = capability_golden(golden);
+        assert_eq!(
+            entry["json"], json,
+            "{golden}: the record report builds is its golden"
+        );
+        assert_eq!(
+            unhex(entry["cbor"].as_str().expect("hexadecimal")),
+            wire,
+            "{golden}: and encodes to its canonical bytes"
+        );
+    }
+    for name in [
+        capabilities::APPLICATION_LAUNCH,
+        capabilities::DISPLAY_SERVER,
+    ] {
+        let entry = records
+            .iter()
+            .find(|entry| entry["capability"] == name)
+            .unwrap_or_else(|| panic!("a record for {name}"));
+        assert!(
+            entry["raw"]["identity"]["binary"].is_null()
+                && entry["raw"]["identity"]["version"].is_null(),
+            "{name}: a record that names no facility carries no identity of one"
+        );
+    }
+}
+
+/// KR-REQ-11.15: the support bundle's export of a record `report` built from a facility it found,
+/// with its reason and the facility's identity, keeps the words this build composed; the same
+/// record read back leaves as the class and length of its sentences, because a sentence that is
+/// read is not this build's own. The identity is the one `report` wrote: nothing replaces it.
+#[cfg(unix)]
+#[test]
+fn the_support_bundle_export_of_a_report_record_is_pinned_composed_and_read_back() {
+    let (_home, output, written) = report_with_facilities();
+    assert!(
+        output.status.success() && written["records"].is_array(),
+        "the second half of the case ran: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let entry = written["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|entry| entry["capability"] == capabilities::INPUT_INJECTION)
+        .expect("a record for input injection");
+    assert!(
+        entry["raw"]["identity"]["version"].is_string(),
+        "a facility identity, written by report"
+    );
+    assert!(entry["raw"]["disabled_reason"].is_string(), "and a reason");
+    let composed = &entry["export_composed"];
+    let read = &entry["export_read_back"];
     assert_eq!(
-        composed,
-        capability_golden("desktop-export-composed"),
+        *composed,
+        export_golden("desktop-export-composed"),
         "the record this build composed leaves as its words"
     );
     assert_eq!(
-        read,
-        capability_golden("desktop-export-read-back"),
+        *read,
+        export_golden("desktop-export-read-back"),
         "the record that was read leaves as class and length"
     );
     assert_ne!(composed["identity"]["version"], read["identity"]["version"]);

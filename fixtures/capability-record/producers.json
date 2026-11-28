@@ -639,13 +639,12 @@
       }
     },
     "desktop-export-composed": {
-      "cbor": "",
       "json": {
-        "capability": "desktop.screen_capture",
-        "disabled_reason": "the desktop is locked; the session and the processes it owns are unaffected",
-        "evidence_source": "platform_query",
+        "capability": "desktop.input_injection",
+        "disabled_reason": "this process holds no X11 display; a worker's own context is what a check reads",
+        "evidence_source": "not_probed",
         "identity": {
-          "binary": null,
+          "binary": "[path withheld, 16 bytes]",
           "package": null,
           "profile": "desktop_bound",
           "schema": null,
@@ -654,12 +653,11 @@
         "invalidation": [
           "desktop_generation",
           "worker_profile",
-          "os_permission",
           "binary_identity"
         ],
         "observed_at_ms": "1760000000000",
         "revision": "2",
-        "state": "temporarily_unavailable",
+        "state": "not_tested",
         "subject": {
           "application": null,
           "desktop_session_id": "[name withheld]",
@@ -671,13 +669,12 @@
       }
     },
     "desktop-export-read-back": {
-      "cbor": "",
       "json": {
-        "capability": "desktop.screen_capture",
-        "disabled_reason": "[stated withheld, 75 bytes]",
-        "evidence_source": "platform_query",
+        "capability": "desktop.input_injection",
+        "disabled_reason": "[stated withheld, 79 bytes]",
+        "evidence_source": "not_probed",
         "identity": {
-          "binary": null,
+          "binary": "[path withheld, 16 bytes]",
           "package": null,
           "profile": "desktop_bound",
           "schema": null,
@@ -686,12 +683,11 @@
         "invalidation": [
           "desktop_generation",
           "worker_profile",
-          "os_permission",
           "binary_identity"
         ],
         "observed_at_ms": "1760000000000",
         "revision": "2",
-        "state": "temporarily_unavailable",
+        "state": "not_tested",
         "subject": {
           "application": null,
           "desktop_session_id": "[name withheld]",
@@ -776,6 +772,99 @@
           "profile": "desktop_bound",
           "schema": null,
           "version": null
+        },
+        "invalidation": [
+          "desktop_generation",
+          "worker_profile",
+          "binary_identity"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "not_tested",
+        "subject": {
+          "application": null,
+          "desktop_session_id": "desktop-1",
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    },
+    "desktop-report-x11-facility-accessibility": {
+      "cbor": "aa6573746174656a6e6f745f746573746564677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964696465736b746f702d316776657273696f6e01686964656e74697479a56662696e617279722f7573722f62696e2f646275732d73656e6466736368656d61f6677061636b616765f66770726f66696c656d6465736b746f705f626f756e646776657273696f6e782134322062797465732c206469676573742032383633306565666231656233383334687265766973696f6e026a6361706162696c697479756465736b746f702e6163636573736962696c6974796c696e76616c69646174696f6e83726465736b746f705f67656e65726174696f6e6e776f726b65725f70726f66696c656f62696e6172795f6964656e746974796e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e784f746869732070726f6365737320686f6c6473206e6f2058313120646973706c61793b206120776f726b65722773206f776e20636f6e746578742069732077686174206120636865636b2072656164736f65766964656e63655f736f757263656a6e6f745f70726f626564",
+      "json": {
+        "capability": "desktop.accessibility",
+        "disabled_reason": "this process holds no X11 display; a worker's own context is what a check reads",
+        "evidence_source": "not_probed",
+        "identity": {
+          "binary": "/usr/bin/dbus-send",
+          "package": null,
+          "profile": "desktop_bound",
+          "schema": null,
+          "version": "42 bytes, digest 28630eefb1eb3834"
+        },
+        "invalidation": [
+          "desktop_generation",
+          "worker_profile",
+          "binary_identity"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "not_tested",
+        "subject": {
+          "application": null,
+          "desktop_session_id": "desktop-1",
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    },
+    "desktop-report-x11-facility-input-injection": {
+      "cbor": "aa6573746174656a6e6f745f746573746564677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964696465736b746f702d316776657273696f6e01686964656e74697479a56662696e617279702f7573722f62696e2f78646f746f6f6c66736368656d61f6677061636b616765f66770726f66696c656d6465736b746f705f626f756e646776657273696f6e782132392062797465732c206469676573742064363862613436323036306661613930687265766973696f6e026a6361706162696c697479776465736b746f702e696e7075745f696e6a656374696f6e6c696e76616c69646174696f6e83726465736b746f705f67656e65726174696f6e6e776f726b65725f70726f66696c656f62696e6172795f6964656e746974796e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e784f746869732070726f6365737320686f6c6473206e6f2058313120646973706c61793b206120776f726b65722773206f776e20636f6e746578742069732077686174206120636865636b2072656164736f65766964656e63655f736f757263656a6e6f745f70726f626564",
+      "json": {
+        "capability": "desktop.input_injection",
+        "disabled_reason": "this process holds no X11 display; a worker's own context is what a check reads",
+        "evidence_source": "not_probed",
+        "identity": {
+          "binary": "/usr/bin/xdotool",
+          "package": null,
+          "profile": "desktop_bound",
+          "schema": null,
+          "version": "29 bytes, digest d68ba462060faa90"
+        },
+        "invalidation": [
+          "desktop_generation",
+          "worker_profile",
+          "binary_identity"
+        ],
+        "observed_at_ms": "1760000000000",
+        "revision": "2",
+        "state": "not_tested",
+        "subject": {
+          "application": null,
+          "desktop_session_id": "desktop-1",
+          "environment_id": "05050505-0505-0505-0505-050505050505",
+          "session_id": null,
+          "terminal": null
+        },
+        "version": "1"
+      }
+    },
+    "desktop-report-x11-facility-screen-capture": {
+      "cbor": "aa6573746174656a6e6f745f746573746564677375626a656374a5687465726d696e616cf66a73657373696f6e5f6964f66b6170706c69636174696f6ef66e656e7669726f6e6d656e745f69645005050505050505050505050505050505726465736b746f705f73657373696f6e5f6964696465736b746f702d316776657273696f6e01686964656e74697479a56662696e6172796d2f7573722f62696e2f6d61696d66736368656d61f6677061636b616765f66770726f66696c656d6465736b746f705f626f756e646776657273696f6e782134322062797465732c206469676573742063373031366561366630373263653362687265766973696f6e026a6361706162696c697479766465736b746f702e73637265656e5f636170747572656c696e76616c69646174696f6e83726465736b746f705f67656e65726174696f6e6e776f726b65725f70726f66696c656f62696e6172795f6964656e746974796e6f627365727665645f61745f6d731b00000199c82cc0006f64697361626c65645f726561736f6e784f746869732070726f6365737320686f6c6473206e6f2058313120646973706c61793b206120776f726b65722773206f776e20636f6e746578742069732077686174206120636865636b2072656164736f65766964656e63655f736f757263656a6e6f745f70726f626564",
+      "json": {
+        "capability": "desktop.screen_capture",
+        "disabled_reason": "this process holds no X11 display; a worker's own context is what a check reads",
+        "evidence_source": "not_probed",
+        "identity": {
+          "binary": "/usr/bin/maim",
+          "package": null,
+          "profile": "desktop_bound",
+          "schema": null,
+          "version": "42 bytes, digest c7016ea6f072ce3b"
         },
         "invalidation": [
           "desktop_generation",
