@@ -11,6 +11,9 @@
 
 use std::fmt;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 use kr_protocol::hostinfo::configuration::NetworkSelection;
 use kr_transport::config::{ProxyUrl, ProxyUrlError};
 
@@ -104,6 +107,24 @@ pub trait PlatformSettings: Send + Sync {
     /// Reads the settings as plain data. It blocks, so a caller on an async task runs it in a
     /// blocking task.
     fn read(&self) -> Reading;
+}
+
+/// The settings of the machine this daemon runs on, read from the platform's own store: a Mac's
+/// network settings. A platform with no reader here reads as [`Raw::NoReader`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct System;
+
+impl PlatformSettings for System {
+    fn read(&self) -> Reading {
+        #[cfg(target_os = "macos")]
+        {
+            Reading::Read(macos::read())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Reading::Read(Raw::NoReader)
+        }
+    }
 }
 
 /// Why a setting that the platform holds is not followed.
