@@ -126,14 +126,23 @@ struct Same {
     reason: &'static str,
 }
 
-const SAME: &[Same] = &[Same {
-    root: "SessionReadResult",
-    digest: "2d62f8643b64fbdf8ab926957a0959c608a115291fa5f4781e11c7c4d68b3e37",
-    reason: "A member that is absent from the wire unless the worker answered a read of its \
+const SAME: &[Same] = &[
+    Same {
+        root: "SessionReadResult",
+        digest: "2d62f8643b64fbdf8ab926957a0959c608a115291fa5f4781e11c7c4d68b3e37",
+        reason: "A member that is absent from the wire unless the worker answered a read of its \
              session while a storage call held the session. A worker of the retained level \
              never writes it, and this build reads a result without it as one given with the \
              session taken, so what that level writes is read as before.",
-}];
+    },
+    Same {
+        root: "ParamsValue",
+        digest: "23a2a724a2100aa081e9601e24ddd932edfcc421bec7683e89a02a94f2d43dbe",
+        reason: "Only the text its `Debug` impl prints changed: it no longer prints the value's \
+             size and a prefix of its digest, only that a value is there. The value's decoder \
+             and its encoder are as they were, so what the level accepts is read as before.",
+    },
+];
 
 /// The rules of the surface, as the roots the walker follows them from:
 ///

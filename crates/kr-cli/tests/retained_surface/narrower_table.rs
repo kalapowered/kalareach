@@ -811,7 +811,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "run",
                 kinds: &[SightKind::Target],
-                now: "2ce2eba8f4bd0197087b81f11c8cb58b35ed7f34d6c81f7a772d62cbdf85fb1a",
+                now: "22c36b532309cce08a54a1b036039d7f35a42f53bcc529aaa4ab2caa9e8b4ec0",
                 why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers, a bridge or the desktop checks; no text of `kr_cli` names one of the six, and none sets an application instance.",
             },
             Account {
@@ -1119,7 +1119,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "settle",
                 kinds: &[SightKind::Target],
-                now: "ce8471e116debb3b1eb8ad45fdebc9e6bf875a8c39a7da1bbf168ae04a0ffaa2",
+                now: "890ca13d6d9f621bfe38258bc6d64325a73f28e1676ef53269d9572b4b69f9d2",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal), or closes a file dialog and builds no request; its text names none of the six and sets no application instance.",
             },
             Account {
@@ -1210,7 +1210,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "revoke",
                 kinds: &[SightKind::Target],
-                now: "1d0f30f0fdceb71056aad2d50895f3834b15972e8846bfbef0ad84aa57c767b7",
+                now: "6c84478ba428dda52a8720c31d4a0de1a8d645a46856ffbf46f20b4c1f6715d1",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
             },
             Account {
@@ -1443,6 +1443,20 @@ pub const NARROWER: &[Narrower] = &[
                 kinds: &[SightKind::Target],
                 now: "63243b6a4f2bb4ce01c1fd77afbe8bf76581b7a6186f1f700213277551835db1",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "SessionLink::write",
+                kinds: &[SightKind::Target],
+                now: "f972a8d965da563fc836645f6a393bff7ca3b4d5a3af17b9ad26d3f4a87bab1b",
+                why: "Builds the target of a voice request that the companion writes to the host, at the environment, and sets no application instance and no binding revision; its text names none of the six.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "revoke_over",
+                kinds: &[SightKind::Target],
+                now: "6ef2591ac72c80bb72a400c2e182440edf6d0732d8684f1e2463feebcbfe0626",
+                why: "Builds the target of a voice stop at the environment, and sets no application instance and no binding revision; its text names none of the six.",
             },
         ],
     },
