@@ -417,10 +417,16 @@ async fn an_own_key_start_the_registry_refuses_after_the_hold_row_leaves_no_row_
     assert_eq!(daemon.stand_in.recorded().creates.len(), 1);
 
     // The provider ends the first call, which is a closure the host recognises: its row goes and
-    // the registry is free. A stop would end it too, but a stop prohibits every later start.
+    // the registry is free. A stop would end it too, but a stop prohibits every later start. The
+    // end deletes the row before it frees the registry, so a start between the two is refused as a
+    // start in progress: the case waits for both.
     daemon.stand_in.event(&closed_event("expired", None));
     until("the first call's row is gone", || {
         rows_of(&daemon).is_empty()
+    })
+    .await;
+    until("the registry is idle", || {
+        the_registry_is(&daemon, RegistryState::Idle)
     })
     .await;
     let _ = started(second.start().await);
