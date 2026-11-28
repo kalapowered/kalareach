@@ -200,6 +200,22 @@ fn command_in(directory: &Path) -> Vec<String> {
 /// (`~/Library/Application Support`), a single quote, and a double quote.
 const HARD_DIRECTORIES: [&str; 3] = ["Application Support", "it's here", "say \"hi\" here"];
 
+/// The directories a store's path can hold for the command that a person's login shell reads: those
+/// above, and a variable's name, a backslash, two backslashes, a backslash before a quote, and a
+/// `!`, which a login shell of another family reads as its own. Konsole refuses a `$`, so the other
+/// terminals do not take these.
+#[cfg(unix)]
+const LOGIN_SHELL_DIRECTORIES: [&str; 8] = [
+    "Application Support",
+    "it's here",
+    "say \"hi\" here",
+    "pay $HOME here",
+    r"back\slash",
+    r"two\\slashes",
+    r"slash\'quote",
+    "bang!x here",
+];
+
 /// Writes `script` to `program` as an executable, by a process of its own: a file this process
 /// holds open for writing while another thread starts a child cannot be run until that child has
 /// started its own program.
@@ -247,6 +263,38 @@ fn shells() -> Vec<&'static str> {
     found
 }
 
+/// The shells a person's login can be that are installed here: the system's own, then the shells a
+/// person adds (fish is where a package manager puts it). Terminal gives the command to the login
+/// shell, and these read single quotes in two families: the Bourne family and zsh, and fish and csh
+/// (whose rules for a backslash and for `!` differ).
+#[cfg(unix)]
+fn login_shells() -> Vec<&'static str> {
+    [
+        "/bin/sh",
+        "/bin/bash",
+        "/bin/zsh",
+        "/bin/ksh",
+        "/bin/dash",
+        "/bin/tcsh",
+        "/bin/csh",
+        "/usr/bin/fish",
+        "/usr/local/bin/fish",
+        "/opt/homebrew/bin/fish",
+    ]
+    .into_iter()
+    .filter(|shell| Path::new(shell).exists())
+    .collect()
+}
+
+/// Says where a run has no fish to read the command: the command is then not read by fish's own
+/// parser in that run, and the run says so.
+#[cfg(unix)]
+fn say_when_fish_is_missing() {
+    if !login_shells().iter().any(|shell| shell.ends_with("/fish")) {
+        eprintln!("fish is not installed here: the command is not read by fish's own parser");
+    }
+}
+
 /// The words a program of `hard_command` was started with when a shell runs `script` with `home` as
 /// its home, then whatever else came of the run: the text the script printed after the program
 /// (what ran after it, if the program did not replace the shell) and, where the shell failed, its
@@ -283,7 +331,8 @@ fn run_in_shell(shell: &str, script: &str, home: &Path) -> Vec<String> {
 }
 
 /// What each of the system's shells reads `text` as: the shell and the words. None where there is
-/// no shell to read it by.
+/// no shell to read it by: on a host with no Unix shell (Windows), a case that reads by these
+/// shells reads nothing, and the pins of the quoting in the library are what check it there.
 fn read_by_shells(text: &str, home: &Path) -> Vec<(&'static str, Vec<String>)> {
     #[cfg(unix)]
     {
@@ -297,6 +346,15 @@ fn read_by_shells(text: &str, home: &Path) -> Vec<(&'static str, Vec<String>)> {
         let _ = (text, home);
         Vec::new()
     }
+}
+
+/// What each login shell installed here reads `text` as: the shell and the words.
+#[cfg(unix)]
+fn read_by_login_shells(text: &str, home: &Path) -> Vec<(&'static str, Vec<String>)> {
+    login_shells()
+        .into_iter()
+        .map(|shell| (shell, run_in_shell(shell, text, home)))
+        .collect()
 }
 
 /// The words of a Windows command line, read by the standard argument parser: a double quote
@@ -1723,6 +1781,29 @@ mod command {
     }
 }
 
+/// KR-REQ-01.21: the command that Terminal's entry holds is read by the person's login shell, and
+/// the shell can be any of those a person uses, so each one reads it as the program's own path whole
+/// and the arguments, and the program replaces the shell: a space, a quote of either kind, a `$`, a
+/// backslash alone, doubled and before a quote, and a `!`. Every installed shell of
+/// `login_shells` reads it, fish and csh among them; where there is no fish the run says so, and
+/// that run does not show fish's own parser. The shells run with `-c`, not as a login shell or at a
+/// prompt: the interactive start-up and the prompt are what the hosted run of Terminal shows.
+#[cfg(unix)]
+#[test]
+fn the_command_of_terminals_entry_reads_back_whole_in_every_login_shell() {
+    say_when_fish_is_missing();
+    let person = Person::new();
+    for directory in LOGIN_SHELL_DIRECTORIES {
+        let command = hard_command(person.tree.root(), directory);
+        let text = kr_shell_integration::host::terminal_profile::words::exec_words(&command);
+        // What follows the command runs only if the command did not replace the shell, and shows as
+        // a word of its own.
+        for (shell, words) in read_by_login_shells(&format!("{text}; printf after"), &person.home) {
+            assert_eq!(words, command, "{directory}: {shell} reads {text}");
+        }
+    }
+}
+
 /// Terminal.app, whose profile is an entry of its preferences' dictionary of profiles. These run
 /// on macOS, where `defaults` and `plutil` are, and only ever against a preferences file of the
 /// test's own, named by its path: the person's own preferences are not reachable from them.
@@ -1877,14 +1958,15 @@ mod terminal_app {
 
     /// KR-REQ-01.21: what Terminal starts for the entry's command is the program's own path whole
     /// and the arguments, whatever the store's path holds (a space, as the macOS store's does, a
-    /// single quote or a double quote), and the program replaces the shell. Terminal's rule for
+    /// quote, a `$`, a backslash, a `!`), and the program replaces the shell. Terminal's rule for
     /// the entry: with `RunCommandAsShell` true ("Run inside shell" off) the command replaces the
     /// shell and is split at white space, with no quote read; with it false the person's login
-    /// shell reads the command, by a shell's rule.
+    /// shell reads the command, by its own rule, so each installed login shell reads it here.
     #[test]
     fn the_command_starts_the_program_whole_from_a_path_with_a_space_or_a_quote_and_replaces_the_shell()
      {
-        for directory in HARD_DIRECTORIES {
+        say_when_fish_is_missing();
+        for directory in LOGIN_SHELL_DIRECTORIES {
             let (person, domain) = person();
             let command = hard_command(person.tree.root(), directory);
             person
@@ -1901,7 +1983,9 @@ mod terminal_app {
             }
             // What follows the command runs only if the command did not replace the shell, and shows
             // as a word of its own.
-            for (shell, words) in read_by_shells(&format!("{text}; printf after"), &person.home) {
+            for (shell, words) in
+                read_by_login_shells(&format!("{text}; printf after"), &person.home)
+            {
                 assert_eq!(words, command, "{directory}: {shell} reads {text}");
             }
         }
