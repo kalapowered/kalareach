@@ -190,7 +190,14 @@ export function usePairedFiles({
     return detach
   }, [active, sessionId, uploads, port, cycle])
 
-  /** Adds a published file to the draft the device keeps for this session. */
+  /**
+   * Adds a published file to the draft the device keeps for this session.
+   *
+   * The bind names the session and no application: the request's subject carries the session, and the
+   * host refuses a draft whose parameters name another application than the subject's. The
+   * conversation the draft is for is guarded here, in the composer's own draft, and a prompt names
+   * its instance and revision itself.
+   */
   const bind = useCallback(
     async (handle: AttachmentHandle): Promise<void> => {
       // A reset while the session is named leaves the file unbound: it belongs to an earlier sign-in.
@@ -200,7 +207,6 @@ export function usePairedFiles({
       await port.draftAddAttachment(
         {
           session_id: sessionId,
-          application_instance_id: draft.target.applicationInstanceId,
           text: draft.text,
           transfer_id: handle.transfer_id,
           contribution: attachContribution(handle)
@@ -208,7 +214,7 @@ export function usePairedFiles({
         subject
       )
     },
-    [nameSession, port, sessionId, uploads, draft.target.applicationInstanceId, draft.text]
+    [nameSession, port, sessionId, uploads, draft.text]
   )
 
   const send = useCallback(

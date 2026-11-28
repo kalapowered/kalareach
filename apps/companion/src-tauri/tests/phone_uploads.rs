@@ -922,6 +922,20 @@ fn handed(companion: &Companion) -> Value {
 }
 
 /// Binds the published `handle` to the draft kept for `session`, as the page does.
+/// The parameters the page's own bind sends: a recording of what the page composes for a file it
+/// sent, which the page's case compares with what it produces. The session and the file are the
+/// ones the case has; the contribution is named by the file as the page names it.
+const PAGE_BIND: &str = include_str!("fixtures/paired-bind-params.json");
+
+fn page_bind(session: kr_protocol::ids::SessionId, handle: &Value) -> Value {
+    let mut params: Value = serde_json::from_str(PAGE_BIND).expect("the page's bind is JSON");
+    params["session_id"] = json!(session.to_string());
+    params["transfer_id"] = handle["transfer_id"].clone();
+    params["contribution"]["accepted_media_types"] = json!([handle["declared_media_type"]]);
+    params["contribution"]["max_byte_len"] = handle["byte_len"].clone();
+    params
+}
+
 fn bind(
     companion: &Companion,
     session: kr_protocol::ids::SessionId,
@@ -931,12 +945,7 @@ fn bind(
         "draft_add_attachment",
         json!({
             "subject": on_session(session),
-            "params": {
-                "session_id": session.to_string(),
-                "text": "see the file",
-                "transfer_id": handle["transfer_id"],
-                "contribution": contribution(),
-            },
+            "params": page_bind(session, handle),
         }),
     )
 }
@@ -2025,7 +2034,6 @@ async fn kr_req_23_41_two_binds_at_once_make_one_draft_and_keep_both_files() {
     let binding = |handle: &Value, paired: Paired| {
         let bind = companion_tauri::paired_drafts::Bind {
             session_id: session,
-            application_instance_id: None,
             text: "see the file".to_owned(),
             transfer_id: serde_json::from_value(handle["transfer_id"].clone()).expect("an id"),
             contribution: serde_json::from_value(contribution()).expect("a contribution"),
@@ -2288,7 +2296,6 @@ async fn kr_req_23_41_a_stop_during_a_bind_leaves_no_falsely_known_revision() {
         .paired_drafts();
     let bind_of = companion_tauri::paired_drafts::Bind {
         session_id: session,
-        application_instance_id: None,
         text: "see the file".to_owned(),
         transfer_id: serde_json::from_value(second["transfer_id"].clone()).expect("an id"),
         contribution: serde_json::from_value(contribution()).expect("a contribution"),

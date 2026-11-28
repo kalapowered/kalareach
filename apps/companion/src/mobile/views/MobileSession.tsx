@@ -1795,12 +1795,15 @@ export function MobileSession({
               ))}
             </div>
           ) : null}
-          <AttachmentPaths
-            sessionId={sessionId}
-            subject={nameSession}
-            attachments={draft.attachments}
-            target={target}
-          />
+          {/* A paired host gives no path for a file: its files are on the draft as cards above. */}
+          {paired ? null : (
+            <AttachmentPaths
+              sessionId={sessionId}
+              subject={nameSession}
+              attachments={draft.attachments}
+              target={target}
+            />
+          )}
 
           {typingToProgram ? null : (
             <label className="visually-hidden" htmlFor={`composer-${sessionId}`}>

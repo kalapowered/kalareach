@@ -31,8 +31,7 @@ use kr_client::{ClientError, Settled as Answered};
 use kr_protocol::envelope::{ActionTarget, MutationRequest};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{
-    ActionId, ApplicationInstanceId, DeviceId, DraftId, DraftRevision, EnvironmentId, SessionId,
-    TransferId,
+    ActionId, DeviceId, DraftId, DraftRevision, EnvironmentId, SessionId, TransferId,
 };
 use kr_protocol::method::Method;
 use kr_protocol::scalars::{Nullable, Uuid};
@@ -207,9 +206,6 @@ struct DraftFile {
 pub struct Bind {
     /// The session the draft is for.
     pub session_id: SessionId,
-    /// The application instance the draft is for, when the draft is made.
-    #[serde(default)]
-    pub application_instance_id: Option<ApplicationInstanceId>,
     /// The draft's text, when the draft is made.
     #[serde(default)]
     pub text: String,
@@ -849,9 +845,7 @@ impl Drafts {
                         environment_id: paired.environment_id,
                         device_id: Nullable::null(),
                         session_id: Nullable::some(bind.session_id),
-                        application_instance_id: bind
-                            .application_instance_id
-                            .map_or_else(Nullable::null, Nullable::some),
+                        application_instance_id: Nullable::null(),
                         text: bind.text.clone(),
                     },
                     MUTATION_TTL,

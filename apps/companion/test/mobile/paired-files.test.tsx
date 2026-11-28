@@ -19,6 +19,7 @@ import { HANDED_FILE_LIMIT } from '../../src/mobile/model/media'
 import type { AccountView } from '../../src/model/account'
 import * as words from '../../src/model/transfer-words'
 import { technicalWordText } from '../technical-word-text'
+import bindParams from '../../src-tauri/tests/fixtures/paired-bind-params.json'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -171,6 +172,25 @@ describe('a file picked on a phone paired with a host', () => {
     expect(host.binds).toHaveLength(1)
     expect(host.binds[0]).toMatchObject({ session_id: SESSION })
     expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+
+  it('adds the file with the bind the application reads, which names the session and no application', async () => {
+    const { controls, person } = await open()
+    // The session's agent has been read, so the draft is written for one conversation.
+    await screen.findByText('Find why the reconnect test is flaky.')
+    await pick(person)
+    const key = await started(controls)
+    act(() => {
+      controls.pairedUploads.finish(key)
+    })
+    await waitFor(() => {
+      expect(line()).toBe('Added to this draft')
+    })
+    // `src-tauri/tests/fixtures/paired-bind-params.json` is what the application's own case decodes
+    // and sends through a host; the transfer is the one the scripted host made.
+    expect({ ...controls.pairedUploads.binds[0], transfer_id: bindParams.transfer_id }).toEqual(bindParams)
+    // A paired host gives no path for a file, so no card offers to ask for one.
+    expect(screen.queryByTestId('attachment-paths')).toBeNull()
   })
 
   it('shows a cancel only as it is answered: under way first, then what the host released', async () => {

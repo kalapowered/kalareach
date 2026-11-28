@@ -54,6 +54,9 @@ interface HostDraft {
   readonly attachments: unknown[]
 }
 
+/** The members the application's bind takes. */
+const BIND_MEMBERS: ReadonlySet<string> = new Set(['session_id', 'text', 'transfer_id', 'contribution'])
+
 /** What the application says to a call whose upload was cancelled. */
 const CANCELLED_WORDS = 'this file was cancelled before it was sent in full'
 
@@ -176,6 +179,14 @@ export class FakeUploads {
 
   bind(params: Record<string, unknown>): Settled {
     this.binds.push(params)
+    // The application reads a bind's parameters closed: a member it does not name is refused.
+    const unknown = Object.keys(params).find((member) => !BIND_MEMBERS.has(member))
+    if (unknown !== undefined) {
+      this.#throw({
+        code: 'INVALID_ARGUMENT',
+        message: `those are not this operation's parameters: unknown field \`${unknown}\``
+      })
+    }
     if (this.#bindRefusal !== null) {
       const failure = this.#bindRefusal
       this.#bindRefusal = null

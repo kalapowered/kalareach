@@ -1,0 +1,14 @@
+{
+  "session_id": "8a7b6c50-22bb-4c3d-8e4f-000000000101",
+  "text": "",
+  "transfer_id": "99999999-9999-4999-8999-000000000001",
+  "contribution": {
+    "operation_id": "attach",
+    "accepted_media_types": ["application/octet-stream"],
+    "max_byte_len": "12",
+    "max_count": "8",
+    "insertion_method": "manual_terminal_workflow",
+    "external_destination": null,
+    "model_media_capability": false
+  }
+}
