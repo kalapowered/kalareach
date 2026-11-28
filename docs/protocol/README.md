@@ -161,13 +161,13 @@ signature in the protocol covers this shape except two: the service description 
 matrix cover the map `CBOR({domain: value})`, whose one key is the domain. The managed service signs
 both, and a service that a person runs can sign its own description. In both forms a signature
 covers the canonical encoding of a stated value under a stated domain, never bare bytes and never a
-diagnostic rendering. The client rebuilds the two keyed values member by member from the reply, and
-the description also from the origin it asked. A member outside them is not signed and never becomes
-part of what the client uses: the matrix's notes, its `serve` answer and the key published beside it
-are not read, and a description member the host does not know is counted, or refused as a
-misspelling when it is within two edits of a name the host reads. A few digests and
-associated-data strings that are not signatures take the domain as raw bytes in front of the value
-instead, as the table below says.
+diagnostic rendering. To check a signature, the client rebuilds the two keyed values member by
+member from the reply, and the description also from the origin it asked. A member outside them is
+not signed and never becomes part of what the client uses: the matrix's notes, its `serve` answer
+and the key published beside it are not read, and a description member the host does not know is
+counted, or refused as a misspelling when it is within two edits of a name the host reads. A few
+digests and associated-data strings that are not signatures take the domain as raw bytes in front
+of the value instead, as the table below says.
 
 A collection inside a signed object cannot normalise on the way through, or the transcript would
 cover bytes the peer never sent. Sets on the wire therefore use `CanonicalSet`, which serialises in
