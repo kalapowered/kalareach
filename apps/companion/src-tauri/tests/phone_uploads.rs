@@ -4690,11 +4690,11 @@ async fn kr_req_13_12_a_reach_starts_nothing_for_an_upload_whose_copy_was_never_
 }
 
 /// KR-REQ-13.12 (FU11b): a cleanup whose work panicked does not start an upload whose send was refused.
-/// The send's start is refused once the copy is placed, the cleanup's work begins only after that,
-/// and its resolution starts no sender for an upload with no copy.
+/// The send's start is refused once the copy is placed and removes nothing, because the cleanup
+/// keeps the pair; the cleanup's work begins only after that, and its resolution ends the upload and
+/// starts no sender for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_refused_send_removed_the_copy()
- {
+async fn kr_req_13_12_a_cleanup_that_panicked_does_not_start_an_upload_whose_send_was_refused() {
     a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: false,
         fault: None,

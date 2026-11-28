@@ -26,10 +26,11 @@
 //!   resumes with exactly what the host lacks when the content is still here and its digest is the
 //!   one declared; one the host does not know (and only that answer), or has ended, is dropped; and
 //!   a reservation whose answer never came cannot be found again, which the entry says.
-//! * **A copy ends with its entry.** It is removed when the upload is published, cancelled or
-//!   dropped, when it is found unrecoverable, when the host is forgotten, when no entry of any
+//! * **A copy ends with its entry.** It is removed when the upload is published (the host then
+//!   holds the bytes), cancelled or dropped, when the host is forgotten, when no entry of any
 //!   layout names it, and a copy that a stopped process left half written is removed at the next
-//!   reach.
+//!   reach. The copy of an upload that cannot be resumed, or that asked for its reservation and
+//!   never got an answer, stays with its entry until the person cancels the upload.
 //! * **Missing, stale and rolled back.** An application that finds no folder has no entry to
 //!   resume, which is how a release before this one behaves. An entry names the host, the device
 //!   and the content's digest it describes, and is acted on only against that host and that
@@ -289,8 +290,9 @@ impl Store {
     }
 
     /// Whether the copy of `key` is no upload's to keep by the record now: the key has no entry
-    /// file of any layout, or its entry is over or cannot be resumed. An entry that cannot be read
-    /// keeps its copy, as a scan leaves it.
+    /// file of any layout, or its entry is over (published). An entry that cannot be resumed, or
+    /// that never got an identifier, keeps its copy with it, and so does an entry that cannot be
+    /// read, as a scan leaves it.
     fn copy_is_spare(&self, key: Uuid) -> bool {
         match self.entry(key) {
             Some(file) => file.is_spent(),
@@ -401,7 +403,9 @@ enum Outcome {
 /// waiting for a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Held by the desk, no sender yet, and no entry written.
+    /// Held by the desk, no sender yet. The entry of an upload that keeps a copy is written before
+    /// the copy is named; one that keeps its file by its path has none until its sender's first
+    /// write.
     Admitted,
     Sending,
     /// Its sender was stopped and its owner has not yet ended it or removed its entry. No start is
@@ -988,7 +992,7 @@ impl Registry {
     /// cancel can end an upload and let its key be used again, and the files under the key are then
     /// the new upload's.
     /// Under the gate, so that a new upload cannot be admitted and write between the check and the
-    /// removal. A removal that fails is not reported: the copy can stay.
+    /// removal. A removal that fails is counted and logged by the store, and the file can stay.
     fn remove_files_of(&self, store: &Store, live: &Arc<Live>) {
         let ours = self
             .held
@@ -1172,7 +1176,9 @@ enum Answered {
 /// A key's turn after its sender was stopped and joined, lent to the work of one barrier. It exists
 /// only inside the task of [`Desk::barrier`], borrows the turn, and resolves the key when it ends:
 /// an upload that the work did not end is settled by [`Desk::idle_or_next`] and never stays
-/// `Stopping`. Its drop does not panic, takes only the gate, and does no disk work.
+/// `Stopping`. Its drop does not panic and takes only the gate; the one thing it reads from the disk
+/// is whether an upload's copy and entry exist (`Desk::lacks_its_copy`), under the gate, and it
+/// removes nothing.
 struct Stopped<'t> {
     desk: Arc<Desk>,
     turn: &'t Turn,
@@ -1245,7 +1251,8 @@ impl Drop for Stopped<'_> {
 /// never taken inside `Live::change`, so the gate reads `owner` and `published`, not the entry.
 /// `Live.placing` is taken under the gate with `Live.task`, and
 /// `Live.kept` is set under it. The gate is
-/// held across no `.await` and across no write of an entry; it covers a read of the folder, which
+/// held across no `.await`; it covers the write of a send's entry before its copy is named
+/// (`keep_and_start`, with the flushes of that write), a read of the folder, which
 /// admission needs to be one step with the count, a barrier's read of the key's entry when it holds
 /// no upload for the key, which its decision needs to be one step with the stop, and the removal of
 /// the orphaned copies that
@@ -1610,8 +1617,9 @@ impl Desk {
             panic!("a fault injected into a send");
         }
         // The check and the start are one section under the gate. A cancel that came while the copy
-        // was written has recorded the key, or has ended this upload, and the start refuses; one that
-        // comes after finds the sender's handle stored.
+        // was written has recorded the key, and the start refuses; a cleanup that came waits for
+        // this task before it ends the upload; a cancel that comes after finds the sender's handle
+        // stored.
         let started = {
             let mut registry = locked(&self.registry);
             // A send on a connection the desk has moved past goes on its own connection and does
@@ -1701,8 +1709,8 @@ impl Desk {
         }
         // A pairing that is no longer the one in force starts nothing: the pairing in force removes
         // what the old one left. An upload that was admitted a moment ago and is refused here has
-        // no sender and no owner to end it, so it ends in this section; its entry, the old
-        // pairing's, stays for the pairing in force to remove.
+        // no sender and no owner to end it, so it ends in this section; the send that admitted it
+        // removes its pair, which is its own (`keep_and_start`), unless a cleanup kept it.
         if !self.in_force(
             live.owner.environment_id,
             live.owner.device_id,
@@ -1732,8 +1740,8 @@ impl Desk {
             }
             // An upload whose send is still writing its copy is started by that send, after the
             // copy is placed, and by nothing else: a start before it would send from memory and
-            // write a journal entry that names a copy that may never come. A cleanup's resolution
-            // leaves the upload paused, and the send's own start takes it.
+            // write a journal entry that names a copy that may never come. A cleanup waits for the
+            // send's task before it resolves, so no resolution meets a send that is still writing.
             if live.copy_pending.load(Ordering::Acquire) {
                 return false;
             }
