@@ -921,15 +921,15 @@ fn root_shape(root: &Path) -> serde_json::Value {
 /// KR-REQ-08.11, the part about the capability manifest's signature: `release.json`, which lists
 /// `share/terminal-capabilities.json` with its digest, is signed by both targets keys of a root made
 /// for the run, and the release tool's `verify` accepts it; a tree that one key signed is refused
-/// with the threshold's words, and a byte added to the capability manifest after signing is refused
-/// by the digest the signature covers. The run's root has the shape of the committed tester
-/// channel's root (one key for the root role, two targets keys that must both sign, five keys in
-/// all) and is not that root.
+/// with the threshold's words, a byte added to the capability manifest after signing is refused,
+/// and so is a byte changed in it with its length kept, which only the digest the signature covers
+/// can tell. The run's root has the shape of the committed tester channel's root (one key for the
+/// root role, two targets keys that must both sign, five keys in all) and is not that root.
 ///
 /// KR-REQ-07.86, the part about signed artefacts: the same for a module of the PowerShell package
-/// and for a program: a byte added to either, a program removed and an ordinary file added are each
-/// refused, with the release tool's own counts of the files that differ, are missing and are not
-/// listed, and the tree put back is the control.
+/// and for a program: a byte added to either, a byte changed in either with its length kept, a
+/// program removed and an ordinary file added are each refused, with the release tool's own counts
+/// of the files that differ, are missing and are not listed, and the tree put back is the control.
 ///
 /// Not shown here: that a Windows release's manifest is signed under any channel (none is yet, and
 /// the root here is the run's own); the keys of the tester channel or the production channel; the
@@ -1008,27 +1008,39 @@ fn a_signed_windows_tree_refuses_a_changed_missing_or_added_file() {
         );
     }
 
-    // One byte added to each, one at a time and put back after each.
+    // Each edited in two ways, one at a time and put back after each: a byte added, which changes
+    // the length, and a byte changed with the length kept, which only the digest can tell.
     for path in covered {
         let file = tree.join(path);
         let original = std::fs::read(&file).expect("a file of the tree");
-        let mut edited = original.clone();
-        edited.push(b'\n');
-        std::fs::write(&file, edited).expect("edited");
-        let changed = verify();
-        assert!(
-            !changed.status.success(),
-            "{path} gained a byte after signing and the tree verified"
-        );
-        assert!(
-            why(&changed)
-                .contains("1 of its files differ, 0 listed are missing and 0 are not listed"),
-            "{path}: {}",
-            why(&changed)
-        );
-        std::fs::write(&file, &original).expect("put back");
-        let restored = verify();
-        assert!(restored.status.success(), "{path}: {}", why(&restored));
+        assert!(!original.is_empty(), "{path} holds a byte to change");
+        let mut added = original.clone();
+        added.push(b'\n');
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        assert_eq!(changed.len(), original.len(), "{path}: the length is kept");
+        assert_ne!(changed, original, "{path}: a byte differs");
+        for (what, edited) in [("gained a byte", added), ("had a byte changed", changed)] {
+            std::fs::write(&file, edited).expect("edited");
+            let refused = verify();
+            assert!(
+                !refused.status.success(),
+                "{path} {what} after signing and the tree verified"
+            );
+            assert!(
+                why(&refused)
+                    .contains("1 of its files differ, 0 listed are missing and 0 are not listed"),
+                "{path} {what}: {}",
+                why(&refused)
+            );
+            std::fs::write(&file, &original).expect("put back");
+            let restored = verify();
+            assert!(
+                restored.status.success(),
+                "{path} {what}, put back: {}",
+                why(&restored)
+            );
+        }
     }
 
     // A program removed from a directory that keeps other files, and put back.
