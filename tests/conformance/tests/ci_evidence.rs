@@ -950,7 +950,7 @@ fn each_class_of_test_has_a_job_that_runs_its_tool_on_a_runner_that_has_it() {
         (
             "companion",
             "companion-evidence-",
-            "/tmp/kr-test-artifacts",
+            "${{ env.KR_TEST_ARTIFACTS_DIR }}",
             "scripts/desktop-controls-macos.sh",
         ),
         (
@@ -1386,6 +1386,111 @@ fn every_evidence_upload_has_a_second_try_after_a_pause_and_fails_the_job_when_b
     }
 }
 
+/// The paths of an upload step, in the order they are written: one `path:` value, or the lines of a
+/// block under `path: |`.
+fn upload_paths(step: &str) -> Vec<String> {
+    let mut lines = inputs_of(step).unwrap_or_default().lines();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.strip_prefix("          path:") else {
+            continue;
+        };
+        let rest = rest.trim();
+        if rest != "|" {
+            return vec![rest.to_owned()];
+        }
+        let mut paths = Vec::new();
+        for next in lines.by_ref() {
+            match next.strip_prefix("            ") {
+                Some(path) => paths.push(path.trim_end().to_owned()),
+                None => break,
+            }
+        }
+        return paths;
+    }
+    Vec::new()
+}
+
+/// KR-REQ-27.03: every evidence upload reads the directory that the variable names, and not a copy
+/// of its value, so a run that moves the directory moves the upload with it; and each upload says
+/// what it does where it finds no file, by the rule written for it below: it fails (`error`) where
+/// the step's own writer always writes a file first, it warns (`warn`) where none does, since a job
+/// that stopped at its build leaves nothing and that stop is already the job's failure, and the
+/// test evidence of the three platform jobs ignores (`ignore`) an empty directory, as the comment
+/// above each of those steps says.
+#[test]
+fn every_evidence_upload_keeps_the_directory_the_variable_names_and_says_what_it_does_without_a_file()
+ {
+    const WHOLE: &str = "${{ env.KR_TEST_ARTIFACTS_DIR }}";
+    // The name of the first try, and the rule of both tries. The shell packages' patch sets and the
+    // WSL acceptance's Linux set are build outputs, not evidence; each keeps a folder of its own.
+    const RULES: [(&str, Option<&str>); 11] = [
+        ("Keep the deployment legs' logs", Some("warn")),
+        ("Keep the performance evidence", Some("error")),
+        ("Keep the real-proxy evidence", Some("error")),
+        ("Keep the test evidence", Some("ignore")),
+        ("Keep the Android evidence", Some("error")),
+        ("Keep the iOS evidence", Some("error")),
+        ("Keep the end-to-end evidence", Some("error")),
+        ("Publish the patch sets and identity records", None),
+        ("Keep the set", None),
+        ("Keep the result and the evidence", Some("error")),
+        ("Keep the acceptance's own record", Some("warn")),
+    ];
+    let mut seen = 0;
+    for file in ["core-ci.yml", "conformance.yml", "wsl-acceptance.yml"] {
+        let workflow = fs::read_to_string(repository().join(".github/workflows").join(file))
+            .expect("a workflow");
+        for name in jobs_of(&workflow) {
+            for step in steps_of(&job(&workflow, &name)) {
+                let uses = value_at(&step, 8, "uses").unwrap_or_default();
+                if !uses.starts_with("actions/upload-artifact@") {
+                    continue;
+                }
+                let step_name = value_at(&step, 8, "name").expect("an upload has a name");
+                let first = step_name.strip_suffix(", second try").unwrap_or(&step_name);
+                let here = format!("{file}: the {name} job's step {step_name:?}");
+                let rule = RULES
+                    .iter()
+                    .find(|(known, _)| *known == first)
+                    .unwrap_or_else(|| panic!("{here} is an upload with no rule written for it"))
+                    .1;
+                let Some(rule) = rule else { continue };
+                seen += 1;
+                assert_eq!(
+                    value_at(&step, 10, "if-no-files-found").as_deref(),
+                    Some(rule),
+                    "{here}: what it does where it finds no file"
+                );
+                let paths = upload_paths(&step);
+                assert!(!paths.is_empty(), "{here}: no path");
+                for path in &paths {
+                    // An exclusion may name a pattern that holds in any folder (`!**/name/**`).
+                    let excluded = path.strip_prefix('!');
+                    let path = excluded.unwrap_or(path);
+                    assert!(
+                        path == WHOLE
+                            || path.starts_with(&format!("{WHOLE}/"))
+                            || (excluded.is_some() && path.starts_with("**/")),
+                        "{here}: the path {path:?} is not inside the directory the variable names"
+                    );
+                }
+                // The evidence of a job is the whole directory, but for the one directory that two
+                // uploads of a job share between them: the deployment legs' logs by their names, and
+                // the performance evidence by what is left.
+                let split = first == "Keep the deployment legs' logs"
+                    || first == "Keep the performance evidence";
+                assert!(
+                    split || paths.iter().any(|path| path == WHOLE),
+                    "{here}: the path is not the directory the variable names"
+                );
+            }
+        }
+    }
+    // Every site is read: the landing workflow's 18 uploads, the conformance workflow's 6 and the
+    // WSL acceptance's one.
+    assert_eq!(seen, 25, "the number of evidence uploads read");
+}
+
 /// KR-REQ-27.02, the WSL2 run: the release's WSL2 acceptance has a workflow of its own, started by
 /// hand and by nothing else, that runs the acceptance script on a hosted Windows machine by a step
 /// that is not disabled, because the landing workflow does not carry it. The Linux set that
@@ -1627,9 +1732,9 @@ fn the_real_proxy_cases_run_in_a_job_that_fails_without_squid_and_without_the_ca
         "the workflow does not name the evidence directory"
     );
     assert_eq!(
-        steps_holding(&proxy, &format!("path: {directory}/real-proxy")).len(),
+        steps_holding(&proxy, "path: ${{ env.KR_TEST_ARTIFACTS_DIR }}").len(),
         2,
-        "the first try and the second try of the upload do not both take the proxies' directory"
+        "the first try and the second try of the upload do not both take the evidence directory"
     );
     let script = fs::read_to_string(repository().join("scripts/real-proxy-cases.sh"))
         .expect("the script that runs the real-proxy cases");
@@ -3491,7 +3596,12 @@ const LIST: &[Listed] = &[
                 r#""KR_TEST_ARTIFACTS_DIR=$temporary\kr-test-artifacts" >> $env:GITHUB_ENV"#,
                 1,
             ),
-            ("path: ${{ env.KR_TEST_ARTIFACTS_DIR }}", 10),
+            ("path: ${{ env.KR_TEST_ARTIFACTS_DIR }}", 14),
+            ("${{ env.KR_TEST_ARTIFACTS_DIR }}", 2),
+            ("${{ env.KR_TEST_ARTIFACTS_DIR }}/deployment-*", 2),
+            ("${{ env.KR_TEST_ARTIFACTS_DIR }}/m1b-*", 2),
+            ("!${{ env.KR_TEST_ARTIFACTS_DIR }}/deployment-*", 2),
+            ("!${{ env.KR_TEST_ARTIFACTS_DIR }}/m1b-*", 2),
             ("KR_TEST_ARTIFACTS_DIR: /tmp/kr-shell-qualification", 1),
             (
                 r#"export KR_TEST_ARTIFACTS_DIR="$RUNNER_TEMP/kr-shell-qualification-second""#,
@@ -3499,7 +3609,7 @@ const LIST: &[Listed] = &[
             ),
         ],
     ),
-    // Sets the folder in `GITHUB_ENV` for the Windows steps and uploads it with the log.
+    // Sets the folder in `GITHUB_ENV` for the Windows steps and uploads it, which holds the log.
     lines(
         ".github/workflows/wsl-acceptance.yml",
         &[
