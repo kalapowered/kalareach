@@ -22,7 +22,7 @@
 //! because on every platform the operation itself is the check. Those records therefore say
 //! [`CapabilityState::NotTested`] and name what is missing: what establishes such a capability is
 //! the tool in the session performing the operation, under the permissions the operating system
-//! granted it.
+//! granted it, and until a check has done so this host holds no result for it.
 //!
 //! # What the display server changes
 //!
@@ -202,8 +202,8 @@ fn identified(capability: &str, answer: Answer) -> (Answer, Option<Sentence>) {
 /// Returns what invalidates one capability's evidence on a display server.
 ///
 /// A grant belongs to the signed application on macOS only, so only there can the operating system
-/// change what a record says. Nowhere else has a permission to withdraw, and a record that listed
-/// one would claim an ending nothing can cause.
+/// change what a record says. No other platform has a grant that a finding of this host depends
+/// on, and a record that listed one would claim an ending nothing can cause.
 fn invalidation(capability: &str, display_server: DisplayServer) -> Vec<CapabilityInvalidation> {
     let mut triggers = vec![
         CapabilityInvalidation::DesktopGeneration,
@@ -370,9 +370,10 @@ fn context_refusal(capability: &str, desktop: &DesktopContext) -> Option<Answer>
 ///
 /// Launching an application needs no privacy permission, so a present facility settles it. Screen
 /// capture, input injection and the accessibility tree each need one that is granted per signed
-/// application. This host does not perform the operation that would establish it, and does not
-/// read the platform's permission state, so the record names the permission and says that neither
-/// answer has been established.
+/// application. Only the operation itself establishes it, and this answer is what stands where the
+/// host holds no result of a check for it: before the first run, after a restart and after the
+/// findings were withdrawn. So the record names the permission and says that the host holds no
+/// result, which is true in each of those, and not that nothing was ever performed, which is not.
 fn decide_macos(capability: &str, tool: Option<String>) -> Answer {
     let Some(tool) = tool else {
         return Answer::refused(
@@ -394,6 +395,15 @@ fn decide_macos(capability: &str, tool: Option<String>) -> Answer {
         capabilities::INPUT_INJECTION | capabilities::ACCESSIBILITY => "Accessibility",
         _ => "a privacy permission",
     };
+    // The input check is never performed, so a run cannot give a result for it and the sentence
+    // does not send a person to one.
+    let remedy = if capability == capabilities::INPUT_INJECTION {
+        " per signed application. The desktop checks do not perform this operation, so this host \
+         holds no result for it and nothing establishes it either way"
+    } else {
+        " per signed application. This host holds no result of the check for it, so nothing \
+         establishes it either way. Run the desktop checks"
+    };
     Answer {
         state: CapabilityState::NotTested,
         evidence: CapabilityEvidenceSource::NotProbed,
@@ -401,11 +411,7 @@ fn decide_macos(capability: &str, tool: Option<String>) -> Answer {
             Sentence::new()
                 .stated("macOS grants ")
                 .stated(permission)
-                .stated(
-                    " per signed application. Nothing here has performed the operation this \
-                     capability is, and nothing here reads the permission itself, so this is not \
-                     established either way",
-                ),
+                .stated(remedy),
         ),
         tool: Some(tool),
     }
@@ -1133,6 +1139,75 @@ mod tests {
             launch.identity.version.is_present(),
             "a launcher this host found and identified is the whole of that answer"
         );
+    }
+
+    /// KR-REQ-11.17: the platform answer a person reads where the host holds no result of a check,
+    /// as it does before the first run, after a restart and after the findings were withdrawn. It
+    /// says the host holds none, which is true in each of them, and where a run can give one it
+    /// says to run the checks. The input check is never performed, so it is not told to run them.
+    #[test]
+    fn the_macos_answer_says_the_host_holds_no_result_of_the_check() {
+        let tool = || Some("/usr/sbin/screencapture".to_owned());
+        for capability in [capabilities::SCREEN_CAPTURE, capabilities::ACCESSIBILITY] {
+            let answer = decide_macos(capability, tool());
+            assert_eq!(answer.state, CapabilityState::NotTested);
+            let said = answer.reason.expect("a reason").as_str().to_owned();
+            assert!(
+                said.contains("This host holds no result of the check for it"),
+                "{capability}: {said}"
+            );
+            assert!(
+                said.ends_with("Run the desktop checks"),
+                "{capability}: {said}"
+            );
+        }
+        let said = decide_macos(capabilities::INPUT_INJECTION, tool())
+            .reason
+            .expect("a reason")
+            .as_str()
+            .to_owned();
+        assert!(said.contains("Accessibility"), "{said}");
+        assert!(said.contains("do not perform this operation"), "{said}");
+        assert!(!said.contains("Run the desktop checks"), "{said}");
+    }
+
+    /// KR-REQ-11.17: no answer that nothing performed says that nothing here ever performed the
+    /// operation or read the permission. A run on this host has done the one, and a read of a
+    /// permission is what the host does for the two it can read, so the sentence would be false
+    /// after a run and after a withdrawal.
+    #[test]
+    fn no_unperformed_answer_claims_that_nothing_ever_performed_it() {
+        let tool = || Some("/usr/bin/tool".to_owned());
+        let names = [
+            capabilities::ACCESSIBILITY,
+            capabilities::APPLICATION_LAUNCH,
+            capabilities::DISPLAY_SERVER,
+            capabilities::INPUT_INJECTION,
+            capabilities::SCREEN_CAPTURE,
+        ];
+        let mut answers = Vec::new();
+        for name in names {
+            answers.push(decide_macos(name, tool()));
+            answers.push(decide_windows(name, tool()));
+            answers.push(decide_x11(name, tool(), true));
+            answers.push(decide_x11(name, tool(), false));
+            for compositor in ["sway", "gnome-shell", "kwin_wayland", "weston"] {
+                let desktop = desktop(DisplayServer::Wayland, Some(compositor));
+                answers.push(decide_unix(name, &desktop, tool()));
+            }
+        }
+        let mut scanned = 0;
+        for answer in &answers {
+            if answer.evidence != CapabilityEvidenceSource::NotProbed {
+                continue;
+            }
+            let said = answer.reason.as_ref().expect("a reason").as_str();
+            for claim in ["has performed the operation", "reads the permission itself"] {
+                assert!(!said.contains(claim), "{claim}: {said}");
+            }
+            scanned += 1;
+        }
+        assert!(scanned >= 20, "the scan read {scanned} sentences");
     }
 
     /// KR-REQ-03.26, the part about selecting a Windows desktop: whatever facility the host has,
