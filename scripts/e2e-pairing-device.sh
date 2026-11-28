@@ -953,16 +953,13 @@ run_android() {
     # And the device on the serial is KalaReach's virtual device: one that took the serial after the
     # check that it was free would have answered the boot wait too. Before anything is installed, set or
     # stopped on it, and before the camera is moved.
-    local reported left
+    local reported
     reported="$(kr_android_device_name "$adb" "$serial")"
     if [ "$reported" != "$avd" ]; then
         say "the device on $serial reports ${reported:-no name}, not $avd, so it is left alone: nothing is installed into it, changed in it or stopped through it"
         return 3
     fi
     emulator_checked=1
-    # A setting that an earlier run changed on the device and did not put back is put back first.
-    left="$(kr_android_restore_leftover "$adb" "$serial" "$avd")" || { say "$left"; return 2; }
-    [ -z "$left" ] || say "$left"
     # The files leg's driver clears the media rows of the device it is given, and does so only on the emulator
     # this script says it started read-only: the serial, in a file of the run's own.
     [ "${#read_only[@]}" -eq 0 ] || printf '%s\n' "$serial" >"$harness/read-only-emulator"

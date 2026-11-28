@@ -190,9 +190,6 @@ if [ "$mode" = device ]; then
         exit 3
     fi
     emulator_checked=1
-    # A setting that an earlier run changed on the device and did not put back is put back first.
-    left="$(kr_android_restore_leftover "$adb" "$serial" "$avd")" || { say "$left"; exit 2; }
-    [ -z "$left" ] || say "$left"
 
     page="$("$adb" -s "$serial" shell getconf PAGE_SIZE 2>/dev/null | tr -d '\r')"
     say "the emulator's page size is ${page:-unknown} bytes"

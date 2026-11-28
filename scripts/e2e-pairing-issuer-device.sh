@@ -587,16 +587,13 @@ run_android() {
         sleep 2
     done
     { [ "$booted" = 1 ] && kill -0 "$emulator_pid" 2>/dev/null; } || { say "the emulator did not come up"; return 3; }
-    local reported left
+    local reported
     reported="$(kr_android_device_name "$adb" "$serial")"
     if [ "$reported" != "$avd" ]; then
         say "the device on $serial reports ${reported:-no name}, not $avd, so it is left alone"
         return 3
     fi
     emulator_checked=1
-    # A setting that an earlier run changed on the device and did not put back is put back first.
-    left="$(kr_android_restore_leftover "$adb" "$serial" "$avd")" || { say "$left"; return 2; }
-    [ -z "$left" ] || say "$left"
     python3 "$here/scripts/lib/pairing-android.py" aim "$grpc_port" || { say "the camera could not be placed"; return 2; }
     "$adb" -s "$serial" uninstall "$app_id" >/dev/null 2>&1
     "$adb" -s "$serial" install -r "$apk" >/dev/null || { say "the package did not install"; return 2; }
