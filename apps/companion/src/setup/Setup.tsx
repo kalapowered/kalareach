@@ -1277,7 +1277,7 @@ function ChecksLine({
           data-state="not_run"
           aria-live="polite"
         >
-          The checks have not been run, so the answers below are what the system says.
+          This host holds no result of the checks, so the answers below are what the system says.
         </p>
       )
     case 'running':
@@ -1771,8 +1771,9 @@ function ReadyStep({
             })}
           </ul>
           <p className="faint small">
-            A capability that has not been checked is not a failure. It means nothing has done the
-            thing yet, which is different from knowing it cannot be done.
+            A capability marked Not checked is not a failure. It means this host holds no result of
+            a check for it: none has run, or the one it held has ended, for example when a
+            session&rsquo;s worker stops. That is different from knowing it cannot be done.
           </p>
         </div>
       </Card>

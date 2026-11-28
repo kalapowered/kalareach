@@ -57,6 +57,55 @@ async function goTo(step: string): Promise<void> {
   await screen.findByTestId(`setup-panel-${step}`)
 }
 
+/**
+ * A host whose findings can end, as they do when the worker that made them stops: every capability
+ * a check had answered is then the platform's own answer again, and the checks are stale.
+ */
+function startWhereFindingsEnd(): { controls: FakeHostControls; endFindings: () => void } {
+  const host = fakeHost()
+  let ended = false
+  const port = new Proxy(host.port, {
+    get(target, name: string) {
+      const value: unknown = Reflect.get(target, name) as unknown
+      if (name !== 'environmentCapabilities' || typeof value !== 'function') return value
+      const read = value as HostPort['environmentCapabilities']
+      return async (params: unknown) => {
+        const answer = await read.call(target, params)
+        if (!ended) return answer
+        return {
+          ...answer,
+          desktop: {
+            ...answer.desktop,
+            records: answer.desktop.records.map((record) =>
+              record.evidence_source === 'disclosed_probe'
+                ? {
+                    ...record,
+                    state: 'not_tested' as const,
+                    evidence_source: 'not_probed' as const,
+                    disabled_reason:
+                      'This host holds no result of the check for it, so nothing establishes it either way. Run the desktop checks'
+                  }
+                : record
+            )
+          },
+          checks: { ...answer.checks, state: 'stale' as const }
+        }
+      }
+    }
+  })
+  render(
+    <AppProvider port={port} initialPlace={{ view: 'setup' }}>
+      <App />
+    </AppProvider>
+  )
+  return {
+    controls: host.controls,
+    endFindings: () => {
+      ended = true
+    }
+  }
+}
+
 /** The line that dates a retained result: the time alone on today's date, the day first on another. */
 const CHECKED = /^Checked at (\d{1,2} \w{3} )?\d\d:\d\d$/
 
@@ -247,6 +296,31 @@ describe('what the machine can do, and how that is known', () => {
     expect(within(card).getByText('Not checked')).toBeInTheDocument()
     expect(card.textContent).toMatch(/nothing is known about it either way/i)
     expect(card.textContent).not.toMatch(/failed|broken|error/i)
+  })
+
+  // KR-REQ-11.17: a check that passed and whose findings then ended is a capability the host holds
+  // no result for. The page says that, and never that nothing has done the thing, which a check did.
+  it('says the host holds no result once the findings of a passed check ended, not that nothing was done', async () => {
+    const { controls, endFindings } = startWhereFindingsEnd()
+    await screen.findByTestId('setup-identity')
+    controls.grantPermission('desktop.screen_capture')
+    await goTo('capabilities')
+    await userEvent.click(screen.getByTestId('setup-recheck'))
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-state-desktop.screen_capture').textContent).toBe('Passed')
+    })
+    endFindings()
+    await userEvent.click(screen.getByTestId('setup-recheck'))
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-state-desktop.screen_capture').textContent).toBe(
+        'Not checked'
+      )
+    })
+    await goTo('ready')
+    const summary = screen.getByTestId('setup-summary')
+    expect(summary.textContent).toMatch(/holds no result of a check for it/)
+    expect(summary.textContent).toMatch(/the one it held has ended/)
+    expect(summary.textContent).not.toMatch(/nothing has done/i)
   })
 
   it('says what produced each answer and what would make it stale', async () => {
@@ -491,6 +565,17 @@ describe('the checks, asked for from the sheet that lists them', () => {
     })
     return started
   }
+
+  // KR-REQ-11.17: a host that holds no run has also started again since one, so the line says the
+  // host holds no result, which is true of both, and not that the checks were never run.
+  it('says the host holds no result of the checks, not that they have not been run', async () => {
+    await nothingRunYet()
+    const line = screen.getByTestId('setup-checks-state')
+    expect(line.textContent).toBe(
+      'This host holds no result of the checks, so the answers below are what the system says.'
+    )
+    expect(line.textContent).not.toMatch(/have not been run/)
+  })
 
   it('asks the host only from the button on the sheet, naming the environment and no file', async () => {
     const { controls, calls } = await nothingRunYet()
