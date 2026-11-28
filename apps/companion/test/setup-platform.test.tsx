@@ -79,6 +79,9 @@ function reducedMotionRules(source: string): string {
 
 const OTHER_DESKTOPS: readonly FakeDesktop[] = ['x11', 'wayland', 'windows']
 
+/** The line that dates a retained result: the time alone on today's date, the day first on another. */
+const CHECKED = /^Checked at (\d{1,2} \w{3} )?\d\d:\d\d$/
+
 // KR-REQ-03.29: the setup assistant shows a macOS permission card on macOS and on no other
 // platform, and says nothing that is only true of macOS anywhere else.
 describe('which platform the page is shown for', () => {
@@ -536,6 +539,8 @@ describe('the route each check has on this desktop', () => {
       'Not checked'
     )
     expect(card.textContent).not.toMatch(/Ready/)
+    // The host holds no result of a check for it, so there is no time to give.
+    expect(within(card).queryByTestId('setup-checked-desktop.screen_capture')).toBeNull()
   })
 
   it('shows the X11 reason the host gave, word for word', async () => {
@@ -580,7 +585,15 @@ describe('the route each check has on this desktop', () => {
         .getAllByTestId('setup-disclosed-state-desktop.screen_capture')
         .map((badge) => badge.textContent)
     ).toEqual(['Not checked', 'Passed'])
+    // The result of the second tool carries the time its check ran, and the platform's answer for
+    // the first carries none.
     expect(
+      within(card)
+        .getAllByTestId('setup-checked-desktop.screen_capture')
+        .map((when) => when.textContent)
+    ).toEqual([expect.stringMatching(CHECKED)])
+    expect(
+
       within(card)
         .getAllByTestId('setup-disclosed-reason-desktop.screen_capture')
         .map((reason) => reason.textContent)
@@ -638,6 +651,12 @@ describe('a file the operating system refused to open', () => {
     expect(
       screen.getByTestId('setup-disclosed-state-desktop.authorised_file_read').textContent
     ).toBe('Permission required')
+    // And the time its check found the refusal, beside the badge on the card.
+    expect(
+      within(screen.getByTestId('setup-disclosed-desktop.authorised_file_read')).getByTestId(
+        'setup-checked-desktop.authorised_file_read'
+      ).textContent
+    ).toMatch(CHECKED)
   })
 
   it('keeps macOS’s own sentence on macOS', () => {

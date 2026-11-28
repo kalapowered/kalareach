@@ -12,7 +12,9 @@ import type { CapabilityRecord } from '@kalareach/protocol'
 
 import {
   capabilityLabel,
+  checkedAt,
   displayState,
+  EVIDENCE_LABEL,
   momentOf,
   STATE_LABEL,
   stateMeaning,
@@ -116,6 +118,20 @@ describe('the state one capability is shown as', () => {
     expect(meaning).toMatch(/may give a new grant/)
   })
 
+  // KR-REQ-11.17: a visit to the settings pane does not take the date off the refusal. The record
+  // is the one the host still holds, so the advice says when that refusal was found; an answer that
+  // no check produced has no time to keep.
+  it('keeps the time of the refusal beside the advice to restart', () => {
+    const probed = stateMeaning('restart_required', 'disclosed_probe', 'macos', 'desktop.screen_capture', AT)
+    expect(probed).toMatch(
+      /^macOS refused it at 14:02\. You have been to every settings pane behind this and the answer has not moved\./
+    )
+    expect(probed).toMatch(/start a new session and run the checks again/i)
+    const asked = stateMeaning('restart_required', 'platform_query', 'macos', 'desktop.screen_capture', AT)
+    expect(asked).not.toMatch(/14:02/)
+    expect(asked).toMatch(/^You have been to every settings pane/)
+  })
+
   // KR-REQ-11.17: every result a check produced is dated, so a person who reads it an hour later
   // reads when it was found and never that it holds now.
   it('dates each result a check produced, and no answer nothing produced', () => {
@@ -132,9 +148,11 @@ describe('the state one capability is shown as', () => {
     expect(
       stateMeaning('permission_required', 'disclosed_probe', 'linux', 'desktop.authorised_file_read', AT)
     ).toMatch(/refused it at 14:02/)
-    // An answer from the platform has no time, and says nothing has done it.
+    // An answer from the platform has no time, and says the host holds no result of a check for it:
+    // after a withdrawal a check may well have run, so "nothing has done it" would be untrue.
     const platform = stateMeaning('ready', 'platform_query', 'macos', 'desktop.application_launch', AT)
-    expect(platform).toMatch(/Nothing has done it yet/)
+    expect(platform).toMatch(/This host holds no result of a check for it\./)
+    expect(platform).not.toMatch(/Nothing has done it/)
     expect(platform).not.toMatch(/14:02/)
     expect(
       stateMeaning('desktop_unavailable', 'platform_query', 'macos', 'desktop.screen_capture', AT)
@@ -188,7 +206,7 @@ describe('the moment a result is dated with', () => {
   })
 
   it('goes by the reader’s own day, not by the host’s', () => {
-    // 23:30 UTC is already the next day, 01:30, where the clock is two hours ahead.
+    // 23:30 UTC is already the next day, 00:30, where the clock is an hour ahead.
     const late = String(Date.UTC(2026, 10, 26, 23, 30, 0))
     expect(momentOf(late, Date.UTC(2026, 10, 26, 23, 45, 0), 'Europe/Berlin')).toBe('00:30')
     expect(momentOf(late, Date.UTC(2026, 10, 26, 21, 0, 0), 'Europe/Berlin')).toBe('27 Nov 00:30')
@@ -197,6 +215,44 @@ describe('the moment a result is dated with', () => {
   it('says it was a moment ago only where the host gave no time', () => {
     expect(momentOf(null, sameDay, 'UTC')).toBe('a moment ago')
     expect(momentOf('not a number', sameDay, 'UTC')).toBe('a moment ago')
+  })
+})
+
+// KR-REQ-11.17: every retained result a view lists carries the time its check ran, in one line
+// that each view takes from here, and an answer no check produced carries none.
+describe('the time a listed result is dated with', () => {
+  // The record's own time is 02:13:20 UTC on 13 November 2025.
+  const sameDay = Date.UTC(2025, 10, 13, 12, 0, 0)
+  const nextDay = Date.UTC(2025, 10, 14, 9, 0, 0)
+
+  it('says when the check ran, for a result a check produced', () => {
+    const found = record('desktop.screen_capture', 'qualified_available')
+    expect(checkedAt(found, sameDay, 'UTC')).toBe('Checked at 02:13')
+    expect(checkedAt(found, nextDay, 'UTC')).toBe('Checked at 13 Nov 02:13')
+  })
+
+  it('dates a refusal, a result that got nowhere and a tool that cannot do it as it dates a pass', () => {
+    for (const state of ['permission_required', 'temporarily_unavailable', 'incompatible'] as const) {
+      expect(checkedAt(record('desktop.screen_capture', state), sameDay, 'UTC')).toBe('Checked at 02:13')
+    }
+  })
+
+  it('says nothing for an answer that no check produced', () => {
+    for (const evidence of ['platform_query', 'not_probed', 'signed_compatibility_record'] as const) {
+      expect(checkedAt(record('desktop.screen_capture', 'qualified_available', evidence), sameDay, 'UTC')).toBeNull()
+    }
+  })
+
+  it('says a moment ago where the host gave a time that is not one', () => {
+    const undated = { ...record('desktop.screen_capture', 'qualified_available'), observed_at_ms: 'never' }
+    expect(checkedAt(undated, sameDay, 'UTC')).toBe('Checked a moment ago')
+  })
+})
+
+describe('what an answer that no check produced says it was established by', () => {
+  it('says the host holds no result, not that nothing was ever run', () => {
+    expect(EVIDENCE_LABEL.not_probed).toMatch(/holds no/)
+    expect(EVIDENCE_LABEL.not_probed).not.toMatch(/nothing has been run/i)
   })
 })
 
@@ -215,7 +271,7 @@ describe('what the progress line counts', () => {
       NOT_OFFERED
     )
     expect(counted).toEqual({ ready: 2, waiting: 1, unchecked: 2, total: 5 })
-    expect(tallyLine(counted)).toBe('2 of 5 established · 1 waiting on you · 2 not checked')
+    expect(tallyLine(counted)).toBe('2 of 5 with a passing result · 1 waiting on you · 2 not checked')
   })
 
   it('never reports everything done on a machine where nothing was established', () => {
@@ -227,7 +283,7 @@ describe('what the progress line counts', () => {
       NOT_OFFERED
     )
     expect(counted.ready).toBe(0)
-    expect(tallyLine(counted)).toBe('0 of 2 established · 2 not checked')
+    expect(tallyLine(counted)).toBe('0 of 2 with a passing result · 2 not checked')
   })
 })
 

@@ -82,6 +82,7 @@ import {
 import { grantWasOffered, guidesPermissions, headingFor, stepsFor } from './platform'
 import {
   capabilityLabel,
+  checkedAt,
   displayState,
   EVIDENCE_LABEL,
   INVALIDATION_LABEL,
@@ -208,6 +209,21 @@ function aboutLine(record: CapabilityRecord): ReactNode {
       <TechnicalWord text={name} />
     </Fragment>
   ))
+}
+
+/**
+ * When the check that produced a record ran, as a line under what the record is about. Every view
+ * that lists a retained result next to its state draws it, so that a result which is hours old is
+ * never read as one from now; an answer that no check produced has no time and draws nothing.
+ */
+function CheckedAt({ record }: { readonly record: CapabilityRecord }): ReactNode {
+  const said = checkedAt(record)
+  if (said === null) return null
+  return (
+    <span className="small faint setup-about" data-testid={`setup-checked-${record.capability}`}>
+      {said}
+    </span>
+  )
 }
 
 /** The setup assistant. */
@@ -998,6 +1014,7 @@ function PermissionCard({
                         refused by {refused}, not by this one
                       </span>
                     ) : null}
+                    <CheckedAt record={record} />
                   </span>
                   <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge>
                 </li>
@@ -1077,6 +1094,7 @@ function ChecksStep({
             <div className="card-body">
               <p>{check.performs}</p>
               <p className="faint small">{check.effect}</p>
+              {only ? <CheckedAt record={only} /> : null}
               {only?.disabled_reason ? (
                 <p className="faint small" data-testid={`setup-disclosed-reason-${check.capability}`}>
                   {only.disabled_reason}
@@ -1090,6 +1108,7 @@ function ChecksStep({
                       <li key={recordKey(record)}>
                         <span>
                           {about ? <span className="mono small faint setup-about">{about}</span> : null}
+                          <CheckedAt record={record} />
                           {record.disabled_reason ? (
                             <span
                               className="small faint setup-about"
@@ -1744,6 +1763,7 @@ function ReadyStep({
                     {about ? (
                       <span className="mono small faint setup-about">{about}</span>
                     ) : null}
+                    <CheckedAt record={record} />
                   </span>
                   <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge>
                 </li>

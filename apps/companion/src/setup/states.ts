@@ -136,7 +136,9 @@ export function stateMeaning(
   const probed = evidence === 'disclosed_probe'
   switch (state) {
     case 'ready':
-      return 'The operating system says nothing stands in the way. Nothing has done it yet.'
+      // Not "nothing has done it": after a withdrawal a check may well have run, and the platform's
+      // answer stands in for a result the host no longer holds.
+      return 'The operating system says nothing stands in the way. This host holds no result of a check for it.'
     case 'passed':
       return `This machine did the thing and it worked at ${at}.`
     case 'permission_required':
@@ -153,7 +155,10 @@ export function stateMeaning(
         ? `macOS refused it at ${at}. The grant is yours to give.`
         : 'This needs a grant macOS has not given. The grant is yours to give.'
     case 'restart_required':
+      // The record is the refusal the host still holds, and a visit to the pane did not run the
+      // check again, so the advice says when that refusal was found.
       return (
+        (probed ? `macOS refused it at ${at}. ` : '') +
         'You have been to every settings pane behind this and the answer has not moved. macOS ' +
         'may give a new grant to a process only when it starts, and the checks run in a ' +
         "session's own worker, so start a new session and run the checks again."
@@ -178,6 +183,9 @@ function asAction(capability: string): string {
   return label.charAt(0).toLowerCase() + label.slice(1)
 }
 
+/** What a moment is called where the host gave none that can be read. */
+const A_MOMENT_AGO = 'a moment ago'
+
 /**
  * A moment the host gave in milliseconds, as the person's own clock writes it: `14:02`, and
  * `26 Nov 14:02` when the day is not today's.
@@ -191,9 +199,9 @@ export function momentOf(
   now: number = Date.now(),
   zone?: string
 ): string {
-  if (milliseconds === null) return 'a moment ago'
+  if (milliseconds === null) return A_MOMENT_AGO
   const found = new Date(Number(milliseconds))
-  if (Number.isNaN(found.getTime())) return 'a moment ago'
+  if (Number.isNaN(found.getTime())) return A_MOMENT_AGO
   const time = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
@@ -217,6 +225,23 @@ export function momentOf(
   return `${part('day')} ${part('month')} ${time}`
 }
 
+/**
+ * The line that dates a retained result, wherever the page lists one: when the check that produced
+ * it ran, in the reader's own clock. An answer that no check produced has no time and gets none.
+ *
+ * `now` and `zone` are the reader's own and are given only by a case that needs a clock that does
+ * not move.
+ */
+export function checkedAt(
+  record: CapabilityRecord,
+  now: number = Date.now(),
+  zone?: string
+): string | null {
+  if (record.evidence_source !== 'disclosed_probe') return null
+  const moment = momentOf(record.observed_at_ms, now, zone)
+  return moment === A_MOMENT_AGO ? `Checked ${moment}` : `Checked at ${moment}`
+}
+
 /** What produced an answer, in words. */
 export const EVIDENCE_LABEL: Readonly<Record<CapabilityRecord['evidence_source'], string>> = {
   // Not "a check that performed the operation": a check that ran and did not get far enough is
@@ -224,7 +249,9 @@ export const EVIDENCE_LABEL: Readonly<Record<CapabilityRecord['evidence_source']
   disclosed_probe: 'a check run in this execution context',
   platform_query: 'a question to the operating system',
   signed_compatibility_record: 'a signed record about this version',
-  not_probed: 'nothing has been run'
+  // Not "nothing has been run": after a withdrawal a check may have run, and the host no longer
+  // holds its result.
+  not_probed: 'nothing: this host holds no result of a check'
 }
 
 /** What makes an answer stale, in words. */
@@ -287,7 +314,7 @@ export function tally(records: readonly CapabilityRecord[], since: SinceRead): T
 /** The line the progress rail shows for the capabilities, which never implies a grant. */
 export function tallyLine(counted: Tally): string {
   if (counted.total === 0) return 'Nothing to report yet'
-  const parts = [`${counted.ready} of ${counted.total} established`]
+  const parts = [`${counted.ready} of ${counted.total} with a passing result`]
   if (counted.waiting > 0) parts.push(`${counted.waiting} waiting on you`)
   if (counted.unchecked > 0) parts.push(`${counted.unchecked} not checked`)
   return parts.join(' · ')

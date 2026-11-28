@@ -57,6 +57,9 @@ async function goTo(step: string): Promise<void> {
   await screen.findByTestId(`setup-panel-${step}`)
 }
 
+/** The line that dates a retained result: the time alone on today's date, the day first on another. */
+const CHECKED = /^Checked at (\d{1,2} \w{3} )?\d\d:\d\d$/
+
 describe('the identity setup checks before anything else', () => {
   it('names the application a grant would be filed under, and the host beside it', async () => {
     start()
@@ -155,6 +158,50 @@ describe('the permission categories', () => {
         'Restart required'
       )
     })
+    // The visit to the pane did not take the date off the refusal the host still holds.
+    expect(screen.getByTestId('setup-capability-desktop.screen_capture').textContent).toMatch(
+      /macOS refused it at (\d{1,2} \w{3} )?\d\d:\d\d\. You have been to every settings pane/
+    )
+  })
+
+  // KR-REQ-11.17: every retained result the page lists says when its check ran, wherever it is
+  // listed, so a result that is hours old is never read as one from now.
+  it('dates the result beside each capability on a permission card, and dates no answer nothing produced', async () => {
+    const { controls } = start()
+    await screen.findByTestId('setup-identity')
+    controls.grantPermission('desktop.screen_capture')
+    await goTo('capabilities')
+    await userEvent.click(screen.getByTestId('setup-recheck'))
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-state-desktop.screen_capture').textContent).toBe('Passed')
+    })
+    await goTo('permissions')
+    const card = screen.getByTestId('setup-permission-screen_recording')
+    expect(within(card).getByText('Passed')).toBeInTheDocument()
+    expect(within(card).getByTestId('setup-checked-desktop.screen_capture').textContent).toMatch(CHECKED)
+    // A refusal the host holds is dated as well.
+    const refused = screen.getByTestId('setup-permission-accessibility')
+    expect(within(refused).getByText('Permission required')).toBeInTheDocument()
+    expect(within(refused).getByTestId('setup-checked-desktop.accessibility').textContent).toMatch(CHECKED)
+    // A capability the host holds no result for has no time to give.
+    expect(screen.queryByTestId('setup-checked-desktop.input_injection')).toBeNull()
+  })
+
+  it('dates the result beside each capability on the last step', async () => {
+    const { controls } = start()
+    await screen.findByTestId('setup-identity')
+    controls.grantPermission('desktop.screen_capture')
+    await goTo('capabilities')
+    await userEvent.click(screen.getByTestId('setup-recheck'))
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-state-desktop.screen_capture').textContent).toBe('Passed')
+    })
+    await goTo('ready')
+    const summary = screen.getByTestId('setup-summary')
+    expect(within(summary).getAllByText('Passed').length).toBeGreaterThan(0)
+    expect(within(summary).getByTestId('setup-checked-desktop.screen_capture').textContent).toMatch(CHECKED)
+    expect(within(summary).getByTestId('setup-checked-desktop.accessibility').textContent).toMatch(CHECKED)
+    expect(within(summary).queryByTestId('setup-checked-desktop.input_injection')).toBeNull()
   })
 
   // KR-REQ-11.17: a check that performed the operation passed at a time, and the page says when.
@@ -272,7 +319,7 @@ describe('what the machine can do, and how that is known', () => {
     await screen.findByTestId('setup-identity')
     const tally = await screen.findByTestId('setup-tally')
     await waitFor(() => {
-      expect(tally.textContent).toMatch(/3 of 6 established/)
+      expect(tally.textContent).toMatch(/3 of 6 with a passing result/)
     })
     expect(tally.textContent).toMatch(/2 waiting on you/)
     expect(tally.textContent).toMatch(/1 not checked/)

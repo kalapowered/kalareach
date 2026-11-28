@@ -170,10 +170,30 @@ test.describe('the first-start assistant', () => {
     await capture(page, 'setup-capabilities-03.29')
   })
 
+  // KR-REQ-11.17: a retained result is never listed without the time its check ran, on a permission
+  // card and on the last step, and an answer no check produced is listed without one.
+  test('dates each retained result beside its state on the permission cards and the last step', async ({
+    page
+  }) => {
+    const dated = /^Checked at (\d{1,2} \w{3} )?\d\d:\d\d$/
+    await openSetup(page)
+    await step(page, 'permissions')
+    const refused = page.getByTestId('setup-permission-accessibility')
+    await expect(refused.getByTestId('setup-checked-desktop.accessibility')).toHaveText(dated)
+    await expect(page.getByTestId('setup-checked-desktop.input_injection')).toHaveCount(0)
+    await capture(page, 'setup-permissions-dated-11.17')
+    await step(page, 'ready')
+    const summary = page.getByTestId('setup-summary')
+    await expect(summary.getByTestId('setup-checked-desktop.application_launch')).toHaveText(dated)
+    await expect(summary.getByTestId('setup-checked-desktop.screen_capture')).toHaveText(dated)
+    await expect(summary.getByTestId('setup-checked-desktop.input_injection')).toHaveCount(0)
+    await capture(page, 'setup-ready-dated-11.17')
+  })
+
   test('never reports a grant the host cannot see', async ({ page }) => {
     await openSetup(page)
     const tally = page.getByTestId('setup-tally')
-    await expect(tally).toContainText('3 of 6 established')
+    await expect(tally).toContainText('3 of 6 with a passing result')
     await expect(tally).toContainText('1 not checked')
     // Granting one does not move any of the others.
     await page.evaluate(() => {
