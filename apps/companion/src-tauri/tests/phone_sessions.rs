@@ -4133,7 +4133,8 @@ async fn kr_req_19_08_the_connection_waits_give_up_at_their_own_bound() {
 /// keeper runs on a paused clock against attempts that fail at once, so each gap between two tries
 /// is the sleep the keeper chose, to the instant. What is held is the ceiling of each try and the
 /// floor of every wait, a keeper that never sleeps being a retry loop that spins; nothing is held
-/// about the draw between them.
+/// about the draw between them. The keeper's loop spreads its first wait, so the ceiling of the
+/// first try is the bound of that spread and every later try's is the ladder's own.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn kr_req_19_08_the_keeper_waits_between_tries_no_longer_than_the_back_off_says() {
     use companion_tauri::connection::{Attempt, keep};
@@ -4142,14 +4143,21 @@ async fn kr_req_19_08_the_keeper_waits_between_tries_no_longer_than_the_back_off
     use tauri::Manager as _;
 
     const FAILED_TRIES: usize = 10;
-    // The library's own ladder, read ceiling by ceiling: the longest the keeper may wait before
-    // each try that follows a failed one.
-    let mut ladder = kr_client::reconnect::ReconnectLoop::new();
+    // The longest the keeper's loop gives its first wait: it draws that wait from the floor to this
+    // bound, and the ladder's ceilings stay where they were, so `ceiling()` does not say it.
+    const FIRST_WAIT_BOUND: Duration = Duration::from_secs(1);
+    // The library's own ladder, built as the keeper builds it and read ceiling by ceiling: the
+    // longest the keeper may wait before each try that follows a failed one.
+    let mut ladder = kr_client::reconnect::ReconnectLoop::spreading_first_wait();
     let ceilings: Vec<Duration> = (0..FAILED_TRIES)
-        .map(|_| {
+        .map(|number| {
             let ceiling = ladder.ceiling();
             let _ = ladder.disconnected();
-            ceiling
+            if number == 0 {
+                ceiling.max(FIRST_WAIT_BOUND)
+            } else {
+                ceiling
+            }
         })
         .collect();
     let all_of_them: Duration = ceilings.iter().sum();
