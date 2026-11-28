@@ -30,6 +30,45 @@ use super::{Controller, encode, parse};
 /// How long a closing worker is watched before the controller stops waiting for it to end.
 pub const CLOSURE_WATCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How often the one slow watcher of a closure looks, once the closure has outlasted
+/// [`CLOSURE_WATCH_TIMEOUT`]. A worker that is held by a stalled store can take longer than that to
+/// end, and nothing is lost by looking rarely: the closure is recorded at the first look after the
+/// worker has ended.
+const SLOW_CLOSURE_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The place of the one slow watcher of a session's closure, given back when that watcher ends,
+/// however it ends.
+struct SlowWatch {
+    watches: Arc<std::sync::Mutex<BTreeSet<SessionId>>>,
+    session_id: SessionId,
+}
+
+impl SlowWatch {
+    /// The place, or nothing where the session already has a slow watcher.
+    fn take(
+        watches: &Arc<std::sync::Mutex<BTreeSet<SessionId>>>,
+        session_id: SessionId,
+    ) -> Option<Self> {
+        watches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id)
+            .then(|| Self {
+                watches: Arc::clone(watches),
+                session_id,
+            })
+    }
+}
+
+impl Drop for SlowWatch {
+    fn drop(&mut self) {
+        self.watches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.session_id);
+    }
+}
+
 /// All the time a daemon that starts gives the directories its live sessions started in to open,
 /// together. It bounds that one pass, not the whole start.
 const SESSION_PLACE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
@@ -786,17 +825,68 @@ impl Controller {
     /// before anything is signalled. Something still has to notice when the closure finishes, and
     /// that is this: it watches the process identity the registry holds, and writes the record once
     /// the kernel agrees the worker is gone.
+    ///
+    /// A worker that has not ended after [`CLOSURE_WATCH_TIMEOUT`] is not given up: a close whose
+    /// worker waits on a stalled store can take longer than that to end, and a closure that nobody
+    /// looks for after it would be recorded only at the next start. The watch goes on, looking
+    /// every [`SLOW_CLOSURE_LOOK`], until the closure is recorded or this daemon has gone. It
+    /// holds the daemon only weakly from there, so that it keeps no daemon alive for a worker that
+    /// never ends, and it is the one watcher a session has in that phase: a second watch of the
+    /// session ends at its own [`CLOSURE_WATCH_TIMEOUT`], as a watch ended before.
     pub async fn watch_closure(self: Arc<Self>, session_id: SessionId, reason: ClosureReason) {
-        let deadline = std::time::Instant::now() + CLOSURE_WATCH_TIMEOUT;
+        let (timeout, slow_look) = self.closure_watch_bounds();
+        let deadline = std::time::Instant::now() + timeout;
         loop {
             if self.watch_closure_once(session_id, reason).await == Watch::Over {
                 return;
             }
             if std::time::Instant::now() >= deadline {
-                return;
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
+        let Some(_place) = SlowWatch::take(&self.slow_closure_watches, session_id) else {
+            return;
+        };
+        let daemon = Arc::downgrade(&self);
+        drop(self);
+        loop {
+            tokio::time::sleep(slow_look).await;
+            let Some(daemon) = daemon.upgrade() else {
+                return;
+            };
+            if daemon.watch_closure_once(session_id, reason).await == Watch::Over {
+                return;
+            }
+        }
+    }
+
+    /// How long a closure is watched closely, and how often it is looked at after that. A case
+    /// of this crate's own can set both shorter, so that it need not wait out a minute.
+    fn closure_watch_bounds(&self) -> (std::time::Duration, std::time::Duration) {
+        #[cfg(test)]
+        if let Some(bounds) = *self
+            .closure_watch_bounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return bounds;
+        }
+        (CLOSURE_WATCH_TIMEOUT, SLOW_CLOSURE_LOOK)
+    }
+
+    /// Sets how long a closure is watched closely and how often it is looked at after that, for
+    /// this crate's own tests.
+    #[cfg(test)]
+    pub(super) fn set_closure_watch_bounds_for_tests(
+        &self,
+        timeout: std::time::Duration,
+        slow_look: std::time::Duration,
+    ) {
+        *self
+            .closure_watch_bounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((timeout, slow_look));
     }
 
     /// One look of [`Self::watch_closure`] at the session's worker.

@@ -461,6 +461,14 @@ pub struct Controller {
     /// that a read waits for no exchange over the authority link (a close that stands in its
     /// worker holds that link's slot) and fences nothing ([`workers::READ_LINK_BOUND`]).
     read_links: std::sync::Mutex<BTreeMap<SessionId, Arc<tokio::sync::Mutex<Option<BoundLink>>>>>,
+    /// The sessions whose closure is watched past [`close::CLOSURE_WATCH_TIMEOUT`]: one slow
+    /// watcher for each ([`Self::watch_closure`]). Shared with the watcher's place, which gives it
+    /// back when the watcher ends, so a watcher that is the only holder of it needs no daemon.
+    slow_closure_watches: Arc<std::sync::Mutex<BTreeSet<SessionId>>>,
+    /// How long a closure is watched closely and how often it is looked at after that, where a
+    /// case has set them shorter than the daemon's own, for this crate's own tests.
+    #[cfg(test)]
+    closure_watch_bounds: std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>>,
     /// The opening of a link to each worker that is under way or has ended with a link that nobody
     /// has taken yet ([`workers::Opening`]): the one presentation of this daemon that a worker may
     /// be holding at its dispatch boundary.
@@ -2209,6 +2217,8 @@ mod a_copy_a_viewer_may_hold;
 mod a_crash_whose_endpoint_cannot_be_removed;
 
 /// A migration and a recovery of one session's journal, which its recovery lock keeps apart.
+#[cfg(test)]
+mod a_closure_watched_past_its_first_minute;
 #[cfg(test)]
 mod a_migration_and_a_recovery_of_one_session;
 

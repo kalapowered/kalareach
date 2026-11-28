@@ -1323,6 +1323,11 @@ impl Controller {
             directory: Mutex::new(Directory::default()),
             connections: Mutex::new(BTreeMap::new()),
             read_links: std::sync::Mutex::new(BTreeMap::new()),
+            slow_closure_watches: Arc::new(
+                std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            ),
+            #[cfg(test)]
+            closure_watch_bounds: std::sync::Mutex::new(None),
             openings: std::sync::Mutex::new(BTreeMap::new()),
             task_holds: Arc::new(super::barrier::TaskHolds::default()),
             #[cfg(test)]
