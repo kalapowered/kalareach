@@ -975,7 +975,7 @@ export function SyncPanel({
               {copies !== null ? (
                 <ul className="device-list" data-testid="recovery-copies">
                   {[null, ...copies].map((archive) => (
-                    <li key={archive?.archive_id ?? 'bundle'} className="device-row">
+                    <li key={archive?.archive_id ?? 'bundle'} className="device-row copy-row">
                       <div className="device-words">
                         {archive === null ? (
                           <p className="account-lead">The recovery bundle alone.</p>

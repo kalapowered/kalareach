@@ -1400,6 +1400,15 @@ textarea::placeholder {
 }
 
 /*
+ * A copy's row in the list of offline copies. Its words are sentences, so they keep a line of at
+ * least sixteen rems, which grows with the text: where the row cannot give them that beside the
+ * button, the button drops under them and the words take the whole width of the list.
+ */
+.copy-row .device-words {
+  flex-basis: 16rem;
+}
+
+/*
  * The way that exists when a host's report keeps an archive back, beneath the line that says so. It
  * is three sentences, so it sits a little apart from the line and wraps at any text size.
  */
