@@ -23,6 +23,9 @@ use kr_client::services::matrix::Pins;
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_client::{ProxyCredential, ProxyLoginKind, ProxyUrl};
+use kr_controller::service::net::platform_proxy::{
+    Followed, PlatformSettings, Reading, follows, route_of,
+};
 use kr_ipc::paths::{EnvironmentPaths, HostPaths};
 use kr_protocol::delivery::SecretText;
 use kr_protocol::hostinfo::configuration::{
@@ -68,17 +71,22 @@ enum Action {
 /// Returns [`CliError::Usage`] for a request the arguments or the document refuse and for a
 /// description that is not accepted, each with nothing written, and [`CliError::Other`] when the
 /// service cannot be had.
-pub async fn run(paths: &HostPaths, arguments: &NetworkArguments, json: bool) -> Result<()> {
+pub async fn run(
+    paths: &HostPaths,
+    arguments: &NetworkArguments,
+    json: bool,
+    settings: &dyn PlatformSettings,
+) -> Result<()> {
     let environment = resolve::select(paths, None)?;
     let loaded = load(&environment.paths);
     let action = if arguments.clear {
         clear(&environment.paths, &loaded)?
     } else if arguments.proxy_login {
-        store_login(paths, arguments, &loaded, json).await?
+        store_login(paths, arguments, &loaded, json, settings).await?
     } else if arguments.proxy_logout {
         clear_login(paths).await?
     } else if arguments.join {
-        join(&environment.paths, arguments, loaded, json).await?
+        join(&environment.paths, arguments, loaded, json, settings).await?
     } else {
         show_needs_a_usable_document(&loaded)?;
         Action::Showed
@@ -124,6 +132,7 @@ async fn join(
     arguments: &NetworkArguments,
     loaded: Loaded,
     json: bool,
+    settings: &dyn PlatformSettings,
 ) -> Result<Action> {
     // Before any request: a document that cannot be edited ends the command here.
     configuration::editable(&loaded).map_err(|refused| refusal(&refused))?;
@@ -144,7 +153,12 @@ async fn join(
 
     // The proxy is the document's to name, and only a document that can be used names one. A login
     // from the file goes to this one request and is kept nowhere.
-    let proxy = proxy_of(&loaded, arguments.proxy_credential_file.as_deref(), json)?;
+    let proxy = proxy_of(
+        settings,
+        &loaded,
+        arguments.proxy_credential_file.as_deref(),
+        json,
+    )?;
     let http = description::connect(&origin, proxy.as_ref()).map_err(unread)?;
     let body = match description::fetch(&http, &origin).await {
         Ok(body) => body,
@@ -198,22 +212,18 @@ async fn join(
     })
 }
 
-/// The proxy the document names, with the login the file holds when one is given.
+/// The proxy a request of this command goes through, with the login the file holds when one is
+/// given.
 ///
 /// A login sent to a proxy whose address is `http` goes in clear, which is said before anything is
 /// sent.
 fn proxy_of(
+    settings: &dyn PlatformSettings,
     loaded: &Loaded,
     credential_file: Option<&std::path::Path>,
     json: bool,
 ) -> Result<Option<ProxyUrl>> {
-    let proxy = loaded
-        .document
-        .as_ref()
-        .and_then(|document| document.network.proxy_url())
-        .map(|text| text.parse::<ProxyUrl>())
-        .transpose()
-        .map_err(|_| unread(Unread::NoTransport))?;
+    let proxy = followed_proxy(settings, loaded)?;
     let Some(file) = credential_file else {
         return Ok(proxy);
     };
@@ -229,6 +239,32 @@ fn proxy_of(
         ));
     }
     Ok(Some(proxy.with_login(login)))
+}
+
+/// The proxy the document gives a request: the one it names, or the one its machine's settings
+/// name when it asks for them, which are read only then. A setting this build cannot follow ends the
+/// command with its reason before any request is made, because a request sent around the proxy
+/// it names would reach the service from a place the owner closed.
+fn followed_proxy(settings: &dyn PlatformSettings, loaded: &Loaded) -> Result<Option<ProxyUrl>> {
+    let Some(document) = loaded.document.as_ref() else {
+        return Ok(None);
+    };
+    let network = &document.network;
+    let reading = if follows(network) {
+        settings.read()
+    } else {
+        Reading::NotRead
+    };
+    match route_of(network, &reading) {
+        Followed::NotFollowed => network
+            .proxy_url()
+            .map(|text| text.parse::<ProxyUrl>())
+            .transpose()
+            .map_err(|_| unread(Unread::NoTransport)),
+        Followed::Direct(..) => Ok(None),
+        Followed::Through(proxy, ..) => Ok(Some(proxy)),
+        Followed::Closed(closed) => Err(CliError::Usage(Shown::sentence(&closed.for_a_command()))),
+    }
 }
 
 /// Reads a login from its file: the credential the transport holds, and the line the daemon is
@@ -257,6 +293,7 @@ async fn store_login(
     arguments: &NetworkArguments,
     loaded: &Loaded,
     json: bool,
+    settings: &dyn PlatformSettings,
 ) -> Result<Action> {
     let Some(file) = arguments.proxy_credential_file.as_deref() else {
         return Err(CliError::Usage(Shown::said(
@@ -265,7 +302,7 @@ async fn store_login(
     };
     // Read before the daemon is reached: a mistake in the file or the document is the person's to
     // fix, and nothing has been sent anywhere.
-    let proxy = proxy_of(loaded, None, json)?
+    let proxy = proxy_of(settings, loaded, None, json)?
         .ok_or_else(|| CliError::Usage(Shown::said("name the proxy in network.proxy_url first")))?;
     let (_, line) = login_of(file)?;
     if !json && proxy.as_url().scheme() == "http" {
