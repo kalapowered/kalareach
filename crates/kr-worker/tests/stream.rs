@@ -4067,15 +4067,23 @@ async fn a_gateway_selection_does_not_vouch_for_an_unsettled_hook_thread() {
     );
 }
 
-/// One golden of `fixtures/capability-record/producers.json`.
-fn capability_golden(name: &str) -> serde_json::Value {
+/// One golden of `fixtures/capability-record/producers.json`: the record's JSON and its canonical
+/// CBOR bytes.
+fn capability_golden(name: &str) -> (serde_json::Value, Vec<u8>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/capability-record/producers.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let file: serde_json::Value = serde_json::from_str(&text).expect("the goldens parse");
     assert!(file["records"][name].is_object(), "no golden {name}");
-    file["records"][name]["json"].clone()
+    let wire = file["records"][name]["cbor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no canonical bytes in golden {name}"));
+    let bytes = (0..wire.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&wire[at..at + 2], 16).expect("hexadecimal"))
+        .collect();
+    (file["records"][name]["json"].clone(), bytes)
 }
 
 /// The five records a gateway connection's tables give the instance, then the same five after the
@@ -4105,10 +4113,16 @@ async fn kr_req_11_15_a_gateway_connections_records_are_pinned_while_it_holds_an
     let found = gateway_records(&world);
     assert_eq!(found.len(), 10);
     for (name, record) in &found {
+        let (json, wire) = capability_golden(name);
         assert_eq!(
             serde_json::to_value(record).expect("serialises"),
-            capability_golden(name),
+            json,
             "{name}: the record the gateway writes is its golden"
+        );
+        assert_eq!(
+            kr_cbor::to_canonical_vec(record).expect("encodes"),
+            wire,
+            "{name}: and encodes to its canonical bytes"
         );
     }
 }
