@@ -356,6 +356,54 @@ describe('a file picked on a phone paired with a host', () => {
     }
   })
 
+  /**
+   * Makes the session lookup fail once `binds` files have been added to the draft: the lookups the
+   * screen and those files made before are not touched, so what fails is a later file's own turn.
+   */
+  const refuseTheSessionLookupAfter = (
+    { port, controls }: Pick<Awaited<ReturnType<typeof open>>, 'port' | 'controls'>,
+    binds: number
+  ) => {
+    const read = port.sessionRead.bind(port)
+    vi.spyOn(port, 'sessionRead').mockImplementation((params) =>
+      controls.pairedUploads.binds.length >= binds ? Promise.reject(new Error('the session could not be read')) : read(params)
+    )
+  }
+
+  it('ends a queued file in its failure when its session cannot be read, with Remove, and starts nothing for it', async () => {
+    const opened = await open()
+    const { controls, person } = opened
+    refuseTheSessionLookupAfter(opened, 1)
+    await person.upload(filesInput(), [
+      new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
+      new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
+    ])
+    const first = await started(controls)
+    expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+    // The first file's own lookups are made; the second file's is refused.
+    act(() => {
+      controls.pairedUploads.finish(first)
+    })
+    await waitFor(() => {
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('The session could not be read')
+    })
+    expect(lineOfFile('two.pdf').getByRole('button', { name: 'Remove two.pdf' })).toBeInTheDocument()
+    expect(controls.pairedUploads.started).toHaveLength(1)
+  })
+
+  it('ends a first file in its failure, not as cancelled, when its session cannot be read', async () => {
+    const opened = await open()
+    const { controls, person } = opened
+    refuseTheSessionLookupAfter(opened, 0)
+    await pick(person, 'one.pdf', 3)
+    await waitFor(() => {
+      expect(line()).toBe('The session could not be read')
+    })
+    expect(line()).not.toMatch(/Cancelled/)
+    expect(screen.getByRole('button', { name: 'Remove one.pdf' })).toBeInTheDocument()
+    expect(controls.pairedUploads.started).toHaveLength(0)
+  })
+
   it('says a photo the web view cannot read could not be read, and does not call it cancelled', async () => {
     const { controls, person } = await open()
     const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockRejectedValue(new Error('EFAULT'))

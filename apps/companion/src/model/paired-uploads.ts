@@ -649,6 +649,18 @@ export class PairedUploads {
     this.#put({ ...input, phase: { kind: 'unreadable' }, handle: null, note: null, awaited: false })
   }
 
+  /** Makes the row of a file whose turn ended in a refusal before the application was told of it: nothing was handed over, and the row offers Remove. */
+  refuse(input: {
+    readonly key: string
+    readonly sessionId: string
+    readonly name: string
+    readonly byteLen: number
+    readonly refusal: Refusal
+  }): void {
+    const { refusal, ...file } = input
+    this.#put({ ...file, phase: { kind: 'refused', refusal }, handle: null, note: null, awaited: false })
+  }
+
   /** Whether the person cancelled the file before its turn came: it is then never read, and this forgets the cancel. */
   takeEarlyCancel(key: string): boolean {
     return this.#cancelledEarly.delete(key)

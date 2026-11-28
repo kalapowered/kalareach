@@ -304,6 +304,12 @@ export function usePairedFiles({
           const refusal = refusalOf(failure)
           // The person cancelled it, and the file's own line says so.
           if (refusal.kind === 'cancelled') return
+          // The failure ended the file's turn before the application was told of it, so there is no
+          // upload to show: the row says why and offers Remove, in place of the wait or the cancel.
+          const phase = uploads.snapshot().get(key)?.phase.kind
+          if (phase === undefined || phase === 'queued') {
+            uploads.refuse({ key, sessionId, name: picked.name, byteLen: picked.byteLen, refusal })
+          }
           say(`${picked.name} was not sent: ${refusal.words || failureWords(failure)}`, 'danger')
         })
       }
