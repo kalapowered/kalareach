@@ -528,11 +528,11 @@ impl Controller {
         let recorded_revision = capability_revision(&paths);
         let started_at_ms = kr_ipc::now_ms();
         let authority_revision = registry.authority_revision()?;
+        // The sessions whose worker is recorded now, which no launch of this run is among.
+        let earlier_sessions = super::configuration::sessions_with_a_worker(&registry, |_| false)?;
         // The workers an earlier run recorded, with the revision each last acknowledged. What they
         // still hold of the revisions they acknowledged is read back once the start is done
         // ([`Controller::recover_what_workers_hold`]).
-        // The sessions whose worker is recorded now, which no launch of this run is among.
-        let earlier_sessions = super::configuration::sessions_with_a_worker(&registry, |_| false)?;
         let recorded_workers: Vec<(
             kr_protocol::ids::SessionId,
             kr_protocol::ids::AuthorityRevision,

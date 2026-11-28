@@ -400,11 +400,13 @@ pub struct LimitWorkers {
     pub unconfirmed: u64,
     /// Running sessions that an earlier run of this daemon started and that are still open, or
     /// every one that was open when this run started when the registry could not be read. A
-    /// worker keeps its own connections across a restart of the daemon, so a connection one of
-    /// them accepted under a lower number may still be open, whatever number this run started at.
+    /// worker keeps its endpoint across a restart of the daemon, and a restart need not end the
+    /// connections it holds, so a connection one of them accepted under a lower number may still
+    /// be open, whatever number this run started at.
     pub earlier_run: u64,
-    /// True when the registry could not be read, so neither count above says anything: a count
-    /// that could not be taken is not zero.
+    /// True when the registry could not be read, so `unsupported` and `unconfirmed` say nothing: a
+    /// count that could not be taken is not zero. `earlier_run` is then the whole set of sessions
+    /// found at the start, and it still decides the words about connections that are already open.
     pub unread: bool,
 }
 

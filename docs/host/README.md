@@ -1176,13 +1176,16 @@ limits: the ones this host last accepted stay in force.
 sessions started under an earlier release or have not yet confirmed the value, the number this host
 is still enforcing, and what connections that are already open keep. A limit that has been lower
 since the daemon started keeps the words about open connections when it is raised again, until the
-daemon restarts. A restart ends the daemon's own connections but not those that a session's worker
-holds, because a worker keeps its endpoint across a restart. So while a session that an earlier run
-of the daemon started is still open, each of the four rows keeps those words even at its maximum,
-and they go once no such session is open. The host does not know its connections' history, so these
-words can stand although no client connected under a lower value. When the registry cannot be read,
-the row says that the number of running sessions could not be read, keeps the words for every
-session found when the daemon started, and `kr doctor` can be run again.
+daemon restarts. A restart ends the daemon's own connections. It need not end those that a session's
+worker holds, because a worker keeps its endpoint across a restart; a worker that holds a lease
+withdraws only the local connections that hold an attachment or a subscription, when it meets the
+newer daemon. So while a session that an earlier run of the daemon started is still open, each of
+the four rows keeps those words even at its maximum, whether or not the daemon held a lower number.
+They go once this daemon has held no lower number for that row since it started and no such session
+is open. The host does not know its connections' history, so these words can stand although no
+client connected under a lower value. When the registry cannot be read, the row says that the number
+of running sessions could not be read, keeps the words for every session found when the daemon
+started, and `kr doctor` can be run again.
 
 A secret is never in the document. `secrets` holds named references: what this configuration calls
 it, which secure store it lives in and its name inside that store. There is no field a value would
