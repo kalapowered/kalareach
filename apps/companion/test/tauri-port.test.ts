@@ -233,6 +233,39 @@ describe('the desktop port and the published methods', () => {
     ])
   })
 
+  it('sends the earlier start that a voice start names as after_action_id inside the same params map', async () => {
+    const port = tauriPort()
+    await port.voiceStart(
+      {
+        provider: 'own_key',
+        sessionIds: [SESSION],
+        prepared: 'scope-1',
+        durationSeconds: 1800,
+        reasoningBudgetMinor: null,
+        expectedRateVersion: null,
+        afterActionId: 'a-held-start'
+      },
+      { sessionId: SESSION }
+    )
+    expect(shell.invoked).toEqual([
+      {
+        command: 'voice_start',
+        args: {
+          params: {
+            provider: 'own_key',
+            session_ids: [SESSION],
+            duration_seconds: 1800,
+            reasoning_budget_minor: null,
+            prepared: 'scope-1',
+            expected_rate_version: null,
+            after_action_id: 'a-held-start'
+          },
+          subject: { sessionId: SESSION }
+        }
+      }
+    ])
+  })
+
   it('hands a pasted or picked file over as raw bytes, with its name and subject in headers', async () => {
     const bytes = new Uint8Array([1, 2, 3])
     await tauriPort().attachmentUploadBytes(
