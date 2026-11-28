@@ -341,6 +341,8 @@ fn a_step_whose_report_holds_an_error_or_no_test_has_failed() {
             needs: Vec::new(),
             reading: Reading::Vitest {
                 directory: ".".to_owned(),
+                config: None,
+                covers: vec!["**".to_owned()],
             },
             filter: None,
             skips: Vec::new(),

@@ -841,7 +841,7 @@ fn a_typescript_test_whose_step_was_not_run_for_a_set_up_step_is_not_run_with_it
     let step = core_plan()
         .steps(Platform::Linux, &groups, &Values::evidence("/tmp/e"), None)
         .into_iter()
-        .find(|step| matches!(&step.reading, Reading::Vitest { directory } if directory == package))
+        .find(|step| matches!(&step.reading, Reading::Vitest { directory, .. } if directory == package))
         .expect("the companion's Vitest step");
     let options = Options {
         root: PathBuf::from("/tmp/r"),

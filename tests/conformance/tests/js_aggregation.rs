@@ -31,7 +31,7 @@ fn companion_step() -> Step {
             None,
         )
         .into_iter()
-        .find(|step| matches!(&step.reading, Reading::Vitest { directory } if directory == PACKAGE))
+        .find(|step| matches!(&step.reading, Reading::Vitest { directory, .. } if directory == PACKAGE))
         .expect("the companion's Vitest step")
 }
 
@@ -383,4 +383,37 @@ fn two_titles_at_one_line_pair_normally_and_two_keys_for_one_test_make_one_recor
         "{:?}",
         rowed.identifiers[ROW].tests
     );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: only a
+/// step whose `covers` match a test's file reads for it, so a report of another configuration that
+/// names the same file adds no run.
+#[test]
+fn a_report_of_a_step_that_does_not_cover_the_file_adds_no_run() {
+    use js::Outcome::{Failed, Passed};
+    let covering = |covers: &[&str]| {
+        let mut step = companion_step();
+        step.reading = Reading::Vitest {
+            directory: PACKAGE.to_owned(),
+            config: None,
+            covers: covers.iter().map(|cover| (*cover).to_owned()).collect(),
+        };
+        step
+    };
+    let document = assembled(
+        &[(3, "t")],
+        &[
+            ran(
+                covering(&["apps/companion/src/**"]),
+                report_of(vec![case(3, "t", Passed)]),
+            ),
+            ran(
+                covering(&["apps/companion/e2e/**"]),
+                report_of(vec![case(3, "t", Failed)]),
+            ),
+        ],
+    );
+    let record = &document.identifiers[ROW].tests[0];
+    assert_eq!(record.outcome, Outcome::Passed, "{record:?}");
+    assert_eq!(steps_of(&document), [vec![1]]);
 }

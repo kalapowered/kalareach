@@ -1820,7 +1820,9 @@ impl<'a> Resolver<'a> {
             .iter()
             .enumerate()
             .filter(|(_, step)| {
-                matches!(&step.step.reading, plan::Reading::Vitest { directory } if directory == package)
+                matches!(&step.step.reading, plan::Reading::Vitest { directory, covers, .. }
+                    if directory == package
+                        && covers.iter().any(|pattern| plan::matches(pattern, file)))
             })
             .collect();
         let Some(&(index, step)) = covering.first() else {
@@ -1864,8 +1866,8 @@ impl<'a> Resolver<'a> {
                         js::Outcome::NotRun => Outcome::NotRun,
                     },
                     reason: match (&row.case.reason, unpaired) {
-                        (Some(reason), true) => Some(format!("{reason}; {UNPAIRED}")),
-                        (None, true) => Some(UNPAIRED.to_owned()),
+                        (Some(reason), true) => Some(format!("{reason}; {}", js::UNPAIRED)),
+                        (None, true) => Some(js::UNPAIRED.to_owned()),
                         (reason, false) => reason.clone(),
                     },
                     flaky: row.case.flaky,
@@ -2029,9 +2031,6 @@ impl<'a> Resolver<'a> {
         failed.into_iter().collect()
     }
 }
-
-/// Why two steps' rows of one title are not one test.
-const UNPAIRED: &str = "rows of this title could not be paired across steps";
 
 /// One case of one step, with its place among the step's cases of the same key.
 struct Row<'c> {

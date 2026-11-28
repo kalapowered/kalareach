@@ -100,6 +100,15 @@ pub struct StepDef {
     /// For a `vitest` reading, the package's directory, relative to the repository.
     #[serde(default)]
     pub package: Option<String>,
+    /// For a `vitest` reading, the configuration file the step runs with, relative to the package's
+    /// directory. A command that reproduces one of the step's tests passes it.
+    #[serde(default)]
+    pub config: Option<String>,
+    /// For a `vitest` reading, the files whose tests the step's configuration runs, as patterns
+    /// relative to the repository (`*` stands for one path component and `**` for any number). The
+    /// step covers the package's own directory when it names none.
+    #[serde(default)]
+    pub covers: Option<Vec<String>>,
     /// For a `lane` reading, how the lane's tool reports the tests it ran.
     #[serde(default)]
     pub lane: Option<Tests>,
@@ -759,6 +768,24 @@ fn outside_refused(operand: &str) -> Option<String> {
         .then(|| "holds a pattern character".to_owned())
 }
 
+/// Why `pattern` is not a pattern of files inside the repository, or `None`: it is not empty, is
+/// relative, holds no `\\` and no `..`, and uses only the pattern characters `*` and `**` that the
+/// plan's patterns have.
+fn cover_refused(pattern: &str) -> Option<String> {
+    if pattern.is_empty() {
+        return Some("is empty".to_owned());
+    }
+    if pattern.starts_with('/') || pattern.contains('\\') {
+        return Some("is not a relative pattern with forward slashes".to_owned());
+    }
+    if pattern.split('/').any(|part| part == "..") {
+        return Some("holds `..`".to_owned());
+    }
+    pattern
+        .contains(['?', '[', ']'])
+        .then(|| "holds a pattern character that a plan's patterns do not have".to_owned())
+}
+
 /// Why the place that exists at `root`/`operand` is not inside `root`, or `None`: a link on its way
 /// leads out of the repository.
 fn left_through_a_link(root: &Path, operand: &str) -> Option<String> {
@@ -1092,6 +1119,38 @@ impl Plan {
                 (_, _, _) => {
                     return refuse(format!(
                         "step `{id}` takes no `package` or `lane`: its reading does not"
+                    ));
+                }
+            }
+            if step.reading != ReadingKind::Vitest
+                && (step.config.is_some() || step.covers.is_some())
+            {
+                return refuse(format!(
+                    "step `{id}` takes no `config` or `covers`: only a vitest reading does"
+                ));
+            }
+            if let (Some(config), Some(package)) = (&step.config, &step.package) {
+                let path = if package == "." {
+                    config.clone()
+                } else {
+                    format!("{package}/{config}")
+                };
+                if let Some(why) = file_refused(root, &path) {
+                    return refuse(format!(
+                        "step `{id}` names the `config` `{config}`, which {why}"
+                    ));
+                }
+            }
+            if let Some(covers) = &step.covers {
+                if covers.is_empty() {
+                    return refuse(format!("step `{id}` names no pattern in `covers`"));
+                }
+                if let Some((pattern, why)) = covers
+                    .iter()
+                    .find_map(|pattern| cover_refused(pattern).map(|why| (pattern, why)))
+                {
+                    return refuse(format!(
+                        "step `{id}` names the `covers` pattern `{pattern}`, which {why}"
                     ));
                 }
             }
@@ -1450,7 +1509,15 @@ impl Plan {
                         Reading::Lane(_) => ReadingKind::Lane,
                     },
                     package: match &step.reading {
-                        Reading::Vitest { directory } => Some(directory.clone()),
+                        Reading::Vitest { directory, .. } => Some(directory.clone()),
+                        _ => None,
+                    },
+                    config: match &step.reading {
+                        Reading::Vitest { config, .. } => config.clone(),
+                        _ => None,
+                    },
+                    covers: match &step.reading {
+                        Reading::Vitest { covers, .. } => Some(covers.clone()),
                         _ => None,
                     },
                     lane: match step.reading {
@@ -1549,6 +1616,15 @@ impl Plan {
                         ReadingKind::Exit => Reading::Exit,
                         ReadingKind::Vitest => Reading::Vitest {
                             directory: definition.package.clone().unwrap_or_default(),
+                            config: definition.config.clone(),
+                            covers: definition.covers.clone().unwrap_or_else(|| {
+                                let directory = definition.package.as_deref().unwrap_or_default();
+                                vec![if directory == "." {
+                                    "**".to_owned()
+                                } else {
+                                    format!("{directory}/**")
+                                }]
+                            }),
                         },
                         ReadingKind::Lane => Reading::Lane(definition.lane.unwrap_or(Tests::Junit)),
                     },

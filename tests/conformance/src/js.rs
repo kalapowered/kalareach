@@ -54,6 +54,9 @@ pub struct Report {
 /// Why a report that holds no test and no error is not a report.
 pub const HOLDS_NO_TEST: &str = "the report holds no test";
 
+/// Why two steps' rows of one title are separate tests.
+pub const UNPAIRED: &str = "rows of this title could not be paired across steps";
+
 impl Report {
     /// The report, or [`HOLDS_NO_TEST`] when it names no test and no error: a step whose plan covers
     /// keyed tests has not been read by an empty report.

@@ -1,0 +1,136 @@
+//! The plan file's keys for a step that reads a package's tests with Vitest: `config`, which a
+//! reproduction command passes, and `covers`, the files whose tests the step's configuration runs.
+
+use std::path::{Path, PathBuf};
+
+use kr_conformance::plan::{Platform, Reading};
+use kr_conformance::plan_file::Plan;
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+const HEAD: &str = "repository = 'planted'
+groups = ['typescript']
+[rust]
+manifests = []
+[ignored_runs]
+held = false
+[typescript]
+packages = ['apps/companion']
+compiler_from = []
+skip_directories = []
+[unrun]
+bench = 'b'
+typescript = 't'
+";
+
+fn step(extra: &str) -> String {
+    format!(
+        "{HEAD}[[step]]
+id = 'web'
+group = 'typescript'
+what = 'the companion tests'
+platforms = ['linux']
+reading = 'vitest'
+package = 'apps/companion'
+output = '{{evidence}}/conformance/web.json'
+command = ['pnpm', '--dir', 'apps/companion', 'run', 'test', '--outputFile.json={{output}}']
+{extra}"
+    )
+}
+
+/// What the plan's one step reads: its package, config and covers.
+fn read(extra: &str) -> (String, Option<String>, Vec<String>) {
+    let plan = Plan::parse(&step(extra), &repository()).expect("the plan loads");
+    let steps = plan.steps(
+        Platform::Linux,
+        &["typescript".to_owned()],
+        &kr_conformance::plan_file::Values::evidence("/tmp/e"),
+        None,
+    );
+    match &steps[0].reading {
+        Reading::Vitest {
+            directory,
+            config,
+            covers,
+        } => (directory.clone(), config.clone(), covers.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a step
+/// that names no `config` and no `covers` has no configuration to pass and covers its package, and
+/// the keys it names are the ones it reads.
+#[test]
+fn a_vitest_step_covers_its_package_unless_it_names_what_it_covers() {
+    assert_eq!(
+        read(""),
+        (
+            "apps/companion".to_owned(),
+            None,
+            vec!["apps/companion/**".to_owned()]
+        )
+    );
+    let (_, config, covers) = read(
+        "config = 'vitest.config.ts'\ncovers = ['apps/companion/src/**', 'apps/companion/test/*.ts']\n",
+    );
+    assert_eq!(config.as_deref(), Some("vitest.config.ts"));
+    assert_eq!(
+        covers,
+        ["apps/companion/src/**", "apps/companion/test/*.ts"]
+    );
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: core's
+/// own plan names neither key, so each of its Vitest steps reads as it did before the keys.
+#[test]
+fn core_plan_names_neither_key_on_any_step() {
+    let plan = Plan::load(&repository(), None).expect("core's plan file");
+    let mut seen = 0;
+    for step in plan.steps(
+        Platform::Linux,
+        &plan.all_groups(),
+        &kr_conformance::plan_file::Values::evidence("/tmp/e"),
+        None,
+    ) {
+        if let Reading::Vitest {
+            directory,
+            config,
+            covers,
+        } = &step.reading
+        {
+            seen += 1;
+            assert_eq!(config, &None, "{directory}");
+            assert_eq!(covers, &[format!("{directory}/**")], "{directory}");
+        }
+    }
+    assert!(seen >= 3, "{seen}");
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a
+/// `config` or a `covers` that is not a path or a pattern inside the package's tree, or that a step
+/// of another reading names, is refused with the key's name.
+#[test]
+fn a_config_or_covers_that_names_nothing_usable_is_refused() {
+    let refused = |extra: &str, words: &str| {
+        let refusal = Plan::parse(&step(extra), &repository()).expect_err(extra);
+        assert!(refusal.0.contains(words), "{extra}: {refusal:?}");
+    };
+    refused("config = '/etc/vitest.config.ts'\n", "`config`");
+    refused("config = '../vitest.config.ts'\n", "`config`");
+    refused("config = 'missing.config.ts'\n", "`config`");
+    refused("covers = []\n", "`covers`");
+    refused("covers = ['']\n", "`covers`");
+    refused("covers = ['/apps/**']\n", "`covers`");
+    refused("covers = ['apps/../**']\n", "`covers`");
+    refused("covers = ['apps\\\\companion/**']\n", "`covers`");
+    refused("covers = ['apps/companion/src/[a].ts']\n", "`covers`");
+    let cargo = format!(
+        "{HEAD}[[step]]\nid = 'one'\ngroup = 'typescript'\nwhat = 'w'\nplatforms = ['linux']\nreading = 'cargo'\ncommand = ['cargo', 'test']\n"
+    );
+    for key in ["config = 'x'\n", "covers = ['x/**']\n"] {
+        let refusal = Plan::parse(&format!("{cargo}{key}"), &repository()).expect_err(key);
+        assert!(refusal.0.contains("takes no"), "{key}: {refusal:?}");
+    }
+}

@@ -73,6 +73,12 @@ pub enum Reading {
     Vitest {
         /// The package's directory, relative to the repository.
         directory: String,
+        /// The configuration file the step runs with, relative to the package's directory, when it
+        /// names one: a command that reproduces a test of this step passes it.
+        config: Option<String>,
+        /// The files, as patterns relative to the repository, whose tests the step's configuration
+        /// runs.
+        covers: Vec<String>,
     },
     /// A phone application's unit tests, which the step's script runs and leaves the results of at
     /// the step's output.
