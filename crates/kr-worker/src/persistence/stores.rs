@@ -36,12 +36,28 @@ pub enum Retention {
     /// Section 20's retained output is this: seven days, a host cap and a session cap, all upper
     /// bounds at once. A store declared only `ByteCapped` would be one nothing ever expired from.
     PeriodOrByteCap(Duration),
-    /// Kept until every consumer that has registered a cursor has taken it, and then past a
-    /// period of its own.
+    /// Kept until every consumer that has registered a cursor has taken it and it is `period` old,
+    /// and in any case until a prefix of `at_most` leaves it.
     ///
-    /// The outbox is this: an event goes when it is older than the period and below every
-    /// registered consumer's cursor, so collection can never take work a consumer still owes.
-    UntilDeliveredThenPeriod(Duration),
+    /// The outbox is this. A row goes once it is `period` old and every registered consumer has
+    /// passed it, and every row below the first row whose time stamp lies within `at_most` goes
+    /// whatever a consumer has read. That second rule removes a prefix and is no limit on a row's
+    /// age: a row older than `at_most` can stay behind a younger-stamped row of lower cursor until
+    /// that row ages out. It is the one place the promise that collection can never take work a
+    /// consumer still owes is bounded.
+    ///
+    /// A receipt is kept while an `unknown` row of it stands in the outbox, read or not (a consumer
+    /// passing an `unknown` row does not release it), or a settlement row of it (`applied`,
+    /// `refused`) stands above the `attention` consumer's cursor. It goes at the first prune that
+    /// finds neither, once its own period and boot guards allow it. A retained `unknown` row holds
+    /// the receipt until that row is deleted; a settlement row holds it only until the cursor
+    /// passes the row. With no `attention` row no settlement row holds a receipt.
+    UntilDeliveredThenPeriod {
+        /// How old a row must be before the cursors let it go.
+        period: Duration,
+        /// How far back the prefix that goes whatever a consumer has read begins.
+        at_most: Duration,
+    },
     /// Kept until the thing it belongs to is gone.
     UntilSubjectGone,
 }
@@ -230,7 +246,10 @@ pub static STORES: &[StoreDescriptor] = &[
         name: "outbox",
         holds: "the event each state transition committed with, waiting for its consumers",
         durability: Durability::CrashDurable,
-        retention: Retention::UntilDeliveredThenPeriod(RECEIPT_RETENTION),
+        retention: Retention::UntilDeliveredThenPeriod {
+            period: RECEIPT_RETENTION,
+            at_most: OUTBOX_HOLD,
+        },
         content: ContentClass::Metadata,
         protection: Protection::OwnerOnlyDirectory,
         cleanup: Cleanup::WorkerThenArchive,
@@ -624,6 +643,13 @@ pub static STORES: &[StoreDescriptor] = &[
 /// pressure cannot silently delete a live dispatch barrier or de-duplication record.
 pub const RECEIPT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// How far back the outbox's prefix begins, three times [`RECEIPT_RETENTION`].
+///
+/// Every outbox row below the first one stamped within this long goes whatever a consumer has read
+/// (see [`Retention::UntilDeliveredThenPeriod`]); the journal's prune uses the same figure in
+/// milliseconds as `crate::journal::OUTBOX_HOLD_MS`.
+pub const OUTBOX_HOLD: Duration = Duration::from_secs(3 * 30 * 24 * 60 * 60);
+
 /// Returns the descriptor of one store, by name.
 #[must_use]
 pub fn store(name: &str) -> Option<&'static StoreDescriptor> {
@@ -745,6 +771,22 @@ mod tests {
             RECEIPT_RETENTION.as_millis() as u64,
             crate::journal::RETENTION_MS
         );
+    }
+
+    #[test]
+    fn the_outbox_is_kept_until_delivered_for_thirty_days_and_by_a_prefix_of_ninety() {
+        assert_eq!(
+            store("outbox").expect("the outbox is declared").retention,
+            Retention::UntilDeliveredThenPeriod {
+                period: RECEIPT_RETENTION,
+                at_most: OUTBOX_HOLD,
+            }
+        );
+        assert_eq!(
+            OUTBOX_HOLD.as_millis() as u64,
+            crate::journal::OUTBOX_HOLD_MS
+        );
+        assert_eq!(OUTBOX_HOLD, 3 * RECEIPT_RETENTION);
     }
 
     #[test]

@@ -5,10 +5,14 @@
 //! between a receipt and the event announcing it would leave a consumer that never hears about a
 //! state the host is already serving.
 //!
-//! What comes out of that transaction is an outbox. This worker only produces it: no consumer
-//! reads it here, so a journal with no registered consumer owes nothing and collects its outbox by
-//! age. A cursor an earlier build recorded for a consumer still holds back the rows it has not
-//! passed.
+//! What comes out of that transaction is an outbox, and one consumer reads it: the control
+//! daemon's attention consumer, which the worker records at the journal's creation, at nought, and
+//! moves as the daemon's requests name the position it has reached. A row goes once it is old
+//! enough and every registered consumer has passed it, so the prune holds back the rows that
+//! consumer has not passed; and every row below the first one stamped within 90 days goes whatever
+//! a consumer has read, so the hold is a prefix and not a limit on a row's age. A journal that no
+//! consumer is registered in owes nothing and collects its outbox by age. A cursor an earlier build
+//! recorded for another consumer still holds back the rows it has not passed.
 //!
 //! **No global cross-database total order is invented.** The row's cursor orders this journal's
 //! own events and nothing else. An event from the transfer journal and an event from this one are

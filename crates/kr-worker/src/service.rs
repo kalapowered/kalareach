@@ -6372,7 +6372,11 @@ impl WorkerService {
                 }
                 // What does not fit the frame is left for the next page; only a page that cannot
                 // carry even one record is refused.
-                if !crate::attention_source::fit(&mut page, pending.max_bytes) {
+                if !crate::attention_source::fit(
+                    &mut page,
+                    pending.max_bytes,
+                    request.receipts_after.get(),
+                ) {
                     return Some(failure(
                         request.request_id,
                         &WorkerError::InvalidArgument(format!(

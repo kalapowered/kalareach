@@ -35,8 +35,8 @@
 
 use kr_protocol::attention::{
     AttentionApprovalSlice, AttentionHostRecord, AttentionHostSlice, AttentionQuestionRecord,
-    AttentionQuestionSlice, AttentionRecordText, AttentionSource, AttentionSourcePage,
-    AttentionSourcesRequest, AttentionTextAnswer, AttentionTextRequest,
+    AttentionQuestionSlice, AttentionReceiptSlice, AttentionRecordText, AttentionSource,
+    AttentionSourcePage, AttentionSourcesRequest, AttentionTextAnswer, AttentionTextRequest,
     MAX_ATTENTION_SOURCE_RECORDS, MAX_ATTENTION_SUMMARY_LEN, MAX_ATTENTION_TEXT_RECORDS,
 };
 use kr_protocol::question::QuestionEventKind;
@@ -126,11 +126,13 @@ pub fn serves(privacy: Option<&PrivacyRecord>, source: AttentionSource, sequence
 ///
 /// The reads are made in order, each a statement of its own: the question ledger's head and its
 /// records after the cursor, then the broker's approvals', then the host events' head and theirs,
-/// then the privacy record, which decides which records carry text. `built_at_boot_ms` is the
-/// caller's reading of the continuous clock, taken before the first of them. A page carries at
-/// most `request.max_records` records from each source and, encoded, at most `max_bytes`; what it
-/// leaves out is read by the next request. A page with records to carry always carries one, so the
-/// reading moves on; a caller whose frame cannot hold even that is told so by measuring the page.
+/// then the receipt outbox's slice, then the privacy record, which decides which records carry
+/// text. `built_at_boot_ms` is the caller's reading of the continuous clock, taken before the first
+/// of them. A page carries at most `request.max_records` records from each source and, encoded, at
+/// most `max_bytes`; what it leaves out is read by the next request, and a receipts slice that
+/// loses records certifies only up to the last it keeps. A page with records to carry always
+/// carries one, so the reading moves on; a caller whose frame cannot hold even that is told so by
+/// measuring the page.
 ///
 /// `acknowledged` says whether the journal recorded the cursor the request names for the receipt
 /// outbox. A page for which it did not has no receipts slice, and carries the other sources as
@@ -161,11 +163,17 @@ pub fn page(
     let approvals = journal.broker_approvals_after(request.approvals_after.get(), limit)?;
     let host_events_head = journal.host_events_head()?;
     let host_events = journal.host_events_after(request.host_events_after.get(), limit)?;
-    let receipts = if acknowledged {
-        Nullable::some(journal.receipt_page(request.receipts_after.get(), limit)?)
+    // The slice is read whole and its records are taken into the page after the host events,
+    // each by what it costs, as the other sources' are.
+    let mut receipts = if acknowledged {
+        Some(journal.receipt_page(request.receipts_after.get(), limit)?)
     } else {
-        Nullable::null()
+        None
     };
+    let receipt_records = receipts
+        .as_mut()
+        .map(|slice| std::mem::take(&mut slice.records))
+        .unwrap_or_default();
     let privacy = journal.read_privacy()?;
     let key = request.fingerprint_key.expose();
 
@@ -184,7 +192,7 @@ pub fn page(
             head: U64::new(host_events_head),
             records: Vec::new(),
         },
-        receipts,
+        receipts: Nullable(receipts),
         privacy_generation: Nullable(privacy.map(|privacy| U64::new(privacy.generation))),
         // The journal does not hold the output; a live worker fills this in from its session.
         output_floor: Nullable::null(),
@@ -193,7 +201,7 @@ pub fn page(
     // room for each list's length to grow.
     let mut used = frame_size(&page)
         .saturating_add(measure(&U64::new(u64::MAX)))
-        .saturating_add(3 * LIST_SLACK);
+        .saturating_add(4 * LIST_SLACK);
 
     for (sequence, event) in questions {
         if sequence > questions_head {
@@ -245,6 +253,26 @@ pub fn page(
             break;
         }
         page.host_events.records.push(record);
+    }
+
+    let owed = receipt_records.len();
+    for record in receipt_records {
+        if !fits(
+            &mut used,
+            measure(&record),
+            max_bytes,
+            carries_nothing(&page),
+        ) {
+            break;
+        }
+        if let Some(slice) = page.receipts.0.as_mut() {
+            slice.records.push(record);
+        }
+    }
+    if let Some(slice) = page.receipts.0.as_mut()
+        && slice.records.len() < owed
+    {
+        certify_what_it_carries(slice, request.receipts_after.get());
     }
 
     Ok(page)
@@ -386,26 +414,46 @@ fn host_record(
 /// Cuts records from the end of a page until the frame that carries it fits `max_bytes`, and
 /// answers whether it does.
 ///
-/// Host events go first, then approvals, then questions, and each source keeps the records
-/// nearest its cursor, so what is cut is read by the next request. A page that had records keeps
-/// at least one: if one record does not fit, the page does not fit.
+/// Host events go first, then approvals, then questions, then receipts, which are the records the
+/// receipts source exists for, and each source keeps the records nearest its cursor, so what is
+/// cut is read by the next request. A receipts slice that loses records certifies only up to the
+/// last it keeps, or, with none left, up to where it began: `receipts_after`, the cursor of the
+/// request the page answers, or the end of the run it states missing. A page that had records
+/// keeps at least one: if one record does not fit, the page does not fit.
 #[must_use]
-pub fn fit(page: &mut AttentionSourcePage, max_bytes: usize) -> bool {
+pub fn fit(page: &mut AttentionSourcePage, max_bytes: usize, receipts_after: u64) -> bool {
     loop {
         if frame_size(page) <= max_bytes {
             return true;
         }
-        if page.questions.records.len()
-            + page.approvals.records.len()
-            + page.host_events.records.len()
-            <= 1
-        {
+        if record_count(page) <= 1 {
             return false;
         }
-        if page.host_events.records.pop().is_none() && page.approvals.records.pop().is_none() {
-            page.questions.records.pop();
+        if page.host_events.records.pop().is_some()
+            || page.approvals.records.pop().is_some()
+            || page.questions.records.pop().is_some()
+        {
+            continue;
+        }
+        if let Some(slice) = page.receipts.0.as_mut() {
+            slice.records.pop();
+            certify_what_it_carries(slice, receipts_after);
         }
     }
+}
+
+/// Sets the position a receipts slice certifies once its records have been cut: the cursor of the
+/// last record it carries, or, with none, where it began.
+///
+/// A slice that began at `receipts_after`, or at the end of the run it states missing, has examined
+/// everything up to there and nothing past it, so it is never certified to its `head`.
+fn certify_what_it_carries(slice: &mut AttentionReceiptSlice, receipts_after: u64) {
+    let began = slice
+        .missing
+        .0
+        .map_or(0, |range| range.to.get().saturating_sub(1))
+        .max(receipts_after.min(slice.head.get()));
+    slice.through = U64::new(slice.records.last().map_or(began, |last| last.cursor.get()));
 }
 
 /// Returns the encoded size of the frame that carries a page.
@@ -427,10 +475,20 @@ fn fits(used: &mut usize, cost: usize, max_bytes: usize, nothing_yet: bool) -> b
     true
 }
 
+/// Returns how many records a page carries, in every source.
+fn record_count(page: &AttentionSourcePage) -> usize {
+    page.questions.records.len()
+        + page.approvals.records.len()
+        + page.host_events.records.len()
+        + page
+            .receipts
+            .0
+            .as_ref()
+            .map_or(0, |slice| slice.records.len())
+}
+
 fn carries_nothing(page: &AttentionSourcePage) -> bool {
-    page.questions.records.is_empty()
-        && page.approvals.records.is_empty()
-        && page.host_events.records.is_empty()
+    record_count(page) == 0
 }
 
 /// Returns the encoded size of a value, as a frame carries it.

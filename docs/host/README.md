@@ -4637,8 +4637,8 @@ Each worker has its own SQLite journal in write-ahead-logging mode with full syn
 | `session` | the session's own summary, so a reader with no worker can still say what the session was |
 | `owned_processes` | one row: the processes the session owns that had not ended when last observed, each by identifier and start value, with the boot, the control group the worker ran in, and what it could not establish, so a control daemon can stop what a crashed worker left, and so `session.processes` can list what the worker had recorded of a live session |
 | `host_events` | an application notice that had no attachment to go to, and where in the output stream it happened; an agent turn that ended and a command that failed, each by a line of identifiers and fixed words |
-| `outbox` | the event each state transition committed with: its immutable identifier, the stream, the subsystem, the actor and action, the subject revision and the content class |
-| `outbox_cursors` | one row per consumer: how far it has taken the outbox and how much it has taken |
+| `outbox` | the event each state transition committed with: its immutable identifier, the stream, the subsystem, the actor and action, the subject revision and the content class. A row goes once it is 30 days old and every registered consumer has passed it, and every row below the first one stamped within 90 days goes whatever a consumer has read, so the 90-day rule removes a prefix of the outbox. A receipt is kept while an `unknown` row of it stands, or a settlement row of it (`applied`, `refused`) stands above the `attention` consumer's cursor |
+| `outbox_cursors` | one row per consumer: how far it has taken the outbox and how much it has taken. A journal records the `attention` consumer at its creation, at nought, and the control daemon's acknowledgement moves it |
 | `journal_gaps` | one row per interval durable writing was unavailable, so no reader reads continuity across it |
 
 The order is the contract. The intent is committed before the caller is told it was accepted. The
@@ -4804,6 +4804,24 @@ is past the retention period *and* below every registered consumer's cursor, so 
 thirty days ago whose outcome event was written this minute does not take that event with it. A
 consumer that has never registered a cursor has no claim; one that intends to rely on this
 registers before it starts.
+
+The control daemon's attention consumer is registered by the journal itself, at its creation, with
+a cursor at nought. A journal made before that has no such row until the daemon's first request
+names a cursor, and collects its outbox by age alone until then. The worker records the cursor a
+request names as the consumer's, and only moves it forward; a request past the outbox's head
+records nothing.
+
+A prefix of the outbox bounds delivery. Every row below the first row stamped within 90 days goes
+whatever a consumer has read, so a consumer that stays silent loses the rows it has not taken, and
+a page states the positions it was owed and cannot be given. A row older than 90 days can stay
+behind a younger-stamped row of lower position until that row ages out, and a row stamped in the
+future ends the prefix at that row for as long as its stamp lies ahead.
+
+A row's method, and the occurrence of the action it belongs to, are read from the receipt that was
+written with it. The collection that removes a receipt therefore keeps it while an outbox row
+needs it as evidence: an `unknown` row, read or not, until that row is removed, and an
+`applied` or `refused` row the consumer has not read, until the consumer passes it. A row whose
+receipt is gone cannot be read as a record, and the page states its position as missing.
 
 ### When the journal stops answering
 

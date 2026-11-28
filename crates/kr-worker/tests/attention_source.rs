@@ -21,13 +21,14 @@ use kr_protocol::error::ErrorCode;
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{
-    BuildId, ConnectionId, ControllerGeneration, RequestId, SessionEpoch, SessionId,
+    ActorId, BuildId, ConnectionId, ControllerGeneration, RequestId, SessionEpoch, SessionId,
 };
 use kr_protocol::local::{ControllerConnectionRole, LocalClientKind};
 use kr_protocol::method::{Method, MethodVersion};
-use kr_protocol::scalars::{Nullable, SecretBytes32, U64};
+use kr_protocol::receipt::ReceiptState;
+use kr_protocol::scalars::{Digest256, Nullable, SecretBytes32, TimestampMs, U64};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
-use kr_worker::journal::Journal;
+use kr_worker::journal::{Journal, Submission};
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
@@ -1391,7 +1392,7 @@ async fn an_answer_fits_the_frame_the_connection_can_receive() {
         kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, usize::MAX, true)
             .expect("reads the page");
     assert_eq!(whole.host_events.records.len(), 40);
-    assert!(kr_worker::attention_source::fit(&mut whole, 8 * 1024));
+    assert!(kr_worker::attention_source::fit(&mut whole, 8 * 1024, 0));
     assert!(!whole.host_events.records.is_empty() && whole.host_events.records.len() < 40);
     assert_eq!(whole.host_events.records[0].sequence.get(), 1);
     assert!(
@@ -1402,7 +1403,7 @@ async fn an_answer_fits_the_frame_the_connection_can_receive() {
     let mut cramped_page =
         kr_worker::attention_source::page(&journal, &sources(0, 0, 0), 0, usize::MAX, true)
             .expect("reads the page");
-    assert!(!kr_worker::attention_source::fit(&mut cramped_page, 300));
+    assert!(!kr_worker::attention_source::fit(&mut cramped_page, 300, 0));
 
     // The next page goes on from where this one stopped.
     let next = page(
@@ -1454,6 +1455,347 @@ async fn an_answer_fits_the_frame_the_connection_can_receive() {
         next_answer(&mut cramped).await,
         Answer::Refused(id, ErrorCode::InvalidArgument) if id == RequestId::new(42)
     ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The receipts slice
+// ---------------------------------------------------------------------------------------------
+
+fn receipts_actor() -> ActorId {
+    ActorId::new("test:attention").expect("an actor")
+}
+
+fn action_of(number: u16) -> kr_protocol::ids::ActionId {
+    let mut identity = [0_u8; 16];
+    identity[..2].copy_from_slice(&number.to_be_bytes());
+    kr_worker::journal::action_id_from(identity)
+}
+
+/// The `number`th action of a case, with a digest of its own so that no receipt holds another back.
+fn receipt_of(number: u16, intent: &[u8]) -> Submission {
+    let mut digest = [0_u8; 32];
+    digest[..2].copy_from_slice(&number.to_be_bytes());
+    Submission {
+        actor_id: receipts_actor(),
+        action_id: action_of(number),
+        method: Method::AgentApprovalRespond.into(),
+        method_version: MethodVersion::V1,
+        payload_digest: Digest256::from_bytes(digest),
+        subject_digest: Digest256::from_bytes(digest),
+        intent: intent.to_vec(),
+        accepted_deadline_ms: Some(TimestampMs::new(kr_ipc::now_ms().get() + 120_000)),
+        now_ms: kr_ipc::now_ms(),
+    }
+}
+
+/// Takes the actions `first` to `last` to `unknown` in the host's journal: each is accepted and
+/// marked as dispatching, and the restart that finds the markers without an outcome resolves them.
+fn leave_unknown(host: &Host, first: u16, last: u16, intent: &[u8]) {
+    let mut session = host.service.runtime().session();
+    let journal = session.journal_mut().expect("the session has a journal");
+    for number in first..=last {
+        journal
+            .accept(&receipt_of(number, intent))
+            .expect("accepts");
+        journal
+            .mark_dispatching(receipts_actor(), action_of(number), kr_ipc::now_ms())
+            .expect("marks");
+    }
+    journal
+        .resolve_unfinished_dispatches(kr_ipc::now_ms())
+        .expect("resolves");
+}
+
+/// A page read from the host's journal as a closed session's is, within `max_bytes`, with the
+/// receipts cursor and the record limit a request names and no other source's cursor.
+fn receipts_page(
+    host: &Host,
+    after: u64,
+    max_records: u64,
+    max_bytes: usize,
+) -> AttentionSourcePage {
+    let journal = Journal::open_read_only(&host.journal_path).expect("reads the journal");
+    kr_worker::attention_source::page(
+        &journal,
+        &AttentionSourcesRequest {
+            receipts_after: U64::new(after),
+            max_records: U64::new(max_records),
+            ..sources(0, 0, 0)
+        },
+        0,
+        max_bytes,
+        true,
+    )
+    .expect("reads the page")
+}
+
+fn slice_of(page: &AttentionSourcePage) -> &kr_protocol::attention::AttentionReceiptSlice {
+    page.receipts
+        .0
+        .as_ref()
+        .expect("the page has a receipts slice")
+}
+
+fn frame_of(page: &AttentionSourcePage) -> usize {
+    kr_worker::attention_source::measure(&ControlFrame::AttentionSourcePage(Box::new(page.clone())))
+}
+
+/// The size of the frame that carries `page` with no record in it, which is the least a bound can
+/// be and still leave a page room for the first record it always takes.
+fn bare_frame_of(page: &AttentionSourcePage) -> usize {
+    let mut bare = page.clone();
+    bare.questions.records.clear();
+    bare.approvals.records.clear();
+    bare.host_events.records.clear();
+    bare.receipts.0.as_mut().expect("a slice").records.clear();
+    frame_of(&bare)
+}
+
+/// KR-REQ-24.20: a receipts slice cut to the frame certifies only what it carries. Records come
+/// off its end, the ones nearest the cursor stay, `through` stops at the last record kept and the
+/// first one left out arrives on the page that goes on from there. The cut is the same whether
+/// `fit` makes it on a page that was read whole or the page's own read does within a bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipts_slice_cut_to_the_frame_certifies_only_what_it_carries() {
+    let host = host().await;
+    leave_unknown(&host, 1, 60, b"");
+    let whole = receipts_page(&host, 0, 256, usize::MAX);
+    let all = slice_of(&whole).records.clone();
+    assert_eq!(all.len(), 60);
+    assert_eq!(slice_of(&whole).through, slice_of(&whole).head);
+    let bound = 4 * 1024;
+
+    let mut fitted = whole.clone();
+    assert!(kr_worker::attention_source::fit(&mut fitted, bound, 0));
+    for cut in [fitted, receipts_page(&host, 0, 256, bound)] {
+        let slice = slice_of(&cut);
+        let carried = slice.records.len();
+        assert!(
+            carried > 0 && carried < all.len(),
+            "a slice cut to the frame: {carried} records"
+        );
+        assert_eq!(
+            slice.records[..],
+            all[..carried],
+            "the records nearest the cursor stay"
+        );
+        assert_eq!(
+            slice.through,
+            all[carried - 1].cursor,
+            "certified only up to the last record it carries"
+        );
+        assert!(slice.through < slice.head);
+        assert!(frame_of(&cut) <= bound);
+
+        let next = receipts_page(&host, slice.through.get(), 256, usize::MAX);
+        assert_eq!(
+            slice_of(&next).records[0],
+            all[carried],
+            "the first record left out is the first of the next page"
+        );
+    }
+}
+
+/// KR-REQ-24.20: a page that has records to carry always carries one, with the slice present as
+/// without it. A page with receipts only carries the first of them; one that carries a host event
+/// takes that first, and no receipt follows it, so the slice certifies nothing past the cursor the
+/// request began at. A frame too small for even that one record refuses the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_with_receipts_still_carries_one_record_when_the_bound_has_room_for_none() {
+    let host = host().await;
+    leave_unknown(&host, 1, 3, b"");
+    let whole = receipts_page(&host, 0, 256, usize::MAX);
+    let all = slice_of(&whole).records.clone();
+    assert_eq!(all.len(), 3);
+    let bound = bare_frame_of(&whole);
+
+    let only = receipts_page(&host, 0, 256, bound);
+    assert_eq!(slice_of(&only).records[..], all[..1]);
+    assert_eq!(slice_of(&only).through, all[0].cursor);
+    assert!(slice_of(&only).through < slice_of(&only).head);
+    let mut fitted = whole.clone();
+    assert!(
+        !kr_worker::attention_source::fit(&mut fitted, bound, 0),
+        "the one record it keeps does not fit"
+    );
+    assert_eq!(slice_of(&fitted).records[..], all[..1]);
+    assert_eq!(slice_of(&fitted).through, all[0].cursor);
+
+    notify(&host, "the build finished");
+    let with_event = receipts_page(&host, 0, 256, bound);
+    assert_eq!(with_event.host_events.records.len(), 1);
+    let slice = slice_of(&with_event);
+    assert!(slice.records.is_empty(), "the host event came first");
+    assert_eq!(
+        slice.through.get(),
+        0,
+        "nothing past where the request began"
+    );
+    assert!(slice.head.get() > 0);
+
+    // A page read whole and cut by `fit` loses the host event first, as it always does, and keeps
+    // the one receipt the rule leaves it.
+    let mut fitted = receipts_page(&host, 0, 256, usize::MAX);
+    assert!(!kr_worker::attention_source::fit(&mut fitted, bound, 0));
+    assert!(fitted.host_events.records.is_empty());
+    assert_eq!(slice_of(&fitted).records[..], all[..1]);
+    assert_eq!(slice_of(&fitted).through, all[0].cursor);
+}
+
+/// KR-REQ-24.20: the largest page the request can name, 256 receipt records, fits the frame a
+/// connection receives at most, and nothing of it is cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_hundred_and_fifty_six_receipt_records_fit_the_frame() {
+    let host = host().await;
+    leave_unknown(&host, 1, 256, b"");
+    let mut whole = receipts_page(&host, 0, 256, usize::MAX);
+    assert_eq!(slice_of(&whole).records.len(), 256);
+    assert!(kr_worker::attention_source::fit(
+        &mut whole,
+        kr_protocol::limits::MAX_CONTROL_FRAME_LEN,
+        0
+    ));
+    assert_eq!(slice_of(&whole).records.len(), 256);
+    assert_eq!(slice_of(&whole).through, slice_of(&whole).head);
+    let bounded = receipts_page(&host, 0, 256, kr_protocol::limits::MAX_CONTROL_FRAME_LEN);
+    assert_eq!(slice_of(&bounded).records.len(), 256);
+    assert_eq!(slice_of(&bounded).through, slice_of(&bounded).head);
+}
+
+/// KR-REQ-24.20: a receipt record names the action and what became of it, and carries no text of
+/// it, whether privacy mode is off or on: not the intent, not an error message, not a result. The
+/// record has the fields the protocol names and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_record_carries_no_text_of_its_action_with_privacy_mode_off_or_on() {
+    const INTENT: &[u8] = b"INTENT-MARKER-7f3a";
+    const RESULT: &[u8] = b"RESULT-MARKER-5c1d";
+    const ERROR: &str = "ERROR-MARKER-91b2";
+    let host = host().await;
+    {
+        let mut session = host.service.runtime().session();
+        let journal = session.journal_mut().expect("the session has a journal");
+        for number in 1..=4 {
+            journal
+                .accept(&receipt_of(number, INTENT))
+                .expect("accepts");
+            journal
+                .mark_dispatching(receipts_actor(), action_of(number), kr_ipc::now_ms())
+                .expect("marks");
+        }
+        journal
+            .settle_channel_end(
+                receipts_actor(),
+                action_of(2),
+                kr_protocol::error::ProtocolError::new(ErrorCode::OutcomeUnknown, ERROR),
+                kr_protocol::broker::ActionProvenance::TerminalInput,
+                kr_ipc::now_ms(),
+            )
+            .expect("ends at the channel");
+        journal
+            .resolve_unfinished_dispatches(kr_ipc::now_ms())
+            .expect("resolves");
+        journal
+            .settle(
+                receipts_actor(),
+                action_of(3),
+                ReceiptState::Applied,
+                Some(RESULT),
+                None,
+                kr_ipc::now_ms(),
+            )
+            .expect("applies");
+        journal
+            .settle(
+                receipts_actor(),
+                action_of(4),
+                ReceiptState::Refused,
+                None,
+                Some(kr_protocol::error::ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    ERROR,
+                )),
+                kr_ipc::now_ms(),
+            )
+            .expect("refuses");
+    }
+    let fields = [
+        "action_id",
+        "actor_id",
+        "channel_end",
+        "cursor",
+        "event_id",
+        "method",
+        "method_version",
+        "occurrence",
+        "recorded_at_ms",
+        "state",
+    ];
+    let check = |page: &AttentionSourcePage| {
+        let slice = slice_of(page);
+        let states: Vec<ReceiptState> = slice.records.iter().map(|record| record.state).collect();
+        assert_eq!(
+            states
+                .iter()
+                .filter(|state| **state == ReceiptState::Unknown)
+                .count(),
+            4,
+            "four actions ended at `unknown`: {states:?}"
+        );
+        assert!(states.contains(&ReceiptState::Applied) && states.contains(&ReceiptState::Refused));
+        for record in &slice.records {
+            let record = serde_json::to_value(record).expect("a record encodes");
+            let mut named: Vec<&str> = record
+                .as_object()
+                .expect("an object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            named.sort_unstable();
+            assert_eq!(named, fields, "the record names these fields and no other");
+            let text = record.to_string();
+            for marker in ["INTENT-MARKER", "RESULT-MARKER", "ERROR-MARKER"] {
+                assert!(!text.contains(marker), "{marker} reached a record: {text}");
+            }
+        }
+    };
+    let off = receipts_page(&host, 0, 256, usize::MAX);
+    check(&off);
+
+    let mut attention = host.service.attention_privacy();
+    enable_with(&host, &mut attention);
+    let on = receipts_page(&host, 0, 256, usize::MAX);
+    check(&on);
+    assert_eq!(
+        slice_of(&on).records,
+        slice_of(&off).records,
+        "privacy mode changes what a record says of its action in no way"
+    );
+}
+
+/// KR-REQ-24.20, regression cover (green before the receipts slice too): a text request that
+/// names a receipt is answered with no text, for a position that holds a record and for one that
+/// holds none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_request_naming_a_receipt_is_answered_with_no_text() {
+    let host = host().await;
+    leave_unknown(&host, 1, 1, b"INTENT-MARKER-0e44");
+    let cursor = slice_of(&receipts_page(&host, 0, 256, usize::MAX)).records[0]
+        .cursor
+        .get();
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+    let answered = text(
+        &mut link,
+        texts(&[
+            (AttentionSource::Receipts, cursor),
+            (AttentionSource::Receipts, cursor + 100),
+        ]),
+    )
+    .await;
+    assert_eq!(answered.texts.len(), 2);
+    for answer in &answered.texts {
+        assert_eq!(answer.source, AttentionSource::Receipts);
+        assert_eq!(answer.text, Nullable::null());
+    }
 }
 
 /// KR-REQ-24.11: a session that never changed privacy mode serves its text, live and from its
