@@ -4,7 +4,7 @@
 //! A browser or a simulator a person wants to keep after the session is not one of them, so the
 //! local owner asks the session's worker to start it outside the job, and the worker records it as
 //! an external resource. The closure never ends it. It lists it among the surviving resources, as
-//! the kind [`EXTERNAL_KIND`], for as long as it runs.
+//! the kind `external`, for as long as it runs.
 //!
 //! * **Only the person at this machine asks.** The registry takes the local socket alone, the
 //!   command refuses to run inside a session, and the worker asks the kernel whether the caller is
