@@ -313,6 +313,8 @@ pub(crate) struct Added {
     pub(crate) consumed: Option<Consumed>,
     /// For the answer to a restore: whether the host set its record of what the instance consumed.
     pub(crate) record: Option<RecordState>,
+    /// For the answer to an event: the bytes the host's queue can still take after it.
+    pub(crate) free_bytes: Option<u64>,
 }
 
 /// What one frame read from the host comes to, in the words of `/3` and what the fourth protocol
@@ -382,6 +384,11 @@ fn added_of(body: &ResponseBody4) -> Added {
                 _ => None,
             },
             record: *record,
+            ..Added::default()
+        },
+        ResponseBody4::Admitted { free_bytes, .. } => Added {
+            free_bytes: Some(*free_bytes),
+            ..Added::default()
         },
         _ => Added::default(),
     }
@@ -924,6 +931,54 @@ mod tests {
         };
         assert_eq!(added.record, Some(RecordState::Set));
         assert_eq!(added.consumed, None);
+    }
+
+    #[test]
+    fn kr_req_24_24_an_admissions_answer_carries_the_room_left_in_the_hosts_queue() {
+        let registrations = Registrations::default();
+        let admitted = |free_bytes| ResponseBody4::Admitted {
+            admission: "queued".to_owned(),
+            lost_events: 0,
+            lost_bytes: 0,
+            free_bytes,
+        };
+        let Some(Read::Answer { body, added, .. }) = frame_of(
+            Frame4::Response {
+                reply_to: 30,
+                body: admitted(4_000_000),
+            },
+            &registrations,
+        ) else {
+            panic!("an answer is read as one");
+        };
+        assert_eq!(added.free_bytes, Some(4_000_000));
+        assert!(matches!(
+            body,
+            ResponseBody::Admitted { ref admission, .. } if admission == "queued"
+        ));
+        // A host with no queue left to report is read as full, not as unknown.
+        let Some(Read::Answer { added, .. }) = frame_of(
+            Frame4::Response {
+                reply_to: 31,
+                body: admitted(0),
+            },
+            &registrations,
+        ) else {
+            panic!("an answer is read as one");
+        };
+        assert_eq!(added.free_bytes, Some(0));
+        // The third protocol says nothing about room.
+        let Read::Answer { added, .. } = Read::of_three(Frame::Response {
+            reply_to: 32,
+            body: ResponseBody::Admitted {
+                admission: "queued".to_owned(),
+                lost_events: 0,
+                lost_bytes: 0,
+            },
+        }) else {
+            panic!("an answer is read as one");
+        };
+        assert_eq!(added.free_bytes, None);
     }
 
     #[test]

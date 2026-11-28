@@ -1096,30 +1096,58 @@ impl PluginClient {
         binding_id: BindingId,
         event: &ScopedSourceEvent,
     ) -> ServiceResult<Admission> {
-        let body = self
-            .request(RequestBody::Event {
-                binding_id: binding_id.get(),
-                event: wire_event(event),
-            })
+        Ok(self.deliver_paced(binding_id, event).await?.admission)
+    }
+
+    /// Offers one source event as [`Self::deliver`] does, and says how much room the host's queue
+    /// has left after it, where the host says. A caller that sends a run of events one after the
+    /// other paces itself by that room: the third protocol does not report it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's refusal or [`ServiceError::Unavailable`].
+    pub async fn deliver_paced(
+        &self,
+        binding_id: BindingId,
+        event: &ScopedSourceEvent,
+    ) -> ServiceResult<Admitted> {
+        let (body, added) = self
+            .request_full(
+                RequestBody::Event {
+                    binding_id: binding_id.get(),
+                    event: wire_event(event),
+                },
+                DEFAULT_DEADLINE,
+                None,
+                None,
+            )
             .await?;
         match body {
             ResponseBody::Admitted {
                 admission,
                 lost_events,
                 lost_bytes,
-            } => match admission.as_str() {
-                "queued" => Ok(Admission::Queued),
-                "queued_with_gap" => Ok(Admission::QueuedWithGap {
-                    events: lost_events,
-                    bytes: lost_bytes,
-                }),
-                "refused" => Ok(Admission::Refused {
-                    held_bytes: lost_bytes,
-                }),
-                other => Err(ServiceError::Protocol {
-                    detail: format!("{other} is not an admission this client knows"),
-                }),
-            },
+            } => {
+                let admission = match admission.as_str() {
+                    "queued" => Admission::Queued,
+                    "queued_with_gap" => Admission::QueuedWithGap {
+                        events: lost_events,
+                        bytes: lost_bytes,
+                    },
+                    "refused" => Admission::Refused {
+                        held_bytes: lost_bytes,
+                    },
+                    other => {
+                        return Err(ServiceError::Protocol {
+                            detail: format!("{other} is not an admission this client knows"),
+                        });
+                    }
+                };
+                Ok(Admitted {
+                    admission,
+                    free_bytes: added.free_bytes,
+                })
+            }
             ResponseBody::Refused {
                 detail, disabled, ..
             } => Err(refused(detail, disabled)),
@@ -1691,6 +1719,16 @@ pub struct Registration {
     pub cached: bool,
     /// How long obtaining the compiled component took.
     pub elapsed_ms: u64,
+}
+
+/// What the host's queue did with an event, and the room it has left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Admitted {
+    /// What happened to the event.
+    pub admission: Admission,
+    /// The bytes the host's queue can still take after the event, where the host says: the fourth
+    /// protocol does, the third does not.
+    pub free_bytes: Option<u64>,
 }
 
 /// What a call produced.

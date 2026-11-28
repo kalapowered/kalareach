@@ -23,7 +23,7 @@ use kr_protocol::ids::{
 use crate::plugin_observation::exceeds_one_event;
 
 use super::encode::source_event_of;
-use super::observation::{Audience, Tally};
+use super::observation::{Audience, NotRestored, Sent, Tally};
 use super::{Broker, MAX_RETAINED_FRAME_BYTES, MAX_RETAINED_FRAMES, PackageIdentity};
 
 /// One pending request, as a component that starts again is given it.
@@ -301,11 +301,56 @@ pub struct Recovery {
     pub decode_queued: u64,
     /// Requests that could not be queued to be decoded again because the queue was full.
     pub decode_full: u64,
+    /// What was replayed to a component whose state was restored from a checkpoint, where the
+    /// plugin runtime confirmed it was observed.
+    pub restored: Option<Sent>,
+    /// Why a state that was held for the component did not hold, where a restore was tried.
+    pub not_restored: Option<NotRestored>,
 }
 
 /// Returns `one` for a count of one and `many` for any other.
 const fn noun(count: u64, one: &'static str, many: &'static str) -> &'static str {
     if count == 1 { one } else { many }
+}
+
+/// What a confirmed replay says: how much of each source was sent to the restored component.
+fn restored_words(sent: Sent) -> String {
+    let restored = "the plugin runtime was lost and the component's state was restored from a \
+                    checkpoint";
+    if sent.frames + sent.pieces == 0 {
+        return format!(
+            "{restored}; nothing after the last event it had consumed needed to be replayed"
+        );
+    }
+    format!(
+        "{restored}; {} upstream {} and {} terminal {} ({} bytes) after the last event it had \
+         consumed were replayed and the runtime confirmed they were observed",
+        sent.frames,
+        noun(sent.frames, "frame", "frames"),
+        sent.pieces,
+        noun(sent.pieces, "piece", "pieces"),
+        sent.bytes
+    )
+}
+
+/// Why a state that was held for a component did not hold: the sentence that leads the restart's
+/// words.
+const fn not_restored_words(why: NotRestored) -> &'static str {
+    match why {
+        NotRestored::Refused => "the component's state could not be restored from a checkpoint",
+        NotRestored::CutShort => {
+            "the component's state was restored from a checkpoint, but the replay was cut short \
+             because events arrived faster than they could be sent"
+        }
+        NotRestored::Unconfirmed => {
+            "the component's state was restored from a checkpoint, but the runtime did not \
+             confirm that the replay was observed"
+        }
+        NotRestored::Interrupted => {
+            "the component's state was restored from a checkpoint, but the replay ended before it \
+             was confirmed"
+        }
+    }
 }
 
 impl Recovery {
@@ -322,11 +367,22 @@ impl Recovery {
     /// The words a binding's report carries: counts, never content.
     #[must_use]
     pub fn words(&self) -> String {
-        let mut parts = vec![
+        // A restored component was given what it had missed by the replay, which the runtime
+        // confirmed: nothing of a baseline or of what was passed over applies.
+        if let Some(sent) = self.restored {
+            let mut parts = vec![restored_words(sent)];
+            self.decode_words(&mut parts);
+            return parts.join("; ");
+        }
+        let mut parts = Vec::new();
+        if let Some(why) = self.not_restored {
+            parts.push(not_restored_words(why).to_owned());
+        }
+        parts.push(
             "started again after the plugin runtime was lost, with no state or history from \
              before the loss"
                 .to_owned(),
-        ];
+        );
         if self.baseline {
             self.baseline_words(&mut parts);
         }
@@ -370,6 +426,12 @@ impl Recovery {
                 away.join(", and ")
             ));
         }
+        self.decode_words(&mut parts);
+        parts.join("; ")
+    }
+
+    /// What became of the requests that were queued to be decoded again.
+    fn decode_words(&self, parts: &mut Vec<String>) {
         if self.decode_queued > 0 {
             parts.push(format!(
                 "{} pending {} {} queued to be decoded again",
@@ -386,7 +448,6 @@ impl Recovery {
                 noun(self.decode_full, "request", "requests")
             ));
         }
-        parts.join("; ")
     }
 
     /// A restart after a long outage that says all it usually says: the most the broker gives, and
@@ -520,6 +581,90 @@ mod tests {
             bytes,
             ..Tally::default()
         }
+    }
+
+    #[test]
+    fn kr_req_24_24_a_confirmed_replay_says_what_was_replayed_and_nothing_of_a_baseline() {
+        let words = Recovery {
+            restored: Some(Sent {
+                frames: 3,
+                pieces: 2,
+                bytes: 300,
+            }),
+            decode_queued: 1,
+            // What a restored component was not given is replayed to it, so none of it is told.
+            baseline: true,
+            given: 4,
+            passed: tally(9, 900),
+            dropped: tally(1, 10),
+            ..Recovery::default()
+        }
+        .words();
+        assert!(
+            words.starts_with(
+                "the plugin runtime was lost and the component's state was restored from a \
+                 checkpoint; 3 upstream frames and 2 terminal pieces (300 bytes) after the last \
+                 event it had consumed were replayed and the runtime confirmed they were observed"
+            ),
+            "{words}"
+        );
+        assert!(
+            words.ends_with("1 pending request was queued to be decoded again"),
+            "{words}"
+        );
+        for absent in ["no state or history", "gave it", "passed over", "dropped"] {
+            assert!(!words.contains(absent), "{absent} in {words}");
+        }
+        let one = Recovery {
+            restored: Some(Sent {
+                frames: 1,
+                pieces: 1,
+                bytes: 1,
+            }),
+            ..Recovery::default()
+        }
+        .words();
+        assert!(
+            one.contains("1 upstream frame and 1 terminal piece (1 bytes)"),
+            "{one}"
+        );
+    }
+
+    #[test]
+    fn kr_req_24_24_a_state_that_did_not_hold_is_told_apart_from_a_plain_restart() {
+        let plain = Recovery {
+            baseline: true,
+            given: 1,
+            ..Recovery::default()
+        };
+        for (why, said) in [
+            (
+                NotRestored::Refused,
+                "the component's state could not be restored from a checkpoint",
+            ),
+            (
+                NotRestored::CutShort,
+                "events arrived faster than they could be sent",
+            ),
+            (
+                NotRestored::Unconfirmed,
+                "the runtime did not confirm that the replay was observed",
+            ),
+            (
+                NotRestored::Interrupted,
+                "the replay ended before it was confirmed",
+            ),
+        ] {
+            let words = Recovery {
+                not_restored: Some(why),
+                ..plain.clone()
+            }
+            .words();
+            // The reason comes first, and part A's sentences follow it unchanged.
+            assert!(words.contains(said), "{words}");
+            assert!(words.ends_with(&format!("; {}", plain.words())), "{words}");
+        }
+        assert!(!plain.words().contains("checkpoint"));
     }
 
     #[test]

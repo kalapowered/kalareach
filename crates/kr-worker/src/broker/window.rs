@@ -207,14 +207,17 @@ pub struct Progress {
 }
 
 impl Progress {
-    fn of(&self, stream: Stream) -> Option<Place> {
+    /// The last place of one source.
+    #[must_use]
+    pub fn of(&self, stream: Stream) -> Option<Place> {
         match stream {
             Stream::Native => self.native,
             Stream::Terminal => self.terminal,
         }
     }
 
-    fn set(&mut self, stream: Stream, place: Place) {
+    /// Moves one source's last place.
+    pub fn set(&mut self, stream: Stream, place: Place) {
         match stream {
             Stream::Native => self.native = Some(place),
             Stream::Terminal => self.terminal = Some(place),
