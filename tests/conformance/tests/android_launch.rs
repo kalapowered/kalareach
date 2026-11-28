@@ -43,6 +43,10 @@ impl Drop for Endpoint {
 /// not end by itself reaches it; nothing is decided by it.
 const RUN_LIMIT: Duration = Duration::from_secs(180);
 
+/// What the stand-in device's log holds when a case gives none: one line from hours before any look,
+/// as the log of a device that has been up for a while begins.
+const BOOT_LOG: &str = "11-28 06:00:00.000   500   500 I boot_progress_ams_ready: 40000\n";
+
 /// What a run of the script said and kept.
 struct Launch {
     output: String,
@@ -108,6 +112,7 @@ fn launch_with_deadline(
     fs::write(state.join("pid"), pid).expect("a process");
     fs::write(state.join("ends"), ends).expect("an end");
     fs::copy(fixtures().join(ending_log), state.join("ending.log")).expect("the log");
+    fs::write(state.join("log"), BOOT_LOG).expect("the log");
     fs::write(root.join("application.apk"), "").expect("a package");
     for (name, contents) in state_files {
         fs::write(state.join(name), contents).expect("a state file");
@@ -582,6 +587,106 @@ fn a_kill_that_rolled_out_of_the_log_still_counts_for_the_span() {
     assert!(
         installed > seconds_at(15, 49, 55) + QUIET_SPAN,
         "the application was installed at {installed} seconds, before {QUIET_SPAN} seconds had passed since the kill at 15:49:55.1\n{}",
+        run.output
+    );
+}
+
+/// A log whose first line is younger than the span says nothing of the seconds before it: a kill may
+/// have left it. The first look finds a log that begins ten seconds back and no kill in it; the
+/// device is not quiet until the looks have covered the span, from that first line.
+#[test]
+fn a_log_that_reaches_back_less_than_the_span_is_observed_until_it_covers_the_span() {
+    let young = "11-28 15:49:50.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("log", young), ("device-time", "15:50:00")],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    let installed = run.count("installed-at");
+    assert!(
+        installed >= seconds_at(15, 49, 50) + QUIET_SPAN,
+        "the application was installed at {installed} seconds, when the device's log had been observed for {} seconds without a kill and the span is {QUIET_SPAN}\n{}",
+        installed.saturating_sub(seconds_at(15, 49, 50)),
+        run.output
+    );
+    assert!(
+        run.output.contains("waiting for the device to be quiet: the log of the device has been observed for 10 s (from 15:49:50), and the device needs 20 s of it without a low-memory kill"),
+        "{}",
+        run.output
+    );
+}
+
+/// A kill that the install caused can leave the log before the first look after it. The last look
+/// before the install is at 15:50:00; the install takes ten seconds, and the log the device then
+/// holds begins at 15:50:08 and shows no kill. Nothing says what the killer did between the last
+/// look and that first line, so the start waits for the span from the first line.
+#[test]
+fn a_kill_that_left_the_log_during_the_install_keeps_the_start_waiting() {
+    let kept = "11-28 15:50:08.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("kills-at-install", ""),
+            ("install-takes", "10"),
+            ("log-after-install", kept),
+            ("device-time", "15:50:00"),
+        ],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    let started = run.count("started-at");
+    assert!(
+        started >= seconds_at(15, 50, 8) + QUIET_SPAN,
+        "the application was started at {started} seconds, {} seconds after the log that the device kept through the install begins (15:50:08), which says nothing of a kill before it\n{}",
+        started.saturating_sub(seconds_at(15, 50, 8)),
+        run.output
+    );
+    assert!(
+        run.output.contains("waiting for the device to be quiet: the log of the device has been observed for 2 s (from 15:50:08), and the device needs 20 s of it without a low-memory kill"),
+        "{}",
+        run.output
+    );
+}
+
+/// A look that the deadline cut short is not a look of the device: the note of the wait's failure
+/// names the last look that was read whole. The first look finds the device short of memory; every
+/// look after it is cut off after the device's clock.
+#[test]
+fn a_look_cut_short_by_the_deadline_does_not_replace_the_last_full_look_in_the_note() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            (
+                "meminfo",
+                "MemTotal:        4014080 kB\nMemAvailable:     628000 kB\n",
+            ),
+            ("hangs-after-the-first-look", ""),
+        ],
+        3,
+        false,
+    );
+    assert_eq!(run.status, Some(1), "{}", run.output);
+    assert!(
+        run.output.contains(
+            "gave up waiting for the device to be quiet before the application is installed"
+        ),
+        "{}",
+        run.output
+    );
+    assert!(
+        run.output.contains(
+            "the last look at the device: MemAvailable 613 MiB of 3920 MiB is below the floor of 1536 MiB"
+        ),
+        "{}",
         run.output
     );
 }
