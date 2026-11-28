@@ -401,9 +401,9 @@ impl Device {
                 }
             }
         });
-        if matches!(self.pairing.hosts.waiting_attempt(), Ok(Some(_))) {
+        if let Ok(Some(attempt)) = self.pairing.hosts.waiting_attempt() {
             let _ = self.run(|pairing, progress| async move {
-                let _ = pairing.resume(&progress).await;
+                let _ = pairing.resume(attempt, &progress).await;
             });
         }
     }

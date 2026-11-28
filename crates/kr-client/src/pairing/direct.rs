@@ -152,7 +152,7 @@ impl Pairing {
                 verification_value, ..
             }) => {
                 if !verification_values_match(&value, &verification_value) {
-                    let _ = self.hosts.clear_attempt();
+                    let _ = self.hosts.clear_attempt_of(&pending.key());
                     return Err(PairingFailure::new(
                         FailureKind::HostMismatch,
                         "the host's verification value is not the one this device computed",
@@ -161,14 +161,14 @@ impl Pairing {
                 self.value_confirmed(pending)?
             }
             Ok(PairRedeemResult::Challenge(_)) => {
-                let _ = self.hosts.clear_attempt();
+                let _ = self.hosts.clear_attempt_of(&pending.key());
                 return Err(PairingFailure::new(
                     FailureKind::DidNotFinish,
                     "the host answered a proof with another challenge",
                 ));
             }
             Err(LinkError::Refused(refusal)) => {
-                let _ = self.hosts.clear_attempt();
+                let _ = self.hosts.clear_attempt_of(&pending.key());
                 return Err(PairingFailure::new(
                     refused_by_host(refusal.code, true),
                     Shown::protocol(&refusal),

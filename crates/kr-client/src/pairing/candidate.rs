@@ -495,19 +495,13 @@ impl Pairing {
         )
     }
 
-    /// Takes up an attempt that was waiting for the owner when this device last ran.
-    ///
-    /// Returns `None` when no attempt is waiting.
+    /// Takes up `pending`, an attempt that was waiting for the owner when this device last ran and
+    /// that the caller read from the records once.
     pub async fn resume(
         &self,
+        pending: PendingAttempt,
         progress: &watch::Sender<AttemptState>,
-    ) -> Option<Result<PairedHost, PairingFailure>> {
-        let pending = match self.hosts.waiting_attempt() {
-            Ok(Some(pending)) => pending,
-            Ok(None) => return None,
-            // Nothing says how the attempt was made; the ending this can be is the same either way.
-            Err(failure) => return Some(ended(progress, Err(failure), AttemptMode::Code, None)),
-        };
+    ) -> Result<PairedHost, PairingFailure> {
         let mode = pending.mode;
         progress.send_replace(reconnecting(&pending));
         // The host may have committed this device already, and this device recorded it and
@@ -517,7 +511,7 @@ impl Pairing {
             Ok(recorded) => recorded,
             Err(failure) => {
                 let failure = failure.or_tries(pending.tries_left);
-                return Some(ended(progress, Err(failure), mode, None));
+                return ended(progress, Err(failure), mode, None);
             }
         };
         let outcome = match recorded {
@@ -528,7 +522,7 @@ impl Pairing {
                 .map_err(|failure| failure.or_tries(pending.tries_left)),
             _ => self.await_approval(pending, None, progress).await,
         };
-        Some(ended(progress, outcome, mode, None))
+        ended(progress, outcome, mode, None)
     }
 
     async fn code_attempt(
@@ -756,7 +750,7 @@ impl Pairing {
         let pending = match finished {
             Ok(finished) => {
                 if !verification_values_match(&value, &finished.verification_value) {
-                    let _ = self.hosts.clear_attempt();
+                    let _ = self.hosts.clear_attempt_of(&pending.key());
                     return Err(PairingFailure::new(
                         FailureKind::HostMismatch,
                         "the host's verification value is not the one this device computed",
@@ -765,7 +759,7 @@ impl Pairing {
                 self.value_confirmed(pending)?
             }
             Err(LinkError::Refused(refusal)) => {
-                let _ = self.hosts.clear_attempt();
+                let _ = self.hosts.clear_attempt_of(&pending.key());
                 return Err(PairingFailure::new(
                     refused_by_host(refusal.code, false),
                     Shown::protocol(&refusal),
@@ -804,7 +798,7 @@ impl Pairing {
         mut pending: PendingAttempt,
     ) -> Result<PendingAttempt, PairingFailure> {
         pending.value_confirmed = true;
-        self.hosts.keep_attempt(&pending)?;
+        self.hosts.update_attempt(&pending)?;
         Ok(pending)
     }
 
@@ -885,7 +879,7 @@ impl Pairing {
             // that keeps answering that the owner has not decided does not hold the device past
             // it, and neither does one that holds the connection open and answers nothing.
             if self.clock.wall_clock_ms() >= pending.recover_until_ms {
-                let _ = self.hosts.clear_attempt();
+                let _ = self.hosts.clear_attempt_of(&pending.key());
                 return Err(PairingFailure::new(
                     FailureKind::ApprovalUnknown,
                     "the attempt's time ran out before the host said it committed this device or \
@@ -1025,7 +1019,7 @@ impl Pairing {
                     }
                 }
                 Err(LinkError::Refused(refusal)) => {
-                    let _ = self.hosts.clear_attempt();
+                    let _ = self.hosts.clear_attempt_of(&pending.key());
                     return Err(PairingFailure::new(
                         refused_by_host(refusal.code, pending.mode == AttemptMode::Direct),
                         Shown::protocol(&refusal),
@@ -1122,7 +1116,7 @@ impl Pairing {
                 ..
             } => {
                 if !verification_values_match(&pending.verification_value, &verification_value) {
-                    let _ = self.hosts.clear_attempt();
+                    let _ = self.hosts.clear_attempt_of(&pending.key());
                     return Err(PairingFailure::new(
                         FailureKind::HostMismatch,
                         "the host's verification value is not the one this device computed",
@@ -1143,14 +1137,14 @@ impl Pairing {
                 grant_id,
             } => Ok(Some((device_id, grant_id))),
             PairStatus::Consumed { reason } => {
-                let _ = self.hosts.clear_attempt();
+                let _ = self.hosts.clear_attempt_of(&pending.key());
                 Err(PairingFailure::new(
                     consumed(reason),
                     "the host consumed the invitation",
                 ))
             }
             PairStatus::Open { .. } => {
-                let _ = self.hosts.clear_attempt();
+                let _ = self.hosts.clear_attempt_of(&pending.key());
                 Err(PairingFailure::new(
                     FailureKind::DidNotFinish,
                     "the host no longer holds the invitation for this device",
@@ -1177,7 +1171,7 @@ impl Pairing {
                 .min(expires_at_ms.saturating_add(RECOVERY_MARGIN_MS));
         }
         if new_expiry || newly_confirmed {
-            self.hosts.keep_attempt(pending)?;
+            self.hosts.update_attempt(pending)?;
             progress.send_replace(awaiting(pending));
         }
         Ok(())
@@ -1247,7 +1241,7 @@ impl Pairing {
         };
         // The record first: a device that stops between the two keeps both, and resuming then
         // reaches the host through the record rather than as a candidate it no longer is.
-        self.hosts.record(host.clone())?;
+        self.first_write(pending, &host)?;
         self.confirm_committed(Known::Told(Box::new(host)), pending, progress, None)
             .await
             .and_then(Confirmed::into_paired)
@@ -1287,9 +1281,12 @@ impl Pairing {
             Known::Derived => match self.candidate.derived_identity(pending.invitation_id) {
                 Ok(identity) => (pending.credentials(), identity),
                 Err(_) => {
-                    return Err(self.unknown(crate::shown!(
-                        "this device could not work out the identity it is committed under"
-                    )));
+                    return Err(self.unknown(
+                        pending,
+                        crate::shown!(
+                            "this device could not work out the identity it is committed under"
+                        ),
+                    ));
                 }
             },
         };
@@ -1323,7 +1320,7 @@ impl Pairing {
                     Err(LinkError::Refused(refusal))
                         if !refusal.code.retry_category().permits_automatic_retry() =>
                     {
-                        return Err(self.unknown(Shown::protocol(&refusal)));
+                        return Err(self.unknown(pending, Shown::protocol(&refusal)));
                     }
                     Err(error) => {
                         last = error.said();
@@ -1343,22 +1340,23 @@ impl Pairing {
                     .map_err(|error| LinkError::lost(error.said()))
             })
             .await;
-            let grant_id = match status.map(|answer| answer.status) {
-                Ok(PairStatus::Committed {
-                    device_id: committed,
-                    grant_id,
-                }) if committed == device_id => grant_id,
-                Ok(other) => {
-                    session.close();
-                    return Err(match known {
+            let grant_id =
+                match status.map(|answer| answer.status) {
+                    Ok(PairStatus::Committed {
+                        device_id: committed,
+                        grant_id,
+                    }) if committed == device_id => grant_id,
+                    Ok(other) => {
+                        session.close();
+                        return Err(match known {
                         Known::Told(_) => {
-                            let _ = self.hosts.clear_attempt();
+                            let _ = self.hosts.clear_attempt_of(&pending.key());
                             PairingFailure::new(
                                 FailureKind::HostMismatch,
                                 "the host does not report this device as the one it committed",
                             )
                         }
-                        Known::Derived => self.unknown(match other {
+                        Known::Derived => self.unknown(pending, match other {
                             PairStatus::Committed { .. } => {
                                 crate::shown!(
                                     "the host reported another device as the one it committed"
@@ -1367,13 +1365,13 @@ impl Pairing {
                             _ => crate::shown!("the host did not report this device as committed"),
                         }),
                     });
-                }
-                Err(error) => {
-                    session.close();
-                    last = error.said();
-                    continue;
-                }
-            };
+                    }
+                    Err(error) => {
+                        session.close();
+                        last = error.said();
+                        continue;
+                    }
+                };
             let mut host = match known {
                 Known::Told(host) => *host,
                 Known::Derived => {
@@ -1390,22 +1388,12 @@ impl Pairing {
                         paired_at_ms: self.clock.wall_clock_ms(),
                         device_key_revision: DeviceKeyRevision::new(1),
                     };
-                    // The first write of this arm: it records only while the attempt file still
-                    // names this invitation, so a newer pairing's attempt that finished first keeps
-                    // its record.
-                    match self
-                        .hosts
-                        .record_first(host.clone(), pending.invitation_id)?
-                    {
-                        FirstWrite::Recorded => {}
-                        FirstWrite::AttemptGone => {
-                            session.close();
-                            return Err(self.removed(pending));
-                        }
-                        FirstWrite::NewerAttempt => {
-                            session.close();
-                            return Err(Self::newer_pairing_started());
-                        }
+                    // The first write of this arm: it records only while the attempt file still is
+                    // this attempt's own, so a newer pairing's attempt that finished first keeps its
+                    // record.
+                    if let Err(failure) = self.first_write(pending, &host) {
+                        session.close();
+                        return Err(failure);
                     }
                     host
                 }
@@ -1452,7 +1440,7 @@ impl Pairing {
                 Naming::Replaced => return Err(self.paired_again(pending)),
                 Naming::Gone => return Err(self.removed(pending)),
             }
-            self.hosts.clear_attempt_of(pending.invitation_id)?;
+            self.hosts.clear_attempt_of(&pending.key())?;
             progress.send_replace(AttemptState::Paired {
                 host: HostView::of(&host),
             });
@@ -1463,7 +1451,7 @@ impl Pairing {
             Known::Derived => Ok(Confirmed::NotReached),
             Known::Told(_) => {
                 if self.left(pending).is_zero() {
-                    let _ = self.hosts.clear_attempt();
+                    let _ = self.hosts.clear_attempt_of(&pending.key());
                 }
                 Err(PairingFailure::new(
                     FailureKind::HostUnreachable,
@@ -1563,10 +1551,10 @@ impl Pairing {
     }
 
     /// Ends the attempt as one whose pairing is gone: the person removed it before it finished, and
-    /// no record of the host stands in its place. The attempt file is cleared only while it still
-    /// names this invitation.
+    /// no record of the host stands in its place. The attempt file is cleared only while it still is
+    /// this attempt's own.
     fn removed(&self, pending: &PendingAttempt) -> PairingFailure {
-        let _ = self.hosts.clear_attempt_of(pending.invitation_id);
+        let _ = self.hosts.clear_attempt_of(&pending.key());
         PairingFailure::new(
             FailureKind::PairingRemoved,
             "the pairing was removed before the attempt finished",
@@ -1575,17 +1563,17 @@ impl Pairing {
 
     /// Ends the attempt as one whose record a newer pairing of the same host replaced before it
     /// finished: the device is paired with the host, by the newer pairing. The attempt file is
-    /// cleared only while it still names this invitation.
+    /// cleared only while it still is this attempt's own.
     fn paired_again(&self, pending: &PendingAttempt) -> PairingFailure {
-        let _ = self.hosts.clear_attempt_of(pending.invitation_id);
+        let _ = self.hosts.clear_attempt_of(&pending.key());
         PairingFailure::new(
             FailureKind::PairedAgain,
             "a newer pairing of the host replaced this one before the attempt finished",
         )
     }
 
-    /// Ends the attempt as one that a newer pairing's attempt overtook: the attempt file names
-    /// another invitation, so it is left as it is, and nothing of this attempt was recorded.
+    /// Ends the attempt as one that a newer pairing's attempt overtook: the attempt file is another
+    /// attempt's, so it is left as it is, and nothing of this attempt was recorded.
     fn newer_pairing_started() -> PairingFailure {
         PairingFailure::new(
             FailureKind::NewerPairingStarted,
@@ -1593,9 +1581,25 @@ impl Pairing {
         )
     }
 
+    /// The first write of a completion, which makes its pairing exist: the host is recorded only
+    /// while the attempt file still is this attempt's own. An attempt that was ended in the
+    /// meantime ends as removed, and one that a newer pairing replaced ends as overtaken; neither
+    /// writes anything.
+    fn first_write(
+        &self,
+        pending: &PendingAttempt,
+        host: &PairedHost,
+    ) -> Result<(), PairingFailure> {
+        match self.hosts.record_first(host.clone(), pending.key())? {
+            FirstWrite::Recorded => Ok(()),
+            FirstWrite::AttemptGone => Err(self.removed(pending)),
+            FirstWrite::NewerAttempt => Err(Self::newer_pairing_started()),
+        }
+    }
+
     /// Ends the attempt as one whose outcome the device cannot know, having cleared it.
-    fn unknown(&self, why: Shown) -> PairingFailure {
-        let _ = self.hosts.clear_attempt();
+    fn unknown(&self, pending: &PendingAttempt, why: Shown) -> PairingFailure {
+        let _ = self.hosts.clear_attempt_of(&pending.key());
         PairingFailure::new(FailureKind::ApprovalUnknown, why)
     }
 }
@@ -3229,12 +3233,15 @@ mod tests {
     /// What the device keeps of the waiting attempt when a run starts.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Attempt {
-        /// Nothing is kept: the file was cleared, or never written.
+        /// Nothing is kept: the attempt was ended before the run began.
         Absent,
-        /// The attempt is kept in `attempt.json`, as it is while it waits.
+        /// The attempt is kept in `attempt.json`, as it is while it waits and as every flow finds
+        /// it, since the invitation's creation writes it first.
         Kept,
         /// A folder stands where the attempt is kept, so that the attempt cannot be cleared.
         Stuck,
+        /// Another invitation's attempt for the same host is kept, as a newer one leaves it.
+        Newer,
     }
 
     /// How a scripted run begins.
@@ -3920,6 +3927,10 @@ mod tests {
         /// What happens to the store when the first connection as the paired device is asked a
         /// method, before the host answers.
         meanwhile: Vec<(&'static str, Meanwhile)>,
+        /// The mode of the attempt the run goes on with.
+        mode: AttemptMode,
+        /// Whether the attempt already holds that the host answered with its verification value.
+        confirmed: bool,
     }
 
     impl Script {
@@ -3940,6 +3951,8 @@ mod tests {
                 again: None,
                 start: Start::Waiting,
                 meanwhile: Vec::new(),
+                mode: AttemptMode::Direct,
+                confirmed: true,
             }
         }
     }
@@ -4036,7 +4049,7 @@ mod tests {
                 ConnectionPeer::of(&opening.1).endpoint()
             });
         let pending = PendingAttempt {
-            mode: AttemptMode::Direct,
+            mode: script.mode,
             invitation_id: InvitationId::new(Uuid::from_bytes([4; 16])),
             host_device_id: DeviceId::new(Uuid::from_bytes([1; 16])),
             host_key_revision: DeviceKeyRevision::new(1),
@@ -4062,7 +4075,7 @@ mod tests {
                 organisation: kr_protocol::scalars::Nullable::null(),
             },
             verification_value: value,
-            value_confirmed: true,
+            value_confirmed: script.confirmed,
             expires_at_ms: Some(now_ms + 240_000),
             recover_until_ms: now_ms
                 + u64::try_from(script.deadline.as_millis()).expect("a short deadline"),
@@ -4113,6 +4126,13 @@ mod tests {
             Attempt::Stuck => {
                 std::fs::create_dir(watch.join("attempt.json")).expect("a folder in its place");
             }
+            Attempt::Newer => pairing
+                .hosts
+                .keep_attempt(&PendingAttempt {
+                    invitation_id: InvitationId::new(Uuid::from_bytes([9; 16])),
+                    ..pending.clone()
+                })
+                .expect("the newer attempt is kept"),
         }
         if let Some(before) = &script.file {
             let bytes = match before {
@@ -4177,10 +4197,9 @@ mod tests {
                         })
                         .expect("the host is recorded");
                 }
-                tokio::time::timeout(run, pairing.resume(&progress))
+                tokio::time::timeout(run, pairing.resume(pending, &progress))
                     .await
                     .ok()
-                    .flatten()
             }
         };
         let elapsed = start.elapsed();
@@ -4804,6 +4823,8 @@ mod tests {
                 again: None,
                 start: Start::Waiting,
                 meanwhile: Vec::new(),
+                mode: AttemptMode::Direct,
+                confirmed: true,
             },
             Duration::from_secs(120),
         )
@@ -5784,6 +5805,8 @@ mod tests {
                 again: None,
                 start: Start::Waiting,
                 meanwhile: Vec::new(),
+                mode: AttemptMode::Direct,
+                confirmed: true,
             },
             Duration::from_secs(120),
         )
@@ -5841,6 +5864,8 @@ mod tests {
                 again: None,
                 start: Start::Waiting,
                 meanwhile: Vec::new(),
+                mode: AttemptMode::Direct,
+                confirmed: true,
             },
             Duration::from_secs(120),
         )
@@ -6164,5 +6189,104 @@ mod tests {
             },
         };
         assert_eq!(format!("{paired:?}"), "Paired { .. }");
+    }
+
+    /// What a run whose attempt was ended or replaced left: how it ended, in what words, how many
+    /// hosts it recorded, and the invitation of the attempt that stands.
+    struct Left {
+        kind: Option<FailureKind>,
+        said: String,
+        hosts: usize,
+        attempt: Option<InvitationId>,
+    }
+
+    fn left_by(run: &Waited) -> Left {
+        Left {
+            kind: failure_kind(run),
+            said: format!("{:?}", run.outcome),
+            hosts: recorded(run).len(),
+            attempt: run
+                .hosts
+                .waiting_attempt()
+                .expect("the stored attempt is readable")
+                .map(|stored| stored.invitation_id),
+        }
+    }
+
+    /// The words a refusal carries and the invitation of the attempt that stands, for an attempt
+    /// that is `stored`: none, or a newer one.
+    fn refusal_for(stored: Attempt) -> (&'static str, Option<InvitationId>) {
+        match stored {
+            Attempt::Absent => ("no waiting attempt is stored", None),
+            _ => (
+                "another waiting attempt is stored",
+                Some(InvitationId::new(Uuid::from_bytes([9; 16]))),
+            ),
+        }
+    }
+
+    /// KR-REQ-13.12: every pairing flow records through the attempt check. The host's commitment
+    /// reaches the record as told (`committed`) and as derived, in both modes, and a run whose
+    /// attempt was ended writes no host and ends as one whose pairing is gone, and one whose
+    /// attempt another attempt replaced writes no host, ends as overtaken by a newer pairing, and
+    /// leaves the newer attempt as it was.
+    #[tokio::test(start_paused = true)]
+    async fn every_pairing_flow_records_through_the_attempt_check() {
+        for mode in [AttemptMode::Direct, AttemptMode::Code] {
+            for told in [true, false] {
+                for stored in [Attempt::Absent, Attempt::Newer] {
+                    let mut script = committing_script(told, true, published(7), None);
+                    script.mode = mode;
+                    script.attempt = stored;
+                    let left = left_by(&waited(script, Duration::from_secs(60)).await);
+                    let what = format!("{mode:?}, told {told}, {stored:?}");
+                    let (_, standing) = refusal_for(stored);
+                    let ended = match stored {
+                        Attempt::Absent => FailureKind::PairingRemoved,
+                        _ => FailureKind::NewerPairingStarted,
+                    };
+                    assert_eq!(left.kind, Some(ended), "{what}: {}", left.said);
+                    assert_eq!(left.hosts, 0, "{what}: no host is recorded");
+                    assert_eq!(
+                        left.attempt, standing,
+                        "{what}: the stored attempt is as it was"
+                    );
+                }
+            }
+        }
+    }
+
+    /// KR-REQ-13.12: the update that follows the host's first answer goes through the attempt check
+    /// too: an attempt that was ended or replaced is not written again, in both modes.
+    #[tokio::test(start_paused = true)]
+    async fn an_update_of_an_attempt_that_was_ended_or_replaced_writes_nothing() {
+        for mode in [AttemptMode::Direct, AttemptMode::Code] {
+            for stored in [Attempt::Absent, Attempt::Newer] {
+                let mut script = Script::waiting(Duration::from_secs(5), Duration::from_secs(1));
+                script.mode = mode;
+                script.confirmed = false;
+                script.attempt = stored;
+                let left = left_by(&waited(script, Duration::from_secs(60)).await);
+                let what = format!("{mode:?}, {stored:?}");
+                let (found, standing) = refusal_for(stored);
+                assert_eq!(
+                    left.kind,
+                    Some(FailureKind::DidNotFinish),
+                    "{what}: {}",
+                    left.said
+                );
+                assert!(left.said.contains(found), "{what}: {}", left.said);
+                assert!(
+                    !left.said.contains("ended on this device"),
+                    "{what}: the detail claims a local end: {}",
+                    left.said
+                );
+                assert_eq!(left.hosts, 0, "{what}: no host is recorded");
+                assert_eq!(
+                    left.attempt, standing,
+                    "{what}: the stored attempt is as it was"
+                );
+            }
+        }
     }
 }

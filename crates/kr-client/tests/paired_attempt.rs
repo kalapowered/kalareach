@@ -1,0 +1,416 @@
+//! A pairing attempt is written, recorded and cleared only through its own key: a task that goes on
+//! with an attempt that another invitation replaced, or that a forget ended, changes nothing.
+//!
+//! Every case that waits has a bound of its own: a hold is released by the case or by its own
+//! limit, and a thread the case starts is joined with a deadline.
+//!
+//! | Row | What proves it |
+//! | --- | --- |
+//! | KR-REQ-13.12 | every test here |
+
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use kr_client::pairing::failure::{FailureKind, PairingFailure};
+use kr_client::pairing::paired::{
+    AttemptMode, FirstWrite, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt,
+};
+use kr_crypto::keys::DeviceKeys;
+use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
+use kr_protocol::ids::{DeviceId, DeviceKeyRevision, GrantId, InvitationId};
+use kr_protocol::pairing::{NetworkConfig, ProposedGrant};
+use kr_protocol::rights::ActionRight;
+use kr_protocol::scalars::{CanonicalSet, Nullable, Uuid};
+
+/// How long a case waits for what must happen.
+const BOUND: Duration = Duration::from_secs(30);
+
+fn grant() -> ProposedGrant {
+    ProposedGrant {
+        parent_grant_id: Nullable::null(),
+        environment_selector: EnvironmentSelector::Any,
+        session_selector: SessionSelector::Any,
+        actions: [ActionRight::SessionView]
+            .into_iter()
+            .collect::<CanonicalSet<_>>(),
+        history: HistoryScope {
+            lower_bound_ms: Nullable::null(),
+            include_live_screen: true,
+            named_questions: CanonicalSet::new(),
+            named_approvals: CanonicalSet::new(),
+        },
+        expiry: GrantExpiry::Never,
+        organisation: Nullable::null(),
+    }
+}
+
+/// The host numbered `byte`, whose pairing gave this device the identity numbered `byte + 1`.
+fn host(byte: u8) -> PairedHost {
+    let keys = DeviceKeys::generate().expect("keys").public_keys();
+    PairedHost {
+        host_device_id: DeviceId::new(Uuid::from_bytes([byte; 16])),
+        host_key_revision: DeviceKeyRevision::new(1),
+        host_endpoint_id: keys.transport,
+        host_keys: keys,
+        network_config: NetworkConfig::empty(),
+        device_id: DeviceId::new(Uuid::from_bytes([byte + 1; 16])),
+        grant_id: GrantId::new(Uuid::from_bytes([byte + 2; 16])),
+        proposed_grant: grant(),
+        name: Some("a host".to_owned()),
+        paired_at_ms: 1_764_000_000_000,
+        device_key_revision: DeviceKeyRevision::new(1),
+    }
+}
+
+/// A waiting attempt in `mode` with `host` for the invitation numbered `invitation`.
+fn waiting(host: &PairedHost, invitation: u8, mode: AttemptMode) -> PendingAttempt {
+    PendingAttempt {
+        mode,
+        invitation_id: InvitationId::new(Uuid::from_bytes([invitation; 16])),
+        host_device_id: host.host_device_id,
+        host_key_revision: host.host_key_revision,
+        host_keys: host.host_keys,
+        host_endpoint_id: host.host_endpoint_id,
+        network_config: NetworkConfig::empty(),
+        proposed_grant: grant(),
+        verification_value: "f3c146fd".to_owned(),
+        value_confirmed: false,
+        expires_at_ms: None,
+        recover_until_ms: 1,
+        tries_left: None,
+    }
+}
+
+fn store() -> (tempfile::TempDir, PairedHosts) {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let records = PairedHosts::open(directory.path().join("pairing")).expect("a store");
+    (directory, records)
+}
+
+/// Runs `work` on a thread of its own, so a case can watch it from outside.
+fn on_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    result
+}
+
+/// What a thread answered, waiting no longer than the bound.
+fn finished<T>(result: &mpsc::Receiver<T>, what: &str) -> T {
+    result
+        .recv_timeout(BOUND)
+        .unwrap_or_else(|_| panic!("{what} did not finish within the bound"))
+}
+
+fn attempt_file(records: &PairedHosts) -> std::path::PathBuf {
+    records.directory().join("attempt.json")
+}
+
+fn listed(records: &PairedHosts) -> Vec<DeviceId> {
+    records
+        .list()
+        .expect("readable")
+        .into_iter()
+        .map(|held| held.host_device_id)
+        .collect()
+}
+
+/// How an act was answered: the failure's kind and its words, or that it was accepted.
+fn answered(outcome: Result<(), PairingFailure>) -> String {
+    match outcome {
+        Ok(()) => "accepted".to_owned(),
+        Err(failure) => format!("{:?}: {failure:?}", failure.kind),
+    }
+}
+
+/// How the first write of an attempt was answered: what it did, or the failure's kind and its words.
+fn first_answered(outcome: Result<FirstWrite, PairingFailure>) -> String {
+    match outcome {
+        Ok(done) => format!("{done:?}"),
+        Err(failure) => format!("{:?}: {failure:?}", failure.kind),
+    }
+}
+
+/// Whether `answer` is the refusal of an act on an attempt that is not the stored one: the existing
+/// kind that says the pairing did not finish, words that say what was found, and no claim that the
+/// pairing was ended on this device, which nothing here proves.
+fn is_refusal(answer: &str, found: &str) -> bool {
+    answer.starts_with(&format!("{:?}", FailureKind::DidNotFinish))
+        && answer.contains(found)
+        && !answer.contains("ended on this device")
+}
+
+/// KR-REQ-13.12: an older invitation's update, record and clear leave a newer attempt of the same
+/// host as it is, and write no record.
+#[test]
+fn kr_req_13_12_an_older_invitations_update_record_and_clear_leave_a_newer_attempt_of_the_same_host()
+ {
+    let (_directory, records) = store();
+    let paired = host(1);
+    let older = waiting(&paired, 1, AttemptMode::Code);
+    let newer = waiting(&paired, 2, AttemptMode::Code);
+    records
+        .keep_attempt(&older)
+        .expect("the older attempt is kept");
+    records
+        .keep_attempt(&newer)
+        .expect("the newer one replaces it");
+    let before = std::fs::read(attempt_file(&records)).expect("the newer attempt");
+
+    let mut advanced = older.clone();
+    advanced.value_confirmed = true;
+    let update = answered(records.update_attempt(&advanced));
+    assert!(
+        is_refusal(&update, "another waiting attempt"),
+        "the older update: {update}"
+    );
+    let record = first_answered(records.record_first(paired.clone(), older.key()));
+    assert_eq!(record, "NewerAttempt", "the older record");
+    records
+        .clear_attempt_of(&older.key())
+        .expect("a clear of another key does nothing and is not an error");
+
+    assert_eq!(
+        std::fs::read(attempt_file(&records)).expect("the newer attempt stands"),
+        before,
+        "the newer attempt is neither rewritten nor removed"
+    );
+    assert!(listed(&records).is_empty(), "no host was recorded");
+
+    // The newer attempt's own task goes on through its key.
+    let mut confirmed = newer.clone();
+    confirmed.value_confirmed = true;
+    records
+        .update_attempt(&confirmed)
+        .expect("its own update is written");
+    let own = first_answered(records.record_first(paired.clone(), newer.key()));
+    assert_eq!(own, "Recorded", "its own record is written");
+    assert_eq!(listed(&records), [paired.host_device_id]);
+    records
+        .clear_attempt_of(&newer.key())
+        .expect("its own clear");
+    assert!(!attempt_file(&records).exists(), "its own clear removes it");
+}
+
+/// KR-REQ-13.12: a task that was held before its write when a forget ended its attempt writes
+/// neither the attempt nor the host afterwards, and its clear removes nothing.
+#[test]
+fn kr_req_13_12_a_running_attempt_cannot_update_or_record_after_the_forget() {
+    for member in ["update", "record"] {
+        let (_directory, records) = store();
+        let records = Arc::new(records);
+        let paired = host(1);
+        let pending = waiting(&paired, 1, AttemptMode::Direct);
+        records.keep_attempt(&pending).expect("the attempt is kept");
+
+        let held = records.hold_before_attempt_write();
+        let write = on_thread({
+            let (records, pending, paired) =
+                (Arc::clone(&records), pending.clone(), paired.clone());
+            move || match member {
+                "update" => {
+                    let mut advanced = pending;
+                    advanced.value_confirmed = true;
+                    answered(records.update_attempt(&advanced))
+                }
+                _ => first_answered(records.record_first(paired, pending.key())),
+            }
+        });
+        assert!(
+            held.wait_reached(BOUND),
+            "{member}: the write reached its hold, before the lock"
+        );
+
+        let outcome = records
+            .forget_if(paired.host_device_id, paired.device_id)
+            .expect("the forget answers");
+        match outcome {
+            ForgetOutcome::Gone {
+                attempt_ended: Some(key),
+                ..
+            } => assert_eq!(
+                key,
+                pending.key(),
+                "{member}: the forget ended this attempt"
+            ),
+            _ => panic!("{member}: the forget ends the attempt of the host"),
+        }
+        held.release();
+
+        let late = finished(&write, "the held write");
+        if member == "update" {
+            assert!(
+                is_refusal(&late, "no waiting attempt"),
+                "{member}: the held write answered {late}"
+            );
+        } else {
+            assert_eq!(late, "AttemptGone", "{member}: the held write answered");
+        }
+        assert!(
+            !attempt_file(&records).exists(),
+            "{member}: the attempt is not written again"
+        );
+        assert!(
+            listed(&records).is_empty(),
+            "{member}: no record of the host is written"
+        );
+        records
+            .clear_attempt_of(&pending.key())
+            .expect("a clear of an attempt that is gone is not an error");
+    }
+}
+
+/// The stored attempt a case starts from: none, another attempt of the same host, or a file that
+/// cannot be read. Says what the first write and the update find of it.
+fn stored_as(records: &PairedHosts, paired: &PairedHost, stored: &str, mode: AttemptMode) {
+    match stored {
+        "none" => {}
+        "another" => records
+            .keep_attempt(&waiting(paired, 2, mode))
+            .expect("another attempt is kept"),
+        _ => std::fs::write(attempt_file(records), b"this is not an attempt")
+            .expect("a file that cannot be read"),
+    }
+}
+
+/// KR-REQ-13.12: the update of an attempt that is not the stored one is refused with the existing
+/// kind and a detail that says what was found, in both modes and for each state of the stored
+/// attempt, and writes nothing.
+#[test]
+fn kr_req_13_12_an_update_of_an_ended_attempt_refuses_with_the_kind_that_says_it_did_not_finish() {
+    for mode in [AttemptMode::Code, AttemptMode::Direct] {
+        for (stored, found) in [
+            ("none", "no waiting attempt"),
+            ("another", "another waiting attempt"),
+            ("unreadable", "cannot be read"),
+        ] {
+            let (_directory, records) = store();
+            let paired = host(1);
+            let mine = waiting(&paired, 1, mode);
+            stored_as(&records, &paired, stored, mode);
+            let before = std::fs::read(attempt_file(&records)).ok();
+            let what = format!("{mode:?}, stored {stored}");
+
+            let mut advanced = mine.clone();
+            advanced.value_confirmed = true;
+            let update = answered(records.update_attempt(&advanced));
+            assert!(is_refusal(&update, found), "{what}: update: {update}");
+            assert!(listed(&records).is_empty(), "{what}: no host is recorded");
+            assert_eq!(
+                std::fs::read(attempt_file(&records)).ok(),
+                before,
+                "{what}: the stored file is left as it was"
+            );
+        }
+    }
+}
+
+/// KR-REQ-13.12: the first write of an attempt that is not the stored one records nothing and says
+/// why: an attempt that is gone and one that a newer attempt replaced are answers, not failures,
+/// and a stored attempt that cannot be read fails the write as the store failed, naming the file.
+/// The stored file is left as it was in each.
+#[test]
+fn kr_req_13_12_the_first_write_of_an_ended_attempt_records_nothing_and_says_why() {
+    for mode in [AttemptMode::Code, AttemptMode::Direct] {
+        for stored in ["none", "another", "unreadable"] {
+            let (_directory, records) = store();
+            let paired = host(1);
+            let mine = waiting(&paired, 1, mode);
+            stored_as(&records, &paired, stored, mode);
+            let before = std::fs::read(attempt_file(&records)).ok();
+            let what = format!("{mode:?}, stored {stored}");
+
+            let answer = first_answered(records.record_first(paired.clone(), mine.key()));
+            match stored {
+                "none" => assert_eq!(answer, "AttemptGone", "{what}"),
+                "another" => assert_eq!(answer, "NewerAttempt", "{what}"),
+                _ => assert!(
+                    answer.starts_with(&format!("{:?}", FailureKind::StoreFailed))
+                        && answer.contains("attempt.json"),
+                    "{what}: {answer}"
+                ),
+            }
+            assert!(listed(&records).is_empty(), "{what}: no host is recorded");
+            assert_eq!(
+                std::fs::read(attempt_file(&records)).ok(),
+                before,
+                "{what}: the stored file is left as it was"
+            );
+        }
+    }
+}
+
+/// KR-REQ-13.12: an attempt that names another host is another attempt even when it answers the
+/// same invitation: its update is refused, its first write records nothing, and its clear leaves the
+/// stored file as it is.
+#[test]
+fn kr_req_13_12_an_attempt_of_another_host_is_another_attempt_for_the_same_invitation() {
+    for mode in [AttemptMode::Code, AttemptMode::Direct] {
+        let (_directory, records) = store();
+        let ours = host(1);
+        let theirs = host(4);
+        let mine = waiting(&ours, 1, mode);
+        let stored = waiting(&theirs, 1, mode);
+        assert_eq!(mine.invitation_id, stored.invitation_id);
+        records
+            .keep_attempt(&stored)
+            .expect("the other host's attempt");
+        let before = std::fs::read(attempt_file(&records)).expect("the stored attempt");
+        let what = format!("{mode:?}");
+
+        let mut advanced = mine.clone();
+        advanced.value_confirmed = true;
+        let update = answered(records.update_attempt(&advanced));
+        assert!(
+            is_refusal(&update, "another waiting attempt"),
+            "{what}: update: {update}"
+        );
+        let record = first_answered(records.record_first(ours.clone(), mine.key()));
+        assert_eq!(record, "NewerAttempt", "{what}: first write");
+        let clear = records.clear_attempt_of(&mine.key());
+        assert!(
+            clear.is_ok(),
+            "{what}: a clear of another key is not an error: {clear:?}"
+        );
+
+        assert_eq!(
+            std::fs::read(attempt_file(&records)).expect("the stored attempt stands"),
+            before,
+            "{what}: the other host's attempt is neither rewritten nor removed"
+        );
+        assert!(listed(&records).is_empty(), "{what}: no host is recorded");
+
+        // The stored attempt's own key goes through.
+        let own = records.clear_attempt_of(&stored.key());
+        assert!(own.is_ok(), "{what}: its own clear: {own:?}");
+        assert!(
+            !attempt_file(&records).exists(),
+            "{what}: its own clear removes it"
+        );
+    }
+}
+
+/// KR-REQ-13.12: a clear removes a file that cannot be read, as the clear before it did, and an
+/// absent file is not an error.
+#[test]
+fn kr_req_13_12_a_clear_removes_an_unreadable_attempt_file_and_an_absent_file_is_not_an_error() {
+    let (_directory, records) = store();
+    let key = waiting(&host(1), 1, AttemptMode::Code).key();
+
+    records.clear_attempt_of(&key).expect("an absent file");
+
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+    records.clear_attempt_of(&key).expect("an unreadable file");
+    assert!(!attempt_file(&records).exists(), "the garbage is removed");
+
+    let mut damaged = waiting(&host(1), 1, AttemptMode::Code);
+    damaged.value_confirmed = true;
+    records.keep_attempt(&damaged).expect("kept");
+    let bytes = std::fs::read(attempt_file(&records)).expect("the attempt");
+    std::fs::write(attempt_file(&records), &bytes[..bytes.len() / 2]).expect("a cut file");
+    assert!(records.waiting_attempt().is_err(), "it cannot be read");
+    records.clear_attempt_of(&key).expect("a cut file");
+    assert!(!attempt_file(&records).exists(), "the cut file is removed");
+}

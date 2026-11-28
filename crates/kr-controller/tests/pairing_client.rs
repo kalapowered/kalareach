@@ -242,6 +242,16 @@ fn running(
     })
 }
 
+/// Resumes the attempt the records hold, as a device does when it starts, or answers `None` when
+/// none waits.
+async fn resumed(
+    pairing: &Pairing,
+    progress: &watch::Sender<AttemptState>,
+) -> Option<Result<PairedHost, kr_client::pairing::failure::PairingFailure>> {
+    let attempt = pairing.hosts.waiting_attempt().ok().flatten()?;
+    Some(pairing.resume(attempt, progress).await)
+}
+
 /// Waits until an attempt shows the value both devices display, and returns it.
 async fn awaiting_value(shown: &mut watch::Receiver<AttemptState>) -> String {
     let state = tokio::time::timeout(
@@ -1314,7 +1324,7 @@ async fn a_resume_that_cannot_read_the_records_still_says_how_many_tries_are_lef
 
     let restarted = device.restarted(|link| Arc::new(link));
     let (progress, _shown) = watch::channel(AttemptState::Idle);
-    let failure = tokio::time::timeout(WATCHDOG, restarted.resume(&progress))
+    let failure = tokio::time::timeout(WATCHDOG, resumed(&restarted, &progress))
         .await
         .expect("the resumed attempt ends")
         .expect("an attempt was waiting")
@@ -1355,7 +1365,7 @@ async fn a_device_that_stopped_after_recording_its_host_resumes_through_the_reco
     let (link, making) = watching(|_| {});
     let restarted = device.restarted(making);
     let (progress, shown) = watch::channel(AttemptState::Idle);
-    let resumed = tokio::time::timeout(WATCHDOG, restarted.resume(&progress))
+    let resumed = tokio::time::timeout(WATCHDOG, resumed(&restarted, &progress))
         .await
         .expect("the resumed attempt ends")
         .expect("an attempt was waiting")
@@ -1412,7 +1422,7 @@ async fn an_expired_resume_keeps_the_host_and_asks_nothing() {
     let (link, making) = watching(|_| {});
     let restarted = device.restarted(making);
     let (progress, _shown) = watch::channel(AttemptState::Idle);
-    let failure = tokio::time::timeout(WATCHDOG, restarted.resume(&progress))
+    let failure = tokio::time::timeout(WATCHDOG, resumed(&restarted, &progress))
         .await
         .expect("the resumed attempt ends")
         .expect("an attempt was waiting")
@@ -1621,7 +1631,7 @@ async fn a_resumed_attempt_says_how_many_tries_are_left() {
     let (_, making) = watching(|link| link.severed.store(true, Ordering::SeqCst));
     let restarted = device.restarted(making);
     let (progress, _shown) = watch::channel(AttemptState::Idle);
-    let failure = tokio::time::timeout(WATCHDOG, restarted.resume(&progress))
+    let failure = tokio::time::timeout(WATCHDOG, resumed(&restarted, &progress))
         .await
         .expect("the resumed attempt ends")
         .expect("an attempt was waiting")
@@ -3136,7 +3146,7 @@ async fn a_resume_that_cannot_reach_the_host_does_not_know_whether_the_owner_dec
     let (progress, shown) = watch::channel(AttemptState::Idle);
     let resuming = tokio::spawn({
         let restarted = Arc::clone(&restarted);
-        async move { restarted.resume(&progress).await }
+        async move { resumed(&restarted, &progress).await }
     });
     until_dialled(&link).await;
     assert!(
@@ -3186,7 +3196,7 @@ async fn a_resume_whose_host_comes_back_inside_the_attempts_time_goes_on_and_is_
     let (progress, mut shown) = watch::channel(AttemptState::Idle);
     let resuming = tokio::spawn({
         let restarted = Arc::clone(&restarted);
-        async move { restarted.resume(&progress).await }
+        async move { resumed(&restarted, &progress).await }
     });
     until_dialled(&link).await;
     assert!(

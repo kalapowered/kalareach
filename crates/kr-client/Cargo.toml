@@ -104,5 +104,12 @@ tokio-rustls.workspace = true
 # The room's end of a rendezvous socket in the room socket's tests.
 tokio-websockets = { workspace = true, features = ["server"] }
 
+# The paired-host records' own cases write a record directly, through the member that only the
+# `testing` feature compiles in.
+[[test]]
+name = "paired_records"
+path = "tests/paired_records.rs"
+required-features = ["testing"]
+
 [lints]
 workspace = true

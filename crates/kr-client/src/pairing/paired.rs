@@ -274,12 +274,12 @@ struct AttemptFile {
 /// What the first write of a completion did, and why it wrote nothing when it did not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstWrite {
-    /// The waiting attempt names the completion's invitation, and the host is recorded.
+    /// The waiting attempt is the completion's own, and the host is recorded.
     Recorded,
     /// No waiting attempt is kept: nothing of this attempt stands.
     AttemptGone,
-    /// The waiting attempt names another invitation, which a newer pairing started: that pairing's
-    /// record and attempt file were left as they were.
+    /// The waiting attempt is another attempt, which a newer pairing started with another
+    /// invitation or another host: that pairing's record and attempt file were left as they were.
     NewerAttempt,
 }
 
@@ -295,7 +295,7 @@ pub enum Naming {
     Gone,
 }
 
-/// How the waiting attempt that is kept stands toward one invitation.
+/// How the waiting attempt that is kept stands toward one attempt key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AttemptStanding {
     Names,
@@ -437,13 +437,14 @@ impl PairedHosts {
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when the records cannot be read or written.
+    #[cfg(any(test, feature = "testing"))]
     pub fn record(&self, host: PairedHost) -> Result<(), PairingFailure> {
         let _writing = self.lock();
         self.record_locked(host)
     }
 
-    /// Records the paired host that the attempt of `invitation_id` made, replacing an earlier record
-    /// of the same host, only while the waiting attempt that is kept still names that invitation.
+    /// Records the paired host that the attempt `key` made, replacing an earlier record of the same
+    /// host, only while the waiting attempt that is kept still is that attempt.
     ///
     /// Another window's attempt that finished first records its own pairing and takes the attempt
     /// file, and this one must not replace that record. Says whether the host was recorded, and why
@@ -451,14 +452,17 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when the records or the attempt cannot be read or written.
+    /// Returns [`FailureKind::StoreFailed`] when the records or the attempt cannot be read or
+    /// written, and when the kept attempt cannot be read: nothing is recorded then.
     pub fn record_first(
         &self,
         host: PairedHost,
-        invitation_id: InvitationId,
+        key: AttemptKey,
     ) -> Result<FirstWrite, PairingFailure> {
+        #[cfg(any(test, feature = "testing"))]
+        seams::pass(&self.seams.before_attempt_write);
         let _writing = self.lock();
-        match self.attempt_standing(invitation_id)? {
+        match self.attempt_standing(&key)? {
             AttemptStanding::Names => {
                 self.record_locked(host)?;
                 Ok(FirstWrite::Recorded)
@@ -507,7 +511,7 @@ impl PairedHosts {
         Ok(Naming::Named)
     }
 
-    /// The write of [`Self::record`], with the lock held.
+    /// The write of a record that replaces an earlier one of the same host, with the lock held.
     fn record_locked(&self, host: PairedHost) -> Result<(), PairingFailure> {
         let mut hosts = self.list()?;
         hosts.retain(|existing| {
@@ -518,14 +522,17 @@ impl PairedHosts {
         self.write_hosts(hosts)
     }
 
-    /// How the waiting attempt that is kept stands toward `invitation_id`.
-    fn attempt_standing(
-        &self,
-        invitation_id: InvitationId,
-    ) -> Result<AttemptStanding, PairingFailure> {
+    /// How the waiting attempt that is kept stands toward the attempt `key`: the one test that every
+    /// write of an attempt, and the write that makes its pairing exist, is made on. It compares the
+    /// host as well as the invitation, so an attempt with another host is another attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FailureKind::StoreFailed`] when the kept attempt cannot be read.
+    fn attempt_standing(&self, key: &AttemptKey) -> Result<AttemptStanding, PairingFailure> {
         Ok(match self.waiting_attempt()? {
             None => AttemptStanding::Absent,
-            Some(attempt) if attempt.invitation_id == invitation_id => AttemptStanding::Names,
+            Some(stored) if stored.key() == *key => AttemptStanding::Names,
             Some(_) => AttemptStanding::NamesAnother,
         })
     }
@@ -570,13 +577,18 @@ impl PairedHosts {
         self.write_hosts(hosts)
     }
 
-    /// Keeps a waiting attempt, replacing any earlier one.
+    /// Keeps a waiting attempt, replacing any earlier one: the creation of an attempt. A task that
+    /// goes on with an attempt writes it through [`Self::update_attempt`] instead.
     ///
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when it cannot be written.
     pub fn keep_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
         let _writing = self.lock();
+        self.write_attempt(attempt)
+    }
+
+    fn write_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
         let bytes = serde_json::to_vec(&AttemptFile {
             version: FORMAT_VERSION,
             attempt: attempt.clone(),
@@ -588,6 +600,59 @@ impl PairedHosts {
             ))
         })?;
         self.write(ATTEMPT_FILE, &bytes)
+    }
+
+    /// Writes the waiting attempt `pending` only while the stored attempt is the one it names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FailureKind::DidNotFinish`] when no attempt, another attempt or an attempt that
+    /// cannot be read is stored, and [`FailureKind::StoreFailed`] when the write fails.
+    pub fn update_attempt(&self, pending: &PendingAttempt) -> Result<(), PairingFailure> {
+        #[cfg(any(test, feature = "testing"))]
+        seams::pass(&self.seams.before_attempt_write);
+        let _writing = self.lock();
+        self.require_stored(pending.key())?;
+        self.write_attempt(pending)
+    }
+
+    /// Removes the stored attempt unless it reads as another attempt's: one that names another host
+    /// or another invitation is left as it is. An attempt that is absent is not an error, and a
+    /// file that cannot be read is removed, as the clear before this one did: this is the one write
+    /// of an attempt that does not need proof that the file is the caller's own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
+    pub fn clear_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
+        #[cfg(any(test, feature = "testing"))]
+        seams::pass(&self.seams.before_attempt_write);
+        let _writing = self.lock();
+        if matches!(
+            self.attempt_standing(key),
+            Ok(AttemptStanding::NamesAnother)
+        ) {
+            return Ok(());
+        }
+        self.remove_attempt_file()
+    }
+
+    /// Says why a write of attempt `key` is refused, unless that attempt is the stored one.
+    fn require_stored(&self, key: AttemptKey) -> Result<(), PairingFailure> {
+        let detail = match self.attempt_standing(&key) {
+            Ok(AttemptStanding::Names) => return Ok(()),
+            Ok(AttemptStanding::NamesAnother) => {
+                crate::shown!("another waiting attempt is stored in place of this one")
+            }
+            Ok(AttemptStanding::Absent) => {
+                crate::shown!("no waiting attempt is stored for this one")
+            }
+            Err(failure) => crate::shown!(
+                "the stored waiting attempt cannot be read: {}",
+                failure.detail
+            ),
+        };
+        Err(PairingFailure::new(FailureKind::DidNotFinish, detail))
     }
 
     /// The waiting attempt, if one is kept.
@@ -629,25 +694,18 @@ impl PairedHosts {
     /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
     pub fn clear_attempt(&self) -> Result<(), PairingFailure> {
         let _writing = self.lock();
-        self.remove_attempt()
-    }
-
-    /// Forgets the waiting attempt only while it names `invitation_id`: the attempt file that
-    /// another window's attempt took the place of is left as it is. Nothing is written otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FailureKind::StoreFailed`] when the attempt cannot be read or removed.
-    pub fn clear_attempt_of(&self, invitation_id: InvitationId) -> Result<(), PairingFailure> {
-        let _writing = self.lock();
-        if self.attempt_standing(invitation_id)? != AttemptStanding::Names {
-            return Ok(());
-        }
-        self.remove_attempt()
+        self.remove_attempt_file()
     }
 
     /// The removal of the attempt file, whose name is fixed, with the lock held.
-    fn remove_attempt(&self) -> Result<(), PairingFailure> {
+    fn remove_attempt_file(&self) -> Result<(), PairingFailure> {
+        #[cfg(any(test, feature = "testing"))]
+        if seams::is_on(&self.seams.attempt_removal_fault) {
+            return Err(store_failed(crate::shown!(
+                "{}: a test made this removal fail",
+                Shown::within(&self.directory, ATTEMPT_FILE)
+            )));
+        }
         let path = self.directory.join(ATTEMPT_FILE);
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -1005,7 +1063,10 @@ mod seams {
     pub(super) struct Seams {
         /// In `act_if`, after the check held and before the act, with the writer lock held.
         pub(super) act_held: Mutex<Option<Gate>>,
-        /// In `forget_if`, where it removes a readable attempt.
+        /// In `update_attempt`, `record_first` and `clear_attempt_of`, before the lock.
+        pub(super) before_attempt_write: Mutex<Option<Gate>>,
+        /// In `forget_if`, where it removes a readable attempt, and in the removal that the
+        /// attempt's own clears make.
         pub(super) attempt_removal_fault: AtomicBool,
         /// In `write_hosts`, before the file is written.
         pub(super) hosts_write_fault: AtomicBool,
@@ -1056,8 +1117,15 @@ impl PairedHosts {
         seams::arm(&self.seams.act_held)
     }
 
-    /// Makes the removal of a readable attempt by [`Self::forget_if`] fail until the fault is
-    /// dropped.
+    /// Holds the next [`Self::update_attempt`], [`Self::record_first`] or
+    /// [`Self::clear_attempt_of`], before it takes the lock, until the hold is released.
+    #[must_use]
+    pub fn hold_before_attempt_write(&self) -> Held {
+        seams::arm(&self.seams.before_attempt_write)
+    }
+
+    /// Makes the removal of an attempt fail, by [`Self::forget_if`] and by the clears of the
+    /// attempt's own task, until the fault is dropped.
     #[must_use]
     pub fn fail_attempt_removal(&self) -> Fault<'_> {
         seams::fault(&self.seams.attempt_removal_fault)
@@ -1360,7 +1428,7 @@ mod tests {
         let paired = host(1, &[ActionRight::SessionView]);
         store.keep_attempt(&attempt_of(&paired, 4)).expect("kept");
         assert_eq!(
-            store.record_first(paired.clone(), InvitationId::new(Uuid::from_bytes([4; 16]))),
+            store.record_first(paired.clone(), attempt_of(&paired, 4).key()),
             Ok(FirstWrite::Recorded)
         );
         assert_eq!(store.list().expect("readable"), vec![paired]);
@@ -1376,7 +1444,7 @@ mod tests {
         let before = file_of(&store, HOSTS_FILE);
         let ours = host(1, &[ActionRight::SessionView]);
         assert_eq!(
-            store.record_first(ours, InvitationId::new(Uuid::from_bytes([4; 16]))),
+            store.record_first(ours, attempt_of(&newer, 4).key()),
             Ok(FirstWrite::NewerAttempt)
         );
         assert_eq!(file_of(&store, HOSTS_FILE), before);
@@ -1387,10 +1455,8 @@ mod tests {
     fn the_first_write_writes_nothing_when_no_attempt_is_kept() {
         let (_directory, store) = store_in_a_folder();
         let ours = host(1, &[ActionRight::SessionView]);
-        assert_eq!(
-            store.record_first(ours, InvitationId::new(Uuid::from_bytes([4; 16]))),
-            Ok(FirstWrite::AttemptGone)
-        );
+        let key = attempt_of(&ours, 4).key();
+        assert_eq!(store.record_first(ours, key), Ok(FirstWrite::AttemptGone));
         assert_eq!(file_of(&store, HOSTS_FILE), None);
     }
 
@@ -1401,7 +1467,7 @@ mod tests {
         let paired = host(1, &[ActionRight::SessionView]);
         store.keep_attempt(&attempt_of(&paired, 4)).expect("kept");
         store
-            .clear_attempt_of(InvitationId::new(Uuid::from_bytes([4; 16])))
+            .clear_attempt_of(&attempt_of(&paired, 4).key())
             .expect("cleared");
         assert_eq!(file_of(&store, ATTEMPT_FILE), None);
     }
@@ -1415,7 +1481,7 @@ mod tests {
         let before = file_of(&store, ATTEMPT_FILE);
         assert!(before.is_some());
         store
-            .clear_attempt_of(InvitationId::new(Uuid::from_bytes([4; 16])))
+            .clear_attempt_of(&attempt_of(&paired, 4).key())
             .expect("nothing to clear");
         assert_eq!(file_of(&store, ATTEMPT_FILE), before);
     }
