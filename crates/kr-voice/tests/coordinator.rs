@@ -6839,6 +6839,20 @@ fn confirm_at(compose_at: u64, text: &str, after_floor: i64) -> u64 {
     (compose_at + floor + 100).saturating_add_signed(after_floor)
 }
 
+/// Polls `future` once and gives its answer when it has one, so that a case can order two
+/// delegations' waits for the host by hand.
+async fn answered_if_ready<F: std::future::Future>(
+    mut future: std::pin::Pin<&mut F>,
+) -> Option<F::Output> {
+    std::future::poll_fn(|context| {
+        std::task::Poll::Ready(match std::future::Future::poll(future.as_mut(), context) {
+            std::task::Poll::Ready(output) => Some(output),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await
+}
+
 /// The text a delegation performed, or a failure that names what it was instead.
 fn performed(outcome: &VoiceDelegationOutcome) -> &str {
     match outcome {
@@ -7696,25 +7710,28 @@ async fn a_composition_answered_after_a_later_one_began_holds_nothing() {
         6_000,
         "tell session 1 to fix the tests",
     );
-    // The first waits for the host (it is polled first and takes the gate); the second begins and
-    // waits too; the first is answered while the second is still waiting; then the second is.
-    let (first_answer, second_answer) = tokio::join!(deliver(&fixture, &first, 2, NOW), async {
-        let release_second = fixture.submitter.holds_the_next_composition();
-        let (answer, ()) = tokio::join!(deliver(&fixture, &second, 3, NOW), async {
-            // Until the second has begun and asked the host: the draft's own, the first's and its.
-            for turn in 0.. {
-                if fixture.submitter.proposals().len() >= 3 {
-                    break;
-                }
-                assert!(turn < 1_000, "the second composition never asked the host");
-                tokio::task::yield_now().await;
-            }
-            release_first.send(()).expect("the first answer waits");
-            tokio::task::yield_now().await;
-            release_second.send(()).expect("the second answer waits");
-        });
-        answer
-    });
+    // The order is made by hand, one poll at a time, and not by a join's polling order (a join
+    // rotates which future it polls first, and one that answers the second before the first holds
+    // nothing for a stale generation to be wrong about): the first asks the host and waits; the
+    // second begins and waits too; the first is answered while the second is still waiting; then
+    // the second is.
+    let mut first_waits = std::pin::pin!(deliver(&fixture, &first, 2, NOW));
+    assert!(
+        answered_if_ready(first_waits.as_mut()).await.is_none(),
+        "the first composition waits for the host"
+    );
+    let release_second = fixture.submitter.holds_the_next_composition();
+    let mut second_waits = std::pin::pin!(deliver(&fixture, &second, 3, NOW));
+    assert!(
+        answered_if_ready(second_waits.as_mut()).await.is_none(),
+        "the second composition waits for the host"
+    );
+    // The draft's own composition, the first's and the second's.
+    assert_eq!(fixture.submitter.proposals().len(), 3);
+    release_first.send(()).expect("the first answer waits");
+    let first_answer = first_waits.await;
+    release_second.send(()).expect("the second answer waits");
+    let second_answer = second_waits.await;
     assert!(
         refused_with(&first_answer.outcome).1.contains("replaced"),
         "{:?}",
