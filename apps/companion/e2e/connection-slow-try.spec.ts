@@ -124,24 +124,28 @@ function outsideTheBar(page: Page): Promise<string[]> {
 }
 
 /** What moves around the connection line: the animations under its bar, and the transition each box on the way has. */
-function movement(line: Locator): Promise<{ animations: number; bar: string; line: string; words: string; dot: string }> {
+function movement(
+  line: Locator
+): Promise<{ animations: number; bar: string; line: string; row: string; words: string; dot: string }> {
   return line.evaluate((element) => {
     const transition = (of: Element): string => getComputedStyle(of).transitionDuration
     const bar = element.closest('.m-topbar, .topbar') as Element
-    // The desktop's line holds its words directly; the phone's holds them in the block after the dot.
-    const words = element.classList.contains('connection') ? element : (element.querySelector('.status-words') as Element)
+    // On both platforms the line holds a row (`.status-line`) of the dot and the block of words
+    // (`.status-words`), and the words are the block's own text, not the line's.
+    const row = element.querySelector('.status-line') as Element
     return {
       animations: bar.getAnimations({ subtree: true }).length,
       bar: transition(bar),
       line: transition(element),
-      words: transition(words),
-      dot: transition(element.querySelector('.status-dot') as Element)
+      row: transition(row),
+      words: transition(row.querySelector('.status-words') as Element),
+      dot: transition(row.querySelector('.status-dot') as Element)
     }
   })
 }
 
 /** Nothing moves: no animation runs, and no box has a transition. */
-const STILL = { animations: 0, bar: '0s', line: '0s', words: '0s', dot: '0s' }
+const STILL = { animations: 0, bar: '0s', line: '0s', row: '0s', words: '0s', dot: '0s' }
 
 test.describe("the phone's line, while a slow try is still running", () => {
   for (const [size, width] of SIZES.flatMap((each) => [320, 390].map((wide) => [each, wide] as const))) {
