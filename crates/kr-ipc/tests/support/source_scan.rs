@@ -245,7 +245,10 @@ pub struct Reading {
 
 /// Whether the tokens of a `cfg` condition hold only in a test build: `test`, or `all(..)` with
 /// `test` among its members. The words are compared as the lexer spells them, so a raw identifier
-/// `r#test` is no `test`.
+/// `r#test` is no `test`. Any other condition is not read as test-only, and the code stays product
+/// code: `any(..)` and `not(..)` can hold in a product build, a feature can be on in one, and
+/// `cfg_attr(p, cfg(test))` adds the test condition only where `p` holds, which this reading can
+/// not tell. The rule leaves out some conditions that do imply `test`, `not(not(test))` among them.
 fn only_in_test_builds(condition: TokenStream) -> bool {
     let trees: Vec<TokenTree> = condition.into_iter().collect();
     match trees.as_slice() {

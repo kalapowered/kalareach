@@ -36,9 +36,9 @@
 //!
 //! The limits, in one list. It reads names in source, so it does not see: a call that a dependency
 //! makes, or that a macro of a dependency expands to; a raw system call; a name made from parts, or
-//! brought in under another name (`use .. as ..`); a call through a function pointer or in
-//! parentheses; a bare `fork(` or `daemon(`, since the product has functions of those names of its
-//! own; a second caller of a wrapper (a row counts the calls inside the wrapper, not the calls of
+//! brought in under another name (`use .. as ..`); a call through a function pointer, in
+//! parentheses or with an empty turbofish (`setsid::<>()`); a bare `fork(` or `daemon(`, since the
+//! product has functions of those names of its own; a second caller of a wrapper (a row counts the calls inside the wrapper, not the calls of
 //! the wrapper); the order of calls, and WHEN each runs, which a person's read decides (a call in
 //! the child's closure that a condition skips, or in a closure inside it that nothing calls, still
 //! counts as in the child); a closure that is bound to a name before the `.pre_exec(` call and
@@ -47,7 +47,14 @@
 //! the workspace. It does not read anything under a member's own `tests`, `benches` or `examples`
 //! directory unless a module declaration of a read file names it, nor the members under the
 //! repository's `tests` directory, the stand-ins and test programs, which are not linked with the
-//! door.
+//! door. It trusts `test` to be off in a product build: a build that is given `--cfg test` (a flag,
+//! or a `rustc-cfg` line of a build script) compiles the code after `#[cfg(test)]` as product code,
+//! and this scan reads it as test code. A condition other than `test` and `all(test, ..)` is not
+//! read as test-only, and the code stays product code, the safe direction: `any(..)` holds in a
+//! product build when another member does, `not(..)` holds in one, a feature can be on in one, and
+//! `cfg_attr(p, cfg(test))` adds the test condition only where `p` holds, which this scan cannot
+//! tell. The narrow rule leaves out some conditions that do imply `test`, `not(not(test))` among
+//! them.
 
 #[path = "support/source_scan.rs"]
 mod source_scan;

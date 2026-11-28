@@ -3,13 +3,17 @@
 # caller's own group and session and sends a moment later; it holds only while no call here changes
 # them in between.
 #
-# Product source is the `src` directory of every member of the workspace that is not under `tests`:
-# the crates under `crates`, the companion application and its native platform and preview crates.
-# The door is linked directly into kr-automation, kr-changeset, kr-cli, kr-client, kr-controller,
-# kr-describe, kr-hook, kr-pairing, kr-plugin-host, kr-plugin-runtime, kr-plugin-service,
-# kr-project, kr-shell-integration, kr-transfer, kr-worker and the companion application, and
-# through them into the crates that depend on those; all of those sources are read. What the scan
-# does not see is named in one list in the header of own_group_calls.rs.
+# Product source is what Cargo's own list of the workspace gives: the directory of the root file of
+# each product target of every member that is not under `tests` (the crates under `crates`, the
+# companion application and its native platform and preview crates), each build script, and every
+# file that a module declaration of a read file names. The door is linked directly into
+# kr-automation, kr-changeset, kr-cli, kr-client, kr-controller, kr-describe, kr-hook, kr-pairing,
+# kr-plugin-host, kr-plugin-runtime, kr-plugin-service, kr-project, kr-shell-integration,
+# kr-transfer, kr-worker and the companion application, and through them into the crates that
+# depend on those; all of those sources are read for the calls below. The sends that the door
+# guards are read by signal_family.rs, in the source of kr-ipc only: no scan checks a send outside
+# kr-ipc, in product code or in test code. What the scans do not see is named in one list in the
+# header of own_group_calls.rs.
 #
 # Classes:
 #   own-at-start   changes the group or session of the process that makes the call, and runs as
@@ -24,8 +28,9 @@
 #
 # Items that only a test build compiles (after `#[cfg(test)]` or `#[cfg(all(test, ..))]`), and the
 # files that only such an item names, are read too: a test that changes its group or session
-# makes the same call. Each call in them has a test row, with its count and the reason `test code`.
-# A product row does not cover a call in test code, and a test row does not cover a product call.
+# makes the same call. Each call in them has a test row, with its count and the reason `test code`;
+# a test row has no class. A product row does not cover a call in test code, and a test row does
+# not cover a product call.
 #
 # kind | name | classes a site of it may have | what the call does
 kind | setsid | own-at-start,child-only | Makes the calling process the leader of a new session and a new group.

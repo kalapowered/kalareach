@@ -17,7 +17,15 @@
 //! in an item that only a test build compiles (`#[cfg(test)]`) is read too, since a test that
 //! sends a signal is a send: it is not one of the five, and each such call is listed in
 //! `TEST_CALLS` by file, function, name and count, as test code. A send through a handle
-//! (`pidfd_send_signal`) is not in the family: it is not a signal sent by a number.
+//! (`pidfd_send_signal`) is not in the family: it is not a signal sent by a number. A call with an
+//! empty turbofish (`killpg::<>(..)`) or in parentheses is not seen either.
+//!
+//! The scan reads each `.rs` file under `src` and follows no declaration, so a file that a `path`
+//! attribute or an `include!` call moves or adds, and a module that macro tokens declare, fail the
+//! case by the file's name. It trusts `test` to be off in a product build: a build that is given
+//! `--cfg test` (a flag, or a `rustc-cfg` line of a build script) compiles the code after
+//! `#[cfg(test)]` as product code, and this scan reads it as test code. It reads the source of this
+//! crate only: no scan checks a send outside it, in product code or in test code.
 
 #[path = "support/source_scan.rs"]
 mod source_scan;
@@ -389,8 +397,8 @@ fn a_test_attribute_marks_only_the_code_that_it_owns() {
 
 /// The pinned text passes, and each change that the case exists to refuse is refused: a zero that
 /// became a name, another number or a typed number, a signal argument, a sixth call anywhere else,
-/// a call that moved or was removed. A call that stands in a comment, in a string or in a test item
-/// is not counted.
+/// a call that moved or was removed. A call that stands in a comment or in a string is not counted;
+/// a call in a test item is counted apart, and is refused unless the list names it with its count.
 #[test]
 fn each_refusal_of_the_scan_is_shown_on_a_sample() {
     assert_eq!(sample(SEND, LEADER, &[]), Vec::<String>::new());
