@@ -623,7 +623,11 @@ impl Link {
                     // accepted means it held nothing of a call given up for the same binding, and
                     // there is nothing of that call to remove: removing it would remove this one.
                     self.abandoned.remove(&want.binding_id);
-                    self.registered.insert(want.binding_id, want.generation);
+                    // Read now, not with the rest of `want`: the instance may have reached another
+                    // execution of its source while the runtime held the registration, and what
+                    // the component holds belongs to the one it has now.
+                    let generation = generation_now(broker, want);
+                    self.registered.insert(want.binding_id, generation);
                     self.told_facts
                         .insert(want.binding_id, want.execution.clone());
                     self.refused.remove(&want.binding_id);
@@ -641,7 +645,7 @@ impl Link {
                         );
                     }
                     report(broker, want.binding_id, ComponentState::Registered, None);
-                    if !self.make_ready(broker, want, connection).await {
+                    if !self.make_ready(broker, want, generation, connection).await {
                         // The runtime was lost while the binding's state was restored.
                         let reason = self.last_reason.clone().unwrap_or_default();
                         for want in wants {
@@ -1027,11 +1031,14 @@ impl Link {
     /// requests nobody has interpreted are queued to be decoded by it. A binding that has not been
     /// ready before starts from the live point.
     ///
+    /// `generation` is the source generation of the binding's instance as it stands now that the
+    /// registration is made, which is not `want`'s when the instance moved while it was made, and
     /// `connection` is the one the registration was made on.
     async fn make_ready(
         &mut self,
         broker: &Weak<Broker>,
         want: &ComponentWant,
+        generation: u64,
         connection: u64,
     ) -> bool {
         let binding = want.binding_id;
@@ -1041,7 +1048,7 @@ impl Link {
         }
         let restorable = if self.lane.is_capturing() {
             self.lane
-                .restore_of(binding, want.package_digest, want.generation)
+                .restore_of(binding, want.package_digest, generation)
                 .ok()
         } else {
             None
@@ -1391,6 +1398,20 @@ fn report(
     if let Some(broker) = broker.upgrade() {
         broker.set_component_state(binding_id, state, reason);
     }
+}
+
+/// The source generation of a binding's instance as the broker has it now, or the one `want` read
+/// where the binding is not wanted any more.
+fn generation_now(broker: &Weak<Broker>, want: &ComponentWant) -> u64 {
+    broker
+        .upgrade()
+        .and_then(|broker| {
+            broker
+                .component_wants()
+                .into_iter()
+                .find(|current| current.binding_id == want.binding_id)
+        })
+        .map_or(want.generation, |current| current.generation)
 }
 
 /// Which code the runtime is asked to run: the package, its release, the generation of its
