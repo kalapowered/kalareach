@@ -383,7 +383,8 @@ jobs:
         env:
           # The tests that start a private sshd stand down with a printed reason where there is none,
           # which would let a runner without one pass them without running them. Here a missing
-          # sshd, ssh or ssh-keygen fails them.
+          # sshd, ssh or ssh-keygen fails them, and so does a host where sshd cannot give a session
+          # a terminal.
           KR_REQUIRE_SSHD: "1"
           # The checks that mount a user-space filesystem stand down with a printed reason where
           # this account cannot place one. Here a mount that cannot be placed fails them.

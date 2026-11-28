@@ -434,12 +434,13 @@ fn program(name: &str, requirement: &str) -> Option<std::path::PathBuf> {
 /// Why `sshd` cannot give a session a terminal on this host, or `None` where it can.
 ///
 /// For a session that asks for a terminal, `sshd` gives the new pseudo-terminal to the group `tty`,
-/// and ends the session when the host refuses that change. A host refuses it where the group is
-/// not one this account can give a file, as in a user namespace that maps only the account's own
-/// group: no `ssh -tt` session starts there, whatever a test does. This makes the same change on
-/// a pseudo-terminal of its own and reports what the host answers. It answers `None`, and leaves
-/// the test to find out, where the host has no group `tty`, cannot say, or already gives a new
-/// terminal that group.
+/// and ends the session when the host refuses that change, but for a read-only file system under a
+/// terminal that is already the account's (see [`refusal_of`]). A host refuses it where the group
+/// is not one this account can give a file, as in a user namespace that maps only the account's
+/// own group: no `ssh -tt` session starts there, whatever a test does. This makes the same change
+/// on a pseudo-terminal of its own and reports what the host answers. It answers `None`, and
+/// leaves the test to find out, where the host has no group `tty`, cannot say, already gives a new
+/// terminal that group, or answers in the way that `sshd` goes on after.
 fn sshd_cannot_give_a_terminal() -> Option<String> {
     use std::os::unix::ffi::OsStringExt as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -467,18 +468,108 @@ fn sshd_cannot_give_a_terminal() -> Option<String> {
     if made.gid() == group {
         return None;
     }
-    std::os::unix::fs::chown(&name, Some(made.uid()), Some(group))
-        .err()
-        .map(|refused| {
-            let why = if group_is_unmapped(group) {
-                "this user namespace does not map that group"
-            } else {
-                "the host refuses the change"
-            };
-            format!(
-                "sshd cannot give a new pseudo-terminal to the group tty (gid {group}): {why} ({refused})"
-            )
-        })
+    let account = rustix::process::geteuid().as_raw();
+    refusal_of(
+        std::os::unix::fs::chown(&name, Some(made.uid()), Some(group)),
+        group,
+        made.uid(),
+        account,
+    )
+}
+
+/// What `sshd` ends a session with when `change` is its change of a new pseudo-terminal's group to
+/// `group`: the refusal as text, or `None` where the change was made or `sshd` goes on after it.
+/// `owner` is the terminal's owner before the change and `account` the account the session is for.
+/// Every refusal ends the session but one: where the file system is read-only and the terminal is
+/// already the account's or root's, `sshd` goes on with the terminal as it is (`pty_setowner` in
+/// OpenSSH's `sshpty.c`).
+fn refusal_of(change: std::io::Result<()>, group: u32, owner: u32, account: u32) -> Option<String> {
+    let refused = change.err().filter(|refused| {
+        refused.kind() != std::io::ErrorKind::ReadOnlyFilesystem || (owner != account && owner != 0)
+    })?;
+    let why = if group_is_unmapped(group) {
+        "this user namespace does not map that group"
+    } else {
+        "the host refuses the change"
+    };
+    Some(format!(
+        "sshd cannot give a new pseudo-terminal to the group tty (gid {group}): {why} ({refused})"
+    ))
+}
+
+/// Says that the case on this thread stood down for `reason`, in one line on standard error:
+/// `stood down <case>: <reason>`, which the report reads as a skip of that case.
+///
+/// The test program does not capture a write made this way, so a plain run shows the line, and so
+/// does a run that shows the output of passing cases. A thread with no name, or the main thread, is
+/// `an unnamed case`, which the reader of the log refuses to tie to one case.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the line must reach the descriptor itself: the test program captures what the print macros write"
+)]
+fn stand_down(reason: &str) {
+    use std::io::Write as _;
+
+    let thread = std::thread::current();
+    let case = thread
+        .name()
+        .filter(|name| *name != "main")
+        .unwrap_or("an unnamed case");
+    // A notice that cannot be written changes nothing: the case still returns.
+    let _ = std::io::stderr()
+        .lock()
+        .write_all(format!("stood down {case}: {reason}\n").as_bytes());
+}
+
+/// The reason the fixture of the case below stands down for.
+const FIXTURE_REASON: &str = "the fixture has no sshd that can give it a terminal";
+
+/// What a child of the case below runs: a case that stands down, which only reports its own passing.
+#[test]
+#[ignore = "run by a child of the case that reads what it writes"]
+fn the_stood_down_fixture() {
+    stand_down(FIXTURE_REASON);
+}
+
+/// A case that stands down shows its reason, with its whole name, in a plain run, which does not
+/// show the output of passing cases.
+#[test]
+fn a_stood_down_case_shows_its_reason_in_a_plain_run() {
+    let program = std::env::current_exe().expect("this test program's path");
+    let run = kr_ipc::testing::account_launchd::run_fixture_as(
+        &program,
+        concat!(module_path!(), "::the_stood_down_fixture"),
+        &[],
+    );
+    assert!(run.passed, "{}", run.log);
+    let line = format!("stood down the_stood_down_fixture: {FIXTURE_REASON}\n");
+    assert_eq!(run.log.matches(&line).count(), 1, "{}", run.log);
+}
+
+/// `sshd` goes on after a read-only file system refuses the change where the terminal is already
+/// the account's or root's, and stops after any other refusal.
+#[test]
+fn sshd_goes_on_where_a_read_only_file_system_refuses_the_change_of_a_terminals_group() {
+    use rustix::io::Errno;
+
+    let account = 1000;
+    let change =
+        |errno: Errno, owner: u32| refusal_of(Err(std::io::Error::from(errno)), 5, owner, account);
+    assert_eq!(change(Errno::ROFS, account), None);
+    assert_eq!(change(Errno::ROFS, 0), None);
+    assert_eq!(refusal_of(Ok(()), 5, account, account), None);
+    for (errno, owner) in [
+        (Errno::ROFS, 1),
+        (Errno::INVAL, account),
+        (Errno::PERM, account),
+    ] {
+        let said = change(errno, owner);
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.contains("the group tty (gid 5)")),
+            "{errno} under owner {owner}: {said:?}"
+        );
+    }
 }
 
 /// Whether this process's user namespace leaves `group` out of its group map, so that no file can
@@ -841,7 +932,9 @@ impl Sshd {
                 std::env::var_os("KR_REQUIRE_SSHD").is_none(),
                 "KR_REQUIRE_SSHD is set and {refusal}"
             );
-            eprintln!("skipped: {refusal}, and this test reaches it with `ssh -tt`");
+            stand_down(&format!(
+                "{refusal}, and this test reaches it with `ssh -tt`"
+            ));
             return None;
         }
         let make = |name: &str| {
