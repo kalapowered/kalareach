@@ -648,3 +648,30 @@ fn the_reports_own_directory_comes_with_no_line_that_says_a_named_variable_is_no
         "the report does not say why it made no directory: {made}"
     );
 }
+
+/// A temporary folder with a line feed in its name makes a directory whose path the reader prints
+/// with a line feed in it, and the report cannot take that path from the reader's lines: what follows
+/// the last line feed names a folder that the reader did not make. The report says the reader's words
+/// and keeps no directory of its own.
+#[test]
+fn the_reports_own_directory_is_refused_where_the_temporary_folder_has_a_line_feed_in_its_name() {
+    let state = tempfile::tempdir_in("/tmp").expect("a state directory");
+    let folder = state.path().join("a\nb");
+    std::fs::create_dir_all(&folder).expect("a folder with a line feed in its name");
+    let body = format!(
+        "unset KR_TEST_ARTIFACTS_DIR\nexport TMPDIR='{}'\nread_evidence 2> /dev/null\n\
+         made=\"$(own_directory 2> \"$RUNNER_TEMP/said\")\"\nstatus=$?\n\
+         printf 'made=%s\\nstatus=%s\\n' \"$made\" \"$status\"\ncat \"$RUNNER_TEMP/said\"\n",
+        folder.display()
+    );
+    let (text, ok) = in_shell(state.path(), &body);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("made=\nstatus=1\n"),
+        "the report keeps a directory that the reader's lines cannot name: {text}"
+    );
+    assert!(
+        text.contains("this run keeps its evidence in ") && text.contains("holds a line feed"),
+        "the report does not say why it made no directory: {text}"
+    );
+}

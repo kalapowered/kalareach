@@ -163,6 +163,10 @@ echo
 # its evidence in the directory it made is kept out of this script's output: it would name the run
 # root as the place of the evidence and say that the variable is not set where the caller named
 # it. Where the caller named no directory, the line of the first read names the caller's.
+# The reader's words are one line and then the run root, so a line feed after the first one means
+# that the temporary folder's name holds one: what follows the last line feed would then name a
+# folder that the reader did not make, which this script would remove and make others by. That ends
+# the run too, in the reader's words and one of the script's own, before anything is removed or made.
 # Nothing is written outside the run root and the caller's directory.
 # shellcheck source=scripts/lib/artifacts-dir.sh
 . "$root/scripts/lib/artifacts-dir.sh"
@@ -172,6 +176,13 @@ made="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir 2>&1 && printf '%s' "$kr_a
   printf '%s\n' "$made" >&2
   exit 1
 }
+case "${made#*$'\n'}" in
+  *$'\n'*)
+    printf '%s\n' "$made" >&2
+    echo "performance: the temporary folder's name holds a line feed, so the run root cannot be told from the reader's words" >&2
+    exit 1
+    ;;
+esac
 run_root="${made##*$'\n'}"
 export TMPDIR="$run_root"
 run_evidence="$run_root/evidence"

@@ -315,6 +315,37 @@ fn a_temporary_folder_the_reader_refuses_ends_the_run_with_the_readers_words() {
     );
 }
 
+/// A temporary folder with a line feed in its name ends the run in the reader's words, before a build
+/// or a measurement starts. The reader makes the run root there and prints it with a line feed in it,
+/// and the script takes the run root from what the reader printed, after its last line feed: that
+/// would be a path that the reader did not make (`b/kr-test-artifacts.XXXXXX` for `a<LF>b`), which
+/// the script would then remove and make others by. The script starts with its current folder inside
+/// the case's own temporary folder.
+#[test]
+fn a_temporary_folder_with_a_line_feed_in_its_name_ends_the_run_with_the_readers_words() {
+    let temporary = tempfile::tempdir_in("/tmp").expect("a temporary folder");
+    let evidence = temporary.path().join("evidence");
+    std::fs::create_dir_all(&evidence).expect("the named directory");
+    let folder = temporary.path().join("a\nb");
+    std::fs::create_dir_all(&folder).expect("a folder with a line feed in its name");
+    let output = script(temporary.path(), Some(&evidence))
+        .env("TMPDIR", &folder)
+        .current_dir(temporary.path())
+        .output()
+        .expect("the script runs");
+    let words = String::from_utf8_lossy(&output.stderr);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !printed.contains("building the release profile"),
+        "the run went on past a run root with a line feed in it: {printed}\n{words}"
+    );
+    assert!(!output.status.success(), "{printed}\n{words}");
+    assert!(
+        words.contains("this run keeps its evidence in ") && words.contains("holds a line feed"),
+        "the script does not end with the reader's words and its own: {words}"
+    );
+}
+
 /// The reader says, where its variable is not set, that the run keeps its evidence in the directory it
 /// made. The script reads it with the variable not set to make the run root, so that line would name
 /// the run root as the evidence's place, and would say that a variable is not set that the run did

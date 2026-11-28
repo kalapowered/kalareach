@@ -98,13 +98,22 @@ read_evidence() {
 # named a value, which the reader refused and said so when it was read, the reader's line that the
 # variable is not set would be false, so it is left out; where the run named none, that line is
 # true and says where the directory is. A directory that the reader cannot make is said in the
-# reader's words, and the function fails.
+# reader's words, and the function fails. So does a directory whose path holds a line feed: the
+# reader's words are one line and then the path, and what follows a later line feed would name a
+# folder that the reader did not make.
 own_directory() {
     local made
     made="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir 2>&1 && printf '%s' "$kr_artifacts")" || {
         printf '%s\n' "$made" >&2
         return 1
     }
+    case "${made#*$'\n'}" in
+        *$'\n'*)
+            printf '%s\n' "$made" >&2
+            echo "disk-report: the temporary folder's name holds a line feed, so the directory cannot be told from the reader's words" >&2
+            return 1
+            ;;
+    esac
     [ "${KR_TEST_ARTIFACTS_DIR+set}" = set ] || printf '%s\n' "${made%$'\n'*}" >&2
     printf '%s' "${made##*$'\n'}"
 }
