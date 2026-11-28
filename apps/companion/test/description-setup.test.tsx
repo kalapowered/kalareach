@@ -15,7 +15,7 @@ import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort, Settled } from '../src/host/port'
-import { CONDITIONS_EVERY_MS, PROGRESS_EVERY_MS } from '../src/setup/descriptions'
+import { PROGRESS_EVERY_MS } from '../src/setup/descriptions'
 
 function open(port: HostPort, initialPlace: Place): RenderResult {
   return render(
@@ -505,6 +505,9 @@ describe('the setup card for session descriptions', () => {
       'Downloading, not confirmed'
     )
     expect(screen.queryByTestId('setup-model-cancel')?.textContent).toBe('Cancel the download')
+    // The figures are those of the last read: the answer that says the fetch still runs carries
+    // figures of its own (none arrived), and the card does not take them.
+    expect(screen.queryByTestId('setup-model-progress')?.textContent).toMatch(/^Last read: .*781 MB of/)
   })
 
   it('keeps a fetch not confirmed, with its control, when the answer to a press carries no result', async () => {
@@ -538,9 +541,10 @@ describe('the setup card for session descriptions', () => {
   })
 
   // The host's answer to a press covers the read that follows it and no other: once that read is
-  // answered, a later read that is refused leaves nothing read, as it does for any other state.
+  // answered, a read that is refused leaves nothing read, as it does for any other state. Nothing is
+  // followed here (descriptions are off), so the only reads are the two that the presses cause.
   it('says the setup could not be read when a read is refused after the one that followed a press was answered', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
     controls.changeDescriptionSetup({
       download: 'verified',
@@ -548,21 +552,35 @@ describe('the setup card for session descriptions', () => {
       can_cancel: false,
       enabled: false
     })
-    open(port, { view: 'setup' })
+    let answered = 0
+    const counting: HostPort = {
+      ...port,
+      descriptionSetup: () =>
+        port.descriptionSetup().then((setup) => {
+          answered += 1
+          return setup
+        })
+    }
+    open(counting, { view: 'setup' })
     await toHostStep()
-    await userEvent.click(await screen.findByRole('switch', { name: 'Describe my sessions' }))
+    await screen.findByRole('switch', { name: 'Keep going on battery power' })
+    const before = answered
+    await person.click(screen.getByRole('switch', { name: 'Keep going on battery power' }))
     await waitFor(() => {
-      expect(screen.getByRole('switch', { name: 'Describe my sessions' })).toHaveAttribute(
+      expect(screen.getByRole('switch', { name: 'Keep going on battery power' })).toHaveAttribute(
         'aria-checked',
         'true'
       )
     })
+    // The read that follows the press is answered before the host is lost.
+    await waitFor(() => {
+      expect(answered).toBeGreaterThan(before)
+    })
     act(() => {
       controls.setConnected(false)
     })
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(CONDITIONS_EVERY_MS)
-    })
+
+    await person.click(screen.getByRole('switch', { name: 'Keep going on battery power' }))
     await waitFor(() => {
       expect(screen.queryByTestId('setup-model-unread')).not.toBeNull()
     })
