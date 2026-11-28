@@ -649,10 +649,11 @@ export class PairedUploads {
   }
 
   /**
-   * Whether a file picked now waits for another. The phone hands native code one file at a time, from
-   * its read to the application's answer, whichever session's screen it was picked on: the read
-   * copies the file into memory, and two at once would hold both. A reset does not end the wait, since
-   * a read that began before it goes on.
+   * Whether a file picked now waits for another. The phone hands native code one file at a time,
+   * from its read to the application's answer, whichever session's screen it was picked on: the
+   * read copies the file into memory, and two at once would hold both. A reset ends the wait for
+   * the application's answer. A read or a host call that began before the reset still holds the
+   * next file until it ends.
    */
   get handing(): boolean {
     return this.#handing > 0

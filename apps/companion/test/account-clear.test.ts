@@ -175,8 +175,9 @@ describe('the files of an earlier sign-in at a change of the account', () => {
     await window.change(signedIn('bb'))
 
     expect(uploads.snapshot().size).toBe(0)
-    // A file that failed or was cancelled has no handle and is the earlier sign-in's: it goes too. A file
-    // of another host the window holds is not the organisation host's, and stays.
+    // A file that failed or was cancelled has no handle and names no host: it goes too, whichever
+    // host it was picked over. A file with the handle of another host is not the organisation
+    // host's, and stays.
     expect(drafts.draft(SESSION).attachments.map((each) => each.localId)).toEqual(['other-host'])
     expect(drafts.draft(SESSION).text).toBe('my own words')
     expect(said).toEqual([FILES_OF_EARLIER_SIGN_IN_REMOVED])

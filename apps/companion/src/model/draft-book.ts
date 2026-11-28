@@ -754,10 +754,13 @@ export class DraftBook {
   /**
    * Takes off every composer the files that came from this window's uploads to the host in
    * `environmentId`: the ones whose handle is that host's and the ones that have no handle because
-   * they are still going up, failed or were cancelled. A file of any other host stays. The text is left exactly as it is and nothing is discarded in the store of kept
-   * drafts; what is changed goes through `setDrafts`, so the stored drafts lose the handles too. A
-   * prompt sent before this and refused afterwards does not put those files back. Answers how many
-   * files were taken off.
+   * they are still going up, failed or were cancelled. A file with the handle of another host
+   * stays. A card with no handle names no host, so a failed card picked over another host goes
+   * too, such as a failed upload to the host on this computer: it holds no file, and a phone that
+   * kept it would show it as cancelled once the reset took its row away. The text is left exactly
+   * as it is and nothing is discarded in the store of kept drafts; what is changed goes through
+   * `setDrafts`, so the stored drafts lose the handles too. A prompt sent before this and refused
+   * afterwards does not put those files back. Answers how many files were taken off.
    */
   dropUploads(environmentId: string): number {
     let dropped = 0

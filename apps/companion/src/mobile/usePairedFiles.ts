@@ -224,8 +224,10 @@ export function usePairedFiles({
 
   // The phone hands native code one file at a time, from its read to the application's answer, on
   // every session's screen: the read copies the file into memory, and two files at once would hold
-  // both. A file picked while another is going says so, and is not read until its turn; the store
-  // keeps the order, so that it holds after the person leaves this screen.
+  // both. A reset ends the wait for the application's answer; a read or a host call that began
+  // before it still holds the next file until it ends. A file picked while another is going says
+  // so, and is not read until its turn; the store keeps the order, so that it holds after the
+  // person leaves this screen.
   const send = useCallback(
     (picked: Picked, file: File) => {
       const key = newKey()
