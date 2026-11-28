@@ -592,3 +592,59 @@ fn the_report_measures_the_evidence_directory_where_the_run_names_one() {
     let unnamed = report(None);
     assert!(!unnamed.contains("the test evidence"), "{unnamed}");
 }
+
+/// The report's own directory comes from the reader with the variable not set. Where the run named a
+/// value that the reader refused, which its read of that value said, the reader's line that the
+/// variable is not set would be false, so it is left out; where the run named none, that line is
+/// true and stays, since it says where the log is kept. A directory that the reader cannot make is
+/// said in its words, and the function fails.
+#[test]
+fn the_reports_own_directory_comes_with_no_line_that_says_a_named_variable_is_not_set() {
+    let state = tempfile::tempdir().expect("a state directory");
+    let temporary = state.path().join("tmp");
+    std::fs::create_dir_all(&temporary).expect("a temporary folder");
+    let temporary = temporary.display().to_string();
+    let own = |value: Option<&str>, folder: &str| {
+        let setting = match value {
+            Some(value) => format!("export KR_TEST_ARTIFACTS_DIR='{value}'\n"),
+            None => "unset KR_TEST_ARTIFACTS_DIR\n".to_owned(),
+        };
+        let body = format!(
+            "{setting}export TMPDIR='{folder}'\nread_evidence 2> /dev/null\n\
+             made=\"$(own_directory 2> \"$RUNNER_TEMP/said\")\"\nstatus=$?\n\
+             printf 'made=%s\\nstatus=%s\\n' \"$made\" \"$status\"\ncat \"$RUNNER_TEMP/said\"\n"
+        );
+        let (text, ok) = in_shell(state.path(), &body);
+        assert!(ok, "{text}");
+        text
+    };
+    let refused = own(Some("/usr/kr-evidence-the-reader-refuses"), &temporary);
+    assert!(refused.contains("status=0"), "{refused}");
+    assert!(
+        refused
+            .lines()
+            .any(|line| line.starts_with("made=/") && line.contains("/kr-test-artifacts.")),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("is not set"),
+        "the report says that the variable is not set, where the run named it: {refused}"
+    );
+    let none = own(None, &temporary);
+    assert!(none.contains("status=0"), "{none}");
+    assert_eq!(
+        none.matches("is not set: this run keeps its evidence in ")
+            .count(),
+        1,
+        "{none}"
+    );
+    let made = own(
+        Some("/usr/kr-evidence-the-reader-refuses"),
+        "a-folder-the-reader-refuses",
+    );
+    assert!(made.contains("status=1"), "{made}");
+    assert!(
+        made.contains("kr-artifacts: no directory of this run's own can be made"),
+        "the report does not say why it made no directory: {made}"
+    );
+}

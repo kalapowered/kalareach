@@ -278,6 +278,53 @@ fn a_temporary_folder_the_reader_refuses_ends_the_run_with_the_readers_words() {
     );
 }
 
+/// The reader says, where its variable is not set, that the run keeps its evidence in the directory it
+/// made. The script reads it with the variable not set to make the run root, so that line would name
+/// the run root as the evidence's place, and would say that a variable is not set that the run did
+/// name. The script keeps that line out of its output: a run that names its directory prints none,
+/// and a run that names none prints the one line that names the directory of its records.
+#[test]
+fn the_run_root_is_made_without_the_readers_line_about_the_evidence_directory() {
+    let temporary = tempfile::tempdir().expect("a temporary folder");
+    let evidence = temporary.path().join("evidence");
+    std::fs::create_dir_all(&evidence).expect("the named directory");
+    let named = performance(temporary.path(), Some(&evidence));
+    let words = String::from_utf8_lossy(&named.stderr);
+    assert!(
+        named.status.success(),
+        "{}\n{words}",
+        String::from_utf8_lossy(&named.stdout)
+    );
+    assert!(
+        !words.contains("is not set"),
+        "the script says that the variable is not set, where the run named it: {words}"
+    );
+    let unnamed = performance(temporary.path(), None);
+    let words = String::from_utf8_lossy(&unnamed.stderr);
+    assert!(
+        unnamed.status.success(),
+        "{}\n{words}",
+        String::from_utf8_lossy(&unnamed.stdout)
+    );
+    let places: Vec<&str> = words
+        .lines()
+        .filter_map(|line| {
+            line.split_once("this run keeps its evidence in ")
+                .map(|(_, place)| place)
+        })
+        .collect();
+    assert_eq!(
+        places.len(),
+        1,
+        "the script says once where the evidence is: {words}"
+    );
+    assert_eq!(
+        sections(&Path::new(places[0]).join("performance.md")),
+        4,
+        "the place that the script says is the place of the records: {words}"
+    );
+}
+
 /// A directory that the caller named under the caller's temporary folder, with a section in it
 /// already, gets the sections of the measurements after it.
 #[test]
