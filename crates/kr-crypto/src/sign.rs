@@ -5,7 +5,7 @@
 //! below take a domain and the elements it separates, build
 //! `CBOR([domain, element, ...])` through `kr-cbor`, and sign those bytes. The one other shape is
 //! `CBOR({domain: value})`, which the managed service signs for its service description and its
-//! release matrix, a service that a person runs signs for its own description, and
+//! release matrix, a service that a person runs can sign for its own description, and
 //! [`SigningTranscript::keyed`] builds. There is no way to sign a bare message with this module,
 //! because there is no correct use for one.
 

@@ -159,8 +159,8 @@ stricter one, and `fixtures/cbor/map-ordering.json` pins the case.
 A domain-separated signing input is `CBOR([domain, element, ...])`, encoded canonically. Every
 signature in the protocol covers this shape except two: the service description and the release
 matrix cover the map `CBOR({domain: value})`, whose one key is the domain. The managed service signs
-both, and a service that a person runs signs its own description. In both forms a signature covers
-the canonical encoding of a stated value under a stated domain, never bare bytes and never a
+both, and a service that a person runs can sign its own description. In both forms a signature
+covers the canonical encoding of a stated value under a stated domain, never bare bytes and never a
 diagnostic rendering. The client rebuilds the two keyed values member by member from the reply, and
 the description also from the origin it asked. A member outside them is not signed and never becomes
 part of what the client uses: the matrix's notes, its `serve` answer and the key published beside it
