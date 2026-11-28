@@ -4270,8 +4270,9 @@ async fn a_cleanup_holds_the_key_of_a_send_whose_copy_is_on_its_way(first_send: 
         desk.send(paired.clone(), second),
     )
     .await;
-    assert!(
-        refused.is_err(),
+    assert_eq!(
+        refused.err().map(|error| error.message),
+        Some(companion_tauri::open_transfers::KEY_IN_USE.to_owned()),
         "no second send is admitted under the key while the cleanup holds it"
     );
     let placed = (first_send == FirstSend::AfterCopy).then_some(first_bytes.clone());
@@ -4915,10 +4916,14 @@ async fn kr_req_13_12_a_stopped_sender_removes_no_file_of_the_upload_a_cleanup_h
         "the stopped sender left the entry to the cleanup"
     );
     assert_eq!(copies, 1, "the stopped sender left the copy to the cleanup");
-    let _ = tokio::time::timeout(WATCHDOG, send)
+    let answered = tokio::time::timeout(WATCHDOG, send)
         .await
         .expect("the send answers")
         .expect("the task ran");
+    assert!(
+        answered.is_err(),
+        "the send of an upload that a cleanup ended is not answered with a handle"
+    );
     settled(&desk).await;
     assert_eq!(
         entries_in(&folder(&phone)),
@@ -6082,8 +6087,12 @@ async fn kr_req_13_12_a_cancel_by_another_account_before_the_entry_is_kept_marks
     let first_line = testing::hold_at(key, Point::SenderStarting);
     let _letting_go = LetsGo(Arc::clone(&first_line));
     let bytes = pattern(3);
+    // A file kept by its path has no entry before its sender's first write (the entry of a send that
+    // keeps a copy is written before the copy is named): a cancel of another account then reaches
+    // the check of the held upload's owner and not the check of the entry's.
     let sending = {
-        let sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        let mut sent = request(&adopted, &bytes, Arc::new(Held::new(bytes.clone())), key);
+        sent.keeping = Keeping::Path(PathBuf::from("a-file-that-this-case-never-reads"));
         let (desk, earlier) = (Arc::clone(&desk), earlier.clone());
         tokio::spawn(async move { desk.send(earlier, sent).await })
     };
@@ -6091,12 +6100,10 @@ async fn kr_req_13_12_a_cancel_by_another_account_before_the_entry_is_kept_marks
         first_line.passed() >= 1
     })
     .await;
-    // The entry of a send that keeps a copy is written before the copy is named, so it is there
-    // when the sender starts; the sender has not yet written its own first line to it.
     assert_eq!(
         entries_in(&folder(&phone)),
-        1,
-        "the entry was written before the copy was named"
+        0,
+        "the sender has not yet kept an entry"
     );
 
     let cancelling = {
@@ -9169,11 +9176,20 @@ impl AtTheForgetsWork {
     }
 }
 
-/// A forget stops an admitted upload whose copy is on its way, and the send then ends by `end`. The
-/// forget has marked the upload kept before it waits for the copy, so the send's own end removes
-/// neither the entry nor the copy: both stand when the forget's work begins, and the work removes
-/// them. Returns the schedule at the moment the work has begun.
-async fn a_forget_at_the_sends_own_end(end: SendEnd) -> AtTheForgetsWork {
+/// The cleanup that keeps the pair of an upload that is held.
+#[derive(Clone, Copy)]
+enum Cleanup {
+    /// The person forgot the host the upload goes to.
+    Forget,
+    /// A later pairing of the same host replaced the upload's pairing.
+    Supersede,
+}
+
+/// A forget, or a replaced pairing, stops an admitted upload whose copy is on its way, and the send
+/// then ends by `end`. The cleanup has marked the upload kept before it waits for the copy, so the
+/// send's own end removes neither the entry nor the copy: both stand when the cleanup's work
+/// begins, and the work removes them. Returns the schedule at the moment the work has begun.
+async fn a_cleanup_at_the_sends_own_end(cleanup: Cleanup, end: SendEnd) -> AtTheForgetsWork {
     use testing::{Fault, Point};
 
     let adopted = Adopted::start(1).await;
@@ -9197,7 +9213,10 @@ async fn a_forget_at_the_sends_own_end(end: SendEnd) -> AtTheForgetsWork {
         tokio::spawn(async move { desk.send(paired, sent).await.is_err() })
     };
     passed(&staged, 1).await;
-    desk.forgotten(paired.device_id);
+    match cleanup {
+        Cleanup::Forget => desk.forgotten(paired.device_id),
+        Cleanup::Supersede => desk.host_reached(newer_pairing(&paired)),
+    }
     passed(&waiting, 1).await;
     staged.release();
     passed(&stopped, 1).await;
@@ -9221,7 +9240,7 @@ async fn a_forget_at_the_sends_own_end(end: SendEnd) -> AtTheForgetsWork {
 /// removes nothing of the pair the cleanup keeps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_start_is_refused() {
-    let work = a_forget_at_the_sends_own_end(SendEnd::Refused).await;
+    let work = a_cleanup_at_the_sends_own_end(Cleanup::Forget, SendEnd::Refused).await;
     assert_eq!(
         work.copy,
         Some(work.bytes.clone()),
@@ -9238,7 +9257,7 @@ async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_start_is_ref
 /// KR-REQ-13.12 (F7): the same when the write of the copy fails after the rename.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_copy_write_fails() {
-    let work = a_forget_at_the_sends_own_end(SendEnd::Flush).await;
+    let work = a_cleanup_at_the_sends_own_end(Cleanup::Forget, SendEnd::Flush).await;
     assert_eq!(
         work.copy,
         Some(work.bytes.clone()),
@@ -9255,7 +9274,7 @@ async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_copy_write_f
 /// KR-REQ-13.12 (F7): the same when the send's task panics.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_task_panics() {
-    let work = a_forget_at_the_sends_own_end(SendEnd::Panic).await;
+    let work = a_cleanup_at_the_sends_own_end(Cleanup::Forget, SendEnd::Panic).await;
     assert_eq!(
         work.copy,
         Some(work.bytes.clone()),
@@ -9265,6 +9284,24 @@ async fn kr_req_13_12_a_sends_own_end_leaves_the_kept_pair_when_its_task_panics(
     let after = work.finish().await;
     assert!(after.refused, "the stopped send is refused");
     assert_eq!(after.copies, 0, "the forget's work removed the copy");
+    assert_eq!(after.entries, 0, "and the entry");
+    assert!(after.ended, "and ended the upload");
+}
+
+/// KR-REQ-13.12 (F7): the same for the cleanup of a replaced pairing: a send whose start is refused
+/// removes nothing of the pair that the supersede keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_sends_own_end_leaves_the_pair_a_replaced_pairing_kept() {
+    let work = a_cleanup_at_the_sends_own_end(Cleanup::Supersede, SendEnd::Refused).await;
+    assert_eq!(
+        work.copy,
+        Some(work.bytes.clone()),
+        "the send's own end left the copy the replaced pairing's cleanup kept"
+    );
+    assert_eq!(work.entries, 1, "and its entry");
+    let after = work.finish().await;
+    assert!(after.refused, "the stopped send is refused");
+    assert_eq!(after.copies, 0, "the cleanup's work removed the copy");
     assert_eq!(after.entries, 0, "and the entry");
     assert!(after.ended, "and ended the upload");
 }
