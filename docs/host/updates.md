@@ -115,8 +115,11 @@ tar -xzf kalareach-aarch64-apple-darwin-0.2.0+4254aa6e62e5.tar.gz
 kalareach-aarch64-apple-darwin-0.2.0+4254aa6e62e5/bin/kr host install
 ```
 
-`kr host install` copies the release into a new store, checks it as an update checks one, makes it
-read-only and current, and says where its programs are: put `current/bin` on your search path.
+`kr host install` copies the release into a new store, checks it as an update checks one, except
+that a first installation has no earlier root to check against: the manifest has to be signed by
+the release keys that the release's own update channel root names, and a release that carries no
+root is taken on its own word. It then makes the release read-only and current, and says where its
+programs are: put `current/bin` on your search path.
 `--store <directory>` names another store. A store that already has a current release takes another
 release through `kr host update`, which hands its daemons over first. The search path and the
 shells' profiles are yours, or your installer's, to change.
