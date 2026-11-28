@@ -1015,7 +1015,7 @@ fn refused_in(text: &str) -> Vec<String> {
 /// The words of each list that the check refuses, as this program holds them. The check's own lists
 /// are compared with these, so that a word taken out of a list, or put in without a sample, fails
 /// the case that follows.
-const SEND_LIST: [&str; 25] = [
+const SEND_LIST: [&str; 29] = [
     "kill_process_group",
     "kill_current_process_group",
     "kill_process",
@@ -1041,6 +1041,10 @@ const SEND_LIST: [&str; 25] = [
     "SignalKillSigval",
     "SignalKillSigval_r",
     "start_kill",
+    "kill_on_drop",
+    "__syscall_SYS_kill",
+    "__syscall_SYS_tkill",
+    "TIOCSIG",
 ];
 const SYS_LIST: [&str; 6] = [
     "SYS_kill",
@@ -1167,6 +1171,7 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         sample("fn a() { syscall(SYS_getpid, 0); }", "syscall"),
         sample("fn a() { syscall(SYS_SEND, 0); }", "syscall"),
         sample("fn a() { syscall(libc::SYS_getpid + 1, 0); }", "syscall"),
+        sample("fn a() { syscall(libc::CLOCKS_PER_SEC, 0); }", "syscall"),
         sample(
             "fn a() { unsafe { (libc::r#syscall)(62 as libc::c_long, 1, 15); } }",
             "syscall",
@@ -1300,12 +1305,40 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
             "#[path = \"elsewhere.rs\"] mod x;",
             "a file that is not in the list: tests/elsewhere.rs",
         ),
+        // A `path` attribute that stands on no module does not hide the plain module after it.
+        sample(
+            "#[path = \"support/signal_text.rs\"] fn f() {} mod other;",
+            "a file that is not in the list: tests/other.rs",
+        ),
     ]);
     for (text, wanted) in &red {
         let words = refused_in(text);
         assert!(
             words.contains(wanted),
             "`{text}` is refused as `{wanted}`, not as {words:?}"
+        );
+    }
+    // A text that lexes and does not parse keeps every rule on its tokens and is refused as one
+    // more thing; a form that the reading can not place is refused by what it says.
+    let words = refused_in("fn a() { extern(1); }");
+    assert!(words.contains(&"extern".to_owned()), "{words:?}");
+    assert!(
+        words
+            .iter()
+            .any(|word| word.starts_with(source_scan::NOT_PARSED)),
+        "{words:?}"
+    );
+    for text in [
+        "#[path = \"support/signal_text.rs\"] fn f() {} mod other;",
+        "fn a() { m! { mod hidden; } }",
+        "#[cfg_attr(unix, path = \"support/signal_text.rs\")] mod x;",
+    ] {
+        let words = refused_in(text);
+        assert!(
+            words
+                .iter()
+                .any(|word| word.starts_with(signal_text::NOT_PLACED)),
+            "`{text}`: {words:?}"
         );
     }
     let mut green = vec![
@@ -1317,6 +1350,7 @@ fn d31_each_form_the_text_check_refuses_is_shown_on_a_sample() {
         // Allowed on purpose (the check's header lists them): they signal only the caller.
         "fn a() { std::process::abort(); }".to_owned(),
         "fn a() { libc::alarm(1); libc::pthread_cancel(thread); }".to_owned(),
+        "fn a() { libc::setitimer(libc::ITIMER_REAL, &value, std::ptr::null_mut()); }".to_owned(),
         "fn a() { let s = \"the 'owner' installs the plugin\"; }".to_owned(),
         format!("fn a() {{ let s = r\"{hex}\"; }}"),
         // An escape that makes no command word is read and passes.

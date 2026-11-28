@@ -13,7 +13,10 @@
 //! decoded, so an escape or a line join makes the word it makes; a doc comment is the attribute
 //! `#[doc = ".."]`, whose text is not read as a command. A text that does not lex, a leading shebang
 //! line or dash line, and a literal of a kind that the reading does not know are refused: nothing
-//! is skipped. Every file that this check reads is a file of the recorder program, so a listed name
+//! is skipped. A text that lexes and does not parse as a Rust file is refused too, and the rules
+//! still read its tokens. The files that the module declarations name (a `path` attribute, or a
+//! plain `mod x;`) come from the parsed file, and so does the refusal of a `path` attribute that
+//! stands on no module. Every file that this check reads is a file of the recorder program, so a listed name
 //! is refused as a word anywhere in it, whether a call follows or not.
 //!
 //! The limits, in one list. A text that holds one of these passes the check, so the proof that the
@@ -33,8 +36,12 @@
 //! - a send function that no list holds. The send words come from a read of the declarations of
 //!   the locked libraries (libc 0.2.189 for every platform it declares, rustix 1.1.6 and tokio
 //!   1.53.3), by the names that hold the plain send word, `sigqueue`, `raise`, `send_signal` or
-//!   `sigsend`. A later version of a library, or another library, can declare one that the
-//!   lists do not hold;
+//!   `sigsend`. The names `kill_on_drop` (a child that is ended when its handle drops), the two
+//!   sends of the WebAssembly system interface (`__syscall_SYS_kill` and `__syscall_SYS_tkill`)
+//!   and the terminal request `TIOCSIG` are listed beside them. A program of this crate can name
+//!   only the standard library and what the crate's manifest lists, and the crate does not
+//!   depend on `nix`, so that library is not in the audit. A later version of a library, or
+//!   another library, can declare a send that the lists do not hold;
 //! - a function that the check allows on purpose because it signals only the caller or sends no
 //!   signal itself: `abort`, `alarm`, `setitimer` and `pthread_cancel`;
 //! - a form that a newer version of the language or of the lexer reads in another way than the
@@ -44,6 +51,9 @@
 use std::sync::OnceLock;
 
 use crate::source_scan::{self, Kind, Token};
+
+/// The start of what the check says of a form that the parse of a file can not place.
+pub const NOT_PLACED: &str = "a form that the reading can not place";
 
 /// The files of the recorder program, by their path from the crate's root: the program, and the
 /// three files it includes (this check, the reader of tokens that it uses, and the containment
@@ -60,7 +70,7 @@ pub const RECORDER_FILES: [&str; 4] = [
 /// of the platform or the end function of a child, and the held send of the identity module. The
 /// names come from the declarations of the locked libraries; the header lists what that read
 /// does not reach.
-pub const SEND_WORDS: [&str; 25] = [
+pub const SEND_WORDS: [&str; 29] = [
     "kill_process_group",
     "kill_current_process_group",
     "kill_process",
@@ -86,6 +96,10 @@ pub const SEND_WORDS: [&str; 25] = [
     "SignalKillSigval",
     "SignalKillSigval_r",
     "start_kill",
+    "kill_on_drop",
+    "__syscall_SYS_kill",
+    "__syscall_SYS_tkill",
+    "TIOCSIG",
 ];
 
 /// The system call numbers of a signal send.
@@ -323,7 +337,6 @@ fn recorder_words(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
 fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
     let commands = command_words();
     let mut depth = 0_usize;
-    let mut path_named = false;
     for at in 0..tokens.len() {
         match &tokens[at].kind {
             Kind::Punct('{') => depth += 1,
@@ -426,12 +439,6 @@ fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
                     // The name that a foreign declaration links to, written as a string.
                     refuse(found, file, tokens, at, format!("a link name: {linked}"));
                 }
-                if name == "path"
-                    && let Some(relative) = (open + 1..end).find_map(|inner| literal(tokens, inner))
-                {
-                    path_named = true;
-                    reference(file, relative, tokens[open].line, found);
-                }
             }
             Kind::Word(name) => {
                 let bang = punct(tokens, at + 1) == Some('!');
@@ -471,24 +478,40 @@ fn unreadable_forms(file: &str, tokens: &[Token], found: &mut Vec<Found>) {
                 if name == "mod"
                     && let Some(module) = word(tokens, at + 1)
                     && punct(tokens, at + 2) == Some(';')
+                    && depth > 0
                 {
-                    if depth > 0 {
-                        refuse(
-                            found,
-                            file,
-                            tokens,
-                            at,
-                            format!("a module inside a block: {module}"),
-                        );
-                    }
-                    if !path_named {
-                        reference(file, &format!("{module}.rs"), tokens[at].line, found);
-                    }
-                    path_named = false;
+                    refuse(
+                        found,
+                        file,
+                        tokens,
+                        at,
+                        format!("a module inside a block: {module}"),
+                    );
                 }
             }
             Kind::Punct(_) => {}
         }
+    }
+}
+
+/// The files that the module declarations of `file` name, from its parse: the literal of a `path`
+/// attribute, or `name.rs` beside `file` for a plain module. A form that the parse can not place (a
+/// module in tokens that are not parsed, a `path` attribute that stands on no module) is refused as
+/// it is, since the file it names can not be told.
+fn declared_files(file: &str, reading: &source_scan::Reading, found: &mut Vec<Found>) {
+    for refusal in &reading.refusals {
+        found.push(Found {
+            file: file.to_owned(),
+            line: 0,
+            word: format!("{NOT_PLACED}: {refusal}"),
+        });
+    }
+    for declaration in &reading.modules {
+        let relative = declaration
+            .path
+            .clone()
+            .unwrap_or_else(|| format!("{}.rs", declaration.name));
+        reference(file, &relative, declaration.line, found);
     }
 }
 
@@ -533,6 +556,16 @@ fn scan_recorder(texts: &[(&str, &str)]) -> Vec<Found> {
         rule_words(file, &tokens, &mut found);
         recorder_words(file, &tokens, &mut found);
         unreadable_forms(file, &tokens, &mut found);
+        // The tokens keep every rule above whether the text parses or not; a text that lexes and
+        // does not parse is one more refusal, and its declarations are not read.
+        match source_scan::read_file(text) {
+            Ok(reading) => declared_files(file, &reading, &mut found),
+            Err(reason) => found.push(Found {
+                file: (*file).to_owned(),
+                line: 0,
+                word: reason,
+            }),
+        }
     }
     for (index, (file, _)) in texts.iter().enumerate() {
         if !RECORDER_FILES.contains(file) {
