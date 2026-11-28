@@ -945,6 +945,11 @@ pub struct AttentionSourcesRequest {
     pub approvals_after: U64,
     /// The last host event the store has read, or nought for none.
     pub host_events_after: U64,
+    /// The last receipt outbox position the store has read, or nought for none.
+    ///
+    /// It is also the acknowledgement: the worker records it as the position the store has passed,
+    /// never moves the record backwards, and writes nothing for a position past the outbox's head.
+    pub receipts_after: U64,
     /// The most records the page carries from each source, bounded by
     /// [`MAX_ATTENTION_SOURCE_RECORDS`].
     pub max_records: U64,
@@ -1128,6 +1133,75 @@ pub struct AttentionApprovalSlice {
     pub records: Vec<AttentionApprovalRecord>,
 }
 
+/// A run of receipt outbox positions that no longer exist or cannot be read, as a range `[from, to)`.
+///
+/// `to` is the first position past the run that the worker examined and could read, or the one
+/// after the outbox's head when the run reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttentionReceiptRange {
+    /// The first position of the run.
+    pub from: U64,
+    /// The position after the run.
+    pub to: U64,
+}
+
+/// One receipt outbox row that tells of an action's result, as the attention store reads it.
+///
+/// Only a transition into `unknown` and one out of it, to `applied` or `refused`, travels as a
+/// record; the other states move the slice's position and nothing else. A record carries no error
+/// message, no intent, no payload digest and no result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttentionReceiptRecord {
+    /// Its place in the session's receipt outbox.
+    pub cursor: U64,
+    /// The immutable identity of the row, the same each time the row is read.
+    pub event_id: crate::scalars::Uuid,
+    /// The actor whose action it was.
+    pub actor_id: ActorId,
+    /// The action.
+    pub action_id: crate::ids::ActionId,
+    /// Which occurrence of the action the row belongs to: the position of the `accepted` event that
+    /// began it in the journal's own order of events. An identity that a client uses again after
+    /// the journal let go of its receipt is a later occurrence with a different number.
+    pub occurrence: U64,
+    /// The state the receipt moved to: `unknown`, `applied` or `refused`.
+    pub state: crate::receipt::ReceiptState,
+    /// The method of the action, for `unknown`, and null for `applied` and `refused`.
+    pub method: Nullable<crate::method::MethodName>,
+    /// The version of the method, for `unknown`, and null for `applied` and `refused`.
+    pub method_version: Nullable<crate::method::MethodVersion>,
+    /// Whether the row is `unknown` for an action that came through a channel and ended there, which
+    /// the worker settles on its own and which raises nothing.
+    pub channel_end: bool,
+    /// When this transition was recorded.
+    pub recorded_at_ms: TimestampMs,
+}
+
+/// The receipt outbox's part of a page: where it stands, what the store was owed and could not be
+/// given, and the records after the cursor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttentionReceiptSlice {
+    /// The highest position the outbox has ever allocated, or nought for none. A position the
+    /// outbox no longer holds is still counted.
+    pub head: U64,
+    /// The position the page certifies: everything up to it was examined and is either a record in
+    /// this page, a row that tells of no result, or in `missing`. Never past `head`, and never past
+    /// a record the page left out.
+    pub through: U64,
+    /// The position the worker has recorded as passed, as it stands once the request's own record
+    /// of it is made. A value above the request's `receipts_after` means the store went behind the
+    /// journal.
+    pub recorded: U64,
+    /// The first run of positions the store was owed and the worker cannot give: rows that expired
+    /// or were removed, and rows whose evidence is gone. Null when there is none before `through`.
+    pub missing: Nullable<AttentionReceiptRange>,
+    /// The records after the cursor, oldest first, up to `through` and the page's bounds.
+    pub records: Vec<AttentionReceiptRecord>,
+}
+
 /// A page of one session's attention source records.
 ///
 /// It is read in order: the moment first, then each source's head and its records after the
@@ -1149,6 +1223,10 @@ pub struct AttentionSourcePage {
     pub approvals: AttentionApprovalSlice,
     /// The host events.
     pub host_events: AttentionHostSlice,
+    /// The receipt outbox, or null when the page has none: a worker of a release that keeps no such
+    /// source, or one that could not record the acknowledgement the request carried. A slice with
+    /// no records is present and empty.
+    pub receipts: Nullable<AttentionReceiptSlice>,
     /// The session's privacy generation the page's text was decided under, or null when the
     /// session holds no privacy record, and then no record carries text.
     pub privacy_generation: Nullable<U64>,
@@ -1365,6 +1443,92 @@ mod tests {
         assert!(json.contains("\"change_set\""));
         let back: ReviewSubject = serde_json::from_str(&json).expect("a review subject decodes");
         assert_eq!(back, subject);
+    }
+
+    fn a_receipt_record() -> AttentionReceiptRecord {
+        AttentionReceiptRecord {
+            cursor: U64::new(7),
+            event_id: crate::scalars::Uuid::from_bytes([3; 16]),
+            actor_id: ActorId::new("local:501").expect("an actor"),
+            action_id: crate::ids::ActionId::new(crate::scalars::Uuid::from_bytes([4; 16])),
+            occurrence: U64::new(5),
+            state: crate::receipt::ReceiptState::Unknown,
+            method: Nullable::some(
+                crate::method::MethodName::new("session.read").expect("a method name"),
+            ),
+            method_version: Nullable::some(crate::method::MethodVersion(1)),
+            channel_end: false,
+            recorded_at_ms: TimestampMs::new(1_000),
+        }
+    }
+
+    /// KR-REQ-24.20: the receipt slice, its range and its record go through their JSON form and
+    /// come back as they were.
+    #[test]
+    fn a_receipt_slice_round_trips_through_its_json_form() {
+        let slice = AttentionReceiptSlice {
+            head: U64::new(9),
+            through: U64::new(7),
+            recorded: U64::new(4),
+            missing: Nullable::some(AttentionReceiptRange {
+                from: U64::new(2),
+                to: U64::new(4),
+            }),
+            records: vec![a_receipt_record()],
+        };
+        let json = serde_json::to_string(&slice).expect("a slice encodes");
+        assert!(json.contains("\"channel_end\":false"), "{json}");
+        let back: AttentionReceiptSlice = serde_json::from_str(&json).expect("a slice decodes");
+        assert_eq!(back, slice);
+    }
+
+    /// KR-REQ-24.20: a record that does not say whether it is a channel end is refused, and so is
+    /// one that carries a member the type does not have.
+    #[test]
+    fn a_receipt_record_without_channel_end_or_with_an_unknown_member_is_refused() {
+        let whole = serde_json::to_value(a_receipt_record()).expect("a record encodes");
+        assert!(serde_json::from_value::<AttentionReceiptRecord>(whole.clone()).is_ok());
+
+        let mut without = whole.clone();
+        without
+            .as_object_mut()
+            .expect("an object")
+            .remove("channel_end");
+        assert!(serde_json::from_value::<AttentionReceiptRecord>(without).is_err());
+
+        let mut without = whole.clone();
+        without
+            .as_object_mut()
+            .expect("an object")
+            .remove("occurrence");
+        assert!(serde_json::from_value::<AttentionReceiptRecord>(without).is_err());
+
+        let mut with = whole;
+        with.as_object_mut()
+            .expect("an object")
+            .insert("error_message".to_owned(), serde_json::json!("no"));
+        assert!(serde_json::from_value::<AttentionReceiptRecord>(with).is_err());
+    }
+
+    /// KR-REQ-24.20: the request names the receipt cursor and the page names the slice, each as a
+    /// required member, as the three cursors and three slices before them are.
+    #[test]
+    fn the_request_and_the_page_require_their_receipt_members() {
+        let required = |schema: schemars::Schema| -> Vec<String> {
+            serde_json::to_value(schema).expect("a schema is a value")["required"]
+                .as_array()
+                .expect("required members")
+                .iter()
+                .map(|name| name.as_str().expect("a name").to_owned())
+                .collect()
+        };
+        assert!(
+            required(schemars::schema_for!(AttentionSourcesRequest))
+                .contains(&"receipts_after".to_owned())
+        );
+        assert!(
+            required(schemars::schema_for!(AttentionSourcePage)).contains(&"receipts".to_owned())
+        );
     }
 
     #[test]

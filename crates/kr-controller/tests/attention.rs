@@ -5178,6 +5178,7 @@ mod session_work {
                 questions_after: U64::new(0),
                 approvals_after: U64::new(0),
                 host_events_after: U64::new(0),
+                receipts_after: U64::new(0),
                 max_records: U64::new(50),
                 wait_ms: U64::new(0),
                 fingerprint_key: kr_protocol::scalars::SecretBytes32::from_bytes([5; 32]),

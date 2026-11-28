@@ -417,6 +417,7 @@ fn approvals_page(
             questions_after: kr_protocol::scalars::U64::ZERO,
             approvals_after: kr_protocol::scalars::U64::new(after),
             host_events_after: kr_protocol::scalars::U64::ZERO,
+            receipts_after: kr_protocol::scalars::U64::ZERO,
             max_records: kr_protocol::scalars::U64::new(limit),
             wait_ms: kr_protocol::scalars::U64::ZERO,
             fingerprint_key: kr_protocol::scalars::SecretBytes32::from_bytes([1; 32]),

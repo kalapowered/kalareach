@@ -408,6 +408,46 @@ impl RetainedLevel {
     }
 }
 
+/// A request for a page of a session's attention sources is written for a worker of the retained
+/// level without the receipt cursor, which that level's reader refuses as a member it does not
+/// know, and read from it as a request that has read no receipt.
+fn leave_out_the_receipt_cursor(value: &mut CanonicalValue) -> Result<(), String> {
+    remove_member(value, "receipts_after");
+    Ok(())
+}
+
+fn say_no_receipt_was_read(value: &mut CanonicalValue) -> Result<(), String> {
+    insert_member(
+        value,
+        "receipts_after",
+        CanonicalValue::integer(0).map_err(|error| error.to_string())?,
+    )
+}
+
+/// A page of a worker of the retained level has no receipt slice, which this build reads as a page
+/// whose receipts are absent; a page written for that level leaves the slice out.
+fn leave_out_the_receipts(value: &mut CanonicalValue) -> Result<(), String> {
+    remove_member(value, "receipts");
+    Ok(())
+}
+
+fn say_no_receipts(value: &mut CanonicalValue) -> Result<(), String> {
+    insert_member(value, "receipts", CanonicalValue::Null)
+}
+
+/// The frame of a request for a page, as this build writes it and as the retained level has it.
+const ATTENTION_REQUEST_CURRENT: &[u8] =
+    include_bytes!("../retained/0.78/golden/attention-sources-request.current.cbor");
+const ATTENTION_REQUEST_RETAINED: &[u8] =
+    include_bytes!("../retained/0.78/golden/attention-sources-request.retained.cbor");
+
+/// The frame of a page with no receipt slice, as this build reads it and as the retained level has
+/// it.
+const ATTENTION_PAGE_CURRENT: &[u8] =
+    include_bytes!("../retained/0.78/golden/attention-source-page.current.cbor");
+const ATTENTION_PAGE_RETAINED: &[u8] =
+    include_bytes!("../retained/0.78/golden/attention-source-page.retained.cbor");
+
 /// The levels this release retains, in the order of [`RETAINED_WORKER_LEVELS`].
 ///
 /// The retained level's surface differs from this build's by what the entries cover.
@@ -416,7 +456,26 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
     include_str!("../retained/0.78/surface.schema.json"),
     include_str!("../retained/0.78/RELEASE"),
     include_str!("../retained/0.78/PLUGIN_HOST"),
-    &[],
+    &[
+        Declared {
+            at: "AttentionSourcesRequest.receipts_after",
+            write: leave_out_the_receipt_cursor,
+            read: say_no_receipt_was_read,
+            golden: &[Golden {
+                current: ATTENTION_REQUEST_CURRENT,
+                retained: ATTENTION_REQUEST_RETAINED,
+            }],
+        },
+        Declared {
+            at: "AttentionSourcePage.receipts",
+            write: leave_out_the_receipts,
+            read: say_no_receipts,
+            golden: &[Golden {
+                current: ATTENTION_PAGE_CURRENT,
+                retained: ATTENTION_PAGE_RETAINED,
+            }],
+        },
+    ],
     &[
         Compatible {
             at: "ControlEvent#key:input_credit",

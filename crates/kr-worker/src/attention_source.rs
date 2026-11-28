@@ -173,6 +173,7 @@ pub fn page(
             head: U64::new(host_events_head),
             records: Vec::new(),
         },
+        receipts: Nullable::null(),
         privacy_generation: Nullable(privacy.map(|privacy| U64::new(privacy.generation))),
         // The journal does not hold the output; a live worker fills this in from its session.
         output_floor: Nullable::null(),

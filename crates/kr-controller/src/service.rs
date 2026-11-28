@@ -2280,6 +2280,10 @@ mod a_descriptor_beside_a_closure;
 #[cfg(test)]
 mod a_publication_that_outlives_its_request;
 
+/// What a link to a worker of the retained level carries for the attention sources.
+#[cfg(test)]
+mod a_link_to_a_worker_of_the_retained_level;
+
 /// What this daemon tells a session worker about its host's local owner, and when.
 #[cfg(test)]
 mod a_worker_the_host_tells;

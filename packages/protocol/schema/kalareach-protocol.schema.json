@@ -4184,6 +4184,142 @@
       ],
       "type": "object"
     },
+    "AttentionReceiptRange": {
+      "additionalProperties": false,
+      "description": "A run of receipt outbox positions that no longer exist or cannot be read, as a range `[from, to)`.\n\n`to` is the first position past the run that the worker examined and could read, or the one\nafter the outbox's head when the run reaches it.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/U64",
+          "description": "The first position of the run."
+        },
+        "to": {
+          "$ref": "#/$defs/U64",
+          "description": "The position after the run."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "AttentionReceiptRecord": {
+      "additionalProperties": false,
+      "description": "One receipt outbox row that tells of an action's result, as the attention store reads it.\n\nOnly a transition into `unknown` and one out of it, to `applied` or `refused`, travels as a\nrecord; the other states move the slice's position and nothing else. A record carries no error\nmessage, no intent, no payload digest and no result.",
+      "properties": {
+        "action_id": {
+          "$ref": "#/$defs/ActionId",
+          "description": "The action."
+        },
+        "actor_id": {
+          "$ref": "#/$defs/ActorId",
+          "description": "The actor whose action it was."
+        },
+        "channel_end": {
+          "description": "Whether the row is `unknown` for an action that came through a channel and ended there, which\nthe worker settles on its own and which raises nothing.",
+          "type": "boolean"
+        },
+        "cursor": {
+          "$ref": "#/$defs/U64",
+          "description": "Its place in the session's receipt outbox."
+        },
+        "event_id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The immutable identity of the row, the same each time the row is read."
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MethodName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The method of the action, for `unknown`, and null for `applied` and `refused`."
+        },
+        "method_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MethodVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The version of the method, for `unknown`, and null for `applied` and `refused`."
+        },
+        "occurrence": {
+          "$ref": "#/$defs/U64",
+          "description": "Which occurrence of the action the row belongs to: the position of the `accepted` event that\nbegan it in the journal's own order of events. An identity that a client uses again after\nthe journal let go of its receipt is a later occurrence with a different number."
+        },
+        "recorded_at_ms": {
+          "$ref": "#/$defs/TimestampMs",
+          "description": "When this transition was recorded."
+        },
+        "state": {
+          "$ref": "#/$defs/ReceiptState",
+          "description": "The state the receipt moved to: `unknown`, `applied` or `refused`."
+        }
+      },
+      "required": [
+        "cursor",
+        "event_id",
+        "actor_id",
+        "action_id",
+        "occurrence",
+        "state",
+        "method",
+        "method_version",
+        "channel_end",
+        "recorded_at_ms"
+      ],
+      "type": "object"
+    },
+    "AttentionReceiptSlice": {
+      "additionalProperties": false,
+      "description": "The receipt outbox's part of a page: where it stands, what the store was owed and could not be\ngiven, and the records after the cursor.",
+      "properties": {
+        "head": {
+          "$ref": "#/$defs/U64",
+          "description": "The highest position the outbox has ever allocated, or nought for none. A position the\noutbox no longer holds is still counted."
+        },
+        "missing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttentionReceiptRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The first run of positions the store was owed and the worker cannot give: rows that expired\nor were removed, and rows whose evidence is gone. Null when there is none before `through`."
+        },
+        "recorded": {
+          "$ref": "#/$defs/U64",
+          "description": "The position the worker has recorded as passed, as it stands once the request's own record\nof it is made. A value above the request's `receipts_after` means the store went behind the\njournal."
+        },
+        "records": {
+          "description": "The records after the cursor, oldest first, up to `through` and the page's bounds.",
+          "items": {
+            "$ref": "#/$defs/AttentionReceiptRecord"
+          },
+          "type": "array"
+        },
+        "through": {
+          "$ref": "#/$defs/U64",
+          "description": "The position the page certifies: everything up to it was examined and is either a record in\nthis page, a row that tells of no result, or in `missing`. Never past `head`, and never past\na record the page left out."
+        }
+      },
+      "required": [
+        "head",
+        "through",
+        "recorded",
+        "missing",
+        "records"
+      ],
+      "type": "object"
+    },
     "AttentionRecordRef": {
       "additionalProperties": false,
       "description": "One record a text request names.",
@@ -4396,6 +4532,17 @@
           "$ref": "#/$defs/AttentionQuestionSlice",
           "description": "The question ledger."
         },
+        "receipts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttentionReceiptSlice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The receipt outbox, or null when the page has none: a worker of a release that keeps no such\nsource, or one that could not record the acknowledgement the request carried. A slice with\nno records is present and empty."
+        },
         "request_id": {
           "$ref": "#/$defs/RequestId",
           "description": "The request this answers."
@@ -4407,6 +4554,7 @@
         "questions",
         "approvals",
         "host_events",
+        "receipts",
         "privacy_generation",
         "output_floor"
       ],
@@ -4436,6 +4584,10 @@
           "$ref": "#/$defs/U64",
           "description": "The last question transition the store has read, or nought for none."
         },
+        "receipts_after": {
+          "$ref": "#/$defs/U64",
+          "description": "The last receipt outbox position the store has read, or nought for none.\n\nIt is also the acknowledgement: the worker records it as the position the store has passed,\nnever moves the record backwards, and writes nothing for a position past the outbox's head."
+        },
         "recorded_generation": {
           "anyOf": [
             {
@@ -4461,6 +4613,7 @@
         "questions_after",
         "approvals_after",
         "host_events_after",
+        "receipts_after",
         "max_records",
         "wait_ms",
         "fingerprint_key",
@@ -46841,6 +46994,15 @@
     },
     "attention_read_result": {
       "$ref": "#/$defs/AttentionReadResult"
+    },
+    "attention_receipt_range": {
+      "$ref": "#/$defs/AttentionReceiptRange"
+    },
+    "attention_receipt_record": {
+      "$ref": "#/$defs/AttentionReceiptRecord"
+    },
+    "attention_receipt_slice": {
+      "$ref": "#/$defs/AttentionReceiptSlice"
     },
     "attention_record_ref": {
       "$ref": "#/$defs/AttentionRecordRef"

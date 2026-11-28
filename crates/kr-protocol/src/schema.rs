@@ -40,11 +40,12 @@ use crate::attention::{
     AttentionBarrierAcknowledged, AttentionGap, AttentionHostRecord, AttentionHostSlice,
     AttentionItem, AttentionItemRevision, AttentionQuestionRecord, AttentionQuestionSlice,
     AttentionQuietHoursParams, AttentionQuietHoursResult, AttentionReadParams, AttentionReadResult,
-    AttentionRecordRef, AttentionRecordText, AttentionSourcePage, AttentionSourcesRequest,
-    AttentionTextAnswer, AttentionTextRequest, ChangeSummary, LogViewState, QuietHours,
-    RetainedLogView, ReviewAcknowledgeParams, ReviewAcknowledgeResult, ReviewReadParams,
-    ReviewReadResult, ReviewState, ReviewSubject, SemanticChange, VisitAcknowledgeParams,
-    VisitAcknowledgeResult, VisitChangedParams, VisitChangedResult,
+    AttentionReceiptRange, AttentionReceiptRecord, AttentionReceiptSlice, AttentionRecordRef,
+    AttentionRecordText, AttentionSourcePage, AttentionSourcesRequest, AttentionTextAnswer,
+    AttentionTextRequest, ChangeSummary, LogViewState, QuietHours, RetainedLogView,
+    ReviewAcknowledgeParams, ReviewAcknowledgeResult, ReviewReadParams, ReviewReadResult,
+    ReviewState, ReviewSubject, SemanticChange, VisitAcknowledgeParams, VisitAcknowledgeResult,
+    VisitChangedParams, VisitChangedResult,
 };
 use crate::authority::MethodEntry;
 use crate::automation::{
@@ -383,6 +384,9 @@ pub fn protocol_schema() -> Value {
         "attention_quiet_hours_result" => AttentionQuietHoursResult,
         "attention_read_params" => AttentionReadParams,
         "attention_read_result" => AttentionReadResult,
+        "attention_receipt_range" => AttentionReceiptRange,
+        "attention_receipt_record" => AttentionReceiptRecord,
+        "attention_receipt_slice" => AttentionReceiptSlice,
         "attention_record_ref" => AttentionRecordRef,
         "attention_record_text" => AttentionRecordText,
         "attention_source_page" => AttentionSourcePage,

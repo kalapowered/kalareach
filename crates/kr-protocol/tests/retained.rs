@@ -685,6 +685,139 @@ fn a_kept_answer_reads_under_the_retained_level_as_it_reads_under_this_one() {
     }
 }
 
+/// A request for a page of a session's attention sources, as the daemon sends it to a worker of
+/// this build when it has read no receipt: the retained level reads a request as one that has read
+/// none, so this is the request its pair can name both ways.
+fn a_request_for_a_page() -> ControlFrame {
+    ControlFrame::AttentionSources(kr_protocol::attention::AttentionSourcesRequest {
+        request_id: kr_protocol::ids::RequestId::new(4),
+        questions_after: U64::new(1),
+        approvals_after: U64::new(2),
+        host_events_after: U64::new(3),
+        receipts_after: U64::new(0),
+        max_records: U64::new(64),
+        wait_ms: U64::new(0),
+        fingerprint_key: kr_protocol::scalars::SecretBytes32::from_bytes([9; 32]),
+        recorded_generation: Nullable::null(),
+    })
+}
+
+/// A page of a worker that answers with no receipt slice, which is every page a worker of the
+/// retained level answers with.
+fn a_page_without_receipts() -> ControlFrame {
+    use kr_protocol::attention::{
+        AttentionApprovalSlice, AttentionHostSlice, AttentionQuestionSlice, AttentionSourcePage,
+    };
+    ControlFrame::AttentionSourcePage(Box::new(AttentionSourcePage {
+        request_id: kr_protocol::ids::RequestId::new(4),
+        built_at_boot_ms: U64::new(5),
+        questions: AttentionQuestionSlice {
+            head: U64::new(1),
+            records: Vec::new(),
+        },
+        approvals: AttentionApprovalSlice {
+            head: U64::new(2),
+            records: Vec::new(),
+        },
+        host_events: AttentionHostSlice {
+            head: U64::new(3),
+            records: Vec::new(),
+        },
+        receipts: Nullable::null(),
+        privacy_generation: Nullable::some(U64::new(0)),
+        output_floor: Nullable::null(),
+    }))
+}
+
+/// Writes the golden pairs of the two members the receipt outbox's consumer added to the attention
+/// link: the frames as this build writes them and as the retained level has them. Run with
+/// `--ignored` when either frame changes, then read the diff.
+#[test]
+#[ignore = "writes the golden pairs of the retained level"]
+fn record_the_golden_pairs_of_the_receipt_members() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("retained/0.78/golden");
+    let level = Level::retained(&kr_protocol::retained::RETAINED[0]);
+    for (name, frame) in [
+        ("attention-sources-request", a_request_for_a_page()),
+        ("attention-source-page", a_page_without_receipts()),
+    ] {
+        std::fs::write(
+            directory.join(format!("{name}.current.cbor")),
+            Level::this().encode(&frame, &limits()).expect("written"),
+        )
+        .expect("writes the pair");
+        std::fs::write(
+            directory.join(format!("{name}.retained.cbor")),
+            level
+                .encode(&frame, &limits())
+                .expect("written for the level"),
+        )
+        .expect("writes the pair");
+    }
+}
+
+/// KR-REQ-24.20: the receipt cursor of a request for a page is left out of the frame a worker of
+/// the retained level is sent, which refuses a member it does not know, and a page of that level,
+/// which has no receipt slice, is read as one with the source absent. The golden pairs of every
+/// entry of the level come out both ways, and each pair is the frame this build builds.
+#[test]
+fn the_receipt_cursor_is_left_out_for_the_retained_level_and_its_page_reads_as_having_no_receipts()
+{
+    let level = Level::retained(&kr_protocol::retained::RETAINED[0]);
+    assert_eq!(level.golden_problems(&limits()), Vec::<String>::new());
+
+    // The recorded pairs are the frames the helpers build, so a change to either frame is seen.
+    for (frame, entry) in [
+        (
+            a_request_for_a_page(),
+            "AttentionSourcesRequest.receipts_after",
+        ),
+        (a_page_without_receipts(), "AttentionSourcePage.receipts"),
+    ] {
+        let declared = kr_protocol::retained::RETAINED[0]
+            .declared
+            .iter()
+            .find(|declared| declared.at == entry)
+            .expect("the level has an entry for the member");
+        assert_eq!(
+            declared.golden[0].current,
+            Level::this().encode(&frame, &limits()).expect("written"),
+            "{entry}: the recorded frame is the one this build writes"
+        );
+    }
+
+    // The request for a page names the receipt cursor for a worker of this build and not for one of
+    // the retained level; the worker that level has reads the rest of it as it always did.
+    let request = a_request_for_a_page();
+    let ours = Level::this().encode(&request, &limits()).expect("written");
+    let theirs = level.encode(&request, &limits()).expect("written");
+    assert!(String::from_utf8_lossy(&ours).contains("receipts_after"));
+    assert!(!String::from_utf8_lossy(&theirs).contains("receipts_after"));
+    assert!(String::from_utf8_lossy(&theirs).contains("host_events_after"));
+
+    // The page of that level has no slice, and this build reads it as a page that has none.
+    let from_the_level = level
+        .decode(
+            kr_protocol::retained::RETAINED[0]
+                .declared
+                .iter()
+                .find(|declared| declared.at == "AttentionSourcePage.receipts")
+                .expect("an entry")
+                .golden[0]
+                .retained,
+            &limits(),
+        )
+        .expect("read from the level");
+    let ControlFrame::AttentionSourcePage(page) = from_the_level else {
+        panic!("a page");
+    };
+    assert_eq!(page.receipts, Nullable::null());
+    assert_eq!(
+        ControlFrame::AttentionSourcePage(page),
+        a_page_without_receipts()
+    );
+}
+
 /// KR-REQ-26.06, KR-ACC-035: the exchange a control daemon had with a real worker of the release
 /// before (`retained/0.78/frames.json`: the payload of every frame either way, as they went over
 /// the wire in the upgrade suite) reads under the level that release stated, and reads the same

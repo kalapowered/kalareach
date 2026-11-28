@@ -1854,6 +1854,7 @@ fn inbox(
             questions_after: kr_protocol::scalars::U64::new(questions),
             approvals_after: kr_protocol::scalars::U64::new(approvals),
             host_events_after: kr_protocol::scalars::U64::new(host_events),
+            receipts_after: kr_protocol::scalars::U64::ZERO,
             max_records: kr_protocol::scalars::U64::new(256),
             wait_ms: kr_protocol::scalars::U64::ZERO,
             fingerprint_key: kr_protocol::scalars::SecretBytes32::from_bytes([1; 32]),

@@ -365,6 +365,17 @@ export type SessionEventNotice =
       }
     }
 /**
+ * A method name. A name that is not in the registry is denied.
+ */
+export type MethodName = string
+/**
+ * The version of one method's schema.
+ *
+ * Mutation schemas are closed for the negotiated version: an unknown field rejects rather than
+ * being stripped. Read-only metadata may add explicitly optional ignored fields.
+ */
+export type MethodVersion = number
+/**
  * One signed revocation request published by a remote owner.
  */
 export type RevocationRequestId = string
@@ -3393,6 +3404,9 @@ export interface KalaReachProtocol {
   attention_quiet_hours_result?: AttentionQuietHoursResult
   attention_read_params?: AttentionReadParams
   attention_read_result?: AttentionReadResult
+  attention_receipt_range?: AttentionReceiptRange
+  attention_receipt_record?: AttentionReceiptRecord
+  attention_receipt_slice?: AttentionReceiptSlice
   attention_record_ref?: AttentionRecordRef
   attention_record_text?: AttentionRecordText
   attention_source_page?: AttentionSourcePage
@@ -7453,6 +7467,99 @@ export interface AttentionReadResult {
   quiet_now: boolean
 }
 /**
+ * A run of receipt outbox positions that no longer exist or cannot be read, as a range `[from, to)`.
+ *
+ * `to` is the first position past the run that the worker examined and could read, or the one
+ * after the outbox's head when the run reaches it.
+ */
+export interface AttentionReceiptRange {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  from: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  to: string
+}
+/**
+ * One receipt outbox row that tells of an action's result, as the attention store reads it.
+ *
+ * Only a transition into `unknown` and one out of it, to `applied` or `refused`, travels as a
+ * record; the other states move the slice's position and nothing else. A record carries no error
+ * message, no intent, no payload digest and no result.
+ */
+export interface AttentionReceiptRecord {
+  /**
+   * The action.
+   */
+  action_id: string
+  /**
+   * A stable host-issued principal for one verified actor. The caller cannot assert it.
+   */
+  actor_id: string
+  /**
+   * Whether the row is `unknown` for an action that came through a channel and ended there, which
+   * the worker settles on its own and which raises nothing.
+   */
+  channel_end: boolean
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  cursor: string
+  /**
+   * The immutable identity of the row, the same each time the row is read.
+   */
+  event_id: string
+  /**
+   * The method of the action, for `unknown`, and null for `applied` and `refused`.
+   */
+  method: MethodName | null
+  /**
+   * The version of the method, for `unknown`, and null for `applied` and `refused`.
+   */
+  method_version: MethodVersion | null
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  occurrence: string
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  recorded_at_ms: string
+  /**
+   * The state the receipt moved to: `unknown`, `applied` or `refused`.
+   */
+  state: 'received' | 'accepted' | 'dispatching' | 'applied' | 'refused' | 'rejected' | 'unknown'
+}
+/**
+ * The receipt outbox's part of a page: where it stands, what the store was owed and could not be
+ * given, and the records after the cursor.
+ */
+export interface AttentionReceiptSlice {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  head: string
+  /**
+   * The first run of positions the store was owed and the worker cannot give: rows that expired
+   * or were removed, and rows whose evidence is gone. Null when there is none before `through`.
+   */
+  missing: AttentionReceiptRange | null
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  recorded: string
+  /**
+   * The records after the cursor, oldest first, up to `through` and the page's bounds.
+   */
+  records: AttentionReceiptRecord[]
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  through: string
+}
+/**
  * One record a text request names.
  */
 export interface AttentionRecordRef {
@@ -7513,6 +7620,12 @@ export interface AttentionSourcePage {
    */
   privacy_generation: U64 | null
   questions: AttentionQuestionSlice1
+  /**
+   * The receipt outbox, or null when the page has none: a worker of a release that keeps no such
+   * source, or one that could not record the acknowledgement the request carried. A slice with
+   * no records is present and empty.
+   */
+  receipts: AttentionReceiptSlice | null
   /**
    * The request this answers.
    */
@@ -7593,6 +7706,10 @@ export interface AttentionSourcesRequest {
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
   questions_after: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  receipts_after: string
   /**
    * The session's privacy generation the control daemon has recorded, or null when it has
    * recorded none. A worker whose generation is past it answers at once, so the daemon learns
@@ -7759,7 +7876,7 @@ export interface PossiblyExecutedAction {
    */
   actor_id: string
   /**
-   * The method it was submitted under.
+   * A method name. A name that is not in the registry is denied.
    */
   method: string
   /**
@@ -8797,11 +8914,14 @@ export interface ProtocolVersion3 {
  */
 export interface Request {
   /**
-   * The method name. A name that is not in the registry is denied.
+   * A method name. A name that is not in the registry is denied.
    */
   method: string
   /**
-   * The method version. Schemas are closed for the negotiated version.
+   * The version of one method's schema.
+   *
+   * Mutation schemas are closed for the negotiated version: an unknown field rejects rather than
+   * being stripped. Read-only metadata may add explicitly optional ignored fields.
    */
   method_version: number
   /**
@@ -8839,11 +8959,14 @@ export interface MutationRequest {
    */
   grant_id: GrantId | null
   /**
-   * The method name.
+   * A method name. A name that is not in the registry is denied.
    */
   method: string
   /**
-   * The method version.
+   * The version of one method's schema.
+   *
+   * Mutation schemas are closed for the negotiated version: an unknown field rejects rather than
+   * being stripped. Read-only metadata may add explicitly optional ignored fields.
    */
   method_version: number
   /**
@@ -10854,11 +10977,14 @@ export interface MutationRequest1 {
    */
   grant_id: GrantId | null
   /**
-   * The method name.
+   * A method name. A name that is not in the registry is denied.
    */
   method: string
   /**
-   * The method version.
+   * The version of one method's schema.
+   *
+   * Mutation schemas are closed for the negotiated version: an unknown field rejects rather than
+   * being stripped. Read-only metadata may add explicitly optional ignored fields.
    */
   method_version: number
   /**
@@ -10964,11 +11090,14 @@ export interface ActorEnvelope2 {
  */
 export interface Request1 {
   /**
-   * The method name. A name that is not in the registry is denied.
+   * A method name. A name that is not in the registry is denied.
    */
   method: string
   /**
-   * The method version. Schemas are closed for the negotiated version.
+   * The version of one method's schema.
+   *
+   * Mutation schemas are closed for the negotiated version: an unknown field rejects rather than
+   * being stripped. Read-only metadata may add explicitly optional ignored fields.
    */
   method_version: number
   /**
@@ -20830,7 +20959,10 @@ export interface MethodEntry {
    */
   summary: string
   /**
-   * The method version this entry describes.
+   * The version of one method's schema.
+   *
+   * Mutation schemas are closed for the negotiated version: an unknown field rejects rather than
+   * being stripped. Read-only metadata may add explicitly optional ignored fields.
    */
   version: number
 }

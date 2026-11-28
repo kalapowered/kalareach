@@ -270,6 +270,7 @@ fn sources(questions_after: u64, host_events_after: u64, wait_ms: u64) -> Attent
         questions_after: U64::new(questions_after),
         approvals_after: U64::ZERO,
         host_events_after: U64::new(host_events_after),
+        receipts_after: U64::new(0),
         max_records: U64::new(64),
         wait_ms: U64::new(wait_ms),
         fingerprint_key: SecretBytes32::from_bytes([9; 32]),

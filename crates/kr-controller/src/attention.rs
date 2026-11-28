@@ -2742,6 +2742,7 @@ impl AttentionModule {
                 questions_after: U64::new(cursors.questions),
                 approvals_after: U64::new(cursors.approvals),
                 host_events_after: U64::new(cursors.host_events),
+                receipts_after: U64::ZERO,
                 max_records: U64::new(PAGE_RECORDS),
                 wait_ms: U64::new(wait),
                 fingerprint_key: SecretBytes32::from_bytes(fingerprint_key),
@@ -3211,6 +3212,7 @@ impl AttentionModule {
                 questions_after: U64::new(cursors.questions),
                 approvals_after: U64::new(cursors.approvals),
                 host_events_after: U64::new(cursors.host_events),
+                receipts_after: U64::ZERO,
                 max_records: U64::new(PAGE_RECORDS),
                 wait_ms: U64::ZERO,
                 fingerprint_key: SecretBytes32::from_bytes(key),
@@ -5574,6 +5576,7 @@ pub(crate) mod tests {
                 head: U64::ZERO,
                 records: Vec::new(),
             },
+            receipts: Nullable::null(),
             privacy_generation: Nullable::some(U64::ZERO),
             output_floor: Nullable::null(),
         }
