@@ -117,7 +117,19 @@ struct Seen {
 /// says that only a test build reads the file.
 fn sites_in(file: &str, text: &str, test_file: bool) -> BTreeMap<Site, Seen> {
     let reading = parsed(file, text);
-    let (tokens, in_tests) = (&reading.tokens, &reading.in_test);
+    sites_from(file, &reading.tokens, &reading.in_test, test_file)
+}
+
+/// The sites of the tokens of a file called `file`, with `in_tests` saying for each token whether it
+/// stands in an item that only a test build compiles. A file that is read as tokens only (it is
+/// no Rust file, or no tree is made of it) has no such mark: every token is product code, which
+/// counts more calls and never fewer.
+fn sites_from(
+    file: &str,
+    tokens: &[Token],
+    in_tests: &[bool],
+    test_file: bool,
+) -> BTreeMap<Site, Seen> {
     let stands_in = functions(tokens);
     // The token ranges between the parentheses of each `.pre_exec(` call whose argument is a
     // closure written there (`|..|`, `||`, `move |..|` or `move ||`): only the body of that closure
@@ -190,6 +202,13 @@ struct Root {
     file: PathBuf,
     /// The root file as the metadata writes it, before it is made canonical.
     written: PathBuf,
+    /// The package's name.
+    package_name: String,
+    /// The target's name and its kinds.
+    name: String,
+    kinds: Vec<String>,
+    /// The features that the target needs; none when it builds always.
+    required_features: Vec<String>,
     /// Whether the target is a build script, which is read as that one file.
     build_script: bool,
 }
@@ -289,10 +308,30 @@ fn roots_from(
                     file.display()
                 ));
             }
+            let names = |value: &serde_json::Value| -> Vec<String> {
+                value
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| item.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
             found.push(Root {
                 package: directory.clone(),
                 file,
                 written,
+                package_name: package["name"]
+                    .as_str()
+                    .ok_or_else(|| format!("the member {id} has no name"))?
+                    .to_owned(),
+                name: target["name"]
+                    .as_str()
+                    .ok_or_else(|| format!("a target of {id} has no name"))?
+                    .to_owned(),
+                kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+                required_features: names(&target["required-features"]),
                 build_script,
             });
         }
@@ -716,6 +755,670 @@ fn sites_of(root: &Path) -> BTreeMap<Site, Seen> {
     found
 }
 
+/// One unit of the compiler's record: a target of a member that was built, for a product or for its
+/// unit tests, with the files that the compiler listed for it (canonical paths) and the names of
+/// its outputs.
+#[derive(Debug)]
+struct Unit {
+    package: PathBuf,
+    name: String,
+    kinds: Vec<String>,
+    root: PathBuf,
+    test: bool,
+    files: Vec<PathBuf>,
+    outputs: Vec<PathBuf>,
+}
+
+/// What the scan takes from one record: the units of the members, the folders that the members'
+/// build scripts wrote (with the package's name), and the build scripts that set the `test` cfg.
+#[derive(Debug, Default)]
+struct Record {
+    units: Vec<Unit>,
+    out_dirs: Vec<(String, PathBuf)>,
+    test_cfgs: Vec<String>,
+}
+
+/// The words of `text`, split at a space that no backslash escapes (the form of a dependency file).
+fn decoded(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut word = String::new();
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\\' && characters.peek() == Some(&' ') {
+            word.push(' ');
+            characters.next();
+        } else if character == ' ' {
+            if !word.is_empty() {
+                found.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(character);
+        }
+    }
+    if !word.is_empty() {
+        found.push(word);
+    }
+    found
+}
+
+/// The source list of a dependency file: every rule `targets: sources` must hold the same list, the
+/// empty rules `source:` must name the same set, `#` lines and blank lines are skipped, and a line
+/// of no other shape is an error.
+fn dep_sources(text: &str) -> Result<Vec<String>, String> {
+    let mut lists: Vec<Vec<String>> = Vec::new();
+    let mut empty: BTreeSet<String> = BTreeSet::new();
+    for line in text.lines().map(str::trim_end) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(at) = line.find(": ") {
+            lists.push(decoded(&line[at + 2..]));
+        } else if let Some(name) = line.strip_suffix(':') {
+            empty.extend(decoded(name));
+        } else {
+            return Err(format!(
+                "a line of a dependency file has no known shape: {line}"
+            ));
+        }
+    }
+    let first = lists
+        .first()
+        .ok_or("a dependency file has no rule with sources")?;
+    if lists.iter().any(|list| list != first) {
+        return Err("the rules of a dependency file hold different lists".to_owned());
+    }
+    if first.iter().cloned().collect::<BTreeSet<String>>() != empty {
+        return Err("the empty rules of a dependency file do not name its sources".to_owned());
+    }
+    Ok(first.clone())
+}
+
+/// The units of the members in `json`, a record of `cargo check` or `cargo clippy` with
+/// `--message-format=json-render-diagnostics`. A line that does not start with `{` is skipped, one
+/// that does and is not JSON is an error, exactly one `build-finished` with success must stand in
+/// it, a unit of a member that matches no target of the member is an error, and each unit's one
+/// dependency file (`read` gives its text) must list its root file. Every listed path is made
+/// canonical (a relative one from `root`) and one that does not resolve is an error.
+fn units_of(
+    json: &str,
+    roots: &[Root],
+    root: &Path,
+    canonical: &dyn Fn(&Path) -> Result<PathBuf, String>,
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> Result<Record, String> {
+    let text_of = |value: &serde_json::Value, what: &str| -> Result<String, String> {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("a message of the record has no {what}"))
+    };
+    let mut record = Record::default();
+    let mut finished = 0;
+    let mut ids: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut executed: Vec<(String, PathBuf, bool)> = Vec::new();
+    for line in json
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('{'))
+    {
+        let message: serde_json::Value = serde_json::from_str(line)
+            .map_err(|error| format!("a line of the record is not JSON: {error}"))?;
+        match message["reason"].as_str() {
+            Some("build-finished") => {
+                finished += 1;
+                if message["success"].as_bool() != Some(true) {
+                    return Err("the build in the record did not finish with success".to_owned());
+                }
+            }
+            Some("build-script-executed") => {
+                let out = canonical(Path::new(&text_of(&message["out_dir"], "out_dir")?))?;
+                let test = message["cfgs"]
+                    .as_array()
+                    .is_some_and(|cfgs| cfgs.iter().any(|cfg| cfg.as_str() == Some("test")));
+                executed.push((text_of(&message["package_id"], "package_id")?, out, test));
+            }
+            Some("compiler-artifact") => {
+                let manifest = text_of(&message["manifest_path"], "manifest_path")?;
+                let directory = canonical(
+                    Path::new(&manifest)
+                        .parent()
+                        .ok_or("a manifest path has no directory")?,
+                )?;
+                ids.insert(
+                    text_of(&message["package_id"], "package_id")?,
+                    directory.clone(),
+                );
+                if !roots.iter().any(|member| member.package == directory) {
+                    continue;
+                }
+                let kinds: Vec<String> = message["target"]["kind"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|kind| kind.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if kinds.iter().any(|kind| TEST_KINDS.contains(&kind.as_str())) {
+                    continue;
+                }
+                let name = text_of(&message["target"]["name"], "target name")?;
+                if kinds.is_empty()
+                    || !kinds
+                        .iter()
+                        .all(|kind| PRODUCT_KINDS.contains(&kind.as_str()))
+                {
+                    return Err(format!(
+                        "the unit {name} has a kind that the scan does not know: {kinds:?}"
+                    ));
+                }
+                let source = canonical(Path::new(&text_of(
+                    &message["target"]["src_path"],
+                    "src_path",
+                )?))?;
+                let target = roots
+                    .iter()
+                    .find(|member| {
+                        member.package == directory
+                            && member.name == name
+                            && member.kinds == kinds
+                            && member.file == source
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "the unit {name} of {} matches no target of its member",
+                            directory.display()
+                        )
+                    })?;
+                let outputs: Vec<PathBuf> = message["filenames"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|entry| entry.as_str().map(PathBuf::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut candidates = BTreeSet::new();
+                for output in &outputs {
+                    let (Some(folder), Some(stem)) = (output.parent(), output.file_stem()) else {
+                        continue;
+                    };
+                    let from = if target.build_script {
+                        folder.file_name()
+                    } else {
+                        Some(stem)
+                    };
+                    let hash = from
+                        .map(|text| {
+                            text.to_string_lossy()
+                                .rsplit('-')
+                                .next()
+                                .unwrap_or("")
+                                .to_owned()
+                        })
+                        .unwrap_or_default();
+                    candidates.insert(folder.join(format!("{}-{hash}.d", name.replace('-', "_"))));
+                }
+                let found: Vec<(PathBuf, String)> = candidates
+                    .into_iter()
+                    .filter_map(|path| read(&path).map(|text| (path, text)))
+                    .collect();
+                let [(path, text)] = found.as_slice() else {
+                    return Err(format!(
+                        "the unit {name} of {} has {} dependency files, not one",
+                        directory.display(),
+                        found.len()
+                    ));
+                };
+                let mut files = Vec::new();
+                for source_text in
+                    dep_sources(text).map_err(|error| format!("{}: {error}", path.display()))?
+                {
+                    let listed = Path::new(&source_text);
+                    let full = if listed.is_absolute() {
+                        listed.to_path_buf()
+                    } else {
+                        root.join(listed)
+                    };
+                    files.push(canonical(&full)?);
+                }
+                files.sort();
+                files.dedup();
+                if !files.contains(&target.file) {
+                    return Err(format!(
+                        "the dependency file of the unit {name} does not list its root file"
+                    ));
+                }
+                record.units.push(Unit {
+                    package: directory,
+                    name,
+                    kinds,
+                    root: source,
+                    test: message["profile"]["test"]
+                        .as_bool()
+                        .ok_or("a unit has no profile.test")?,
+                    files,
+                    outputs,
+                });
+            }
+            _ => {}
+        }
+    }
+    if finished != 1 {
+        return Err(format!(
+            "the record holds {finished} build-finished messages, not one"
+        ));
+    }
+    if record.units.is_empty() {
+        return Err("the record holds no unit of a member".to_owned());
+    }
+    for (id, out, test) in executed {
+        let Some(member) = ids
+            .get(&id)
+            .and_then(|directory| roots.iter().find(|member| &member.package == directory))
+        else {
+            continue;
+        };
+        record.out_dirs.push((member.package_name.clone(), out));
+        if test {
+            record.test_cfgs.push(id);
+        }
+    }
+    Ok(record)
+}
+
+/// The hex SHA-256 of `bytes`.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A file that a product build reads and that is not read as code: its key (a path from the
+/// checkout with `/`, or `out:<package>/<path from the build script's folder>`), the SHA-256 of its
+/// bytes (none only for a file that no product unit lists) and why.
+struct Pin {
+    key: String,
+    sha256: Option<String>,
+    #[allow(dead_code)]
+    reason: String,
+}
+
+/// The pinned files of the product.
+const DATA_FILES: [(&str, Option<&str>, &str); 0] = [];
+
+fn data_files() -> Vec<Pin> {
+    DATA_FILES
+        .iter()
+        .map(|(key, sha256, reason)| Pin {
+            key: (*key).to_owned(),
+            sha256: sha256.map(str::to_owned),
+            reason: (*reason).to_owned(),
+        })
+        .collect()
+}
+
+/// What the comparison of a record with the scan found.
+#[derive(Debug, Default)]
+struct Compared {
+    problems: Vec<String>,
+    sites: BTreeMap<Site, Seen>,
+    files: usize,
+    read_tokens: usize,
+    pinned: usize,
+    generated: usize,
+    linter_inputs: usize,
+    unread_in_tests: usize,
+    /// The keys of the pins that a listed file matched, and the bytes of each such file.
+    used: BTreeSet<String>,
+    pinned_bytes: Vec<(String, Vec<u8>)>,
+}
+
+/// The words of `bytes` that no pin may hold: a name of a call, a method or a code of the scan, or
+/// `fork` or `daemon` after `::`.
+fn pinned_words(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut spans = Vec::new();
+    let mut begin: Option<usize> = None;
+    for (at, character) in text.char_indices() {
+        let in_word = character.is_alphanumeric() || character == '_';
+        match (in_word, begin) {
+            (true, None) => begin = Some(at),
+            (false, Some(from)) => {
+                spans.push((from, at));
+                begin = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = begin {
+        spans.push((from, text.len()));
+    }
+    spans
+        .into_iter()
+        .filter_map(|(from, to)| {
+            let word = &text[from..to];
+            let listed = CALLS.contains(&word) || METHODS.contains(&word) || CODES.contains(&word);
+            let on_path = PATH_CALLS.contains(&word) && text[..from].ends_with("::");
+            (listed || on_path).then(|| word.to_owned())
+        })
+        .collect()
+}
+
+/// Compares the files that a record lists for the units of its members with what the scan read,
+/// in the order of the rule (a file is product code until it has been read): the linter's manifest
+/// is skipped in a unit that also lists `clippy.toml`; a file under a build script's output folder
+/// must be pinned by key and hash and is read as code too; a file the scan knows must be product
+/// where a product build lists it; a `.rs` of the checkout that the scan does not know is a
+/// problem; every other file is read as code (a call in it is a site that fails by name) and,
+/// when no reader reads it, accepted only by its pin. A listed file must be no newer than
+/// `modified`, the time of the record.
+fn compiled_problems(
+    root: &Path,
+    record: &Record,
+    scan: &BTreeMap<PathBuf, bool>,
+    pins: &[Pin],
+    modified: std::time::SystemTime,
+) -> Compared {
+    let mut out = Compared::default();
+    let shown = |path: &Path| {
+        path.strip_prefix(root)
+            .map(|rest| rest.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.display().to_string())
+    };
+    let (manifest, clippy) = (root.join("Cargo.toml"), root.join("clippy.toml"));
+    let mut listed: BTreeMap<PathBuf, (bool, bool)> = BTreeMap::new();
+    for unit in &record.units {
+        for path in &unit.files {
+            if *path == manifest && unit.files.contains(&clippy) {
+                out.linter_inputs += 1;
+                continue;
+            }
+            let slot = listed.entry(path.clone()).or_default();
+            if unit.test {
+                slot.1 = true;
+            } else {
+                slot.0 = true;
+            }
+        }
+    }
+    for (path, &(product, _)) in &listed {
+        out.files += 1;
+        let name = shown(path);
+        if std::fs::metadata(path)
+            .and_then(|found| found.modified())
+            .is_ok_and(|time| time > modified)
+        {
+            out.problems
+                .push(format!("{name} changed after the record was made"));
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                out.problems.push(format!("{name} does not read: {error}"));
+                continue;
+            }
+        };
+        let hash = sha256_hex(&bytes);
+        let generated = record
+            .out_dirs
+            .iter()
+            .find(|(_, dir)| path.starts_with(dir));
+        let key = match generated {
+            Some((package, dir)) => format!(
+                "out:{package}/{}",
+                path.strip_prefix(dir).unwrap_or(path).to_string_lossy()
+            ),
+            None => name.clone(),
+        };
+        let pin = pins.iter().find(|pin| pin.key == key);
+        if let Some(pin) = pin {
+            out.used.insert(pin.key.clone());
+            out.pinned_bytes.push((pin.key.clone(), bytes.clone()));
+        }
+        let judge = |out: &mut Compared| {
+            if let Some(pin) = pin {
+                match &pin.sha256 {
+                    Some(pinned) if *pinned != hash => out.problems.push(format!(
+                        "a data file changed since it was judged: {key} (pinned {pinned}, now {hash})"
+                    )),
+                    None if product => out.problems.push(format!(
+                        "the pin of {key} has no hash, and a product build lists the file"
+                    )),
+                    _ => {}
+                }
+            }
+        };
+        let reading = std::str::from_utf8(&bytes)
+            .map_err(|_| "bytes that are not UTF-8")
+            .and_then(source_scan::read_tokens);
+        let read_as_code = |out: &mut Compared| {
+            if let Ok(tokens) = &reading {
+                out.read_tokens += 1;
+                let marks = vec![false; tokens.len()];
+                for (site, seen) in sites_from(&name, tokens, &marks, !product) {
+                    out.sites.insert(site, seen);
+                }
+            }
+        };
+        if generated.is_some() {
+            out.generated += 1;
+            if pin.is_none() {
+                out.problems
+                    .push(format!("a member compiles a generated file: {key}"));
+            }
+            judge(&mut out);
+            read_as_code(&mut out);
+            continue;
+        }
+        if let Some(&only) = scan.get(path) {
+            if product && only {
+                out.problems.push(format!(
+                    "{name} is compiled in a product build and read by the scan as test-only"
+                ));
+            }
+            continue;
+        }
+        if path.starts_with(root) && path.extension().is_some_and(|ending| ending == "rs") {
+            if product {
+                out.problems.push(format!(
+                    "{name} is compiled in a product build and not read by the scan"
+                ));
+            } else if pin.is_none() {
+                out.problems.push(format!(
+                    "{name} is compiled in a test build and not read by the scan"
+                ));
+            }
+            judge(&mut out);
+            continue;
+        }
+        judge(&mut out);
+        match &reading {
+            Ok(_) => read_as_code(&mut out),
+            Err(reason) if product => {
+                out.pinned += usize::from(pin.is_some());
+                if pin.is_none() {
+                    out.problems.push(format!(
+                        "{name} is compiled in a product build and cannot be read as code: {reason}"
+                    ));
+                }
+            }
+            Err(_) => out.unread_in_tests += 1,
+        }
+    }
+    let rows: Vec<String> = out
+        .sites
+        .iter()
+        .map(|((file, function, word), seen)| {
+            let by = if seen.count > 0 {
+                "a product build"
+            } else {
+                "a test build"
+            };
+            format!("{file}: {by} reads it as code, and the call {word} in {function} has no row")
+        })
+        .collect();
+    out.problems.extend(rows);
+    out
+}
+
+/// The files that a product unit of the family package `package` lists must be `.rs` files under
+/// its `src` folder, or the linter's inputs; a data file or a file of another folder is compiled
+/// into the package and is not read by the family scan.
+fn family_problems(root: &Path, package: &Path, record: &Record) -> Vec<String> {
+    let (manifest, clippy) = (root.join("Cargo.toml"), root.join("clippy.toml"));
+    let mut found = Vec::new();
+    for unit in record
+        .units
+        .iter()
+        .filter(|unit| !unit.test && unit.package == package)
+    {
+        for path in &unit.files {
+            let source = path.starts_with(package.join("src"))
+                && path.extension().is_some_and(|ending| ending == "rs");
+            let input = *path == clippy || (*path == manifest && unit.files.contains(&clippy));
+            if !source && !input {
+                found.push(format!(
+                    "{} is compiled into {} and not read by the family scan",
+                    path.strip_prefix(root).unwrap_or(path).display(),
+                    package.strip_prefix(root).unwrap_or(package).display()
+                ));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The problems of the pinned list over every record that was compared: a pin that no record
+/// lists, a key twice, and a pinned file whose bytes hold a word that the scan looks for.
+fn pin_problems(pins: &[Pin], compared: &[&Compared]) -> Vec<String> {
+    let mut found = Vec::new();
+    for pin in pins {
+        if !compared.iter().any(|each| each.used.contains(&pin.key)) {
+            found.push(format!("a pin that no record lists: {}", pin.key));
+        }
+    }
+    let keys: BTreeSet<&String> = pins.iter().map(|pin| &pin.key).collect();
+    if keys.len() != pins.len() {
+        found.push("a key stands twice in the pinned list".to_owned());
+    }
+    for (key, bytes) in compared.iter().flat_map(|each| &each.pinned_bytes) {
+        for word in pinned_words(bytes) {
+            found.push(format!("the pinned bytes of {key} hold the word {word}"));
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The product targets that no unit of the record builds: each needs an entry of `unbuilt` (the
+/// package's name, the target's name and its kind), and only a target that needs features may have
+/// one; an entry whose target has a unit, or whose target does not exist, is a problem.
+fn unbuilt_problems(
+    roots: &[Root],
+    record: &Record,
+    unbuilt: &[(&str, &str, &str)],
+) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut touched = BTreeSet::new();
+    for target in roots {
+        let built = record.units.iter().any(|unit| {
+            !unit.test
+                && unit.package == target.package
+                && unit.name == target.name
+                && unit.kinds == target.kinds
+                && unit.root == target.file
+        });
+        let entry = unbuilt.iter().position(|(package, name, kind)| {
+            *package == target.package_name && *name == target.name && target.kinds == [*kind]
+        });
+        let what = format!("the target {} of {}", target.name, target.package_name);
+        if let Some(at) = entry {
+            touched.insert(at);
+        }
+        match (built, entry) {
+            (true, None) => {}
+            (true, Some(_)) => found.push(format!(
+                "{what} has a unit and an entry of the unbuilt list"
+            )),
+            (false, None) => found.push(format!(
+                "{what} has no unit in the record and no entry of the unbuilt list"
+            )),
+            (false, Some(_)) if target.required_features.is_empty() => {
+                found.push(format!("{what} needs no feature, so it may not be unbuilt"));
+            }
+            (false, Some(_)) => {}
+        }
+    }
+    for (at, (package, name, _)) in unbuilt.iter().enumerate() {
+        if !touched.contains(&at) {
+            found.push(format!(
+                "the entry of the unbuilt list for {name} of {package} names no target"
+            ));
+        }
+    }
+    found
+}
+
+/// The triple of the Windows slice, as a folder of its outputs.
+const WINDOWS_TRIPLE: &str = "x86_64-pc-windows-gnu";
+
+/// The targets that the host record does not build, by package name, target name and kind. Each
+/// needs features that no unit of the record turns on.
+const UNBUILT: [(&str, &str, &str); 0] = [];
+
+/// What a slice's record must be: the units of the Windows slice have the triple's folder among
+/// their outputs and those of the host slice have none (a build script is a host unit in both),
+/// the family package has a product unit, and no build script sets the `test` cfg.
+fn slice_problems(slice: &str, record: &Record, family: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let on_triple = |unit: &Unit| {
+        unit.outputs.iter().any(|output| {
+            output
+                .components()
+                .any(|part| part.as_os_str() == WINDOWS_TRIPLE)
+        })
+    };
+    for unit in record
+        .units
+        .iter()
+        .filter(|unit| unit.kinds != ["custom-build"])
+    {
+        match (slice, on_triple(unit)) {
+            ("windows", false) => found.push(format!(
+                "the unit {} of the windows record has no {WINDOWS_TRIPLE} folder",
+                unit.name
+            )),
+            ("host", true) => found.push(format!(
+                "the unit {} of the host record has a {WINDOWS_TRIPLE} folder",
+                unit.name
+            )),
+            _ => {}
+        }
+    }
+    if !record
+        .units
+        .iter()
+        .any(|unit| !unit.test && unit.package == family)
+    {
+        found.push(format!(
+            "the {slice} record holds no product unit of the family package"
+        ));
+    }
+    found.extend(
+        record
+            .test_cfgs
+            .iter()
+            .map(|id| format!("the build script of {id} sets the test cfg")),
+    );
+    found
+}
+
 /// The rows of the roster: what each name is, and what each site is.
 #[derive(Debug, Default)]
 struct Roster {
@@ -1094,9 +1797,17 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
         format!(r#"{{"workspace_members":[{members}],"packages":[{packages}]}}"#)
     };
     let package = |id: &str, directory: &str, targets: &str| {
-        format!(r#"{{"id":"{id}","manifest_path":"{directory}/Cargo.toml","targets":[{targets}]}}"#)
+        format!(
+            r#"{{"id":"{id}","name":"{id}","manifest_path":"{directory}/Cargo.toml","targets":[{targets}]}}"#
+        )
     };
-    let target = |kinds: &str, file: &str| format!(r#"{{"kind":[{kinds}],"src_path":"{file}"}}"#);
+    let target = |kinds: &str, file: &str| {
+        let name = Path::new(file)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("t");
+        format!(r#"{{"name":"{name}","kind":[{kinds}],"src_path":"{file}"}}"#)
+    };
     let a = "/r/crates/a";
     // Every product kind is a root, a test, a benchmark and an example are not, a build script is
     // one file, a member under `tests` is left out, a package that is not a member is not read, and
@@ -1382,6 +2093,451 @@ fn class(
     read.as_ref()
         .map(|files| files.get(name).copied())
         .map_err(Clone::clone)
+}
+
+/// The compiler's own list of files for each product unit is compared with what the scan reads
+/// (the real checkout, with the records that a job made). The switch `KR_REQUIRE_COMPILER_RECORDS`
+/// names the slices, `host` and `windows`, whose records `<slice>.json` stand in the folder
+/// `KR_COMPILER_RECORDS`; with no switch the case prints that it did not run, and passes.
+#[test]
+fn every_file_that_the_compiler_lists_for_a_product_unit_is_read_by_the_scan() {
+    let Ok(switch) = std::env::var("KR_REQUIRE_COMPILER_RECORDS") else {
+        println!("compiled reach: NOT RUN (KR_REQUIRE_COMPILER_RECORDS is not set)");
+        return;
+    };
+    let folder = PathBuf::from(
+        std::env::var("KR_COMPILER_RECORDS").expect("KR_COMPILER_RECORDS names the folder"),
+    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the root resolves");
+    let roots = roots_from(
+        &metadata_of(&root).expect("the metadata is read"),
+        &root,
+        &canonicalised,
+    )
+    .expect("the members are read");
+    let scan = scanned_files(&root, &reach_from(&roots)).expect("the files are read");
+    let mut known: BTreeMap<PathBuf, bool> = BTreeMap::new();
+    for (path, only) in &scan.files {
+        let key = canonicalised(path).expect("a scanned file resolves");
+        known
+            .entry(key)
+            .and_modify(|found| *found = *found && *only)
+            .or_insert(*only);
+    }
+    let mut problems = scan.links.clone();
+    let family = root.join("crates/kr-ipc");
+    let pins = data_files();
+    let mut compared = Vec::new();
+    let (mut units, mut names) = ((0, 0), Vec::new());
+    for name in switch.split(',') {
+        if !["host", "windows"].contains(&name) {
+            problems.push(format!(
+                "the switch names a slice that is not known: {name}"
+            ));
+            continue;
+        }
+        let path = folder.join(format!("{name}.json"));
+        let (Ok(text), Ok(modified)) = (
+            std::fs::read_to_string(&path),
+            std::fs::metadata(&path).and_then(|found| found.modified()),
+        ) else {
+            problems.push(format!("the record {} does not read", path.display()));
+            continue;
+        };
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        match units_of(&text, &roots, &root, &canonicalised, &read) {
+            Err(error) => problems.push(format!("{name}: {error}")),
+            Ok(record) => {
+                names.push(name);
+                units.0 += record.units.iter().filter(|unit| !unit.test).count();
+                units.1 += record.units.iter().filter(|unit| unit.test).count();
+                problems.extend(slice_problems(name, &record, &family));
+                problems.extend(family_problems(&root, &family, &record));
+                if name == "host" {
+                    problems.extend(unbuilt_problems(&roots, &record, &UNBUILT));
+                }
+                let found = compiled_problems(&root, &record, &known, &pins, modified);
+                problems.extend(found.problems.iter().map(|each| format!("{name}: {each}")));
+                compared.push(found);
+            }
+        }
+    }
+    let each: Vec<&Compared> = compared.iter().collect();
+    problems.extend(pin_problems(&pins, &each));
+    let total = |count: fn(&Compared) -> usize| compared.iter().map(count).sum::<usize>();
+    println!(
+        "compiled reach: slices={} units={}+{} files={} read_tokens={} pinned={} generated={} linter_inputs={} unread_in_tests={} problems={}",
+        names.join(","),
+        units.0,
+        units.1,
+        total(|found| found.files),
+        total(|found| found.read_tokens),
+        total(|found| found.pinned),
+        total(|found| found.generated),
+        total(|found| found.linter_inputs),
+        total(|found| found.unread_in_tests),
+        problems.len()
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A dependency file and a record are read by their shapes, and each shape that cannot be read is an
+/// error that names what is wrong.
+#[test]
+fn a_dependency_file_and_a_record_are_read_by_their_shapes() {
+    assert_eq!(
+        dep_sources(
+            "a.d: x.rs y\\ z.rs\n\na.rmeta: x.rs y\\ z.rs\n\nx.rs:\ny\\ z.rs:\n# env-dep:X=1\n"
+        ),
+        Ok(vec!["x.rs".to_owned(), "y z.rs".to_owned()])
+    );
+    for (text, wanted) in [
+        ("a.d: x.rs\na.rmeta: y.rs\nx.rs:\n", "different lists"),
+        (
+            "a.d: x.rs\na.rmeta: x.rs\nx.rs:\nz.rs:\n",
+            "do not name its sources",
+        ),
+        ("a.d: x.rs\nx.rs:\nwhat is this\n", "no known shape"),
+        ("x.rs:\n", "no rule with sources"),
+    ] {
+        let error = dep_sources(text).expect_err(text);
+        assert!(error.contains(wanted), "{text}: {error}");
+    }
+    let (_scratch, folder) = tree(&[
+        ("crates/a/src/lib.rs", ""),
+        ("crates/a/src/x.rs", ""),
+        ("crates/a/build.rs", ""),
+        ("target/debug/out/gen.rs", ""),
+    ]);
+    let at = |name: &str| folder.join(name).display().to_string();
+    let metadata = format!(
+        r#"{{"workspace_members":["a"],"packages":[{{"id":"a","name":"alpha","manifest_path":"{}","targets":[
+        {{"name":"a","kind":["lib"],"src_path":"{}"}},
+        {{"name":"build-script-build","kind":["custom-build"],"src_path":"{}"}}]}}]}}"#,
+        at("crates/a/Cargo.toml"),
+        at("crates/a/src/lib.rs"),
+        at("crates/a/build.rs")
+    );
+    let roots = roots_from(&metadata, &folder, &canonicalised).expect("the metadata is read");
+    let deps = at("target/debug/deps");
+    let list = format!("{} {}", at("crates/a/src/lib.rs"), "crates/a/src/x.rs");
+    let rules = |names: &str| {
+        let empty: String = list.split(' ').map(|path| format!("{path}:\n")).collect();
+        format!("{names}: {list}\n\n{names}2: {list}\n\n{empty}")
+    };
+    let lib_d = rules("liba");
+    let script_d = format!(
+        "x: {}\n{}:\n",
+        at("crates/a/build.rs"),
+        at("crates/a/build.rs")
+    );
+    let read = |path: &Path| match path.to_string_lossy().rsplit('/').next() {
+        Some("a-h1.d") => Some(lib_d.clone()),
+        Some("build_script_build-h2.d") => Some(script_d.clone()),
+        _ => None,
+    };
+    let artifact = |name: &str, kind: &str, src: &str, test: bool, out: &str| {
+        format!(
+            r#"{{"reason":"compiler-artifact","package_id":"a","manifest_path":"{}","target":{{"name":"{name}","kind":["{kind}"],"src_path":"{}"}},"profile":{{"test":{test}}},"filenames":["{out}"]}}"#,
+            at("crates/a/Cargo.toml"),
+            at(src)
+        )
+    };
+    let lib = artifact(
+        "a",
+        "lib",
+        "crates/a/src/lib.rs",
+        false,
+        &format!("{deps}/liba-h1.rmeta"),
+    );
+    let script = artifact(
+        "build-script-build",
+        "custom-build",
+        "crates/a/build.rs",
+        false,
+        &at("target/debug/build/a-h2/build-script-build"),
+    );
+    let executed = format!(
+        r#"{{"reason":"build-script-executed","package_id":"a","cfgs":["unix"],"out_dir":"{}"}}"#,
+        at("target/debug/out")
+    );
+    let done = r#"{"reason":"build-finished","success":true}"#;
+    let record = |lines: &[&str]| {
+        units_of(
+            &format!("{}\nnot a message\n", lines.join("\n")),
+            &roots,
+            &folder,
+            &canonicalised,
+            &read,
+        )
+    };
+    let found = record(&[&script, &lib, &executed, done]).expect("the record is read");
+    assert_eq!(found.units.len(), 2);
+    let unit = found
+        .units
+        .iter()
+        .find(|unit| unit.name == "a")
+        .expect("the library");
+    assert_eq!(
+        unit.files,
+        [
+            folder.join("crates/a/src/lib.rs"),
+            folder.join("crates/a/src/x.rs")
+        ],
+        "a relative path is made canonical from the root"
+    );
+    assert_eq!(found.out_dirs.len(), 1);
+    assert_eq!(found.out_dirs[0].0, "alpha");
+    for (lines, wanted) in [
+        (vec![lib.as_str(), executed.as_str()], "0 build-finished"),
+        (vec![lib.as_str(), done, done], "2 build-finished"),
+        (
+            vec![
+                lib.as_str(),
+                r#"{"reason":"build-finished","success":false}"#,
+            ],
+            "did not finish",
+        ),
+        (vec![lib.as_str(), "{ not json", done], "not JSON"),
+        (vec![done], "no unit of a member"),
+    ] {
+        let error = record(&lines).expect_err(wanted);
+        assert!(error.contains(wanted), "{wanted}: {error}");
+    }
+    let other = artifact(
+        "b",
+        "lib",
+        "crates/a/src/lib.rs",
+        false,
+        &format!("{deps}/libb-h1.rmeta"),
+    );
+    assert!(
+        record(&[&other, done])
+            .expect_err("no target")
+            .contains("matches no target")
+    );
+    let lost = artifact(
+        "a",
+        "lib",
+        "crates/a/src/lib.rs",
+        false,
+        &format!("{deps}/liba-h9.rmeta"),
+    );
+    assert!(
+        record(&[&lost, done])
+            .expect_err("no .d")
+            .contains("0 dependency files")
+    );
+    let unit_test = artifact(
+        "a",
+        "lib",
+        "crates/a/src/lib.rs",
+        true,
+        &format!("{deps}/liba-h1.rmeta"),
+    );
+    let both = record(&[&lib, &unit_test, done]).expect("a unit test is a unit too");
+    assert_eq!(both.units.iter().filter(|unit| unit.test).count(), 1);
+}
+
+/// Each file that a unit lists is judged in the order of the rule: the linter's manifest, a file of
+/// a build script's output folder, a file the scan knows, a `.rs` it does not know, every other file
+/// read as code, and a refusal accepted only by a pin of the right bytes.
+#[test]
+fn a_listed_file_is_product_code_until_it_has_been_read() {
+    let call = "fn f() { rustix::process::setsid(); }";
+    let (_scratch, folder) = tree(&[
+        ("crates/a/src/lib.rs", ""),
+        ("crates/a/src/t.rs", ""),
+        ("crates/a/src/stray.rs", ""),
+        ("data/call.inc", call),
+        ("data/plain.json", "{\"a\": 1}"),
+        ("data/skill.md", "---\nname: x\n---\n"),
+        ("target/out/push.txt", "\u{1f}a\u{1f}\u{1f}"),
+        ("target/out/gen.rs", call),
+        ("Cargo.toml", "[package]\nname = \"x\n"),
+        ("clippy.toml", "msrv = \"1.97.1\"\n"),
+    ]);
+    let (_other, outside) = tree(&[("live.inc", call), ("data.bin", "\"unended")]);
+    let scan: BTreeMap<PathBuf, bool> =
+        [("crates/a/src/lib.rs", false), ("crates/a/src/t.rs", true)]
+            .iter()
+            .map(|(name, only)| (folder.join(name), *only))
+            .collect();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let path_of = |name: &str| {
+        if let Some(rest) = name.strip_prefix("outside/") {
+            outside.join(rest)
+        } else {
+            folder.join(name)
+        }
+    };
+    let run = |units: &[(bool, &[&str])], pins: &[(&str, Option<String>)], modified| {
+        let record = Record {
+            units: units
+                .iter()
+                .map(|(test, names)| Unit {
+                    package: folder.join("crates/a"),
+                    name: "a".to_owned(),
+                    kinds: vec!["lib".to_owned()],
+                    root: folder.join("crates/a/src/lib.rs"),
+                    test: *test,
+                    files: names.iter().map(|name| path_of(name)).collect(),
+                    outputs: Vec::new(),
+                })
+                .collect(),
+            out_dirs: vec![("alpha".to_owned(), folder.join("target/out"))],
+            test_cfgs: Vec::new(),
+        };
+        let pins: Vec<Pin> = pins
+            .iter()
+            .map(|(key, sha256)| Pin {
+                key: (*key).to_owned(),
+                sha256: sha256.clone(),
+                reason: String::new(),
+            })
+            .collect();
+        compiled_problems(&folder, &record, &scan, &pins, modified)
+    };
+    let hash = |name: &str| Some(sha256_hex(&std::fs::read(path_of(name)).expect("a file")));
+    let has =
+        |found: &Compared, needle: &str| found.problems.iter().any(|each| each.contains(needle));
+    let everything: &[&str] = &[
+        "crates/a/src/lib.rs",
+        "crates/a/src/t.rs",
+        "crates/a/src/stray.rs",
+        "data/call.inc",
+        "data/plain.json",
+        "data/skill.md",
+        "target/out/push.txt",
+        "target/out/gen.rs",
+        "Cargo.toml",
+        "clippy.toml",
+        "outside/live.inc",
+        "outside/data.bin",
+    ];
+    let found = run(&[(false, everything)], &[], later);
+    for needle in [
+        "crates/a/src/t.rs is compiled in a product build and read by the scan as test-only",
+        "crates/a/src/stray.rs is compiled in a product build and not read by the scan",
+        "data/call.inc: a product build reads it as code",
+        "data/skill.md is compiled in a product build and cannot be read as code",
+        "a member compiles a generated file: out:alpha/push.txt",
+        "a member compiles a generated file: out:alpha/gen.rs",
+        "gen.rs: a product build reads it as code",
+        "live.inc: a product build reads it as code",
+        "data.bin is compiled in a product build and cannot be read as code",
+    ] {
+        assert!(has(&found, needle), "{needle}: {:?}", found.problems);
+    }
+    for quiet in ["plain.json", "lib.rs is", "Cargo.toml", "clippy.toml"] {
+        assert!(!has(&found, quiet), "{quiet}: {:?}", found.problems);
+    }
+    assert_eq!(
+        (found.linter_inputs, found.generated, found.unread_in_tests),
+        (1, 2, 0),
+        "the manifest is skipped beside clippy.toml"
+    );
+    // A pin of the right bytes accepts a refusal and a generated file, but the generated file that
+    // reads is read as code too; a pin of other bytes, or none, does not.
+    let pins = [
+        ("data/skill.md", hash("data/skill.md")),
+        ("out:alpha/push.txt", hash("target/out/push.txt")),
+        ("out:alpha/gen.rs", hash("target/out/gen.rs")),
+    ];
+    let found = run(&[(false, everything)], &pins, later);
+    assert!(!has(&found, "skill.md"), "{:?}", found.problems);
+    assert!(!has(&found, "push.txt"), "{:?}", found.problems);
+    assert!(has(&found, "gen.rs: a product build reads it as code"));
+    assert!(!has(&found, "a member compiles a generated file"));
+    assert_eq!(found.used.len(), 3);
+    let wrong = [("data/skill.md", Some("00".to_owned()))];
+    assert!(has(
+        &run(&[(false, everything)], &wrong, later),
+        "changed since it was judged"
+    ));
+    let bare = [("data/skill.md", None)];
+    assert!(has(
+        &run(&[(false, everything)], &bare, later),
+        "has no hash"
+    ));
+    // A test build: a refusal is counted and is no problem, a call is a site, an unknown `.rs` is a
+    // problem unless a pin names it (with no hash).
+    let test_list: &[&str] = &[
+        "crates/a/src/stray.rs",
+        "data/skill.md",
+        "data/call.inc",
+        "crates/a/src/t.rs",
+    ];
+    let found = run(&[(true, test_list)], &[], later);
+    assert!(has(
+        &found,
+        "stray.rs is compiled in a test build and not read by the scan"
+    ));
+    assert!(has(&found, "data/call.inc: a test build reads it as code"));
+    assert!(
+        !has(&found, "skill.md") && !has(&found, "t.rs is"),
+        "{:?}",
+        found.problems
+    );
+    assert_eq!(found.unread_in_tests, 1);
+    let found = run(
+        &[(true, test_list)],
+        &[("crates/a/src/stray.rs", None)],
+        later,
+    );
+    assert!(!has(&found, "stray.rs"), "{:?}", found.problems);
+    // The manifest without clippy.toml in the unit is read, and does not lex.
+    let found = run(&[(false, &["Cargo.toml"])], &[], later);
+    assert!(has(
+        &found,
+        "Cargo.toml is compiled in a product build and cannot be read as code"
+    ));
+    assert_eq!(found.linter_inputs, 0);
+    // A file newer than the record is a problem, an older or an equal one is none.
+    let found = run(&[(false, &["data/plain.json"])], &[], std::time::UNIX_EPOCH);
+    assert!(has(
+        &found,
+        "data/plain.json changed after the record was made"
+    ));
+    assert!(
+        run(&[(false, &["data/plain.json"])], &[], later)
+            .problems
+            .is_empty()
+    );
+    // The pinned list as a whole: a pin that no record lists, a key twice, a pinned file that holds
+    // a word of the scan.
+    let found = run(
+        &[(false, &["data/skill.md"])],
+        &[("data/skill.md", hash("data/skill.md"))],
+        later,
+    );
+    let pin = |key: &str| Pin {
+        key: key.to_owned(),
+        sha256: None,
+        reason: String::new(),
+    };
+    let stale = pin_problems(&[pin("data/skill.md"), pin("gone.txt")], &[&found]);
+    assert_eq!(stale, ["a pin that no record lists: gone.txt"]);
+    let twice = pin_problems(&[pin("data/skill.md"), pin("data/skill.md")], &[&found]);
+    assert!(
+        twice.iter().any(|each| each.contains("stands twice")),
+        "{twice:?}"
+    );
+    assert_eq!(
+        pinned_words(b"call setsid() and libc::fork and a.fork() and daemon"),
+        ["setsid", "fork"]
+    );
+    let mut holding = Compared::default();
+    holding
+        .pinned_bytes
+        .push(("k".to_owned(), b"uses TIOCSCTTY".to_vec()));
+    assert_eq!(
+        pin_problems(&[], &[&holding]),
+        ["the pinned bytes of k hold the word TIOCSCTTY"]
+    );
 }
 
 /// A tree of `files` and of symbolic links (a path from the tree and the text of the link's target),
