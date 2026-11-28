@@ -712,8 +712,8 @@ export function Setup(): ReactNode {
  * `setup.css`). The height is the platform's to decide (its type, its text size and whether the two
  * controls stand side by side), so it is measured, as it changes too. What takes focus in the view
  * keeps that room below itself, so a control that the engine brings into view does not come to rest
- * under the bar or its edge. The property is written when the room changes and is removed when the
- * bar goes.
+ * under the bar or its edge; where no edge shows, the style leaves the gap out of what focus keeps.
+ * The property is written when the room changes and is removed when the bar goes.
  */
 function useRoomUnderBar(bar: RefObject<HTMLElement | null>, shown: boolean): void {
   useLayoutEffect(() => {

@@ -233,14 +233,19 @@
  * padding: the bar is in the page, and padding that kept the end of the page clear would have focus
  * on Back or Continue scroll the page to bring the bar out from under itself.
  *
+ * The gap is in the room because the soft edge covers it. Where no edge shows (see the media rule
+ * below), the room is the bar's own height, so a control and its ring have the whole window above
+ * the bar's line.
+ *
  * The ring is a 2px line 4px outside the control (`base.css`); a browser case reads its real reach.
  */
 .setup {
   --setup-ring: 6px;
+  --setup-focus-room: var(--setup-bar-room, 0px);
 }
 
 .setup * {
-  scroll-margin-block: var(--setup-ring) calc(var(--setup-bar-room, 0px) + var(--setup-ring));
+  scroll-margin-block: var(--setup-ring) calc(var(--setup-focus-room) + var(--setup-ring));
 }
 
 /* The bar's own controls stand in the room, and the sheet scrolls inside itself and is over the bar. */
@@ -463,6 +468,11 @@
 
   .setup-controls::before {
     display: none;
+  }
+
+  /* No soft edge covers the gap above the bar, so what takes focus keeps no room for it. */
+  .setup {
+    --setup-focus-room: max(var(--setup-bar-room, 0px) - var(--setup-edge), 0px);
   }
 }
 
