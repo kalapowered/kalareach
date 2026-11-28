@@ -747,9 +747,10 @@ names no failed test when the message is empty. A step whose report holds an err
 the cases it holds still count. A report that holds no test and no error is no report: its
 step fails with `the report holds no test`.
 
-Vitest's report has no field for a retry, so no Vitest report sets `flaky`. A test that passed on a
-second attempt reads passed, with no flag. Only Playwright's report sets it. A reason with the word
-"flaky" in it does not count.
+Vitest's report has no count of retries. A test that passed on a retry has `status: "passed"` and
+keeps the failure messages of the attempt that failed, and this reader does not read that sign: such
+a test reads passed, with no flag, and no Vitest report sets `flaky`. Playwright's report sets it. A
+reason with the word "flaky" in it does not count.
 
 A case's key is its file, its line, its titles and its project (Vitest has none). Cases with
 different keys pair across steps by key. Cases that share a key in one step are numbered in the
