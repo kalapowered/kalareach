@@ -2579,7 +2579,7 @@ async fn kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_end
     );
     assert!(
         matches!(
-            a_broker.recognise(&b.program.display().to_string()),
+            a_broker.recognise(&b.program.display().to_string(), None),
             Recognition::Package(_)
         ),
         "A's package recognises B's program, so what keeps it out is the root shell"
