@@ -58,9 +58,11 @@ import {
 import {
   costSentence,
   fetchedFraction,
+  isLastRead,
   PAUSE_WORDS,
   statusOf,
   STATUS_LABEL,
+  statusWords,
   useDescriptionSetup,
   type DescriptionSetupState
 } from './descriptions'
@@ -1541,6 +1543,9 @@ function DescriptionsCard({ descriptions }: { readonly descriptions: Description
   useKeepFocusInCard(card)
   const status = setup === null ? null : statusOf(setup)
   const fraction = setup === null ? null : fetchedFraction(setup)
+  // A read the host refused while a fetch ran leaves the last answer on the card: what it shows is
+  // what the host last said, the fetch may still run, and the control that stops it stays.
+  const lastRead = isLastRead(descriptions)
   const canStart =
     setup !== null &&
     setup.offered &&
@@ -1566,10 +1571,16 @@ function DescriptionsCard({ descriptions }: { readonly descriptions: Description
         <h2 tabIndex={-1}>Session descriptions</h2>
         {status ? (
           <Badge
-            tone={status === 'on' ? 'success' : status === 'failed' || status === 'paused' ? 'warning' : 'neutral'}
+            tone={
+              lastRead || status === 'failed' || status === 'paused'
+                ? 'warning'
+                : status === 'on'
+                  ? 'success'
+                  : 'neutral'
+            }
             data-testid="setup-model-status"
           >
-            {STATUS_LABEL[status]}
+            {statusWords(status, lastRead)}
           </Badge>
         ) : null}
       </header>
@@ -1586,6 +1597,11 @@ function DescriptionsCard({ descriptions }: { readonly descriptions: Description
               {failure
                 ? `What this host offers could not be read. ${failure}`
                 : 'Reading what this host offers…'}
+            </p>
+          ) : null}
+          {lastRead ? (
+            <p className="faint small" data-testid="setup-model-lost">
+              {failure} The download may still be running; nothing here says it is not.
             </p>
           ) : null}
         </div>
@@ -1605,6 +1621,7 @@ function DescriptionsCard({ descriptions }: { readonly descriptions: Description
             </p>
             {setup.download === 'running' ? (
               <p className="faint small" data-testid="setup-model-progress">
+                {lastRead ? 'Last read: ' : ''}
                 <progress
                   aria-label="Download progress"
                   max={Number(setup.asset_bytes)}

@@ -61,6 +61,22 @@ export const STATUS_LABEL: Readonly<Record<DescriptionStatus, string>> = {
   not_downloaded: 'Not downloaded'
 }
 
+/**
+ * Whether `setup` is the host's last read of a fetch that was running, with no answer since: the
+ * fetch may still run, and nothing on the card is confirmed.
+ */
+export function isLastRead(state: Pick<DescriptionSetupState, 'setup' | 'failure'>): boolean {
+  return state.setup !== null && state.failure !== null
+}
+
+/**
+ * The words for a state. Where it is the last read, they say that it is not confirmed: the page
+ * cannot tell a host that does not answer from one that refuses, so they say neither.
+ */
+export function statusWords(status: DescriptionStatus, lastRead: boolean): string {
+  return lastRead ? `${STATUS_LABEL[status]}, not confirmed` : STATUS_LABEL[status]
+}
+
 /** What a pause says, in words: why no description is being made right now. */
 export const PAUSE_WORDS: Readonly<Record<DescriptionPause, string>> = {
   memory_reserve: 'loading the model would leave too little memory',
@@ -91,7 +107,12 @@ export function costSentence(setup: DescriptionSetup): Wording {
 
 /** What the card holds: the host's last answer, and what is being done about it. */
 export interface DescriptionSetupState {
-  /** The host's last answer, or null before one has arrived or while the host is not answering. */
+  /**
+   * The host's last answer, or null before one has arrived or while the host is not answering. A
+   * read refused while the last answer said that a fetch was running leaves that answer here, with
+   * `failure` set: the fetch may still run, so the card keeps what it read and the control that
+   * stops it.
+   */
   readonly setup: DescriptionSetup | null
   /** Why the last read was refused, in words. */
   readonly failure: string | null
@@ -109,7 +130,7 @@ export interface DescriptionSetupState {
 
 /**
  * Reads the host's description setup, writes the two settings and the fetch, and follows a fetch
- * that is running until it ends.
+ * that is running until it ends, or until the host answers that it is not running.
  *
  * Every write is followed by a read, because what a person is told is the host's answer and not the
  * request that was made. A read that answers after a newer one began, or after the screen has gone,
@@ -132,7 +153,12 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
     }
   }, [])
 
-  /** Reads the setup, showing the answer of the newest read only. */
+  /**
+   * Reads the setup, showing the answer of the newest read only. A read that is refused while the
+   * last answer said that a fetch was running keeps that answer: the fetch may still run on the
+   * host, so the card goes on asking, as it does while the host answers, and a person can still ask
+   * the host to stop it. Any other refused read leaves the card with nothing read.
+   */
   const read = useCallback((): Promise<void> => {
     newest.current += 1
     const mine = newest.current
@@ -145,7 +171,7 @@ export function useDescriptionSetup(port: HostPort): DescriptionSetupState {
       })
       .catch((error: unknown) => {
         if (!mounted.current || mine !== newest.current) return
-        setSetup(null)
+        setSetup((last) => (last?.download === 'running' ? last : null))
         setFailure(failureMessage(error))
       })
   }, [port])

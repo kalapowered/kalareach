@@ -13,6 +13,7 @@ import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
+import { PROGRESS_EVERY_MS } from '../src/setup/descriptions'
 
 function open(port: HostPort, initialPlace: Place): void {
   render(
@@ -289,6 +290,106 @@ describe('the setup card for session descriptions', () => {
     expect(await screen.findByTestId('setup-model-unread')).toHaveTextContent(
       'This device may not manage this host.'
     )
+  })
+
+  // A fetch the host was running may still run when a read of it is refused, so the card keeps what
+  // it last read, says that it is the last read, keeps the control that stops the fetch, and goes on
+  // asking without a press until the host answers.
+  it('keeps the control that stops a fetch, and says that the fetch may still run, while the host does not answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    open(port, { view: 'setup' })
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+    expect(screen.queryByTestId('setup-model-lost')).toBeNull()
+
+    act(() => {
+      controls.setConnected(false)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROGRESS_EVERY_MS)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-lost')).not.toBeNull()
+    })
+    expect(screen.getByTestId('setup-model-lost')).toHaveTextContent('cannot be contacted')
+    expect(screen.getByTestId('setup-model-lost')).toHaveTextContent(
+      'The download may still be running'
+    )
+    expect(screen.queryByTestId('setup-model-cancel')?.textContent).toBe('Cancel the download')
+    expect(screen.queryByTestId('setup-model-retry')).toBeNull()
+    expect(screen.queryByTestId('setup-model-unread')).toBeNull()
+    expect(screen.queryByTestId('setup-model-status')?.textContent).toBe(
+      'Downloading, not confirmed'
+    )
+    expect(screen.queryByTestId('setup-model-progress')?.textContent).toMatch(/^Last read/)
+
+    // The card asks again by itself: the host answers, and no control was pressed.
+    act(() => {
+      controls.setConnected(true)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROGRESS_EVERY_MS)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-lost')).toBeNull()
+    })
+    expect(screen.queryByTestId('setup-model-status')?.textContent).toBe('Downloading')
+    expect(screen.queryByTestId('setup-model-progress')?.textContent).not.toMatch(/Last read/)
+  })
+
+  // The host may be gone when the press arrives: it is refused in the host's words and the control
+  // stays, so a person whose connection dropped for a moment can stop the fetch when it is back.
+  it('refuses a press on the control that stops the fetch in the host’s words while the host does not answer, and stops the fetch once it does', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { port, controls } = fakeHost()
+    controls.changeDescriptionSetup({
+      download: 'running',
+      can_cancel: true,
+      fetched_bytes: '780659184'
+    })
+    open(port, { view: 'setup' })
+    await toHostStep()
+    await screen.findByTestId('setup-model-cancel')
+    act(() => {
+      controls.setConnected(false)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROGRESS_EVERY_MS)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-lost')).not.toBeNull()
+    })
+
+    await userEvent.click(screen.getByTestId('setup-model-cancel'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-refused')?.textContent).toMatch(/cannot be contacted/)
+    })
+    expect(controls.descriptionDownloads).toEqual([])
+    expect(screen.queryByTestId('setup-model-cancel')).not.toBeNull()
+
+    act(() => {
+      controls.setConnected(true)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROGRESS_EVERY_MS)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-lost')).toBeNull()
+    })
+    await userEvent.click(screen.getByTestId('setup-model-cancel'))
+    await waitFor(() => {
+      expect(controls.descriptionDownloads).toEqual([{ action: 'cancel' }])
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-model-status')?.textContent).toBe('Not downloaded')
+    })
+    expect(screen.queryByTestId('setup-model-refused')).toBeNull()
   })
 
   it('says the offer could not be read when the host cannot be reached, and asks again on request', async () => {

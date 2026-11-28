@@ -334,6 +334,20 @@ test.describe('the first-start assistant', () => {
     await page.keyboard.press('Enter')
     const cancel = card.getByRole('button', { name: 'Cancel the download' })
     await expect(cancel).toBeFocused()
+
+    // A read that fails while the fetch runs removes nothing: the person is still on the control
+    // that stops it, and still is once the host answers again.
+    await page.evaluate(() => {
+      window.krTestHost?.setConnected(false)
+    })
+    await expect(card.getByTestId('setup-model-lost')).toBeVisible()
+    await expect(cancel).toBeFocused()
+    await page.evaluate(() => {
+      window.krTestHost?.setConnected(true)
+    })
+    await expect(card.getByTestId('setup-model-lost')).toHaveCount(0)
+    await expect(cancel).toBeFocused()
+
     await page.evaluate(() => {
       window.krTestHost?.changeDescriptionSetup({
         download: 'verified',
@@ -851,8 +865,9 @@ test.describe('the first-start assistant', () => {
   }
 
   // KR-REQ-22.01: the descriptions card's footer holds one control whichever way the fetch stands
-  // (the fetch's, or the one that asks the host again), and each of them stays inside the card and
-  // the window at the largest text size, on a wide window and a narrow one, in the runner's face.
+  // (the fetch's, or the one that asks the host again, or the fetch's while the host does not
+  // answer), and each of them stays inside the card and the window at the largest text size, on a
+  // wide window and a narrow one, in the runner's face.
   for (const [width, height] of WINDOWS) {
     for (const [size, ratio] of TEXT_SIZES) {
       test(`keeps the descriptions card's footer inside the window at the ${size} text size, ${width} wide`, async ({
@@ -891,15 +906,21 @@ test.describe('the first-start assistant', () => {
           'the card during a fetch draws past its box'
         ).toEqual([])
 
-        // While the host does not answer: the control that asks again. The card reads the setup
-        // every second while a fetch runs, and a read the host refuses takes the control that stops
-        // the fetch away, so a press on it is not a step of this case: the case waits for the
-        // control that asks again. A press made before that read has a case of its own below.
+        // While the host does not answer: the card reads the setup every second while a fetch runs,
+        // and a read the host refuses leaves the last read on the card, with the words that the
+        // fetch may still run and the control that stops it. The case waits for those words, which
+        // only a refused read puts there. A press made before that read has a case of its own below.
         await page.evaluate(() => {
           window.krTestHost?.setConnected(false)
         })
-        await expect(card.getByTestId('setup-model-retry')).toHaveText('Ask again')
+        await expect(card.getByTestId('setup-model-lost')).toContainText('may still be running')
+        await expect(card.getByTestId('setup-model-cancel')).toHaveText('Cancel the download')
+        await expect(card.getByTestId('setup-model-retry')).toHaveCount(0)
         await footerHolds(page, 'the card while the host does not answer', card, footer, width)
+        expect(
+          await overrunning(page, '[data-testid="setup-model"]'),
+          'the card while the host does not answer draws past its box'
+        ).toEqual([])
         await capture(page, `setup-descriptions-footer-${size}-${width}-22.01`)
       })
     }
@@ -907,10 +928,11 @@ test.describe('the first-start assistant', () => {
 
   // KR-REQ-22.01: a press on the control that stops a fetch, made after the host stopped answering
   // and before the card read that, is sent and refused with the words that the host cannot be
-  // contacted, and the read that follows leaves the one control that asks again. The card's reads
-  // are held, and held at the moment the host is lost, so that no read of the card can take the
-  // control away before the press.
-  test('refuses a press on the control that stops the fetch when the host stopped answering first, at the largest text size, 390 wide', async ({
+  // contacted. The read that follows leaves the control where it is, with the words that the fetch
+  // may still run, and once the host answers again the same control stops the fetch. The card's
+  // reads are held, and held at the moment the host is lost, so that the press comes before any
+  // read of the card.
+  test('keeps the control that stops the fetch and refuses a press on it when the host stopped answering first, then stops the fetch once the host answers, at the largest text size, 390 wide', async ({
     page
   }) => {
     await openSetup(page)
@@ -935,9 +957,20 @@ test.describe('the first-start assistant', () => {
     await reads.evaluate((held) => {
       held.release()
     })
-    await expect(card.getByTestId('setup-model-retry')).toHaveText('Ask again')
-    await expect(card.getByTestId('setup-model-cancel')).toHaveCount(0)
+    await expect(card.getByTestId('setup-model-lost')).toContainText('may still be running')
+    await expect(card.getByTestId('setup-model-cancel')).toHaveText('Cancel the download')
+    await expect(card.getByTestId('setup-model-retry')).toHaveCount(0)
+    // The press came first, so the refusal of the press is still on the card beside the read's.
+    await expect(card.getByTestId('setup-model-refused')).toContainText('cannot be contacted')
     await footerHolds(page, 'the card after a refused press', card, footer, 390)
+
+    // The host answers again: the card asks by itself, and the same control stops the fetch.
+    await page.evaluate(() => {
+      window.krTestHost?.setConnected(true)
+    })
+    await expect(card.getByTestId('setup-model-lost')).toHaveCount(0)
+    await card.getByTestId('setup-model-cancel').click()
+    await expect(card.getByTestId('setup-model-download')).toHaveText('Download it')
   })
 
   // KR-REQ-26.04: the four offers and the commands that carry them out stay inside the window at
