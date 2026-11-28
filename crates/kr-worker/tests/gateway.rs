@@ -1317,11 +1317,30 @@ fn kr_req_12_16_a_reverse_request_names_the_agents_own_environment_and_user() {
 }
 
 /// KR-REQ-12.09: an action records how it actually reached the upstream.
+///
+/// An answer's word is read twice: the admission holds the one the gateway gives the connection the
+/// request arrived on, and the result holds the one the transport reports. The transport here is a
+/// recording stand-in that reports its own word, so the result's word shows nothing of the
+/// gateway's; the admission's does. The transport's own word is shown where the real connection
+/// carries the answer, in the agent service's suite.
 #[tokio::test]
 async fn kr_req_12_09_an_admitted_answer_records_the_provenance_it_reached_the_upstream_by() {
     let broker = gateway(None);
-    let resource = approval(&broker, "1", 2).expect("the interpretation is accepted");
-    let applied = answer(&broker, resource.resource_id, "allow", 4)
+
+    // A request that arrived on the typed connection is admitted as a typed answer, before any
+    // transport has said anything.
+    let reserved = approval(&broker, "4", 2).expect("the first interpretation is accepted");
+    let admission =
+        reserve(&broker, reserved.resource_id, "allow", 4).expect("its transmission is reserved");
+    assert_eq!(
+        admission.provenance(),
+        ActionProvenance::UpstreamTypedRpc,
+        "an answer admitted on the gateway's typed connection is recorded as a typed answer"
+    );
+    drop(admission);
+
+    let resource = approval(&broker, "1", 6).expect("the second interpretation is accepted");
+    let applied = answer(&broker, resource.resource_id, "allow", 8)
         .await
         .expect("the answer is applied");
     assert_eq!(
