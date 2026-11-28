@@ -686,6 +686,10 @@ pub struct Controller {
     /// Both are built once, at startup, from the document on disk then, so these are what the
     /// daemon acts on until it next starts, and a later edit is reported as applying then.
     started: crate::config::Started,
+    /// The platform's proxy settings, as this daemon reads them. The doctor reads them again
+    /// through this handle, so what it says of the machine now comes from the reader the start
+    /// used.
+    platform_settings: Arc<dyn net::platform_proxy::PlatformSettings>,
     /// What the check at the start found at the proxy. Set once, after the check; it stays unset
     /// when the start made none, and then reads as no proxy.
     proxy_start: std::sync::OnceLock<crate::config::ProxyStart>,

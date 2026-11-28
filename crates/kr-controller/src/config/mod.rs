@@ -28,6 +28,9 @@ pub mod proxy_login;
 
 pub use proxy_login::{ProxyChange, ProxyItem, ProxyPhase, ProxyReading, ProxyStart, ProxyState};
 
+mod proxy_checks;
+pub use proxy_checks::{PROXY_CHECK_ID, ROUTE_CHECK_ID, proxy_check, route_check};
+
 use kr_ipc::paths::EnvironmentPaths;
 use kr_protocol::desktop::{CapabilityInvalidation, SleepInhibitionSetting};
 use kr_protocol::hostinfo::configuration::{self, Change, EditRefused, Edited, ValueEffect};
@@ -1620,10 +1623,26 @@ pub fn network_check(
              can use",
         );
     }
+    if started.route_closed.is_some() {
+        detail = detail.stated(
+            "; this host's route to its services is closed (see the check of the proxy), so it is \
+             not on the network and serves its local endpoint alone",
+        );
+    }
+    // Whether the document, as it stands now, makes the next start follow the platform's setting,
+    // which only the check of the proxy can say the outcome of.
+    let follows_now = loaded
+        .document
+        .as_ref()
+        .is_some_and(|document| platform_proxy::follows(&document.network));
     if moved {
         detail = detail.stated(if unusable_now {
             "; the configuration document cannot be used now, so the next start closes the \
              network, the voice broker, storage and every route a proxy governs"
+        } else if started.unusable.is_some() && follows_now {
+            "; the configuration document can be used now, so what it selects is read again at \
+             the next start; whether every route a proxy governs opens then depends on the proxy \
+             setting it follows, which the configuration-proxy check says"
         } else if started.unusable.is_some() {
             "; the configuration document can be used now, so what it selects and every route a \
              proxy governs open at the next start"
@@ -1632,6 +1651,12 @@ pub fn network_check(
              service, authority feed, mailbox service or relay lease service from the one this \
              host started with, which applies at the next start"
         });
+    }
+    if moved && started.route_closed.is_some() && !unusable_now && !follows_now {
+        detail = detail.stated(
+            "; the configuration document now lets every route a proxy governs open at the next \
+             start",
+        );
     }
     let proxy = proxy_login::words(detail, started, running.proxy);
     DoctorCheck::new(
