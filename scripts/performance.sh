@@ -143,17 +143,21 @@ echo
 # root goes. INT and HUP have traps of their own that end the script, so that the exit trap runs
 # for them where the script starts with those two signals not ignored: a shell cannot trap a
 # signal that it inherits as ignored, and then the signal does nothing to it. A newer bash can end
-# the script on HUP before it runs the exit trap, and the HUP trap stops that. INT ran the exit
-# trap on every bash that was measured, trap or none, so the INT trap, as far as it is read,
-# changes only how the script ends: with status 130, not killed by the signal. KILL runs no trap:
-# the cut measurement's records then stay in the run root.
+# the script on HUP before it runs the exit trap, and the HUP trap stops that. INT to the script's
+# whole process group ran the exit trap on every bash that was measured, trap or none, and no case
+# holds the INT trap: only bash 5.3.9 was measured with it. As far as the bash manual is read, the
+# INT trap changes two things. Where the command that the script waits for ends by INT, the script
+# ends with status 130, not killed by the signal. Where that command does not end by INT (an INT to
+# the script alone, during the build or a sleep), bash 5.3 runs the trap for compatibility and the
+# run ends; with no trap the run goes on. KILL runs no trap: the cut measurement's records then
+# stay in the run root.
 #
 # Only the end of the survivor check removes the run root, and only when no process of this run is
 # left and the records are kept. A run that a signal ends, and one that stops before that check (a
 # build that fails), leaves the run root in the temporary folder. Its name is the reader's name
 # for an evidence directory, but the records of the measurements that ended are in the caller's
-# directory, and the exit trap moves there what it finds in the run root (KILL leaves the cut
-# measurement's records in it).
+# directory, and the exit trap appends there the record files that it finds in the run root's own
+# evidence folder (KILL leaves the cut measurement's records in it).
 #
 # The run root is a directory that the reader makes for this run, in the temporary folder as the
 # reader reads and checks it. The reader runs in a subshell with the variable not set, so that it
