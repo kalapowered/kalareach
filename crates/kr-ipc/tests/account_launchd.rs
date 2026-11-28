@@ -190,6 +190,10 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
         !held.is_empty() && !shipped.is_empty(),
         "programs of both kinds are named"
     );
+    assert!(
+        held.iter().any(|program| is_named_kr(program)),
+        "a held program is named kr, so the search for the start seam has a program to read"
+    );
     for program in &held {
         assert!(
             holds(program, REFUSAL),
@@ -214,6 +218,13 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
     the_start_seam_is_in_the_suites_kr_only(&held, &shipped);
 }
 
+/// Whether the file at `path` is the command line's program, whose file stem is `kr`.
+fn is_named_kr(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_stem()
+        .is_some_and(|name| name == "kr")
+}
+
 /// The seam of the security library's start: the name of the variable that fails one program's start
 /// and the sentence of a program that called the library before its start check. The test build of
 /// `kr` holds both, so that a search which finds nothing is not one that cannot find; no shipped
@@ -230,10 +241,7 @@ fn the_start_seam_is_in_the_suites_kr_only(held: &[String], shipped: &[String]) 
         ),
     ];
     for program in held {
-        if std::path::Path::new(program)
-            .file_stem()
-            .is_some_and(|name| name == "kr")
-        {
+        if is_named_kr(program) {
             for (what, needle) in needles {
                 assert!(
                     holds(program, needle),
