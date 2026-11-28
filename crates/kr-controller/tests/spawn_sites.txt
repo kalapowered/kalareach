@@ -147,6 +147,7 @@ crates/kr-controller/src/net/dispatch/forwarding.rs | RemoteConnection::forwarde
 crates/kr-controller/src/net/dispatch/narrowing.rs | RemoteConnection::check_version | tokio::task::spawn_blocking | closure{.reached} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/narrowing.rs | RemoteConnection::turn_back | tokio::task::spawn_blocking | closure{.prime} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/narrowing.rs | RemoteConnection::within_the_grant | tokio::task::spawn_blocking | closure{.prime} | 1 | joined | - | awaited where it stands
+crates/kr-controller/src/net/dispatch/narrowing.rs | shown_off_the_async_thread | tokio::task::spawn_blocking | closure{show} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/output.rs | ReadUnder::now | tokio::task::spawn_blocking | closure{.now} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/output.rs | ReadUnder::now_settled | tokio::task::spawn_blocking | closure{.session_is_settled} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/overtaking.rs | RemoteConnection::serve_frame | tokio::spawn | block{.answer} | 1 | request | 35 | bound(guard at crates/kr-controller/src/net/dispatch/overtaking.rs:74); the answer task is held by Answering, whose Drop aborts it on every exit of the frame's serving
