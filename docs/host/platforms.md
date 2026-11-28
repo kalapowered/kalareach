@@ -85,11 +85,11 @@ A Unix daemon that found no per-user service manager when it started (on macOS, 
 domain) falls back to a detached process: a worker leads a session of its own, and the plugin
 runtime a process group of its own, each reparented when the control daemon exits. A worker started
 that way is in whatever login context the control daemon is in: the host chooses no domain for it,
-and the session's environment drops the desktop's variables and nothing else of that context. So
-the host does not place a headless session there in a background domain, as it does through
-launchd. The host removes no access that the daemon's own login context gives, so where the daemon
-runs in a graphical login, which a graphical-domain question that failed or went unanswered does
-not rule out, the session can inherit that login's access, and this host does not claim otherwise.
+and a headless session's environment drops the desktop's variables. So the host does not place a
+headless session there in a background domain, as it does through launchd. The host removes no
+access that the daemon's own login context gives, so where the daemon runs in a graphical login,
+which a graphical-domain question that failed or went unanswered does not rule out, the session can
+inherit that login's access, and this host does not claim otherwise.
 `kr doctor` names the mechanism as a detached process and reports the headless profile as
 `no_service_manager` on Linux and `not_established` on a Mac, with the statement that what a logout
 does to such a process is the platform's own behaviour, which this host does not claim to know.
