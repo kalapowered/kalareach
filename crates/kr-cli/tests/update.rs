@@ -12530,8 +12530,8 @@ const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
 /// The limits accepted for the configuration document and for the machine merge plan, in the words
 /// the documents state them in:
 ///
-/// - a `kr` outside an installed release, or of another store, can write the document into a host on
-///   any release, at its own version;
+/// - a `kr` outside an installed release, or of another store, can write the document at its own
+///   version whatever release of this store is current;
 /// - a control daemon in an environment the update could not reach keeps its release, and after a
 ///   rollback it can write the document at that release's version;
 /// - a `kr` outside an installed release, or of another store, can write the merge plan at its own
