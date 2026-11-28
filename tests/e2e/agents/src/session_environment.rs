@@ -1169,11 +1169,11 @@ mod tests {
             .collect()
     }
 
-    /// A zsh the capability cases can run: the system's, or where the host has none (the build
-    /// host's image carries no `zsh`) the managed package's own, which the crate's resolver finds.
-    /// Where there is neither, the case fails when the run requires the shell packages and skips
-    /// otherwise.
-    fn zsh_for_the_capability_cases(case: &str) -> Option<String> {
+    /// A zsh the cases that run lines in a real shell can use: the system's, or where the host has
+    /// none (the build host's image carries no `zsh`) the managed package's own, which the crate's
+    /// resolver finds. Where there is neither, the case fails when the run requires the shell
+    /// packages and skips otherwise.
+    fn zsh_for_the_case(case: &str) -> Option<String> {
         if let Some(system) = system_zsh() {
             return Some(system.to_owned());
         }
@@ -1230,7 +1230,7 @@ mod tests {
     /// comes first, and the list does not hold the capability's name.
     #[test]
     fn a_shell_that_holds_the_line_capability_at_one_typed_line_and_not_at_the_next_is_one_list() {
-        let Some(zsh) = zsh_for_the_capability_cases("line capability") else {
+        let Some(zsh) = zsh_for_the_case("line capability") else {
             return;
         };
         let zsh = zsh.as_str();
@@ -1283,7 +1283,7 @@ mod tests {
     /// or ends as the capability's name does.
     #[test]
     fn a_shell_that_holds_another_name_at_one_typed_line_and_not_at_the_next_is_refused() {
-        let Some(zsh) = zsh_for_the_capability_cases("control") else {
+        let Some(zsh) = zsh_for_the_case("control") else {
             return;
         };
         let zsh = zsh.as_str();
@@ -1317,9 +1317,10 @@ mod tests {
 
     #[test]
     fn a_shell_in_a_state_the_line_refuses_is_refused_by_what_it_has_and_no_value_is_expanded() {
-        let Some(zsh) = system_zsh() else {
+        let Some(zsh) = zsh_for_the_case("refused state") else {
             return;
         };
+        let zsh = zsh.as_str();
         let expected = expected(&[], &[]);
         let list = the_list();
         let given: Vec<(String, String)> = list
@@ -1576,20 +1577,14 @@ mod tests {
         assert_eq!(expected.shown_on(&leaking), Some("CODEX_HOME"));
     }
 
-    /// The lines typed at the shell, run by the system's `zsh` the way the managed shell runs them,
+    /// The lines typed at the shell, run by a real `zsh` the way the managed shell runs them,
     /// answer as the harness computes. Needs `zsh`, which the run's own shell is.
     #[test]
     fn the_lines_a_zsh_runs_answer_as_the_harness_computes() {
-        let Some(zsh) = ["/bin/zsh", "/usr/bin/zsh"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-        else {
-            if cfg!(target_os = "macos") {
-                panic!("macOS has /bin/zsh, and this test runs the lines in it");
-            }
-            eprintln!("skipping: no zsh on this machine; the gateway case runs the managed shell");
+        let Some(zsh) = zsh_for_the_case("typed lines") else {
             return;
         };
+        let zsh = zsh.as_str();
         let list = the_list();
         let expected = Expected::new(
             &list,
