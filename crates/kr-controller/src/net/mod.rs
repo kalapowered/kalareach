@@ -3137,6 +3137,14 @@ impl Controller {
         self.network.get()
     }
 
+    /// The closure that keeps this host from its services, when the platform's proxy setting
+    /// closed its route and the document selects the service `selected` says it does. A service
+    /// the document does not select has nothing to be unreached, so it keeps its own sentence.
+    #[must_use]
+    pub(crate) fn route_closed_for(&self, selected: bool) -> Option<&platform_proxy::Closed> {
+        self.started.route_closed.as_ref().filter(|_| selected)
+    }
+
     /// The clause that says why the proxy's login stopped this host's requests, when it did.
     #[must_use]
     pub fn proxy_login_stop_clause(&self) -> Option<&'static str> {

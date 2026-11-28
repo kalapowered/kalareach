@@ -1168,9 +1168,20 @@ impl BackupRuntime {
         )
     }
 
-    /// What `kr doctor` says of a host that selects no storage service.
+    /// What `kr doctor` says of a host that runs no storage service: one whose document selects
+    /// none, or one whose route is closed (`closed`, given only when the document selects it).
     #[must_use]
-    pub fn unconfigured_check() -> DoctorCheck {
+    pub fn unconfigured_check(
+        closed: Option<&crate::service::net::platform_proxy::Closed>,
+    ) -> DoctorCheck {
+        if let Some(closed) = closed {
+            return closed.unreached_check(
+                "managed-storage",
+                "This host reaches its managed storage service",
+                "the managed storage service this host's configuration selects is not reached, ",
+                ", so this host uploads nothing until it starts again with a setting it can use",
+            );
+        }
         DoctorCheck::new(
             "managed-storage",
             "This host reaches its managed storage service",

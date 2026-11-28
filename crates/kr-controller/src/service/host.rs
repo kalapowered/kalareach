@@ -1021,15 +1021,22 @@ impl Controller {
         drop(accepted);
         checks.extend(crate::config::checks(&effective));
         checks.push(network);
+        // What each service is declared as by the document, whatever the route allows: a closed
+        // route empties what is served, and it is the declared selection that says a service is
+        // unreached rather than not selected.
+        let declared = &self.started.declared;
         checks.push(match &self.backup_runtime {
             Some(runtime) => runtime.doctor_check().await,
-            None => crate::backup::runtime::BackupRuntime::unconfigured_check(),
+            None => crate::backup::runtime::BackupRuntime::unconfigured_check(
+                self.route_closed_for(declared.storage.origin().is_some()),
+            ),
         });
         checks.push(self.production_check());
         checks.push(match &self.feed_runtime {
             Some(runtime) => runtime.doctor_check(self),
             None => crate::authority_feed::FeedRuntime::unconfigured_check(
                 self.authority_feed().is_removed(),
+                self.route_closed_for(declared.authority.origin().is_some()),
             ),
         });
         // Only while the host waits for the person at this machine to confirm a restored policy,
@@ -1037,18 +1044,25 @@ impl Controller {
         checks.extend(self.restored_policy_check());
         checks.push(match &self.relay_keeper {
             Some(keeper) => keeper.doctor_check(self),
-            None => crate::relay_leases::RelayKeeper::unconfigured_check(),
+            None => crate::relay_leases::RelayKeeper::unconfigured_check(
+                self.started.route_closed.as_ref(),
+                declared.relay.origin().is_some(),
+            ),
         });
         checks.push(self.managed_services_check());
         checks.push(self.grants_check());
         checks.extend(self.storage_account_check());
         checks.push(match &self.release_matrix {
             Some(runtime) => runtime.doctor_check(self).await,
-            None => crate::release_matrix::ReleaseMatrixRuntime::unconfigured_check(),
+            None => crate::release_matrix::ReleaseMatrixRuntime::unconfigured_check(
+                self.release_matrix_closed.as_ref(),
+            ),
         });
         checks.push(match &self.mailbox_reader {
             Some(reader) => reader.doctor_check(self),
-            None => crate::mailbox_reader::MailboxReader::unconfigured_check(),
+            None => crate::mailbox_reader::MailboxReader::unconfigured_check(
+                self.route_closed_for(declared.authority.origin().is_some()),
+            ),
         });
         checks.push(DoctorCheck::new(
             "configuration-secrets",

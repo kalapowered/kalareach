@@ -647,6 +647,10 @@ pub struct Controller {
     /// What reads the signed release matrix, when this host's `relay.origin` is the managed
     /// service, and what the relay lease service asks before it sends a request for a new lease.
     release_matrix: Option<crate::release_matrix::ReleaseMatrixRuntime>,
+    /// The closure that keeps the release matrix unread, when the route is closed and the
+    /// document's relay is the managed service. Decided in the start, where a suite's managed
+    /// origin stands.
+    release_matrix_closed: Option<crate::service::net::platform_proxy::Closed>,
     /// Wakes the task that gives the owner's inbox its notices about the authority feed.
     feed_notice_wake: Arc<tokio::sync::Notify>,
     /// That task, which ends when the daemon is dropped.

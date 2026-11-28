@@ -233,12 +233,16 @@ impl Controller {
     /// daemon holds a client of, and what to do instead for each it does not.
     ///
     /// Registering a phone for push is the phone's, so a host lists no such service. This explains
-    /// and decides nothing: a host that holds none is a complete host, so the check is never a
-    /// warning or a failure, and it says nothing of what an account is entitled to, which the
-    /// service answers when a client calls it.
+    /// and decides nothing: a host that holds none is a complete host, so the check is not a
+    /// warning or a failure for a service that is not selected, and it says nothing of what an
+    /// account is entitled to, which the service answers when a client calls it. A service the
+    /// document selects and a closed route leaves unreached is said so, with the reason, and
+    /// warns: the person has to open the route to have it.
     pub(super) fn managed_services_check(&self) -> DoctorCheck {
+        let declared = &self.started.declared;
         let mut sentence = Sentence::new();
         let mut every = true;
+        let mut unreached = None;
         let held = self
             .clients
             .availability()
@@ -249,8 +253,18 @@ impl Controller {
                 sentence = sentence.stated("; ");
             }
             sentence = sentence.stated(report.service.as_str());
+            let selected = match report.service {
+                ManagedService::RelayLeases => declared.relay.origin().is_some(),
+                ManagedService::SyncBackup => declared.storage.origin().is_some(),
+                ManagedService::ManagedInference => declared.voice.broker_origin().is_some(),
+                ManagedService::AccountLogin | ManagedService::Push => false,
+            };
             if report.configured {
                 sentence = sentence.stated(": configured");
+            } else if let Some(closed) = self.route_closed_for(selected) {
+                every = false;
+                unreached = Some(closed);
+                sentence = sentence.stated(": selected, not reached");
             } else {
                 every = false;
                 sentence = sentence
@@ -258,16 +272,21 @@ impl Controller {
                     .stated(report.service.alternative());
             }
         }
+        if let Some(closed) = unreached {
+            sentence = closed.tail_in(sentence.stated(", "));
+        }
         DoctorCheck::new(
             "managed-services",
             "The managed services this host uses",
-            if every {
+            if unreached.is_some() {
+                DoctorStatus::Warning
+            } else if every {
                 DoctorStatus::Ok
             } else {
                 DoctorStatus::NotApplicable
             },
             sentence.stated(". Each is optional: this host does the rest without it."),
-            None,
+            unreached.map(|_| crate::service::net::platform_proxy::CLOSED_FORM_REMEDY),
         )
     }
 }
