@@ -355,22 +355,27 @@ export function usePairedFiles({
     (row: UploadRow) => {
       const { handle } = row
       if (handle === null) return
-      // A file a restart found is not on the composer yet: it goes there as a sent file.
-      if (!files.some((each) => each.localId === row.key)) {
-        changeFiles((current) => [
-          ...current,
-          {
-            localId: row.key,
-            transferId: handle.transfer_id,
-            name: handle.original_file_name,
-            byteLen: Number(handle.byte_len),
-            mediaType: handle.declared_media_type,
-            presentedAsImage: handle.presented_as_image,
-            upload: 'uploaded',
-            acceptedUpstream: false,
-            handle
-          }
-        ])
+      // The card that stands for this file takes its handle: a file a restart found is not on the
+      // composer yet and goes there as a sent file, and one whose call the application answered while
+      // it kept the file for its account is on the composer as `uploading` and becomes the sent file.
+      const sent: DraftAttachment = {
+        localId: row.key,
+        transferId: handle.transfer_id,
+        name: handle.original_file_name,
+        byteLen: Number(handle.byte_len),
+        mediaType: handle.declared_media_type,
+        presentedAsImage: handle.presented_as_image,
+        upload: 'uploaded',
+        acceptedUpstream: false,
+        handle
+      }
+      const card = files.find((each) => each.localId === row.key)
+      if (card === undefined) {
+        changeFiles((current) => [...current, sent])
+      } else if (card.upload === 'uploading') {
+        changeFiles((current) =>
+          current.map((each) => (each.localId === row.key && each.upload === 'uploading' ? sent : each))
+        )
       }
       void uploads
         .bind(row.key, handle, bind)

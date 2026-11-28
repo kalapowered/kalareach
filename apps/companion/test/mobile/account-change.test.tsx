@@ -121,13 +121,17 @@ describe('a file being read when the account changes', () => {
 })
 
 describe('files picked on the phone, when the account changes before their turn', () => {
-  const app: { uploads: ReturnType<typeof useApp>['uploads'] | null } = { uploads: null }
-  /** Gives the case the store the screens share. */
+  const app: { uploads: ReturnType<typeof useApp>['uploads'] | null; drafts: ReturnType<typeof useApp>['drafts'] | null } = {
+    uploads: null,
+    drafts: null
+  }
+  /** Gives the case the stores the screens share. */
   function Probe(): null {
-    const { uploads } = useApp()
+    const { uploads, drafts } = useApp()
     useEffect(() => {
       app.uploads = uploads
-    }, [uploads])
+      app.drafts = drafts
+    }, [uploads, drafts])
     return null
   }
 
@@ -156,8 +160,9 @@ describe('files picked on the phone, when the account changes before their turn'
     )
     if (input === undefined) throw new Error('no file input')
     const uploads = app.uploads
-    if (uploads === null) throw new Error('the store was not read')
-    return { port, controls, person, input, uploads }
+    const drafts = app.drafts
+    if (uploads === null || drafts === null) throw new Error('the stores were not read')
+    return { port, controls, person, input, uploads, drafts }
   }
 
   it('shows nothing of a file whose read failed after the account changed: no row, no name, no announcement', async () => {
@@ -275,6 +280,79 @@ describe('files picked on the phone, when the account changes before their turn'
     expect(screen.getByText('two.pdf')).toBeInTheDocument()
     expect([...uploads.snapshot().values()].map((row) => row.name)).toEqual(['two.pdf'])
     listed.mockRestore()
+  })
+
+  it('keeps the card of a file the application keeps for its account when the account is followed A, B, A with its replies late, and adds the file once it is published', async () => {
+    const { port, controls, person, input, drafts } = await opened()
+    // The account in force is A, and the window has read it.
+    const status = vi.spyOn(port, 'accountStatus')
+    controls.account.set(signedIn('aa'))
+    await waitFor(() => {
+      expect(status.mock.calls.length).toBeGreaterThan(1)
+    })
+    await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
+    await tick()
+    await person.upload(input, new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }))
+    await waitFor(() => {
+      expect(controls.pairedUploads.started).toHaveLength(1)
+    })
+    const first = controls.pairedUploads.started[0]?.key ?? ''
+    // The account goes to B and back to A, and the application's replies to the page's reads of it are
+    // late: the page has been told of both, and has read neither.
+    const replies: Array<(view: AccountView) => void> = []
+    status.mockImplementation(
+      () =>
+        new Promise<AccountView>((resolve) => {
+          replies.push(resolve)
+        })
+    )
+    controls.account.set(signedIn('bb'))
+    controls.account.set(signedIn('aa'))
+    await waitFor(() => {
+      expect(replies).toHaveLength(2)
+    })
+    // The application keeps the file for its account while the replies are out.
+    controls.pairedUploads.refuseRetaining(first, { code: 'PERMISSION_DENIED', message: KEPT_FOR_ITS_ACCOUNT })
+    // Then the replies come, the older one last: the account is A, as it was.
+    replies[1]?.(signedIn('aa'))
+    replies[0]?.(signedIn('bb'))
+    // Long enough for the answer and the replies to reach the page and, were they to change anything, to change it.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeNull()
+    expect(screen.queryByText(/was not sent/)).toBeNull()
+    expect(screen.getByText('one.pdf')).toBeInTheDocument()
+    expect(drafts.draft(SESSION).attachments.map((each) => [each.localId, each.upload])).toEqual([[first, 'uploading']])
+
+    // The account's own connection takes the upload up, and the host publishes the file.
+    controls.pairedUploads.resume(first)
+    controls.pairedUploads.publishing(first)
+    controls.pairedUploads.finish(first)
+    controls.pairedUploads.leave([
+      {
+        key: first,
+        state: 'published',
+        sessionId: SESSION,
+        fileName: 'one.pdf',
+        byteLen: 3,
+        acknowledgedChunks: 1,
+        chunks: 1,
+        stage: null,
+        handle: handleOf('11111111-1111-4111-8111-000000000001'),
+        said: null
+      }
+    ])
+    const add = await screen.findByRole('button', { name: 'Add to draft' })
+    expect(screen.queryByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeNull()
+    await person.click(add)
+    await waitFor(() => {
+      expect(controls.pairedUploads.binds).toHaveLength(1)
+    })
+    // The card that stood for the file while it was sent is the added file now: one card, uploaded.
+    await waitFor(() => {
+      expect(drafts.draft(SESSION).attachments.map((each) => [each.localId, each.upload, each.handle?.transfer_id])).toEqual([
+        [first, 'uploaded', '11111111-1111-4111-8111-000000000001']
+      ])
+    })
   })
 
   it('takes the card of a file whose read failed before the account changed off the composer, with its name and size', async () => {
