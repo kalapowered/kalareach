@@ -176,8 +176,9 @@ impl Check {
                 bound: Duration::from_secs(20),
             },
             Self::ApplicationLaunch => Effects {
-                performs: "starts one new hidden instance of the platform's own calculator, and \
-                           ends the instance it started",
+                performs: "starts one new hidden instance of the platform's own calculator and, \
+                           where it cannot be asked to end, leaves it open and names it; it \
+                           signals no process",
                 reads: "nothing",
                 writes: "nothing of its own: the application this check starts opens no document \
                          and this check gives it nothing to do",
@@ -1558,6 +1559,12 @@ mod platform {
 
     use std::path::PathBuf;
 
+    use kr_ipc::identity::{ProcessQuery, ProcessState};
+    use kr_protocol::identity::ProcessStartIdentity;
+
+    use super::super::launch_instance::{
+        self, Ended, Facts, Mark, Processes, Request, Seen, end_marked_with,
+    };
     use super::{
         Check, ContentClass, Deadline, Exit, Operation, Outcome, Plan, Program, Ran, Sentence,
         Setting, bounded, read_within,
@@ -1799,11 +1806,14 @@ mod platform {
         }
     }
 
-    /// Starts one new instance of an application in the background, and ends it again.
+    /// Starts one new instance of an application in the background, and ends it where it can be
+    /// asked to.
     ///
     /// `-g` keeps it behind whatever the person is looking at and `-n` makes it a new instance, so
-    /// an application they already have open is not disturbed. The process identifiers this check
-    /// is given back are the only ones it ends.
+    /// an application they already have open is not disturbed. The one instance this check looks
+    /// at is the process that carries its own mark as its last argument, runs the application's own
+    /// executable and started after the mark was made. Nothing is signalled: an instance that is
+    /// not asked to end, or that does not end, stays open and the answer names it.
     fn application_launch(
         plan: &Plan,
         tool: &str,
@@ -1817,14 +1827,9 @@ mod platform {
         // run.
         // A mark this check made up, passed to the instance it starts. It is how the instance this
         // check is responsible for is told apart from one the person already had open, and it is
-        // the only thing this check will end.
-        // It carries no leading dash: the process lister takes its pattern as an argument of its
-        // own, and one that begins like an option is read as one.
-        let mark = format!(
-            "kalareach-capability-check-{}-{}",
-            std::process::id(),
-            kr_ipc::now_ms().get()
-        );
+        // the only thing this check will look at.
+        let mark = Mark::new(std::process::id(), kr_ipc::now_ms().get());
+        let text = mark.text();
         // Hidden, in the background, and without waiting. The launcher's own wait is for the
         // application to exit, and an application that stays open would make a launch that worked
         // look like a check that never answered.
@@ -1833,52 +1838,15 @@ mod platform {
         let ran = bounded(
             check,
             tool,
-            &["-g", "-j", "-n", "-a", application, "--args", &mark],
+            &["-g", "-j", "-n", "-a", application, "--args", &text],
             plan,
             &deadline.ending_before(CLEANUP_RESERVE),
         );
-        let outcome = match ran.exit {
-            // The launcher accepting the request is not the application having started, so the
-            // answer waits for the process and says what became of it.
-            Exit::Succeeded(_) => match end_marked(&mark, plan, deadline) {
-                Ended::Gone(named) => Outcome::Performed {
-                    detail: Sentence::new()
-                        .stated("it started a new hidden instance of ")
-                        .stated(application)
-                        .stated(" and ended ")
-                        .sentence(&named),
-                },
-                Ended::Lingering(named) => Outcome::Performed {
-                    detail: Sentence::new()
-                        .stated("it started a new hidden instance of ")
-                        .stated(application)
-                        .stated(" and asked ")
-                        .sentence(&named)
-                        .stated(" to end, which has not happened yet"),
-                },
-                Ended::NeverAppeared => Outcome::NotAttempted {
-                    detail: Sentence::new()
-                        .stated("the launcher accepted a request to start ")
-                        .stated(application)
-                        .stated(
-                            " and no process of it appeared, so whether it starts here is not \
-                             established",
-                        ),
-                },
-            },
-            // A launcher that did not answer may still have started something, so the instance is
-            // looked for and ended on this path too.
-            Exit::Failed(said) => {
-                let _ = end_marked(&mark, plan, deadline);
-                Outcome::NotAttempted {
-                    detail: super::failed(&said),
-                }
-            }
-            Exit::Unfinished(outcome) => {
-                let _ = end_marked(&mark, plan, deadline);
-                outcome
-            }
-        };
+        // The launcher accepting the request is not the application having started, and a launcher
+        // that did not answer may still have started something. The instance is looked for on every
+        // path, and what is found is said on every path.
+        let ended = end_marked(&text, application, plan, deadline);
+        let outcome = launch_instance::outcome(application, &mark, ran.exit, &ended);
         Ran {
             check,
             facility: ran.facility,
@@ -1887,61 +1855,84 @@ mod platform {
         }
     }
 
-    /// What became of the instance the launch check started, with how many there were.
-    enum Ended {
-        /// It appeared, it was asked to end, and it has.
-        Gone(Sentence),
-        /// It appeared and it was still there when the check stopped waiting.
-        Lingering(Sentence),
-        /// No process carrying this check's mark ever appeared.
-        NeverAppeared,
+    /// Looks for the instance the launch check started, and asks it to end.
+    fn end_marked(mark: &str, application: &str, plan: &Plan, deadline: &Deadline) -> Ended {
+        end_marked_with(
+            mark,
+            application,
+            &mut Machine {
+                mark,
+                plan,
+                deadline,
+            },
+        )
     }
 
-    /// Ends the processes carrying this check's own mark, and says what it ended.
-    ///
-    /// The mark was made a moment ago by this check, so a process carrying it is one this check
-    /// started. Nothing else is looked for, and the processes are ended by the identifiers the
-    /// platform gave back rather than by any pattern of its own.
-    fn end_marked(mark: &str, plan: &Plan, deadline: &Deadline) -> Ended {
-        while !deadline.expired() {
-            let pids = marked(mark, plan, deadline).unwrap_or_default();
-            if !pids.is_empty() {
-                let arguments: Vec<&str> = pids.iter().map(String::as_str).collect();
-                let _ = bounded(
-                    Check::ApplicationLaunch,
-                    "/bin/kill",
-                    &arguments,
-                    plan,
-                    deadline,
-                );
-                let named = if pids.len() == 1 {
-                    Sentence::new().stated("the one instance it started")
-                } else {
-                    Sentence::new()
-                        .stated("the ")
-                        .number(pids.len() as u64)
-                        .stated(" instances it started")
-                };
-                // Asked to end is not ended, and a listing this check could not take is not a
-                // listing that came back empty. Only an answer settles it.
-                while !deadline.expired() {
-                    std::thread::sleep(LAUNCH_POLL);
-                    if marked(mark, plan, deadline).is_some_and(|pids| pids.is_empty()) {
-                        return Ended::Gone(named);
-                    }
-                }
-                return Ended::Lingering(named);
+    /// The machine as the launch check looks at it: the processes of this account, through the
+    /// platform's own process lister and process questions.
+    struct Machine<'a> {
+        mark: &'a str,
+        plan: &'a Plan,
+        deadline: &'a Deadline,
+    }
+
+    impl Processes for Machine<'_> {
+        fn listed(&mut self) -> Option<Vec<u32>> {
+            marked(self.mark, self.plan, self.deadline)
+        }
+
+        fn identity(&mut self, process: u32) -> Seen {
+            match kr_ipc::identity::query_process(process) {
+                ProcessQuery::Present(identity) => Seen::Present(identity),
+                ProcessQuery::Gone => Seen::Gone,
+                ProcessQuery::CannotEstablish(error) => Seen::Unknown(error.to_string()),
             }
+        }
+
+        fn facts(&mut self, process: u32) -> Option<Facts> {
+            let number = process.to_string();
+            let said = |keyword: &str| match bounded(
+                Check::ApplicationLaunch,
+                "/bin/ps",
+                &["-ww", "-o", keyword, "-p", &number],
+                self.plan,
+                self.deadline,
+            )
+            .exit
+            {
+                Exit::Succeeded(said) if !said.trim().is_empty() => Some(said.trim().to_owned()),
+                _ => None,
+            };
+            Some(Facts {
+                executable: said("comm=")?,
+                arguments: said("args=")?,
+            })
+        }
+
+        fn request_to_end(&mut self, _: &ProcessStartIdentity) -> Request {
+            // This build has no request to make, so the instance stays open and the answer names it.
+            Request::NotMade
+        }
+
+        fn state(&mut self, instance: &ProcessStartIdentity) -> ProcessState {
+            kr_ipc::identity::process_state(instance)
+        }
+
+        fn expired(&mut self) -> bool {
+            self.deadline.expired()
+        }
+
+        fn pause(&mut self) {
             std::thread::sleep(LAUNCH_POLL);
         }
-        Ended::NeverAppeared
     }
 
-    /// The process identifiers carrying this check's own mark, where the platform answered.
+    /// The numbers of the processes carrying this check's own mark, where the platform answered.
     ///
     /// `None` is the listing this check could not take, which is a different thing from a listing
-    /// that came back empty: one says nothing is there and the other says nobody looked.
-    fn marked(mark: &str, plan: &Plan, deadline: &Deadline) -> Option<Vec<String>> {
+    /// that came back empty: one says nothing is there and the other says nobody looked. The listing
+    /// is where candidates come from and it chooses nothing.
+    fn marked(mark: &str, plan: &Plan, deadline: &Deadline) -> Option<Vec<u32>> {
         let listed = bounded(
             Check::ApplicationLaunch,
             "/usr/bin/pgrep",
@@ -1952,8 +1943,7 @@ mod platform {
         match listed.exit {
             Exit::Succeeded(said) => Some(
                 said.split_whitespace()
-                    .filter(|word| word.chars().all(|character| character.is_ascii_digit()))
-                    .map(std::borrow::ToOwned::to_owned)
+                    .filter_map(|word| word.parse().ok())
                     .collect(),
             ),
             // The lister exits with a failure when it matched nothing, which is an answer.
@@ -5118,7 +5108,6 @@ mod tests {
 ///   check is not performed, because there is no default file worth establishing anything about.
 /// * `KR_PROBE_SCRATCH` — the directory a check may put its own working files in. It defaults to
 ///   the process's temporary directory, and it is never the workspace.
-/// * `KR_PROBE_APPLICATION` — the application the launch check starts a new instance of.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "performs the operations the permissions guard; asked for by the permissions demonstration"]
