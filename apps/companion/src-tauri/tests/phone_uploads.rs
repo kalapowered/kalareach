@@ -5114,9 +5114,10 @@ async fn kr_req_13_12_a_stopped_sender_removes_no_file_of_the_upload_a_cleanup_h
         .await
         .expect("the send answers")
         .expect("the task ran");
-    assert!(
-        answered.is_err(),
-        "the send of an upload that a cleanup ended is not answered with a handle"
+    assert_eq!(
+        answered.err().map(|error| error.message),
+        Some(companion_tauri::open_transfers::CANCELLED.to_owned()),
+        "the send of an upload that a cleanup ended is refused as cancelled, with no handle"
     );
     settled(&desk).await;
     assert_eq!(
