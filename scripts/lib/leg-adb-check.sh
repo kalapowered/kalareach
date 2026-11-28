@@ -79,6 +79,7 @@ if [ "${1:-}" = -L ]; then
     exec python3 -I "$d/standin.py" "$d" "$@"
 fi
 printf '%s\n' "$*" >>"$d/calls"
+printf 'adb %s\n' "$*" >>"$d/order"
 record_env
 case "$*" in
     *"devices -l")
@@ -159,6 +160,25 @@ while True:
         sys.exit(4)
     time.sleep(0.1)
 PYTHON
+# The stand-in emulator, for the cases that run the call script's start and end. It records its
+# environment, whether descriptor 8 reached it and, last, its words (that file shows the rest is
+# written), then waits for `emu-go`. `emu-mode` says what a TERM does: plain (the default action: it
+# ends), record-term (it logs the TERM and ends) or ignore-term (it logs the TERM and goes on).
+cat >"$work/emulator-standin.sh" <<'EMU'
+#!/usr/bin/env bash
+d="$(cd "$(dirname "$0")/../.." && pwd)"
+mode=plain
+[ ! -f "$d/rec/emu-mode" ] || mode="$(cat "$d/rec/emu-mode")"
+on_term() {
+    echo TERM >>"$d/rec/emu-terms"
+    [ "$mode" = ignore-term ] || exit 0
+}
+if [ "$mode" != plain ]; then trap on_term TERM; fi
+env | LC_ALL=C sort >"$d/rec/emu-env"
+if { true >&8; } 2>/dev/null; then echo open >"$d/rec/emu-fd8"; else echo closed >"$d/rec/emu-fd8"; fi
+printf '%s\n' "$*" >"$d/rec/emu-argv"
+while [ ! -e "$d/rec/emu-go" ]; do sleep 0.2; done
+EMU
 
 n=0
 cdir=""
@@ -845,6 +865,421 @@ hold_cases() {
 }
 
 if need_namespace "H1 to H6, H8, H9 and H11 (the launcher's cases)"; then hold_cases; fi
+
+# ---- H10, L1 and L2: the call script's own start and end, run as the script has them ----
+# They start the launcher, a stand-in emulator and a stand-in server, and send TERM to the stand-ins, so
+# they run only with KR_LEG_NAMESPACE=1. Every process a case starts is its own child, and the case
+# ends it by the number it took from `$!`.
+l1_port=51236
+l1_avd=kr_avd
+# The functions the cases run, cut from the call script: the start, and the end of the run and of the instance.
+own_start_fns="$work/own-start-fns.sh"
+{ cut_function "$call_script" adbd; cut_function "$call_script" android_own_start; } >"$own_start_fns"
+own_end_fns="$work/own-end-fns.sh"
+{
+    cut_function "$call_script" end_run
+    cut_function "$call_script" own_emulator_confirmed
+    cut_function "$call_script" end_own_instance
+    cut_function "$call_script" finish
+} >"$own_end_fns"
+# The start's lines from the folder's making to the open of descriptor 8, as a function.
+h10_fns="$work/h10-start-fns.sh"
+{
+    echo 'h10_start() {'
+    cut_function "$call_script" android_own_start | awk 'index($0, "leg_dir=\"$(mktemp") { on = 1 } on { print } on && index($0, "exec 8") { exit }'
+    echo '    echo "the open of descriptor 8 returned"'
+    echo '}'
+} >"$h10_fns"
+# The line that opens descriptor 8, alone.
+h10_open_line="$(cut_function "$call_script" android_own_start | awk 'index($0, "exec 8") { print; exit }')"
+
+# The access of the descriptors a process holds on a FIFO, as the words r:, w: and rw:, read from /proc.
+fifo_access() { # <pid> <fifo>
+    local fdpath target number flags
+    for fdpath in /proc/"$1"/fd/*; do
+        target="$(readlink "$fdpath" 2>/dev/null)" || continue
+        [ "$target" = "$2" ] || continue
+        number="${fdpath##*/}"
+        flags="$(awk '$1 == "flags:" { print $2 }' "/proc/$1/fdinfo/$number" 2>/dev/null)"
+        case $((8#${flags:-0} & 3)) in
+            0) printf 'r:' ;;
+            1) printf 'w:' ;;
+            2) printf 'rw:' ;;
+        esac
+    done
+}
+
+# shellcheck disable=SC2034,SC2154  # the variables are read by the call script's functions, cut at run time
+h10_cases() {
+    local fifo child
+    check "H10 the start's lines are found, from the folder to the open of descriptor 8" "$([ "$(wc -l <"$h10_fns" | tr -d ' ')" -gt 9 ] && printf '%s' "$h10_open_line" | grep -q -F 'exec 8' && echo 1 || echo 0)" "the cut text has $(wc -l <"$h10_fns" | tr -d ' ') lines and the open line is [$h10_open_line]"
+    new_case hold
+    mkdir -p "$cdir/art"
+    printf 'plain\n' >"$cdir/rec/mode"
+    # shellcheck disable=SC1090
+    . "$h10_fns"
+    kr_artifacts="$cdir/art" real="$cdir/rec/real-adb" serial=emulator-5586
+    say() { printf '%s\n' "$*" >>"$cdir/rec/say"; }
+    h10_start >"$cdir/rec/h10.out" 2>&1
+    hpid="$hold_pid"
+    wait_for 10 "$leg_dir/port" "$leg_dir/server-pid"
+    fifo="$leg_dir/hold"
+    child="$(cat "$leg_dir/server-pid" 2>/dev/null)"
+    same "H10 while descriptor 8 is held: the leg's shell has the FIFO for reading and writing, the launcher for reading only, its child not at all" "$(fifo_access $$ "$fifo")|$(fifo_access "$hold_pid" "$fifo")|$(fifo_access "${child:-0}" "$fifo")" "rw:|r:|"
+    hold_end
+
+    # A launcher that dies at once, and no launcher at all: the open of descriptor 8 waits for neither.
+    new_case hold
+    mkdir -p "$cdir/dying/scripts/lib" "$cdir/art"
+    printf '#!/bin/sh\nexit 1\n' >"$cdir/dying/scripts/lib/leg-server.py"
+    chmod +x "$cdir/dying/scripts/lib/leg-server.py"
+    {
+        printf 'here=%s\nkr_artifacts=%s\nreal=%s\nserial=emulator-5586\nsay() { :; }\n' "$cdir/dying" "$cdir/art" "$cdir/rec/real-adb"
+        cat "$h10_fns"
+        printf 'h10_start\n'
+    } >"$cdir/h10-dying.sh"
+    (
+        # shellcheck source=scripts/lib/android-avd.sh
+        . "$here/scripts/lib/android-avd.sh"
+        kr_android_bounded 15 bash "$cdir/h10-dying.sh"
+    ) >"$cdir/rec/h10-dying.out" 2>&1 </dev/null
+    same "H10 a launcher that dies at once does not make the open of descriptor 8 wait" "$?:$(grep -c -F 'the open of descriptor 8 returned' "$cdir/rec/h10-dying.out")" "0:1"
+    {
+        printf 'leg_dir=%s\nmkdir -p "$leg_dir"\nmkfifo "$leg_dir/hold"\n' "$cdir/art/open"
+        printf '%s\n' "$h10_open_line"
+        printf 'echo opened\n'
+    } >"$cdir/h10-open.sh"
+    (
+        # shellcheck source=scripts/lib/android-avd.sh
+        . "$here/scripts/lib/android-avd.sh"
+        kr_android_bounded 15 bash "$cdir/h10-open.sh"
+    ) >"$cdir/rec/h10-open.out" 2>&1 </dev/null
+    same "H10 with no launcher at all, the open of descriptor 8 returns at once" "$?:$(grep -c -x 'opened' "$cdir/rec/h10-open.out")" "0:1"
+}
+
+# L1: the real android_own_start with a stand-in emulator, the stub for the real adb, the real launcher, and
+# `ps` and `lsof` as functions that answer for the processes of the case. One case is one run of the start in a
+# subshell of its own; it ends the processes it started by their numbers when the start has returned.
+# The case's fault, if any: <l1_fail> names the proof test whose answer is spoiled (1 2 3 5 5n 6 6w 7), <l1_when>
+# `after` spoils it only once the id is adopted.
+l1_reset() {
+    l1_fail=""
+    l1_when=always
+    l1_name="$l1_avd"
+    l1_extra=""
+    l1_busy=""
+    l1_audio=default
+}
+l1_spoils() { # <test>: 0 when this call is one that the case spoils
+    [ "$l1_fail" = "$1" ] || return 1
+    [ "$l1_when" != after ] || [ -e "$leg_dir/adopted" ]
+}
+l1_ps() {
+    local last line
+    last="${!#}"
+    case "$*" in
+        *"lstart=,command= -p "* | *"-o command= -p "*) printf 'proof ps\n' >>"$cdir/rec/order" ;;
+    esac
+    line="$(command ps "$@")" || return $?
+    if [ "$last" = "$emulator_pid" ]; then
+        case "$*" in
+            *"lstart=,command= -p "*) if l1_spoils 1; then line="Thu Jan  1 00:00:00 1970${line:24}"; fi ;;
+            *"-o command= -p "*) if l1_spoils 2; then line="${line// -read-only/}"; fi ;;
+        esac
+    elif [ "$last" = "$(cat "$leg_dir/server-pid" 2>/dev/null)" ]; then
+        case "$*" in
+            *"-o command= -p "*) if l1_spoils 6w; then line="python3 -I other.py"; fi ;;
+        esac
+    fi
+    printf '%s\n' "$line"
+}
+l1_lsof() {
+    local all="$*" port server listening dir
+    printf 'proof lsof\n' >>"$cdir/rec/order"
+    server="$(cat "$leg_dir/server-pid" 2>/dev/null)"
+    case "$all" in
+        *"-sTCP:LISTEN -t")
+            port="${all#*-iTCP:}"
+            port="${port%% *}"
+            listening="$(cat "$leg_dir/port" 2>/dev/null)"
+            if [ "$port" = "$listening" ]; then
+                printf '%s\n%s\n' "$hold_pid" "$server"
+                if l1_spoils 6; then printf '2\n'; fi
+            else
+                printf '%s\n' "$emulator_pid"
+                if l1_spoils 3; then printf '2\n'; fi
+            fi
+            ;;
+        *"-Ffan")
+            dir="$(cd -P "$ANDROID_AVD_HOME/$l1_avd.avd" && pwd -P)"
+            if l1_spoils 5n; then
+                printf 'f4\nar\nn/dev/null\n'
+            elif l1_spoils 5; then
+                printf 'f4\naw\nn%s/config.ini\n' "$dir"
+            else
+                printf 'f4\nar\nn%s/config.ini\n' "$dir"
+            fi
+            ;;
+        *"-sTCP:ESTABLISHED -Fpn")
+            printf 'p%s\nn127.0.0.1:%s->127.0.0.1:41234\np%s\nn127.0.0.1:41234->127.0.0.1:%s\n' "$emulator_pid" "$((l1_port + 1))" "$server" "$((l1_port + 1))"
+            if l1_spoils 7; then printf 'p%s\nn127.0.0.1:41235->127.0.0.1:%s\n' "$hold_pid" "$((l1_port + 1))"; fi
+            ;;
+    esac
+}
+# shellcheck disable=SC2034,SC2154  # the variables are read by the call script's functions, cut at run time
+l1_run() {
+    local each i
+    new_case hold
+    mkdir -p "$cdir/sdk/emulator" "$cdir/art" "$cdir/artb" "$cdir/avdhome/$l1_avd.avd"
+    cp "$work/emulator-standin.sh" "$cdir/sdk/emulator/emulator"
+    chmod +x "$cdir/sdk/emulator/emulator"
+    : >"$cdir/avdhome/$l1_avd.avd/config.ini"
+    printf 'plain\n' >"$cdir/rec/mode"
+    {
+        printf '%s\n%s\n' "$hdr" "$good_line"
+        if [ -n "$l1_extra" ]; then printf '%s\n' "$l1_extra"; fi
+    } >"$cdir/rec/list"
+    printf '%s\n' "$l1_name" >"$cdir/rec/avd-name"
+    (
+        kr_guarded=1
+        kr_artifacts="$cdir/art"
+        artefacts_base="$cdir/artb"
+        emulator_pid="" emulator_serial="" emulator_adb="" emulator_checked=0 emulator_start="" emulator_port=""
+        hold_pid="" hold_started=0 leg_dir=""
+        busy_pid=""
+        export ANDROID_AVD_HOME="$cdir/avdhome" ADBHOST=decoy.invalid ANDROID_ADB_SERVER_PORT=5037 \
+            ANDROID_ADB_SERVER_ADDRESS=decoy.invalid ADB_SERVER_SOCKET=tcp:decoy.invalid:5037 ANDROID_SERIAL=emulator-5554 \
+            ADB_LOCAL_TRANSPORT_MAX_PORT=5599 ANDROID_ADB_EXTRA=decoy
+        if [ "$l1_audio" != default ]; then export KR_EMULATOR_AUDIO_ARGS="$l1_audio"; fi
+        # shellcheck source=scripts/lib/android-avd.sh
+        . "$here/scripts/lib/android-avd.sh"
+        # shellcheck disable=SC1090
+        . "$own_start_fns"
+        say() { printf '%s\n' "$*" >>"$cdir/rec/say"; }
+        ps() { l1_ps "$@"; }
+        lsof() { l1_lsof "$@"; }
+        if [ -n "$l1_busy" ]; then
+            python3 -I -c 'import socket, sys, time
+s = socket.socket()
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(1)
+open(sys.argv[2], "w").close()
+time.sleep(60)' "$l1_busy" "$cdir/rec/busy-ready" &
+            busy_pid=$!
+            wait_for 10 "$cdir/rec/busy-ready"
+        fi
+        rc=0
+        android_own_start "$cdir/sdk" "$cdir/rec/real-adb" "$l1_avd" "$l1_port" || rc=$?
+        if [ -n "$emulator_pid" ]; then wait_for 5 "$cdir/rec/emu-argv"; fi
+        printf 'rc=%s\nchecked=%s\nhold=%s\nleg=%s\n' "$rc" "$emulator_checked" "$hold_started" "$leg_dir" >"$cdir/rec/l1.result"
+        : >"$cdir/rec/go"
+        : >"$cdir/rec/emu-go"
+        exec 8>&-
+        for each in "$hold_pid" "$emulator_pid"; do
+            [ -n "$each" ] || continue
+            i=0
+            while [ "$i" -lt 100 ] && hold_alive "$each"; do
+                sleep 0.2
+                i=$((i + 1))
+            done
+            if hold_alive "$each"; then kill -KILL "$each" 2>/dev/null; fi
+        done
+        if [ -n "$busy_pid" ]; then kill "$busy_pid" 2>/dev/null; fi
+    ) >"$cdir/rec/l1.out" 2>&1 </dev/null
+}
+l1_res() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$cdir/rec/l1.result" 2>/dev/null; }
+# The order of the case's calls and proof reads, repeats made one: list, proof, adopt (the list the adoption
+# reads), boot, name, or `other` for any call that is none of them.
+l1_order() {
+    awk '
+    function emit(word) { if (word != last) { printf "%s%s", (count++ ? " " : ""), word; last = word } }
+    /^proof / { seen = 1; emit("proof"); next }
+    /^adb .* devices -l$/ { emit(seen ? "adopt" : "list"); next }
+    / getprop sys\.boot_completed$/ { emit("boot"); next }
+    / getprop ro\.boot\.qemu\.avd_name$/ { emit("name"); next }
+    { emit("other") }
+    END { printf "\n" }' "$cdir/rec/order" 2>/dev/null
+}
+l1_said() { # <text>: the number of lines of the start's words that hold the text
+    if [ -f "$cdir/rec/say" ]; then grep -c -F -- "$1" "$cdir/rec/say"; else echo 0; fi
+}
+
+l1_cases() {
+    local t tn leg want_argv want_env
+    l1_reset
+    l1_run
+    leg="$(l1_res leg)"
+    same "L1 a start with nothing wrong returns 0, with the instance checked and the holder started" "$(l1_res rc):$(l1_res checked):$(l1_res hold)" "0:1:1"
+    same "L1 the order of the calls: the list, the proof, the adoption's list, the proof again, the boot reads, the name read" "$(l1_order)" "list proof adopt proof boot name"
+    same "L1 the adopted id is the listed device's, and the folder holds the real adb and the serial" "$(cat "$leg/adopted" 2>/dev/null):$(cat "$leg/real" 2>/dev/null):$(cat "$leg/serial" 2>/dev/null)" "41:$cdir/rec/real-adb:emulator-5586"
+    same "L1 the holder is started before the emulator" "$(awk '/the run.s adb server: pid/ { a = NR } /^starting the emulator/ { b = NR } END { print (a > 0 && b > a) ? 1 : 0 }' "$cdir/rec/say")" "1"
+    want_argv="-avd $l1_avd -port $l1_port -read-only -no-snapshot-load -no-snapshot-save -adb-path $cdir/rec/real-adb -no-boot-anim -no-window -audio none -no-metrics -gpu swiftshader_indirect -netdelay none -netspeed full"
+    same "L1 the emulator's words: the read-only instance, no snapshot, the real adb by -adb-path, the run's console port" "$(cat "$cdir/rec/emu-argv" 2>/dev/null)" "$want_argv"
+    want_env="$(printf 'ADB_EMU=0\nADB_MDNS=0\nADB_USB=0\nANDROID_ADB_SERVER_ADDRESS=127.0.0.1\nANDROID_ADB_SERVER_PORT=%s' "$(cat "$leg/port" 2>/dev/null)")"
+    same "L1 the emulator's environment: the four names with the run's own port, and no other ADB name, none of ANDROID_ADB_* or ANDROID_SERIAL" "$(grep -E '^(ADB|ANDROID_ADB|ANDROID_SERIAL)' "$cdir/rec/emu-env" 2>/dev/null)" "$want_env"
+    same "L1 the run's own port is not the caller's 5037" "$([ "$(cat "$leg/port" 2>/dev/null)" != 5037 ] && echo 1 || echo 0)" "1"
+    same "L1 descriptor 8 does not reach the emulator" "$(cat "$cdir/rec/emu-fd8" 2>/dev/null)" "closed"
+
+    for t in 1 2 3 5 5n 6 6w 7; do
+        l1_reset
+        l1_fail=$t
+        l1_run
+        tn="${t%%[a-z]*}"
+        same "L1 test ($t) failing alone: the start returns 3 before the adoption, with the instance unchecked" "$(l1_res rc):$(l1_res checked):$(l1_order):$(exists "$(l1_res leg)/adopted"):$(l1_said "test ($tn):")" "3:0:list proof:0:1"
+    done
+    for t in 1 3 7; do
+        l1_reset
+        l1_fail=$t
+        l1_when=after
+        l1_run
+        same "L1 test ($t) failing after the adoption: the start returns 3 with the instance unchecked" "$(l1_res rc):$(l1_res checked):$(l1_order):$(exists "$(l1_res leg)/adopted"):$(l1_said "test ($t):"):$(l1_said 'after the adoption, so the device is left alone')" "3:0:list proof adopt proof:1:1:1"
+    done
+    l1_reset
+    l1_extra='emulator-5584          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:42'
+    l1_run
+    same "L1 a second emulator on the server: the adoption is refused, the start returns 3, and nothing but the lists was sent" "$(l1_res rc):$(l1_res checked):$(l1_order):$(exists "$(l1_res leg)/adopted"):$(l1_said 'the connection was not adopted'):$(grep -c -v ' devices -l$' "$cdir/rec/calls")" "3:0:list proof adopt:0:1:0"
+    l1_reset
+    l1_extra='R58M12ABCDE          device usb:1-1 product:sdk model:phone device:dev transport_id:7'
+    l1_run
+    same "L1 a phone on the server: the adoption is refused, the start returns 3, and nothing but the lists was sent" "$(l1_res rc):$(l1_res checked):$(l1_order):$(exists "$(l1_res leg)/adopted"):$(l1_said 'the connection was not adopted'):$(grep -c -v ' devices -l$' "$cdir/rec/calls")" "3:0:list proof adopt:0:1:0"
+    l1_reset
+    l1_name=other_avd
+    l1_run
+    same "L1 a device that reports another name: the start returns 3 after the adoption, the boot reads and the name read" "$(l1_res rc):$(l1_res checked):$(l1_order):$(l1_said "reports other_avd, not $l1_avd")" "3:0:list proof adopt proof boot name:1"
+    for t in "$l1_port" "$((l1_port + 1))"; do
+        l1_reset
+        l1_busy=$t
+        l1_run
+        same "L1 port $t in use on the machine: the start returns 3 and starts no holder, no server and no emulator" "$(l1_res rc):$(l1_res hold):$(l1_res leg):$(exists "$cdir/rec/emu-argv"):$(lines_of "$cdir/rec/order"):$(ls -A "$cdir/art" | wc -l | tr -d ' ')" "3:0::0:0:0"
+    done
+    for t in '-audio none -no-window' '-audio None'; do
+        l1_reset
+        l1_audio=$t
+        l1_run
+        same "L1 audio words [$t] are refused: the start returns 2 and starts nothing" "$(l1_res rc):$(l1_res hold):$(exists "$cdir/rec/emu-argv"):$(ls -A "$cdir/art" | wc -l | tr -d ' ')" "2:0:0:0"
+    done
+}
+
+# L2: the real `finish` (with the end of the run, the check of the emulator and the end of the instance) in a
+# subshell, entered with the status 0 or 143. The stand-in emulator logs each TERM it gets (its mode names what
+# it does with one); `ps` answers with the process's real line, spoiled as the case says; `sleep` is the real
+# one, and first records whether descriptor 8 is still open. The case's inputs: <l2_emu> the stand-in's mode or
+# `none`, <l2_psmode> real, start, words, port or first-only, <l2_hold> skip (the holder was not started), neither,
+# gone, unconfirmed or late (the word comes after 2 s), <l2_entry>, <l2_wait> the seconds the end waits for the emulator.
+l2_ps() {
+    local line count
+    line="$(command ps "$@")" || return $?
+    case "$*" in
+        *"lstart=,command= -p "*)
+            case "$l2_psmode" in
+                start) line="Thu Jan  1 00:00:00 1970${line:24}" ;;
+                words) line="${line// -read-only/}" ;;
+                port) line="${line// -port $emulator_port / -port 9 }" ;;
+                first-only)
+                    count=$(($(cat "$cdir/rec/ps-count" 2>/dev/null || echo 0) + 1))
+                    echo "$count" >"$cdir/rec/ps-count"
+                    if [ "$count" -gt 1 ]; then line="Thu Jan  1 00:00:00 1970${line:24}"; fi
+                    ;;
+            esac
+            ;;
+    esac
+    printf '%s\n' "$line"
+}
+l2_sleep() {
+    if [ "$hold_started" = 1 ]; then
+        if { true >&8; } 2>/dev/null; then echo open >>"$cdir/rec/fd8-during"; else echo closed >>"$cdir/rec/fd8-during"; fi
+    fi
+    command sleep "$@"
+}
+# shellcheck disable=SC2034,SC2154  # the variables are read by the call script's functions, cut at run time
+l2_run() {
+    local i
+    new_case wrap
+    mkdir -p "$cdir/sdk/emulator"
+    cp "$work/emulator-standin.sh" "$cdir/sdk/emulator/emulator"
+    chmod +x "$cdir/sdk/emulator/emulator"
+    printf '%s\n' "$l2_emu" >"$cdir/rec/emu-mode"
+    (
+        kr_guarded=1
+        emulator_pid="" emulator_start="" emulator_port="$l1_port" kr_end_wait="$l2_wait"
+        emulator_checked=1 emulator_serial=emulator-5586 emulator_adb="$wrap_prog"
+        harness="$cdir/harness" harness_pid="" app_data_directory="" peer_forward=x service_forward=5600 peer_port=5601
+        leg_dir="$cdir/leg" hold_started=0
+        export KR_LEG_DIR="$cdir/leg"
+        mkdir -p "$harness"
+        # shellcheck disable=SC1090
+        . "$own_end_fns"
+        say() { printf '%s\n' "$*" >>"$cdir/rec/say"; }
+        ps() { l2_ps "$@"; }
+        sleep() { l2_sleep "$@"; }
+        if [ "$l2_emu" != none ]; then
+            "$cdir/sdk/emulator/emulator" -avd "$l1_avd" -port "$l1_port" -read-only >/dev/null 2>&1 &
+            emulator_pid=$!
+            wait_for 5 "$cdir/rec/emu-argv"
+            emulator_start="$(command ps -ww -o lstart= -p "$emulator_pid")"
+        fi
+        if [ "$l2_hold" != skip ]; then
+            hold_started=1
+            exec 8>"$cdir/rec/fd8file"
+        fi
+        case "$l2_hold" in
+            gone) : >"$leg_dir/server-gone" ;;
+            unconfirmed) : >"$leg_dir/server-unconfirmed" ;;
+            late) ( command sleep 2; : >"$leg_dir/server-gone" ) & ;;
+        esac
+        ( ( exit "$l2_entry" ); finish ) >/dev/null 2>&1
+        printf 'rc=%s\n' "$?" >"$cdir/rec/l2.result"
+        if [ -n "$emulator_pid" ]; then
+            : >"$cdir/rec/emu-go"
+            i=0
+            while [ "$i" -lt 25 ] && hold_alive "$emulator_pid"; do
+                command sleep 0.2
+                i=$((i + 1))
+            done
+            if hold_alive "$emulator_pid"; then kill -KILL "$emulator_pid" 2>/dev/null; fi
+        fi
+    ) >"$cdir/rec/l2.out" 2>&1 </dev/null
+}
+l2_said() { # <text>
+    if [ -f "$cdir/rec/say" ]; then grep -c -F -- "$1" "$cdir/rec/say"; else echo 0; fi
+}
+# The case's result: the status, the TERMs the emulator got, the emulator's unconfirmed-end words, the server's
+# unconfirmed-end words and its no-word words, the lines the real adb and the client's refusal log got, and the
+# states of descriptor 8 during the waits (`-` when no wait ran).
+l2_got() {
+    local fd8="-"
+    if [ -s "$cdir/rec/fd8-during" ]; then fd8="$(sort -u "$cdir/rec/fd8-during" | tr '\n' ',')"; fi
+    printf '%s:%s:%s:%s:%s:%s:%s:%s' "$(awk -F= '$1 == "rc" { print $2 }' "$cdir/rec/l2.result" 2>/dev/null)" "$(lines_of "$cdir/rec/emu-terms")" \
+        "$(l2_said 'emulator pid')" "$(l2_said 'adb server was not confirmed ended')" "$(l2_said 'did not report its end within 15 seconds')" \
+        "$(lines_of "$cdir/rec/calls")" "$(lines_of "$cdir/leg/refused.log")" "$fd8"
+}
+l2_cases() {
+    local label want
+    while IFS='|' read -r label l2_emu l2_psmode l2_hold l2_entry l2_wait want; do
+        l2_run
+        same "L2 $label" "$(l2_got)" "$want"
+    done <<'LIST'
+an emulator that shows another start gets no TERM, and the end is not confirmed|record-term|start|skip|0|2|2:0:1:0:0:0:0:-
+an emulator that shows other words gets no TERM|record-term|words|skip|0|2|2:0:1:0:0:0:0:-
+an emulator that shows another console port gets no TERM|record-term|port|skip|0|2|2:0:1:0:0:0:0:-
+a confirmed emulator that ends inside the wait gets one TERM and the status stays 0|record-term|real|skip|0|5|0:1:0:0:0:0:0:-
+a confirmed emulator that ends inside the wait gets one TERM and the status stays 143|record-term|real|skip|143|5|143:1:0:0:0:0:0:-
+an emulator that never ends gets two TERMs, and the end is not confirmed, status 2|ignore-term|real|skip|0|2|2:2:1:0:0:0:0:-
+a second TERM waits for a second confirmation|ignore-term|first-only|skip|0|2|2:1:1:0:0:0:0:-
+no emulator and a holder that reports its end at once: no wait, the status stays|none|real|gone|0|2|0:0:0:0:0:0:0:-
+no emulator and a holder that reports late: descriptor 8 is closed during the wait, the status stays|none|real|late|0|2|0:0:0:0:0:0:0:closed,
+no emulator and a holder that was not confirmed ended: status 2|none|real|unconfirmed|0|2|2:0:0:1:0:0:0:-
+no emulator and a holder that reports nothing in 15 seconds: status 2, descriptor 8 closed during the wait|none|real|neither|0|2|2:0:0:0:1:0:0:closed,
+the holder was not started: no wait, the status stays 0|none|real|skip|0|2|0:0:0:0:0:0:0:-
+the holder was not started: no wait, the status stays 143|none|real|skip|143|2|143:0:0:0:0:0:0:-
+an emulator not confirmed and a holder that reports late: both ends run, status 2|record-term|words|late|0|2|2:0:1:0:0:0:0:closed,
+LIST
+}
+if need_namespace "H10, L1 and L2 (the call script's start and end)"; then
+    h10_cases
+    l1_cases
+    l2_cases
+fi
 
 printf 'leg-adb-check: %s checks, %s failed, %s skipped\n' "$ran" "$failures" "$skipped"
 [ "$failures" = 0 ]
