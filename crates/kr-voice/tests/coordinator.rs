@@ -2265,8 +2265,12 @@ async fn a_start_the_broker_refuses_on_the_account_holds_no_call() {
     }
 }
 
-/// KR-REQ-23.51: every voice method needs the voice grant at the host, and a device with none gets
-/// nothing.
+/// KR-REQ-23.51, the part about start: a start by a device with no voice grant is refused as
+/// outside the voice grant and holds no call.
+///
+/// The rest of the case is not about a missing grant. A read of a voice session nobody started,
+/// and a stop by another device of a call that exists, are each refused as an unknown voice
+/// session, which a device that holds a grant gets too.
 #[tokio::test]
 async fn every_voice_method_needs_the_voice_grant() {
     let fixture = fixture();
@@ -4441,6 +4445,9 @@ async fn a_host_without_the_services_terms_says_why() {
 
 /// KR-REQ-15.19: the preparation refuses where a start would, so a person is never shown a call
 /// that could not be made.
+///
+/// KR-REQ-23.51, the part about prepare: a device with no voice grant gets no preparation, and the
+/// broker is not asked for an offer.
 #[tokio::test]
 async fn a_preparation_is_refused_where_a_start_would_be() {
     let fixture = fixture();

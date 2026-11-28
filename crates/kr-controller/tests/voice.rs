@@ -1225,7 +1225,9 @@ where
 }
 
 /// KR-REQ-23.51 and 15.01: the five voice methods are reachable from a paired device over its own
-/// authenticated connection, and a device with no voice grant reaches none of them.
+/// authenticated connection once the device holds a voice grant, and a start without one is
+/// refused. That none of the five is reached without one is
+/// `a_device_with_no_voice_grant_reaches_none_of_the_voice_methods_that_need_one`.
 ///
 /// The daemon is the real one and the connection is a real iroh connection. The provider is
 /// attached to the daemon's own service and makes no network call, which is what every other test
@@ -1440,6 +1442,210 @@ async fn a_paired_device_reaches_voice_over_its_own_connection() {
     host.stop().await;
 }
 
+/// KR-REQ-23.51 and 15.01: a device with no voice grant is refused every voice method that needs
+/// one, by the host's own dispatch and before the coordinator is reached.
+///
+/// The methods are read from the registry: those of the voice group except `voice.grant`, which a
+/// device may call for itself, and the case asserts that they are the five it calls. Each call
+/// goes over the real connection of a paired device that holds no voice grant, and each is refused
+/// with the dispatch's own words, which no later refusal uses: the coordinator answers a missing
+/// grant, an unknown call and a call outside the grant in other words, so a method whose
+/// requirement was lost is not taken for one that is refused. The control is the same device after
+/// it creates its own voice grant, which is answered. Last, the registry entry of each of the five
+/// names the voice grant as its basis and the voice right as a requirement.
+///
+/// Not shown here: the managed service's own account, balance and budget checks, which are the
+/// service's and are read in its repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_with_no_voice_grant_reaches_none_of_the_voice_methods_that_need_one() {
+    let owner = kr_crypto::keys::DeviceKeys::generate().expect("owner keys");
+    let host = net_support::Host::start(&owner).await;
+    let (_device, session) = net_support::paired_device(
+        &host,
+        &owner,
+        &[ActionRight::SessionView, ActionRight::AgentPrompt],
+    )
+    .await;
+    let environment_id = host.environment_id;
+    host.controller().voice().attach_provider(Some(
+        Arc::new(OfflineProvider::default()) as Arc<dyn ManagedVoiceService>
+    ));
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let voice_session_id = kr_protocol::ids::VoiceSessionId::new(kr_ipc::new_uuid());
+
+    // The methods of the voice group that the device needs a grant for, as the registry has them.
+    let registry: Vec<Method> = Method::ALL
+        .iter()
+        .copied()
+        .filter(|method| {
+            method.entry().group == kr_protocol::method::MethodGroup::Voice
+                && *method != Method::VoiceGrant
+        })
+        .collect();
+    assert_eq!(
+        registry,
+        [
+            Method::VoicePrepare,
+            Method::VoiceStart,
+            Method::VoiceStop,
+            Method::VoiceDelegate,
+            Method::VoiceContext,
+        ],
+        "the voice methods the registry has are the five this case calls"
+    );
+
+    let prepare = VoicePrepareParams {
+        session_ids: [session_id].into_iter().collect(),
+        selected: CanonicalSet::from_iter([]),
+    };
+    let answers = [
+        (
+            Method::VoicePrepare,
+            session
+                .read::<_, VoicePrepareResult>(Method::VoicePrepare, &prepare)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            Method::VoiceStart,
+            remote_voice(
+                &session,
+                environment_id,
+                Method::VoiceStart,
+                &VoiceStartParams {
+                    session_ids: [session_id].into_iter().collect(),
+                    offer_sdp: "v=0\r\n".to_owned(),
+                    duration_seconds: 600,
+                    reasoning_budget_minor: Nullable::null(),
+                    prepared: kr_protocol::scalars::Digest256::from_bytes([0; 32]),
+                    expected_rate_version: Nullable::some("2026-09".to_owned()),
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            Method::VoiceStop,
+            remote_voice(
+                &session,
+                environment_id,
+                Method::VoiceStop,
+                &VoiceStopParams { voice_session_id },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            Method::VoiceDelegate,
+            remote_voice(
+                &session,
+                environment_id,
+                Method::VoiceDelegate,
+                &VoiceDelegateParams {
+                    voice_session_id,
+                    delegation_id: delegation("no-grant"),
+                    offset_ms: U64::new(0),
+                    fragments: said("status"),
+                    confirmation: Nullable::null(),
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            Method::VoiceContext,
+            session
+                .read::<_, kr_protocol::voice::VoiceContextResult>(
+                    Method::VoiceContext,
+                    &VoiceContextParams {
+                        voice_session_id,
+                        session_id,
+                        selected: CanonicalSet::from_iter([]),
+                        delegation_id: Nullable::null(),
+                    },
+                )
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    let called: Vec<Method> = answers.iter().map(|(method, _)| *method).collect();
+    assert_eq!(
+        called, registry,
+        "the case calls each method of the registry"
+    );
+    for (method, answer) in answers {
+        match answer {
+            Err(kr_client::error::ClientError::Host(refusal)) => {
+                assert_eq!(
+                    refusal.code,
+                    kr_protocol::error::ErrorCode::PermissionDenied,
+                    "{method}: {refusal:?}"
+                );
+                assert!(
+                    refusal
+                        .message
+                        .contains("this device holds no voice grant on this host"),
+                    "{method}: the host's dispatch refuses a device with no voice grant, and \
+                     nothing later does: {refusal:?}"
+                );
+            }
+            other => panic!("{method}: the host refuses a device with no voice grant: {other:?}"),
+        }
+    }
+
+    // The control: the same device, with a voice grant of its own, is answered.
+    let device_id = host
+        .controller()
+        .devices()
+        .devices()
+        .expect("the device directory answers")
+        .into_iter()
+        .find(|record| {
+            let owner = host.owner.as_ref().map(|owner| owner.device_id);
+            record.is_paired() && owner != Some(record.device_id)
+        })
+        .expect("the paired device")
+        .device_id;
+    remote_voice(
+        &session,
+        environment_id,
+        Method::VoiceGrant,
+        &VoiceGrantParams {
+            device_id,
+            session_ids: [session_id].into_iter().collect(),
+            actions: Nullable::null(),
+        },
+    )
+    .await
+    .expect("the device creates its own voice grant");
+    let answered = session
+        .read::<_, VoicePrepareResult>(Method::VoicePrepare, &prepare)
+        .await;
+    assert!(
+        answered.is_ok(),
+        "with a voice grant the same preparation is answered: {answered:?}"
+    );
+
+    // Every one of the five names the voice grant as its basis and the voice right as a
+    // requirement, which is what the dispatch's refusal above reads.
+    for method in registry {
+        let rights = method.entry().required_rights;
+        assert!(
+            rights.contains(&kr_protocol::authority::RequiredRight::basis(
+                kr_protocol::authority::RequiredAuthority::VoiceGrant
+            )),
+            "{method} has no voice grant as its basis"
+        );
+        assert!(
+            rights.contains(&kr_protocol::authority::RequiredRight::right(
+                ActionRight::VoiceUse
+            )),
+            "{method} does not require the voice right"
+        );
+    }
+    host.stop().await;
+}
+
 /// KR-REQ-15.13 and 09.12: a device that stops its call while a close is on its way to a worker is
 /// answered on the link it sent the stop on, and that link goes on serving it.
 ///
@@ -1551,6 +1757,10 @@ async fn a_stop_with_a_close_on_its_way_is_answered_on_the_link_that_sent_it() {
 /// code, because they say nothing of whether the grant is gone: a device with no voice grant is
 /// turned away before the host looks at the call, and a store that cannot record the revocation
 /// leaves the call known and its grant live.
+///
+/// KR-REQ-23.51, the part about stop: a device with no voice grant is refused a stop with
+/// `PERMISSION_DENIED` whether or not the call exists, which the first assertion shows against a
+/// call that does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_for_a_voice_session_the_host_does_not_hold_is_refused_as_unknown_and_nothing_else_is()
  {
