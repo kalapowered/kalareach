@@ -633,10 +633,10 @@ async fn kr_doctor_prints_the_members_a_higher_level_document_adds_and_the_bundl
     let checks = said
         .lines()
         .find(|line| line.starts_with("desktop checks:"))
-        .unwrap_or_else(|| panic!("no line of the desktop checks: {said}"));
+        .unwrap_or_default();
     assert_eq!(
         checks, "desktop checks: not run since this host started. Run `kr host desktop-checks`.",
-        "a host that has not run them says so"
+        "a host that has not run them says so: {said}"
     );
     let status = said
         .lines()
