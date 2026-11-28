@@ -450,12 +450,17 @@ async fn no_frame_a_worker_receives_carries_a_voice_right() {
                 panic!("a voice effect reached the worker as forwarded work: {frame:?}");
             }
             ControlFrame::Request(request) => {
-                assert_eq!(
-                    request.method,
-                    Method::SessionRead.into(),
-                    "the daemon's own request is its session read"
+                assert!(
+                    request.method == Method::SessionRead.into()
+                        || request.method == Method::AgentInstances.into()
+                        || request.method == Method::AgentCapabilities.into(),
+                    "the daemon's own requests are its session read and its reads of a session's \
+                     agent: {:?}",
+                    request.method
                 );
-                session_reads += 1;
+                if request.method == Method::SessionRead.into() {
+                    session_reads += 1;
+                }
             }
             _ => {}
         }

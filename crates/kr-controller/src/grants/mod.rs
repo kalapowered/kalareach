@@ -61,8 +61,8 @@ pub use organisation::{LeaseRefused, PolicyRefused};
 pub use policy::{HostPolicy, PolicyIntersection};
 pub use remote_refusal::RemoteRefusal;
 pub use store::{
-    ActionClaim, ActionRecord, ClaimHold, CloseHold, ExclusiveEnding, GrantDirectory, GrantRecord,
-    GrantRevocation, MAX_GRANTS_PER_TREE, OfferRecord, Probe, Scope, ShareSubject,
+    ActionClaim, ActionRecord, ClaimHold, ExclusiveEnding, ForwardHold, GrantDirectory,
+    GrantRecord, GrantRevocation, MAX_GRANTS_PER_TREE, OfferRecord, Probe, Scope, ShareSubject,
     an_owner_device_can_recover, can_recover,
 };
 #[cfg(any(test, feature = "testing"))]

@@ -112,6 +112,84 @@ pub(super) struct Scripted {
     answers_in_no_known_form: AtomicBool,
     /// The code with which it refuses an action it performs none of and holds no receipt for.
     refusal_code: std::sync::Mutex<ErrorCode>,
+    /// The agents it says its session runs, once a test has it say some. Until then it answers no
+    /// read of an agent.
+    agents: std::sync::Mutex<Option<ScriptedAgents>>,
+    /// The reads of an agent it has answered, in the order they came.
+    agent_reads: std::sync::Mutex<Vec<Method>>,
+    /// Whether it refuses a prompt validated under an authority revision older than the one it has
+    /// installed, as it refuses a close.
+    fences_prompts: AtomicBool,
+    /// Whether it answers a prompt it accepts as a retained answer, as a worker answers an action
+    /// it already holds a receipt for.
+    retains_prompt_answers: AtomicBool,
+}
+
+/// The agents a scripted worker says its session runs, and what it says of them.
+#[derive(Clone, Debug)]
+pub(super) struct ScriptedAgents {
+    /// The live instances, in the order it lists them.
+    instances: Vec<kr_protocol::ids::ApplicationInstanceId>,
+    /// The binding revision it says each of them is at.
+    binding_revision: u64,
+    /// Whether it says rich mutations are suspended.
+    suspended: bool,
+    /// What it says of the capability to prompt.
+    prompt: kr_protocol::broker::InstanceCapabilityState,
+}
+
+impl ScriptedAgents {
+    /// The binding revision a worker's agents start at.
+    pub(super) const REVISION: u64 = 7;
+
+    /// The instance a worker lists at `place`.
+    pub(super) fn instance(place: u8) -> kr_protocol::ids::ApplicationInstanceId {
+        kr_protocol::ids::ApplicationInstanceId::new(kr_protocol::scalars::Uuid::from_bytes(
+            [40 + place; 16],
+        ))
+    }
+
+    /// A session that runs one agent, whose prompt can be taken.
+    pub(super) fn one() -> Self {
+        Self {
+            instances: vec![Self::instance(0)],
+            binding_revision: Self::REVISION,
+            suspended: false,
+            prompt: kr_protocol::broker::InstanceCapabilityState::QualifiedAvailable,
+        }
+    }
+
+    /// A session that runs two agents.
+    pub(super) fn two() -> Self {
+        Self {
+            instances: vec![Self::instance(0), Self::instance(1)],
+            ..Self::one()
+        }
+    }
+
+    /// A session that runs no agent.
+    pub(super) fn none() -> Self {
+        Self {
+            instances: Vec::new(),
+            ..Self::one()
+        }
+    }
+
+    /// The same agents, with rich mutations suspended.
+    pub(super) fn suspended(self) -> Self {
+        Self {
+            suspended: true,
+            ..self
+        }
+    }
+
+    /// The same agents, whose prompt cannot be taken now.
+    pub(super) fn without_a_usable_prompt(self) -> Self {
+        Self {
+            prompt: kr_protocol::broker::InstanceCapabilityState::TemporarilyUnavailable,
+            ..self
+        }
+    }
 }
 
 /// The actor and the action a scripted worker keeps a prompt's receipt under.
@@ -162,7 +240,187 @@ impl Scripted {
             receipts_unreadable: AtomicBool::new(false),
             answers_in_no_known_form: AtomicBool::new(false),
             refusal_code: std::sync::Mutex::new(ErrorCode::ResourceUnavailable),
+            agents: std::sync::Mutex::new(None),
+            agent_reads: std::sync::Mutex::new(Vec::new()),
+            fences_prompts: AtomicBool::new(false),
+            retains_prompt_answers: AtomicBool::new(false),
         })
+    }
+
+    /// Has this worker say that its session runs `agents`, and answer the reads of them.
+    pub(super) fn has_agents(&self, agents: ScriptedAgents) {
+        *self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(agents);
+    }
+
+    /// Has this worker say that its agents are at binding revision `revision` from now on.
+    pub(super) fn moves_the_binding_to(&self, revision: u64) {
+        if let Some(agents) = self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            agents.binding_revision = revision;
+        }
+    }
+
+    /// The reads of an agent this worker has answered, in the order they came.
+    pub(super) fn agent_reads(&self) -> Vec<Method> {
+        self.agent_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Has this worker refuse a prompt validated under an authority revision older than the one it
+    /// has installed, as it refuses a close.
+    pub(super) fn refuses_prompts_validated_under_an_older_revision(&self) {
+        self.fences_prompts.store(true, Ordering::Release);
+    }
+
+    /// Has this worker answer the prompts it accepts as retained answers.
+    pub(super) fn answers_prompts_as_retained(&self) {
+        self.retains_prompt_answers.store(true, Ordering::Release);
+    }
+
+    /// The refusal this worker gives a prompt it is forwarded, when it gives one: the authority it
+    /// was validated under is older than the one this worker has installed, or its target is bound
+    /// to a revision that its agents have moved on from.
+    fn refusal_of_prompt(
+        &self,
+        forwarded: &kr_protocol::local::ForwardedMutation,
+    ) -> Option<ProtocolError> {
+        if self.fences_prompts.load(Ordering::Acquire)
+            && let (Some(installed), Some(validated)) = (
+                self.installed_revision(),
+                forwarded.actor.grant_revision.as_ref().copied(),
+            )
+            && installed.get() > validated.get()
+        {
+            return Some(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                format!(
+                    "this action was admitted under authority revision {validated}, and this \
+                     worker holds a later one"
+                ),
+            ));
+        }
+        let current = self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()?
+            .binding_revision;
+        let params: kr_protocol::agent::AgentPromptParams =
+            forwarded.mutation.params.to_typed().ok()?;
+        (params.target.binding_revision.get() != current).then(|| {
+            ProtocolError::new(
+                ErrorCode::StaleSession,
+                "this prompt is bound to a revision the agent has moved on from",
+            )
+        })
+    }
+
+    /// The answer to a read of an agent, or nothing when no test has this worker say what its
+    /// agents are.
+    fn agent_answer(&self, request: &Request) -> Option<ControlFrame> {
+        use kr_protocol::agent::{AgentBindingState, AgentCapabilitiesResult};
+        use kr_protocol::broker::{
+            CapabilityMap, InstanceCapabilityIdentity, InstanceCapabilityRecord,
+            InstanceEvidenceSource, InstanceInvalidation,
+        };
+        use kr_protocol::ids::{CapabilityId, CapabilityRevision};
+        use kr_protocol::projection::{
+            AgentInstanceList, AgentInstanceSummary, AgentResourceSnapshot,
+        };
+        use kr_protocol::recovery::AgentInstancesResult;
+        use kr_protocol::scalars::TimestampMs;
+
+        let agents = self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let method = request.method.method()?;
+        self.agent_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(method);
+        match method {
+            Method::AgentInstances => Some(respond(
+                request.request_id,
+                &AgentInstancesResult {
+                    agent_resources: AgentResourceSnapshot {
+                        snapshot_id: U64::new(1),
+                        stream_generation: U64::new(1),
+                        cursor: U64::new(1),
+                        resources: Vec::new(),
+                        continue_after: Nullable::null(),
+                    },
+                    agent_instances: AgentInstanceList {
+                        sequence: U64::new(1),
+                        instances: agents
+                            .instances
+                            .iter()
+                            .map(|instance| AgentInstanceSummary {
+                                application_instance_id: *instance,
+                                plugin_id: Nullable::null(),
+                                profile_id: Nullable::null(),
+                                mode: kr_protocol::broker::IntegrationMode::Gateway,
+                                bypass: Nullable::null(),
+                                started_at: TimestampMs::new(1),
+                                ended_at: Nullable::null(),
+                                refusal: Nullable::null(),
+                            })
+                            .collect(),
+                    },
+                },
+            )),
+            Method::AgentCapabilities => {
+                let instance = *agents.instances.first()?;
+                Some(respond(
+                    request.request_id,
+                    &AgentCapabilitiesResult {
+                        binding: AgentBindingState {
+                            binding_revision: kr_protocol::ids::AgentBindingRevision::new(
+                                agents.binding_revision,
+                            ),
+                            thread_id: Nullable::null(),
+                            turn_id: Nullable::null(),
+                            profile_id: Nullable::null(),
+                            mode: kr_protocol::broker::IntegrationMode::Gateway,
+                            rich_mutations_suspended: agents.suspended,
+                            suspension_reason: Nullable::null(),
+                        },
+                        capabilities: CapabilityMap {
+                            records: vec![InstanceCapabilityRecord {
+                                capability_id: CapabilityId::new("agent.prompt")
+                                    .expect("a capability identifier"),
+                                capability_version: "1".to_owned(),
+                                application_instance_id: instance,
+                                identity: InstanceCapabilityIdentity::default(),
+                                revision: CapabilityRevision::new(1),
+                                state: agents.prompt,
+                                source: InstanceEvidenceSource::HostProbe,
+                                invalidated_by: [InstanceInvalidation::BindingChanged]
+                                    .into_iter()
+                                    .collect(),
+                                disabled_reason: if agents.prompt.is_usable() {
+                                    Nullable::null()
+                                } else {
+                                    Nullable::some("the agent cannot take a prompt now".to_owned())
+                                },
+                                observed_at: TimestampMs::new(1),
+                            }],
+                        },
+                    },
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// Has this worker hold the next prompt submission it is forwarded, before it answers. The
@@ -789,6 +1047,12 @@ fn serve_scripted(
                                 vec![respond(request.request_id, &answer)]
                             }
                         }
+                        (None, ControlFrame::Request(request))
+                            if request.method == Method::AgentInstances.into()
+                                || request.method == Method::AgentCapabilities.into() =>
+                        {
+                            script.agent_answer(&request).into_iter().collect()
+                        }
                         (None, ControlFrame::Forwarded(forwarded)) => {
                             script
                                 .forwarded
@@ -821,18 +1085,35 @@ fn serve_scripted(
                                         let _ = holding.arrived.send(());
                                         let _ = holding.go.await;
                                     }
-                                    script
-                                        .prompt_receipts
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .insert(
-                                            (forwarded.actor.actor_id.clone(), action_id),
-                                            (digest, None),
+                                    if let Some(refusal) = script.refusal_of_prompt(&forwarded) {
+                                        vec![ControlFrame::Response(Response {
+                                            request_id: forwarded.mutation.request_id,
+                                            outcome: Outcome::Error(refusal),
+                                        })]
+                                    } else {
+                                        script
+                                            .prompt_receipts
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                            .insert(
+                                                (forwarded.actor.actor_id.clone(), action_id),
+                                                (digest, None),
+                                            );
+                                        let answered = respond(
+                                            forwarded.mutation.request_id,
+                                            &Scripted::accepted_prompt(),
                                         );
-                                    vec![respond(
-                                        forwarded.mutation.request_id,
-                                        &Scripted::accepted_prompt(),
-                                    )]
+                                        vec![match answered {
+                                            ControlFrame::Response(response)
+                                                if script
+                                                    .retains_prompt_answers
+                                                    .load(Ordering::Acquire) =>
+                                            {
+                                                ControlFrame::RetainedResponse(Box::new(response))
+                                            }
+                                            other => other,
+                                        }]
+                                    }
                                 }
                             } else if forwarded.mutation.method != Method::SessionClose.into() {
                                 // Any other action is answered from the receipt this worker keeps

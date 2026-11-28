@@ -1518,7 +1518,7 @@ async fn a_stop_with_a_close_on_its_way_is_answered_on_the_link_that_sent_it() {
         .controller()
         .sharing()
         .grants()
-        .hold_close(call.grant_id);
+        .hold_forward(call.grant_id);
 
     let stopped: kr_protocol::voice::VoiceStopResult = remote_voice(
         &session,

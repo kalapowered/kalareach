@@ -19,7 +19,7 @@ use kr_transport::window::{AcceptedDeadline, DeadlineBound};
 use kr_voice::seams::HostReceipt;
 
 use crate::error::{ControllerError, Result};
-use crate::grants::CloseHold;
+use crate::grants::ForwardHold;
 use crate::service::net::devices::DeviceRecord;
 use crate::service::net::lifetimes::Anchored;
 use crate::service::net::proxy::Vouched;
@@ -34,7 +34,7 @@ impl Controller {
     /// this session. What is done here is what stays true between that decision and the worker:
     ///
     /// * The close is **held** against its voice grant before anything is read
-    ///   ([`crate::grants::GrantDirectory::hold_close`]), then the revision and the authority are
+    ///   ([`crate::grants::GrantDirectory::hold_forward`]), then the revision and the authority are
     ///   read together, and only then is the close forwarded. A revocation of the voice grant is
     ///   wholly before the hold, so the read finds it and nothing is forwarded, or wholly after, so
     ///   it sees the hold and owes the fence that makes the worker refuse a close it has not yet
@@ -62,59 +62,16 @@ impl Controller {
         let session_id = proposal.session_id.ok_or_else(|| {
             ControllerError::InvalidArgument("a close names the session it closes".to_owned())
         })?;
-        admission
-            .still_admitted()
-            .map_err(|refusal| ControllerError::refused(&refusal))?;
-        let connection_id = admission.connection().ok_or_else(|| {
-            ControllerError::InvalidArgument(
-                "a close arrives over the connection the delegation arrived on".to_owned(),
-            )
-        })?;
+        let Forwarding {
+            connection_id,
+            allowed,
+            deadline,
+            standing,
+        } = self.voice_forwarding(proposal, admission, "close")?;
 
-        // How long this close may take, and how long a worker may take it up.
-        let now = self.clock.now();
-        let mut allowed = self.voice_budgets().close;
-        if let Some(left) = admission.time_left() {
-            allowed = allowed.min(left);
-        }
-        let record = self
-            .sharing
-            .grants()
-            .record(proposal.voice_grant_id)?
-            .ok_or_else(|| ControllerError::PermissionDenied {
-                detail: "the voice grant this action was admitted under has ended".to_owned(),
-            })?;
-        // What the refusal the authority feed puts on remote grants is asked of, where the close
-        // waits for the worker's link: the device's pairing grant beside the voice grant the close
-        // travels under. The close runs on a task that outlives the connection it arrived on, so
-        // this is taken before anything is awaited and not read from that connection later.
-        let paired = self
-            .devices
-            .record_for_device(proposal.device_id)?
-            .filter(DeviceRecord::is_paired)
-            .ok_or_else(|| ControllerError::PermissionDenied {
-                detail: "this device is no longer paired with this host".to_owned(),
-            })?;
-        let standing = self.feed_standing(connection_id, &paired, &record.grant);
-        match self.lifetimes().stored(self.sharing.grants(), &record)? {
-            Anchored::Unlimited => {}
-            Anchored::Until(end) => allowed = allowed.min(end.saturating_duration_since(now)),
-            Anchored::Over => {
-                return Err(ControllerError::PermissionDenied {
-                    detail: "the voice grant this action was admitted under has ended".to_owned(),
-                });
-            }
-        }
-        let deadline = now
-            .checked_add(allowed)
-            .filter(|_| !allowed.is_zero())
-            .ok_or_else(|| ControllerError::WindowExpired {
-                detail: "the time this close was allowed has passed".to_owned(),
-            })?;
-
-        let hold = self.sharing.grants().hold_close(proposal.voice_grant_id);
+        let hold = self.sharing.grants().hold_forward(proposal.voice_grant_id);
         #[cfg(test)]
-        self.after_a_voice_close_is_held.wait().await;
+        self.after_a_voice_forward_is_held.wait().await;
         // The revision and the authority are read under the registry, which no barrier advances the
         // revision without: the revision this close is validated under is the one in force when its
         // authority was read. A worker that has installed a later one refuses it, and a revocation
@@ -125,7 +82,7 @@ impl Controller {
             (revision, self.voice_authority_now(proposal, session_id)?)
         };
 
-        let mutation = close_of(proposal, session_id, self.voice_budgets().close);
+        let mutation = close_of(proposal, session_id, self.voice_budgets().forward);
         let envelope = ActorEnvelope {
             actor_id: kr_transport::listener::device_principal(&proposal.device_id),
             ingress: ActorIngress::PairedDevice,
@@ -222,6 +179,92 @@ impl Controller {
     }
 }
 
+/// What a voice effect that goes to a session's worker is allowed, decided before anything is read
+/// that the effect depends on.
+pub(super) struct Forwarding {
+    /// The connection the delegation arrived on.
+    pub(super) connection_id: kr_protocol::ids::ConnectionId,
+    /// How long the effect may take, from now: the budget, shortened to the time left in the
+    /// delegation's admission and to the end of the voice grant.
+    pub(super) allowed: std::time::Duration,
+    /// When that time ends.
+    pub(super) deadline: kr_transport::clock::ContinuousInstant,
+    /// What the effect stands on, taken now because it runs on a task that outlives the connection.
+    pub(super) standing: crate::service::FeedStanding,
+}
+
+impl Controller {
+    /// The admission, the time and the standing a voice effect that is forwarded to a worker runs
+    /// under, for a close and for a prompt alike. `what` names the effect in the refusals.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal of the admission, the refusal of a voice grant or a device that is gone,
+    /// and [`ControllerError::WindowExpired`] when no time is left.
+    pub(super) fn voice_forwarding(
+        &self,
+        proposal: &kr_voice::Proposal,
+        admission: &Arc<dyn kr_voice::Admission>,
+        what: &str,
+    ) -> Result<Forwarding> {
+        admission
+            .still_admitted()
+            .map_err(|refusal| ControllerError::refused(&refusal))?;
+        let connection_id = admission.connection().ok_or_else(|| {
+            ControllerError::InvalidArgument(format!(
+                "a {what} arrives over the connection the delegation arrived on"
+            ))
+        })?;
+
+        // How long this effect may take, and how long a worker may take it up.
+        let now = self.clock.now();
+        let mut allowed = self.voice_budgets().forward;
+        if let Some(left) = admission.time_left() {
+            allowed = allowed.min(left);
+        }
+        let record = self
+            .sharing
+            .grants()
+            .record(proposal.voice_grant_id)?
+            .ok_or_else(|| ControllerError::PermissionDenied {
+                detail: "the voice grant this action was admitted under has ended".to_owned(),
+            })?;
+        // What the refusal the authority feed puts on remote grants is asked of, where the effect
+        // waits for the worker's link: the device's pairing grant beside the voice grant it travels
+        // under. The effect runs on a task that outlives the connection it arrived on, so this is
+        // taken before anything is awaited and not read from that connection later.
+        let paired = self
+            .devices
+            .record_for_device(proposal.device_id)?
+            .filter(DeviceRecord::is_paired)
+            .ok_or_else(|| ControllerError::PermissionDenied {
+                detail: "this device is no longer paired with this host".to_owned(),
+            })?;
+        let standing = self.feed_standing(connection_id, &paired, &record.grant);
+        match self.lifetimes().stored(self.sharing.grants(), &record)? {
+            Anchored::Unlimited => {}
+            Anchored::Until(end) => allowed = allowed.min(end.saturating_duration_since(now)),
+            Anchored::Over => {
+                return Err(ControllerError::PermissionDenied {
+                    detail: "the voice grant this action was admitted under has ended".to_owned(),
+                });
+            }
+        }
+        let deadline = now
+            .checked_add(allowed)
+            .filter(|_| !allowed.is_zero())
+            .ok_or_else(|| ControllerError::WindowExpired {
+                detail: format!("the time this {what} was allowed has passed"),
+            })?;
+        Ok(Forwarding {
+            connection_id,
+            allowed,
+            deadline,
+            standing,
+        })
+    }
+}
+
 /// The close a voice proposal is, as the worker is sent it.
 ///
 /// Everything in it is fixed by the proposal and by the close budget this daemon states once, so
@@ -262,8 +305,8 @@ fn close_of(
 /// A close that did not end in the worker accepting it, a worker's refusal included, is not known
 /// to be one that no worker can still take up before that deadline, so a withdrawal of the voice
 /// grant before then still owes the fence.
-fn lets_go_at(
-    hold: CloseHold,
+pub(super) fn lets_go_at(
+    hold: ForwardHold,
     deadline: kr_transport::clock::ContinuousInstant,
     clock: &Arc<dyn kr_transport::clock::ContinuousClock>,
 ) {

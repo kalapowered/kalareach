@@ -19,21 +19,46 @@ use super::{Controller, parse};
 /// How often the voice service looks at the calls the host controls itself.
 const VOICE_TICK: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// What this host keeps of a composition it performed: a sentence that holds none of the words.
+const COMPOSITION_KEPT: &str =
+    "a prompt was composed and read back, and its draft is held in memory";
+
+/// A performed composition's answer as this host keeps it: the same answer with a fixed sentence in
+/// place of the read-back, which holds the person's words and is told to the person once. `None`
+/// for every other answer, which is kept as it is.
+fn composed_without_its_words(outcome: &Result<ParamsValue>) -> Option<Result<ParamsValue>> {
+    let value = outcome.as_ref().ok()?;
+    let mut result: VoiceDelegateResult = value.to_typed().ok()?;
+    if result.action.0 != Some(kr_protocol::voice::VoiceAction::ComposePrompt) {
+        return None;
+    }
+    let VoiceDelegationOutcome::Performed { summary, .. } = &mut result.outcome else {
+        return None;
+    };
+    COMPOSITION_KEPT.clone_into(summary);
+    // A composition whose answer cannot be written again is kept as nothing, never as it was.
+    Some(
+        ParamsValue::from_typed(&result).map_err(|_| ControllerError::Uncertain {
+            detail: "this host could not keep what that composition came to".to_owned(),
+        }),
+    )
+}
+
 /// How long the voice service waits on a session's worker for one request.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VoiceBudgets {
     /// A read of a session. The phone is told that the worker did not answer once it has passed.
     pub(crate) read: std::time::Duration,
-    /// A close, from the start of its forward to the end of the time its worker may still take it
-    /// up: the deadline the close travels with.
-    pub(crate) close: std::time::Duration,
+    /// A close or a prompt, from the start of its forward to the end of the time its worker may
+    /// still take it up: the deadline it travels with.
+    pub(crate) forward: std::time::Duration,
 }
 
 impl VoiceBudgets {
     /// What this host waits.
     pub(crate) const STATED: Self = Self {
         read: std::time::Duration::from_secs(10),
-        close: crate::service::net::dispatch::EFFECT_WAIT,
+        forward: crate::service::net::dispatch::EFFECT_WAIT,
     };
 }
 
@@ -346,7 +371,7 @@ impl Controller {
     /// read: a read that took the link for each page could find another reader's first page
     /// between its own and be refused the rest. A snapshot that ended before its last page was
     /// read is read again from its first, within `deadline`.
-    async fn voice_agent_instances(
+    pub(super) async fn voice_agent_instances(
         &self,
         worker: &crate::directory::KnownWorker,
         session_id: SessionId,
@@ -495,7 +520,7 @@ impl Controller {
     /// the answer, a refusal included, is read to its end. `None` when the link cannot be had or
     /// the worker does not answer by `deadline` or refuses: a link that did not finish an exchange
     /// is closed, not given back.
-    async fn ask_worker<P, R>(
+    pub(super) async fn ask_worker<P, R>(
         &self,
         worker: &crate::directory::KnownWorker,
         deadline: tokio::time::Instant,
@@ -577,6 +602,11 @@ impl Controller {
     /// A close goes to the session's worker through the path a device's own close takes
     /// ([`Self::voice_close`]), once the device has confirmed it on its unlocked screen.
     ///
+    /// A prompt composed by voice is read from the session's agent and written nowhere
+    /// ([`Self::voice_compose`]), and goes to the session's worker, once the person has confirmed
+    /// the draft that was read back, the way that device's own typed prompt goes
+    /// ([`Self::voice_prompt`]).
+    ///
     /// Everything else belongs to the worker's own dispatch, which this daemon does not forward,
     /// so it is **admitted and not performed**: section 15 ¶10 makes the receipt the authority, and
     /// reporting an effect this daemon did not cause would be the exact mistake that paragraph
@@ -590,6 +620,12 @@ impl Controller {
         let action_id = proposal.action_id;
         if method == Method::SessionClose {
             return self.voice_close(proposal, admission).await;
+        }
+        if method == Method::AgentCapabilities {
+            return self.voice_compose(proposal).await;
+        }
+        if method == Method::AgentPromptSubmit {
+            return self.voice_prompt(proposal, admission).await;
         }
         if method == Method::SessionRead {
             let session_id = proposal.session_id.ok_or_else(|| {
@@ -913,8 +949,9 @@ impl Controller {
             return outcome;
         }
         // Recorded before the hold goes, so a retry finds the answer rather than a claim with
-        // neither an answer nor an attempt behind it.
-        self.settle_claim(&hold, &outcome)?;
+        // neither an answer nor an attempt behind it. A composition is recorded without its words.
+        let kept = composed_without_its_words(&outcome);
+        self.settle_claim(&hold, kept.as_ref().unwrap_or(&outcome))?;
         // Whatever the claim recorded, and only now: the hold's row ends when its start's effect is
         // known and its claim is settled, in either order.
         admission.settled();
@@ -1071,7 +1108,11 @@ impl Controller {
                         .to_owned(),
             });
         }
-        if !crate::voice::rereads(&receipt) {
+        // A composition is not a read, and its words are kept nowhere: it is answered by telling
+        // the person to say the prompt again, as a read of a session is made again.
+        if receipt.action.0 != Some(kr_protocol::voice::VoiceAction::ComposePrompt)
+            && !crate::voice::rereads(&receipt)
+        {
             return Ok(answered);
         }
         self.voice()

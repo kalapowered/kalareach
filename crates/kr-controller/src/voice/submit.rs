@@ -56,9 +56,9 @@ pub const fn method_for(action: VoiceAction) -> Option<Method> {
         VoiceAction::Navigate | VoiceAction::Status | VoiceAction::Brief => {
             Some(Method::SessionRead)
         }
-        // Composing a draft is the device's own; the host is asked only to read the session it is
-        // composed against, so nothing is written for it.
-        VoiceAction::ComposePrompt => Some(Method::SessionRead),
+        // Composing a draft writes nothing: the host reads the session's agent, the instance and
+        // the binding revision the draft is sent to, and the coordinator holds the draft.
+        VoiceAction::ComposePrompt => Some(Method::AgentCapabilities),
         VoiceAction::SubmitPrompt => Some(Method::AgentPromptSubmit),
         VoiceAction::AnswerApproval => Some(Method::AgentApprovalRespond),
         VoiceAction::CancelTurn => Some(Method::AgentTurnCancel),

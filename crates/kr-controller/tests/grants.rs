@@ -406,7 +406,7 @@ fn a_voice_grants_withdrawal_owes_a_fence_while_a_close_is_held_under_it() {
             .expect("written");
 
         // A close held under the call, withdrawn through the standing grant it descends from.
-        let held = directory.hold_close(call.grant_id);
+        let held = directory.hold_forward(call.grant_id);
         let withdrawn = match path {
             "revoke" => directory
                 .revoke(standing.grant_id, 4_000, || Ok(()))
@@ -443,7 +443,7 @@ fn a_voice_grants_withdrawal_owes_a_fence_while_a_close_is_held_under_it() {
             .issue(&record(each.clone()), || Ok(()))
             .expect("written");
     }
-    let held = directory.hold_close(call.grant_id);
+    let held = directory.hold_forward(call.grant_id);
     let unrelated = directory
         .revoke(elsewhere.grant_id, 4_100, || Ok(()))
         .expect("revoked");

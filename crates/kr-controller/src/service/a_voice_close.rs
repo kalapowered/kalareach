@@ -477,7 +477,7 @@ async fn a_worker_that_does_not_answer_a_close_leaves_it_uncertain() {
     let call = Call::start().await;
     *call.controller.voice_budgets.lock().expect("the budgets") = VoiceBudgets {
         read: VoiceBudgets::STATED.read,
-        close: std::time::Duration::from_millis(300),
+        forward: std::time::Duration::from_millis(300),
     };
     let signed = call.confirmed(&call.saying("item_close")).await;
     // The worker takes the close and never answers it.
@@ -506,7 +506,7 @@ async fn a_worker_that_does_not_answer_a_close_leaves_it_uncertain() {
     assert_eq!(call.closes().len(), 1, "one close reached the worker");
 
     until("the close lets go of its grant", async || {
-        call.controller.sharing().grants().closes_held() == 0
+        call.controller.sharing().grants().forwards_held() == 0
     })
     .await;
     call.world.serving.abort();
@@ -550,7 +550,7 @@ async fn a_stop_while_a_close_is_on_its_way_makes_the_worker_refuse_it() {
     assert_eq!(refused.code(), ErrorCode::PermissionDenied, "{refused}");
     assert_eq!(call.closes().len(), 1, "the close reached the worker");
     assert_eq!(call.script.closes_taken(), 0, "and the worker took none up");
-    assert_eq!(call.controller.sharing().grants().closes_held(), 1);
+    assert_eq!(call.controller.sharing().grants().forwards_held(), 1);
     call.world.serving.abort();
 }
 
@@ -600,7 +600,7 @@ async fn a_withdrawal_after_the_close_is_held_forwards_nothing() {
     let call = Call::start().await;
     let signed = call.confirmed(&call.saying("item_close")).await;
     let before = revision(&call.controller).await;
-    let (arrived, go) = call.controller.after_a_voice_close_is_held.arm();
+    let (arrived, go) = call.controller.after_a_voice_forward_is_held.arm();
 
     let controller = Arc::clone(&call.controller);
     let principal = call.device.principal();
@@ -638,7 +638,7 @@ async fn a_stop_after_the_worker_answered_owes_nothing() {
         "{:?}",
         answered.outcome
     );
-    assert_eq!(call.controller.sharing().grants().closes_held(), 0);
+    assert_eq!(call.controller.sharing().grants().forwards_held(), 0);
     let before = revision(&call.controller).await;
     let here = admit(&call.controller, call.device.device_id).await;
 
@@ -766,7 +766,7 @@ async fn a_close_the_configuration_has_taken_the_right_for_is_not_asked_for() {
 async fn a_ceiling_that_comes_in_after_the_close_is_held_forwards_nothing() {
     let call = Call::start().await;
     let signed = call.confirmed(&call.saying("item_close")).await;
-    let (arrived, go) = call.controller.after_a_voice_close_is_held.arm();
+    let (arrived, go) = call.controller.after_a_voice_forward_is_held.arm();
 
     let controller = Arc::clone(&call.controller);
     let principal = call.device.principal();
@@ -796,7 +796,7 @@ async fn a_ceiling_that_comes_in_after_the_close_is_held_forwards_nothing() {
 async fn a_ceiling_that_takes_the_right_to_use_voice_after_the_close_is_held_forwards_nothing() {
     let call = Call::start().await;
     let signed = call.confirmed(&call.saying("item_close")).await;
-    let (arrived, go) = call.controller.after_a_voice_close_is_held.arm();
+    let (arrived, go) = call.controller.after_a_voice_forward_is_held.arm();
 
     let controller = Arc::clone(&call.controller);
     let principal = call.device.principal();
@@ -853,7 +853,7 @@ async fn a_close_the_host_policy_leaves_no_lease_for_is_neither_asked_for_nor_fo
     // After the device has signed, and before the close is forwarded.
     manage(false);
     let signed = call.confirmed(&call.saying("item_signed")).await;
-    let (arrived, go) = call.controller.after_a_voice_close_is_held.arm();
+    let (arrived, go) = call.controller.after_a_voice_forward_is_held.arm();
     let controller = Arc::clone(&call.controller);
     let principal = call.device.principal();
     let device_id = call.device.device_id;
@@ -970,7 +970,7 @@ async fn a_stop_with_a_close_on_its_way_is_answered_with_the_barrier_pending() {
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
 
     let answered: VoiceStopResult = call
         .submit_voice(Method::VoiceStop, &call.stop_submitted())
@@ -1000,7 +1000,7 @@ async fn a_stop_whose_worker_stays_silent_is_answered_with_that_worker_pending()
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
     let (_told, install) = call.script.hold_the_next_announcement();
 
     let answered: VoiceStopResult = call
@@ -1033,7 +1033,7 @@ async fn a_stop_whose_fence_cannot_be_raised_is_an_error_and_the_grant_stays_wit
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
     let grant_id = call.voice_grant_id();
     // The registry takes no new authority revision, as on a full disk.
     rusqlite::Connection::open(call.world._temp.environment().registry_database())
@@ -1075,7 +1075,7 @@ async fn a_replacement_of_the_standing_grant_with_a_close_on_its_way_is_answered
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
     let replacement = voice_mutation_of(
         Method::VoiceGrant,
         call.world.environment_id,
@@ -1118,7 +1118,7 @@ async fn a_stop_the_connection_stopped_waiting_for_is_recorded_and_given_again()
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
     let before = revision(&call.controller).await;
     let (told, install) = call.script.hold_the_next_announcement();
     let stop = call.stop_submitted();
@@ -1421,7 +1421,7 @@ async fn a_stop_while_a_close_is_on_its_way_withdraws_no_connection() {
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
 
     call.stop().await;
 
@@ -1465,7 +1465,7 @@ async fn a_revocation_of_a_call_s_grant_while_a_close_is_on_its_way_withdraws_no
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
 
     call.controller
         .revoke_grant(call.voice_grant_id(), super::Audience::Host, None, None)
@@ -1502,7 +1502,7 @@ async fn a_stop_after_the_owner_withdrew_the_grant_reports_the_fence_still_pendi
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
     call.controller
         .revoke_grant(call.voice_grant_id(), super::Audience::Host, None, None)
         .await
@@ -1552,7 +1552,7 @@ async fn a_stop_between_the_owner_s_commit_and_its_publication_reports_a_later_r
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
     let committed = call
         .controller
         .sharing()
@@ -1613,7 +1613,7 @@ async fn a_replacement_after_the_owner_withdrew_the_calls_grant_reports_the_fenc
         .controller
         .sharing()
         .grants()
-        .hold_close(call.voice_grant_id());
+        .hold_forward(call.voice_grant_id());
     call.controller
         .revoke_grant(call.voice_grant_id(), super::Audience::Host, None, None)
         .await
@@ -1747,7 +1747,7 @@ async fn a_close_travels_with_the_earliest_of_its_budget_its_admission_and_its_g
     let call = Call::start().await;
     *call.controller.voice_budgets.lock().expect("the budgets") = VoiceBudgets {
         read: VoiceBudgets::STATED.read,
-        close: std::time::Duration::from_secs(7),
+        forward: std::time::Duration::from_secs(7),
     };
     let (before, deadline, after) =
         the_deadline_a_worker_is_given(&call, Some(std::time::Duration::from_secs(300))).await;
@@ -1823,7 +1823,7 @@ async fn a_close_is_not_forwarded_under_an_admission_that_no_longer_stands() {
         .expect_err("the admission no longer stands");
     assert_eq!(refused.code(), ErrorCode::PermissionDenied, "{refused}");
     assert!(call.closes().is_empty(), "nothing reached the worker");
-    assert_eq!(call.controller.sharing().grants().closes_held(), 0);
+    assert_eq!(call.controller.sharing().grants().forwards_held(), 0);
     call.world.serving.abort();
 }
 
@@ -1856,7 +1856,7 @@ async fn a_read_of_a_worker_that_answers_nothing_is_an_error_in_time() {
         .expect("the session has a number");
     *controller.voice_budgets.lock().expect("the budgets") = VoiceBudgets {
         read: std::time::Duration::from_millis(200),
-        close: VoiceBudgets::STATED.close,
+        forward: VoiceBudgets::STATED.forward,
     };
     script.mute_reads(true);
 
@@ -1889,7 +1889,7 @@ async fn a_context_read_of_a_worker_that_answers_nothing_is_an_error_in_time() {
     let world = scripted(&script).await;
     *world.controller.voice_budgets.lock().expect("the budgets") = VoiceBudgets {
         read: std::time::Duration::from_millis(200),
-        close: VoiceBudgets::STATED.close,
+        forward: VoiceBudgets::STATED.forward,
     };
     script.mute_reads(true);
 

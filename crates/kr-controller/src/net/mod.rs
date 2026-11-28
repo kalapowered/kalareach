@@ -2631,6 +2631,78 @@ impl Controller {
         crate::service::encode(&reply)
     }
 
+    /// Forwards one voice prompt to its session's worker, and returns what the worker answered.
+    ///
+    /// The prompt is a remote dispatch, so it takes the dispatch lease a device's own typed prompt
+    /// takes ([`Self::forwarded_deadline`]), at the moment it runs, and the lease bounds the
+    /// deadline the worker is given; a close is exempt from it ([`Self::close_through`]). The
+    /// typed path's other steps belong to a connection (its barrier, its route claim, its read of
+    /// privacy mode and its record of a draft) and have no spoken counterpart: the voice effect
+    /// was admitted by the coordinator, and its text travels inline.
+    ///
+    /// The link is the prompt's own, and is closed whichever way the exchange ends. A refusal that
+    /// the authority feed puts on remote grants while the prompt waits for the worker's writer
+    /// stops it, asked of `standing`, which the caller took when the prompt was admitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal of the lease, of the link, of the feed or of the worker, and
+    /// [`ControllerError::Uncertain`] for an answer that this prompt did not earn: one the worker
+    /// read from the receipt of an earlier attempt.
+    pub(crate) async fn prompt_remote_session(
+        self: &Arc<Self>,
+        mutation: &kr_protocol::envelope::MutationRequest,
+        vouched: proxy::Vouched<'_>,
+        standing: &FeedStanding,
+        accepted: AcceptedDeadline,
+        receive: kr_protocol::hello::ReceiveLimits,
+    ) -> Result<kr_protocol::envelope::ParamsValue> {
+        let session_id = mutation.target.session_id.0.ok_or_else(|| {
+            ControllerError::InvalidArgument("a prompt names the session it is for".to_owned())
+        })?;
+        let (notifications, _unread) = tokio::sync::mpsc::channel(1);
+        let link = self
+            .open_proxy(
+                session_id,
+                notifications,
+                Arc::new(RelayBudget::new(0)),
+                Arc::new(tokio::sync::Notify::new()),
+                proxy::Purpose::Attachment,
+                receive,
+            )
+            .await?;
+        let forwarded = async {
+            let bound = self
+                .forwarded_deadline(session_id, vouched.actor, accepted)
+                .await?;
+            link.forward_mutation(
+                mutation,
+                proxy::Vouched {
+                    lease: bound.lease,
+                    ..vouched
+                },
+                bound.deadline_boot_ms,
+                &|| self.refuse_while_the_feed_refuses(standing),
+            )
+            .await
+        }
+        .await;
+        link.close();
+        let answered = forwarded?;
+        if answered.retained {
+            // A prompt is sent under an action identifier no earlier attempt used, so an answer
+            // read from a receipt is not this prompt's: it is not told as handed over.
+            return Err(ControllerError::Uncertain {
+                detail: "the worker answered this prompt from the record of an earlier attempt"
+                    .to_owned(),
+            });
+        }
+        match answered.response.outcome {
+            kr_protocol::envelope::Outcome::Ok(value) => Ok(value),
+            kr_protocol::envelope::Outcome::Error(error) => Err(ControllerError::refused(&error)),
+        }
+    }
+
     /// Asks one worker to install the revision in force, as the first request that needs its lease
     /// does, for this host's own tests.
     ///

@@ -88,6 +88,7 @@ mod standing;
 mod start;
 mod voice_actions;
 mod voice_close;
+mod voice_prompt;
 mod workers;
 mod workflow_sessions;
 mod writes;
@@ -1045,7 +1046,7 @@ pub struct Controller {
     /// grant and before the revision and the authority are read, so that a withdrawal of the grant
     /// can land in between. Compiled away in every shipped build.
     #[cfg(test)]
-    after_a_voice_close_is_held: ReadPause,
+    after_a_voice_forward_is_held: ReadPause,
     /// Where this host's own tests stop a close that has read its worker from the directory, before
     /// it asks for the worker's connection, so that a closure can land in between. Compiled away in
     /// every shipped build.
@@ -2147,6 +2148,11 @@ mod a_voice_grant_on_the_floor;
 /// admitted under.
 #[cfg(test)]
 mod a_voice_close;
+
+/// A prompt composed and sent by voice, and what keeps it from outliving the authority it was
+/// admitted under.
+#[cfg(test)]
+mod a_voice_prompt;
 
 /// A delegation this host has already answered, asked for again.
 #[cfg(test)]

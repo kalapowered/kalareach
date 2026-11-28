@@ -359,30 +359,30 @@ pub fn can_recover(grant: &Grant, environment_id: kr_protocol::ids::EnvironmentI
         && grant.environment_selector.admits(environment_id)
 }
 
-/// The closes forwarded under voice grants that can still run at a worker.
+/// The closes and prompts forwarded under voice grants that can still run at a worker.
 #[derive(Debug, Default)]
-struct HeldCloses {
+struct HeldForwards {
     next: u64,
     held: BTreeMap<u64, GrantId>,
 }
 
-/// One close forwarded to a worker under a voice grant ([`GrantDirectory::hold_close`]), held for
-/// as long as it can still start at that worker.
+/// One close or prompt forwarded to a worker under a voice grant
+/// ([`GrantDirectory::hold_forward`]), held for as long as it can still start at that worker.
 ///
 /// While one is held, withdrawing the voice grant it was forwarded under owes a fence, because
-/// the worker may not yet have refused it. It lets go when the worker has accepted the close. After
-/// any other end, a worker's refusal included, no worker is known not to be able to take the close
-/// up, so it is held until the deadline the close was forwarded with has passed.
+/// the worker may not yet have refused it. It lets go when the worker has accepted the forward.
+/// After any other end, a worker's refusal included, no worker is known not to be able to take it
+/// up, so it is held until the deadline it was forwarded with has passed.
 #[derive(Debug)]
-#[must_use = "a close is held until this is dropped"]
-pub struct CloseHold {
-    closes: Arc<std::sync::Mutex<HeldCloses>>,
+#[must_use = "a forward is held until this is dropped"]
+pub struct ForwardHold {
+    forwards: Arc<std::sync::Mutex<HeldForwards>>,
     id: u64,
 }
 
-impl Drop for CloseHold {
+impl Drop for ForwardHold {
     fn drop(&mut self) {
-        self.closes
+        self.forwards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .held
@@ -408,7 +408,7 @@ pub struct GrantRevocation {
     /// its lease at its own deadline on its own clock, and this host's clock is not the judge of
     /// whether that has passed. A proposal nobody redeemed has no holder and is not in here. A
     /// voice grant holds no input and is never in here, so a debt written only for a voice grant
-    /// whose close can still run (see [`Self::debt`]) has nothing in this list.
+    /// whose close or prompt can still run (see [`Self::debt`]) has nothing in this list.
     pub reached: Vec<GrantId>,
     /// The grants of [`Self::reached`] that carry `terminal.input` or `terminal.geometry`: the only
     /// ones an input lease or the size of a session can be held under, so the only ones a worker
@@ -424,9 +424,9 @@ pub struct GrantRevocation {
     pub covers_every_session: bool,
     /// The debt this revocation wrote in the transaction that revoked, when it withdrew live
     /// authority a worker can hold work under (every grant but a voice grant, and a voice grant
-    /// while a close forwarded under it can still run at a worker), or when it found a voice grant
-    /// an earlier change had withdrawn with such a close still on its way: one row for the whole
-    /// change, retired only by a barrier that follows it.
+    /// while a close or prompt forwarded under it can still run at a worker), or when it found a
+    /// voice grant an earlier change had withdrawn with such a forward still on its way: one row
+    /// for the whole change, retired only by a barrier that follows it.
     pub debt: Option<DebtId>,
     /// True when a row that cannot be read and names no grant was marked revoked, so the fence has
     /// no names to give and reaches every connection.
@@ -491,9 +491,9 @@ pub struct GrantDirectory {
     connection: std::sync::Mutex<Connection>,
     /// The action claims whose attempts are running in this daemon.
     live: Arc<LiveClaims>,
-    /// The closes forwarded to a worker under a voice grant that can still run there
-    /// ([`Self::hold_close`]).
-    closes: Arc<std::sync::Mutex<HeldCloses>>,
+    /// The closes and prompts forwarded to a worker under a voice grant that can still run there
+    /// ([`Self::hold_forward`]).
+    forwards: Arc<std::sync::Mutex<HeldForwards>>,
     /// This host's clocks and every grant's anchor, once the daemon has bound them
     /// ([`Self::bind_host_clock`]).
     host_clock: std::sync::OnceLock<HostClock>,
@@ -658,7 +658,7 @@ impl GrantDirectory {
         Ok(Self {
             connection: std::sync::Mutex::new(connection),
             live: Arc::new(LiveClaims::default()),
-            closes: Arc::new(std::sync::Mutex::new(HeldCloses::default())),
+            forwards: Arc::new(std::sync::Mutex::new(HeldForwards::default())),
             host_clock: std::sync::OnceLock::new(),
             mirror: None,
             mirrored: std::sync::Mutex::new(0),
@@ -1166,7 +1166,7 @@ impl GrantDirectory {
                     now_ms,
                     &mut None,
                     &format!("the replacement of grant {grant_id}"),
-                    &self.held_closes(),
+                    &self.held_forwards(),
                 )?),
                 _ => None,
             };
@@ -1510,14 +1510,14 @@ impl GrantDirectory {
             roots,
             Disposal::Mark,
             now_ms,
-            &self.held_closes(),
+            &self.held_forwards(),
             covers,
         )
     }
 
     /// The write half of a withdrawal, for a plan read in the caller's transaction: each subtree
     /// revoked, each row that cannot be read disposed of as `disposal` says, and one debt for the
-    /// whole change. `now_ms` is [`next_moment`]'s, and `held` the closes outstanding at a worker.
+    /// whole change. `now_ms` is [`next_moment`]'s, and `held` the forwards outstanding at a worker.
     ///
     /// # Errors
     ///
@@ -1751,7 +1751,7 @@ impl GrantDirectory {
             // run out by a request, has ended whether or not anything wrote that down.
             let now_ms = self.bound_at_effect(GrantExpiry::Never, now_ms).at_ms;
             let moment = next_moment(connection, now_ms)?;
-            let held = self.held_closes();
+            let held = self.held_forwards();
             let mut debt = None;
             let mut withdrawn = Vec::new();
             for grant_id in grants {
@@ -1808,10 +1808,10 @@ impl GrantDirectory {
     /// subtree already revoked and names nothing, which is what lets a caller tell a revocation
     /// that did something from one that found the work done: advancing the authority revision for
     /// a repeat would make a retry look like a new withdrawal of authority. The one repeat that
-    /// owes a fence is a call's voice grant found withdrawn with a close still held under it: the
+    /// owes a fence is a call's voice grant found withdrawn with a forward still held under it: the
     /// earlier change's revision may not be in force yet, so the repeat advances one of its own.
-    /// `held` is the voice grants with a close outstanding, read while the caller holds the
-    /// store's lock ([`Self::held_closes`]).
+    /// `held` is the voice grants with a forward outstanding, read while the caller holds the
+    /// store's lock ([`Self::held_forwards`]).
     fn revoke_within(
         connection: &Connection,
         grant_id: GrantId,
@@ -1843,10 +1843,10 @@ impl GrantDirectory {
     /// Withdraws one subtree of a [`Plan`], inside the caller's transaction.
     ///
     /// The first live grant it withdraws that owes a fence, or the first voice grant it finds
-    /// already withdrawn with a close held under it, writes the change's one debt row into `debt`,
+    /// already withdrawn with a forward held under it, writes the change's one debt row into `debt`,
     /// which names what the change was (`covers`); a later subtree of the same change finds it
-    /// written and writes nothing more. `held` is the voice grants with a close outstanding, read
-    /// while the caller holds the store's lock ([`Self::held_closes`]).
+    /// written and writes nothing more. `held` is the voice grants with a forward outstanding, read
+    /// while the caller holds the store's lock ([`Self::held_forwards`]).
     fn revoke_subtree(
         connection: &Connection,
         grant_id: GrantId,
@@ -1899,11 +1899,11 @@ impl GrantDirectory {
                 .map_err(ControllerError::registry)?;
             if changed == 0 {
                 // Already revoked, on its own or under an earlier ancestor. Its first revocation's
-                // moment and ancestor stand, and this call did not withdraw anything. A close
+                // moment and ancestor stand, and this call did not withdraw anything. A forward
                 // still on its way under it can reach a worker that has not yet refused it, and
                 // the earlier change's fence is that change's to raise and may not be in force:
                 // the revision it advances to may be advanced after this call reads the grant.
-                // So this change owes a fence of its own for that close, which advances the
+                // So this change owes a fence of its own for that forward, which advances the
                 // revision after this read and reports where the workers stand.
                 if held.contains(&record.grant.grant_id) && debt.is_none() {
                     *debt = Some(owe_within(connection, covers, now_ms)?);
@@ -1934,7 +1934,7 @@ impl GrantDirectory {
             // transaction that is its restriction. Withdrawing a proposal nobody redeemed takes
             // nothing away from anybody, so there is nothing to fence, and recording it would make
             // an ordinary cancellation fence the host later. Nor does a voice grant's withdrawal,
-            // unless a close forwarded under it can still run at a worker.
+            // unless a close or prompt forwarded under it can still run at a worker.
             let owes = owes_a_fence(&record.grant) || held.contains(&record.grant.grant_id);
             if record.is_active() && debt.is_none() && owes {
                 *debt = Some(owe_within(connection, covers, now_ms)?);
@@ -1953,11 +1953,11 @@ impl GrantDirectory {
         })
     }
 
-    /// The voice grants a close is outstanding under, read in a transaction: the caller holds the
-    /// store's lock, which [`Self::hold_close`] takes to enter, so a close is either in this set or
-    /// reads its grant after the transaction that revoked it.
-    fn held_closes(&self) -> BTreeSet<GrantId> {
-        self.closes
+    /// The voice grants a close or prompt is outstanding under, read in a transaction: the caller
+    /// holds the store's lock, which [`Self::hold_forward`] takes to enter, so a forward is either
+    /// in this set or reads its grant after the transaction that revoked it.
+    fn held_forwards(&self) -> BTreeSet<GrantId> {
+        self.forwards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .held
@@ -1966,38 +1966,38 @@ impl GrantDirectory {
             .collect()
     }
 
-    /// How many closes are held against a voice grant now.
+    /// How many forwards are held against a voice grant now.
     #[cfg(test)]
-    pub(crate) fn closes_held(&self) -> usize {
-        self.closes
+    pub(crate) fn forwards_held(&self) -> usize {
+        self.forwards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .held
             .len()
     }
 
-    /// Records that a close is being forwarded to a worker under the voice grant `grant_id`, and
-    /// holds it until the returned hold is dropped.
+    /// Records that a close or prompt is being forwarded to a worker under the voice grant
+    /// `grant_id`, and holds it until the returned hold is dropped.
     ///
     /// The store's lock is taken to enter and let go as soon as the entry is in. A revocation reads
     /// the entries inside the transaction that holds that lock, so a revocation is wholly before
-    /// this entry or wholly after it: before, and the close's next read of the grant finds it gone
-    /// and forwards nothing; after, and the revocation sees the close and owes the fence that makes
-    /// the worker refuse it.
-    pub fn hold_close(&self, grant_id: GrantId) -> CloseHold {
+    /// this entry or wholly after it: before, and the forward's next read of the grant finds it
+    /// gone and forwards nothing; after, and the revocation sees the forward and owes the fence that
+    /// makes the worker refuse it.
+    pub fn hold_forward(&self, grant_id: GrantId) -> ForwardHold {
         let _store = self
             .connection
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut closes = self
-            .closes
+        let mut forwards = self
+            .forwards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        closes.next += 1;
-        let id = closes.next;
-        closes.held.insert(id, grant_id);
-        CloseHold {
-            closes: Arc::clone(&self.closes),
+        forwards.next += 1;
+        let id = forwards.next;
+        forwards.held.insert(id, grant_id);
+        ForwardHold {
+            forwards: Arc::clone(&self.forwards),
             id,
         }
     }
@@ -2379,7 +2379,7 @@ impl GrantDirectory {
                 source_grant_id,
                 now_ms,
                 &format!("the transfer of control away from grant {source_grant_id}"),
-                &self.held_closes(),
+                &self.held_forwards(),
             )?;
             if let Some(hold) = claim {
                 record_withdrawal(connection, hold, &revocation.revoked)?;
@@ -5363,8 +5363,9 @@ impl GrantDirectory {
 /// request under and puts it back only for a method that needs it, and each of those is a voice
 /// method the daemon serves itself; a forwarded mutation carries the rights its decision
 /// permitted, and a forwarded read carries none. A voice grant's withdrawal owes a fence only
-/// while a close forwarded under it can still run at a worker ([`GrantDirectory::hold_close`]):
-/// that frame names the voice grant and carries the right to close and no voice right. A grant
+/// while a close or prompt forwarded under it can still run at a worker
+/// ([`GrantDirectory::hold_forward`]): that frame names the voice grant and carries the right to
+/// close or to prompt and no voice right. A grant
 /// delegated from a voice grant that does not carry `voice.use` is not a voice grant and owes its
 /// fence as any other does.
 fn owes_a_fence(grant: &Grant) -> bool {
@@ -6788,7 +6789,7 @@ mod a_devices_revocation {
             let covers = format!("the revocation of device {device_id}'s grants");
             let now_ms = next_moment(connection, now_ms)?;
             let mut debt = None;
-            let closes = store.held_closes();
+            let closes = store.held_forwards();
             for (grant_id, subtree) in &subtrees {
                 let one = GrantDirectory::revoke_subtree(
                     connection, *grant_id, subtree, now_ms, &mut debt, &covers, &closes,
