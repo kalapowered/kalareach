@@ -466,11 +466,15 @@ async fn the_setup_identity_names_the_file_the_host_starts_as_its_worker_and_rea
     );
     let signature = &helper["signature"];
     if cfg!(target_os = "macos") {
-        assert_eq!(
-            signature["read"], true,
-            "the tool read the file: {identity}"
-        );
-        assert_eq!(signature["ad_hoc"], true, "{identity}");
+        // The linker signs what it builds ad hoc on arm64 only. A worker built on an Intel Mac is
+        // not signed at all, and the tool then reads no signature of it. Neither has a team.
+        let ad_hoc = signature["read"] == true && signature["ad_hoc"] == true;
+        let unsigned = signature["read"] == false;
+        if cfg!(target_arch = "aarch64") {
+            assert!(ad_hoc, "the tool read an ad-hoc signature: {identity}");
+        } else {
+            assert!(ad_hoc || unsigned, "{identity}");
+        }
     } else {
         assert_eq!(signature["read"], false, "{identity}");
         assert!(
@@ -479,7 +483,106 @@ async fn the_setup_identity_names_the_file_the_host_starts_as_its_worker_and_rea
                 .is_some_and(|said| said.contains("no signing tool")),
             "{identity}"
         );
+        // The page hides the signature on these platforms, so this is the only place a person is
+        // told why none was read: the platform's refusal, not a remark about this application.
+        let note = helper["note"].as_str().unwrap_or_default();
+        assert!(note.contains("no signing tool"), "{identity}");
+        assert!(!note.contains("own signature"), "{identity}");
     }
+}
+
+/// KR-REQ-03.28: a host reached by pairing is somewhere else, so what it names is read as nothing
+/// even when it names a file that is on this machine. The same daemon answers over a connection
+/// the application holds as paired, and its answer names the absolute path of the worker placed
+/// here; the setup identity then says the host is elsewhere, names no program and reads no
+/// signature, whatever the file's standing on this disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_setup_identity_of_a_host_reached_by_pairing_reads_no_file_of_this_machine() {
+    let host = Host::start_with(None, Workers::Placed, Link::Unmade).await;
+    let program = host.tree.root().join("kr-worker");
+    assert!(program.is_absolute() && program.is_file(), "{program:?}");
+
+    let build_id = companion_tauri::connection::build_id().expect("a build identity");
+    let transport = IpcTransport::connect(&host.endpoint(), build_id)
+        .await
+        .expect("connects to the control endpoint");
+    let session = kr_client::Session::start(transport.shared()).expect("a session");
+    let device_id = kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid());
+    // The answer the daemon gives on its own socket carries the whole path, as the owner reads it:
+    // the one thing between this application and a read of that file is its standing.
+    let owners: kr_protocol::hostinfo::HostInfoResult = session
+        .read(kr_protocol::method::Method::HostInfo, &json!({}))
+        .await
+        .expect("host.info is served");
+    assert_eq!(
+        owners.worker_program.as_deref(),
+        program.to_str(),
+        "the premise: the answer names the placed file"
+    );
+    host.app.state::<companion_tauri::AppState>().connected(
+        companion_tauri::connection::Connection::assembled(
+            session,
+            host.tree.environment_id(),
+            companion_tauri::connection::Standing::Paired {
+                device_id,
+                rights: Vec::new(),
+                host: paired_host_record(device_id),
+            },
+            None,
+            None,
+        ),
+    );
+
+    let identity = host
+        .call("setup_identity", json!({}))
+        .await
+        .expect("the identity is read");
+    let helper = &identity["helper"];
+    assert_eq!(helper["status"], "elsewhere", "{identity}");
+    assert_eq!(helper["program"], Value::Null, "{identity}");
+    assert_eq!(helper["signature"], Value::Null, "{identity}");
+    assert_eq!(helper["stable"], false, "{identity}");
+}
+
+/// The record a paired device keeps of its host, for a connection this suite assembles by hand. It
+/// opens no session of its own, so nothing but its shape is read.
+fn paired_host_record(
+    device_id: kr_protocol::ids::DeviceId,
+) -> Box<kr_client::pairing::paired::PairedHost> {
+    use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
+    use kr_protocol::ids::{DeviceKeyRevision, GrantId};
+    use kr_protocol::pairing::{NetworkConfig, ProposedGrant};
+    use kr_protocol::scalars::{CanonicalSet, Nullable};
+
+    let keys = kr_crypto::keys::DeviceKeys::generate()
+        .expect("keys")
+        .public_keys();
+    Box::new(kr_client::pairing::paired::PairedHost {
+        host_device_id: kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
+        host_key_revision: DeviceKeyRevision::new(1),
+        host_endpoint_id: keys.transport,
+        host_keys: keys,
+        network_config: NetworkConfig::empty(),
+        device_id,
+        grant_id: GrantId::new(kr_ipc::new_uuid()),
+        proposed_grant: ProposedGrant {
+            parent_grant_id: Nullable::null(),
+            environment_selector: EnvironmentSelector::Any,
+            session_selector: SessionSelector::Any,
+            actions: CanonicalSet::new(),
+            history: HistoryScope {
+                lower_bound_ms: Nullable::null(),
+                include_live_screen: true,
+                named_questions: CanonicalSet::new(),
+                named_approvals: CanonicalSet::new(),
+            },
+            expiry: GrantExpiry::Never,
+            organisation: Nullable::null(),
+        },
+        name: None,
+        paired_at_ms: 0,
+        device_key_revision: DeviceKeyRevision::new(1),
+    })
 }
 
 /// KR-REQ-13.01: the attention inbox is read from the host with the parameters the page writes,
