@@ -66,7 +66,7 @@ session ends, the session closes with `desktop_lost` and you create a new one.
 
 | Platform | `desktop_bound` | `headless_user` |
 | --- | --- | --- |
-| macOS | ends with the graphical login. The worker's job is bootstrapped into the user's graphical domain, and a logout tears that domain down | started outside the graphical login, in this user's background domain, so it has no Aqua access to inherit. That domain outlives the graphical login; how long it lasts after the user's last session is the platform's own behaviour, which this host does not read, so it reports the lifetime as not established rather than guessing. Work that must outlive a logout with certainty needs a service in the system's own domain, which is a different execution context and an installation step this host does not take. The daemon selects its supervisor once, when it starts: launchd if it finds a graphical domain for the user then, otherwise a detached process (described after this table), including when the question went unanswered. A daemon that selected a detached process reports that, with the lifetime not established, and does not report launchd |
+| macOS | ends with the graphical login. The worker's job is bootstrapped into the user's graphical domain, and a logout tears that domain down | under launchd, started outside the graphical login, in this user's background domain, so it has no Aqua access to inherit. That domain outlives the graphical login; how long it lasts after the user's last session is the platform's own behaviour, which this host does not read, so it reports the lifetime as not established rather than guessing. Work that must outlive a logout with certainty needs a service in the system's own domain, which is a different execution context and an installation step this host does not take. The daemon selects its supervisor once, when it starts: launchd if it finds a graphical domain for the user then, otherwise a detached process (described after this table), including when the question went unanswered. A daemon that selected a detached process reports that, with the lifetime not established, and does not report launchd; its headless sessions have no background domain, as the paragraph after this table says |
 | Linux | ends with the graphical login session | survives logout only while lingering is enabled for the user, which keeps the user's service manager running. It is off unless somebody enables it |
 | Windows | ends with the sign-out of the interactive session | ends with the sign-out. A per-user task runs in the user's own session and stops with it; work that must outlive a sign-out needs a service under an account granted the right to log on as a service |
 
@@ -75,17 +75,21 @@ the one this table says you probably have. The answer names the service mechanis
 a claim that a headless session survives logout also names what makes it survive. Both profiles are
 reported, whichever one the host creates sessions with, and each answer is one of five values:
 `ends_at_logout`, `survives_logout`, `available_by_choice`, `no_service_manager` or
-`not_established`. A `desktop_bound` session always reports `ends_at_logout`. A headless session
-reports `ends_at_logout` on Windows, `survives_logout` or `available_by_choice` on Linux according to
-whether lingering is enabled, and `not_established` on macOS; a daemon that fell back to a detached
-process reports `no_service_manager` on Linux and `not_established` on macOS, as the next paragraph
-says.
+`not_established`. The answer for the `desktop_bound` profile is always `ends_at_logout`. The answer
+for the `headless_user` profile is `ends_at_logout` on Windows, `survives_logout` or
+`available_by_choice` on Linux according to whether lingering is enabled, and `not_established` on
+macOS; a daemon that fell back to a detached process answers `no_service_manager` on Linux and
+`not_established` on macOS for that profile, as the next paragraph says.
 
 A Unix daemon that found no per-user service manager when it started (on macOS, no graphical
 domain) falls back to a detached process: a worker leads a session of its own, and the plugin
 runtime a process group of its own, each reparented when the control daemon exits. A worker started
-that way is in whatever login context the control daemon is in, so a headless session there has the
-desktop's variables stripped rather than a login context of its own. `kr doctor` names the
+that way is in whatever login context the control daemon is in: the host gives it no domain to
+choose and removes only the desktop's variables from its environment. A headless session there
+does not start outside the graphical login, as it does through launchd. The host removes no access
+that the daemon's own login context gives, so where the daemon runs in a graphical login, which a
+graphical-domain question that failed or went unanswered does not rule out, the session can inherit
+that login's access, and this host does not claim otherwise. `kr doctor` names the
 mechanism as a detached process and reports the headless profile as `no_service_manager` on Linux
 and `not_established` on a Mac, with the statement that what a logout does to such a process is the
 platform's own behaviour, which this host does not claim to know.
