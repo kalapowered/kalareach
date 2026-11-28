@@ -1,5 +1,6 @@
 //! A case that stood down for want of the account's own launchd is read as a skip of that case,
-//! wherever its one-line notice lands in the output of the run.
+//! wherever its one-line notice lands in the output of the run. The same form serves any case that
+//! stood down, whatever its reason.
 //!
 //! The notice is written on standard error in one write that the test program does not capture, so
 //! it lands inside a line of the harness's own: after `test a ... `, after a verdict, or inside

@@ -71,7 +71,8 @@ pub const EARLY_RETURN_NAMED: &str = ": skipped, because ";
 /// How a case that stood down for want of the account's own launchd begins the one line it prints:
 /// `stood down <whole case name>: <what would have loaded a job> needs ...`. The line is written on
 /// standard error in one write that the test program does not capture, so it can land inside a line
-/// of the harness's own, and the reading finds it anywhere in a line.
+/// of the harness's own, and the reading finds it anywhere in a line. The form is for any case that
+/// stood down, whatever its reason: the reading ties the line to the case it names.
 pub const STOOD_DOWN: &str = "stood down ";
 
 /// What a stood-down notice names.
