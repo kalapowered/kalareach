@@ -19,7 +19,8 @@
 
 use kr_protocol::hostinfo::configuration::{
     self, NETWORK_BIND_ADDRESS, NETWORK_PKARR_PUBLISHER_URL, NETWORK_PKARR_RESOLVER_URL,
-    NETWORK_PROXY_URL, NETWORK_RELAY_TRUST_ANCHORS, NETWORK_RELAY_URLS, NetworkSelection,
+    NETWORK_PLATFORM_PROXY, NETWORK_PROXY_URL, NETWORK_RELAY_TRUST_ANCHORS, NETWORK_RELAY_URLS,
+    NetworkSelection,
 };
 use std::sync::Arc;
 
@@ -101,8 +102,15 @@ impl NetworkSettings {
         // loopback front, and each tunnel the front opens is opened with the login by the one
         // writer, over the same trust this host checks the proxy with.
         if proxy.as_ref().is_some_and(|proxy| proxy.login().is_some()) {
+            // The proxy is the one the document names, or the one this host follows from its
+            // machine's settings: the error names the key that chose it.
+            let chosen_by = if super::platform_proxy::follows(selection) {
+                NETWORK_PLATFORM_PROXY.key
+            } else {
+                NETWORK_PROXY_URL.key
+            };
             let tls = proxy_login::proxy_tls(&settings.endpoint.relay_ca_roots)
-                .map_err(|error| invalid(NETWORK_PROXY_URL.key, None, &error))?;
+                .map_err(|error| invalid(chosen_by, None, &error))?;
             if let Some(proxy) = proxy.clone() {
                 settings.endpoint.login_front =
                     Some(FrontOpener(Arc::new(ProxyTunnels::new(proxy, tls))));
@@ -398,6 +406,51 @@ mod tests {
                 credential,
                 "{value}: {said}"
             );
+        }
+    }
+
+    /// KR-REQ-10.02: a trust anchor the proxy's TLS cannot be built from ends the start naming the
+    /// proxy the route goes through: `network.platform_proxy` when the host follows its machine's
+    /// proxy, `network.proxy_url` when the document names one.
+    #[test]
+    fn a_proxy_that_holds_a_login_is_named_by_the_key_that_chose_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let anchor = folder.path().join("anchor.der");
+        std::fs::write(&anchor, b"not a certificate").expect("an anchor file");
+        let login = kr_transport::proxy::ProxyCredential::parse_line(
+            &kr_crypto::secret::SecretVec::new(b"user:password".to_vec()),
+        )
+        .expect("a login");
+        let proxy = || {
+            "http://proxy.example.com:3128"
+                .parse::<ProxyUrl>()
+                .expect("a proxy")
+                .with_login(login.clone())
+        };
+        for (selection, key) in [
+            (
+                NetworkSelection {
+                    platform_proxy: Nullable::some(true),
+                    ..NetworkSelection::default()
+                },
+                "network.platform_proxy",
+            ),
+            (
+                NetworkSelection {
+                    proxy_url: Nullable::some("http://proxy.example.com:3128".to_owned()),
+                    platform_proxy: Nullable::some(true),
+                    ..NetworkSelection::default()
+                },
+                "network.proxy_url",
+            ),
+        ] {
+            let selection = joined(NetworkSelection {
+                relay_trust_anchors: Nullable::some(vec![anchor.display().to_string()]),
+                ..selection
+            });
+            let error = NetworkSettings::from_selection(&selection, Some(proxy()))
+                .expect_err("an anchor that cannot be used");
+            assert!(error.to_string().contains(key), "{key}: {error}");
         }
     }
 
