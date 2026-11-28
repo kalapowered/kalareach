@@ -342,6 +342,9 @@ new_case wrap
 wrap -s emulator-5586 uninstall -k to.kala.reach
 refused_ok "W2 uninstall with an option"
 new_case wrap
+wrap -s emulator-5586 uninstall -k
+refused_ok "W2 uninstall with an option alone"
+new_case wrap
 wrap -s emulator-5586 uninstall a b
 refused_ok "W2 uninstall with two names"
 new_case wrap
@@ -353,6 +356,12 @@ refused_ok "W2 push with three words"
 new_case wrap
 wrap -s emulator-5586 push --sync /tmp/a /sdcard/a
 refused_ok "W2 push with an option"
+new_case wrap
+wrap -s emulator-5586 push --sync /sdcard/a
+refused_ok "W2 push with an option and one path"
+new_case wrap
+wrap -s emulator-5586 push /tmp/a -p
+refused_ok "W2 push with a path and an option"
 for verb in forward reverse; do
     new_case wrap
     wrap -s emulator-5586 "$verb" --remove tcp:5600
@@ -402,7 +411,13 @@ leg_fault "W0 the port is the shared server's 5037" port 5037
 leg_fault "W0 the port is 12ab" port 12ab
 leg_fault "W0 the port is 1023" port 1023
 leg_fault "W0 the port is 65536" port 65536
-leg_fault "W0 the serial is emulator-55" serial emulator-55
+# A serial in the folder that is not an emulator's, named by the call too, so that only the folder's word is at fault.
+for bad_serial in emulator-55 emulator-55860 emulator-ab12 phone-5586; do
+    new_case wrap
+    printf '%s\n' "$bad_serial" >"$cdir/leg/serial"
+    wrap -s "$bad_serial" shell echo
+    refused_ok "W0 the serial in the folder is $bad_serial, and the call names it"
+done
 new_case wrap
 chmod -x "$cdir/rec/real-adb"
 wrap -s emulator-5586 shell echo
@@ -421,11 +436,11 @@ for name in port serial real; do
     wrap -s emulator-5586 shell echo
     refused_ok "W0 the file $name is empty"
 done
+# The folder's name is relative to the working folder and is otherwise the whole, valid folder.
 new_case wrap
-ldir="."
-llog="$cdir/refused.log"
+ldir="leg"
 wrap -s emulator-5586 shell echo
-refused_ok "W0 the folder is a relative path"
+refused_ok "W0 the folder is a relative path to a whole folder"
 new_case wrap
 ldir=""
 llog="$cdir/none.log"
@@ -697,11 +712,18 @@ s.bind(("127.0.0.1", int(sys.argv[1])))' "$port" 2>/dev/null; then echo 1; else 
 # Starts the launcher as the leg does: a job of this shell with standard input from a FIFO, then
 # this shell opens descriptor 8 on the FIFO for reading and writing, so that closing it is the end
 # of the launcher's input.
-hold_start() { # <the stand-in's mode> [broken]: with `broken` the launcher's standard error has no reader
+hold_start() { # <the stand-in's mode> [broken|default-signals]: `broken`: the launcher's standard error has no reader; `default-signals`: INT and QUIT start at their default
     printf '%s\n' "$1" >"$cdir/rec/mode"
     mkfifo "$cdir/leg/hold"
     if [ "${2:-}" = broken ]; then
         "$hold_prog" "$cdir/leg" <"$cdir/leg/hold" >>"$cdir/leg/hold.log" 2> >(exit 0) &
+    elif [ "${2:-}" = default-signals ]; then
+        # A background job of a script that has no job control starts with INT and QUIT ignored, which would let
+        # the launcher survive them with no handler of its own; here they start at their default.
+        python3 -I -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])' "$hold_prog" "$cdir/leg" <"$cdir/leg/hold" >>"$cdir/leg/hold.log" 2>&1 &
     else
         "$hold_prog" "$cdir/leg" <"$cdir/leg/hold" >>"$cdir/leg/hold.log" 2>&1 &
     fi
@@ -834,7 +856,7 @@ hold_cases() {
 
     # H6: signals to the launcher change nothing.
     new_case hold
-    hold_start record-term
+    hold_start record-term default-signals
     hold_ready
     for sig in TERM HUP INT QUIT; do
         kill -s "$sig" "$hpid"
