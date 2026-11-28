@@ -927,7 +927,9 @@ member. The owner's own socket is answered with the absolute path, as the host r
 started, and a paired device with that path's class and length, since the path says where the
 host's files are. The member names a file and says nothing of what the file is: a reader that wants
 to know checks the file itself, and the application on the same machine does so for the setup
-assistant (the signature of the file, on macOS). A host of an earlier release has no such member.
+assistant (the signature of the file, on macOS). A host of an earlier release has no such member,
+and neither has a host whose worker program has a path that is not valid Unicode, since that path
+cannot be written as text without naming another file.
 
 The allowlist walk above has all four answers as roots, so a field added to one fails the build's
 own tests until it is classed.

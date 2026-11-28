@@ -18417,7 +18417,8 @@ export interface HostInfoResult {
    * The program this host starts as a worker: an absolute path in the owner's answer, and a
    * path's class and length in an exported one. It names a file and says nothing of what the
    * file is, so a reader that wants to know checks the file itself. Absent from a host of an
-   * earlier release.
+   * earlier release, and from a host whose path to it is not valid Unicode, which cannot be
+   * written as text without naming another file.
    */
   worker_program?: string | null
 }
