@@ -39,7 +39,7 @@ export type Standing = DraftTarget | null | 'unchanged'
  *
  * Only a draft that is detached when this is asked is offered one: a bound draft has lost nothing,
  * and a conflicted or an orphaned one is the person's to settle, so an answer that comes after
- * another has decided a draft changes nothing about it.
+ * another has decided the same draft changes nothing about it.
  */
 export function targetsOf(
   drafts: readonly Draft[],
