@@ -173,9 +173,8 @@ def look(words, out):
         if joint == "&&" and status != 0:
             continue
         status = 0
-        if command in ("date +%T", "date '+%m-%d %T'"):
-            shown = clock_text(moment) if "%m-%d" in command else moment.strftime("%H:%M:%S")
-            out.write((shown + "\n").encode())
+        if command == "date '+%m-%d %T'":
+            out.write((clock_text(moment) + "\n").encode())
             if os.path.exists(state_file("hangs-after-the-first-look")) and looks > 1:
                 out.flush()
                 time.sleep(300)
