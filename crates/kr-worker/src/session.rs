@@ -4816,6 +4816,28 @@ impl Session {
         }
     }
 
+    /// Records that the attention consumer has taken the receipts outbox through `after`.
+    ///
+    /// The result is the caller's to keep, and nothing is noted here: a failed acknowledgement is
+    /// a delay and not a fault, the daemon asks again with its next request, and a caller that
+    /// took the lock again to record it would wait for the lock it already holds. The attention
+    /// page answers with no receipts for as long as it fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::JournalUnavailable`] when the write fails, or when this session has
+    /// no journal.
+    pub fn acknowledge_receipts(&mut self, after: u64) -> Result<()> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Err(WorkerError::JournalUnavailable {
+                detail: "this session has no journal, so the receipts a consumer has read cannot \
+                         be recorded"
+                    .to_owned(),
+            });
+        };
+        journal.acknowledge_receipts(after)
+    }
+
     /// Returns privacy mode's state.
     #[must_use]
     pub const fn privacy(&self) -> crate::privacy::PrivacyMode {

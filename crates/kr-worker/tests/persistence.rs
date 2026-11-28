@@ -598,15 +598,17 @@ fn every_transition_leaves_one_outbox_row_in_this_journals_own_order() {
 fn collecting_receipts_never_takes_an_event_a_consumer_still_owes() {
     // KR-REQ-24.20 again, and the failure it guards against: a receipt written thirty days ago
     // can have produced its outcome event this minute, and a consumer that has recorded no
-    // cursor past it has never been offered it. A journal an earlier build wrote can hold such a
-    // cursor, so the case registers one in the store itself.
+    // cursor past it has never been offered it. A new journal holds its consumer from creation;
+    // this case sets that row to where a consumer that has read nothing stands, in the store
+    // itself.
     let path = journal_path("outbox-collection");
     let mut journal = Journal::open(&path).expect("opens");
     journal.accept(&submission(1, 1)).expect("accepts");
     let store = rusqlite::Connection::open(&path).expect("the same database");
     store
         .execute(
-            "INSERT INTO outbox_cursors (consumer, cursor, delivered) VALUES ('attention', 0, 0)",
+            "INSERT OR REPLACE INTO outbox_cursors (consumer, cursor, delivered)
+             VALUES ('attention', 0, 0)",
             [],
         )
         .expect("a consumer registers");
@@ -616,15 +618,168 @@ fn collecting_receipts_never_takes_an_event_a_consumer_still_owes() {
     let owed = journal.outbox_after(0, 64).expect("a page");
     assert_eq!(owed.len(), 1, "the registered consumer is still owed it");
 
-    // Once it has taken it, collection may have it.
-    store
-        .execute(
-            "UPDATE outbox_cursors SET cursor = ?1, delivered = 1 WHERE consumer = 'attention'",
-            [i64::try_from(owed[0].cursor).expect("fits")],
-        )
-        .expect("records the cursor");
+    // Once it has taken it, collection may have it: the daemon's next request names the cursor,
+    // and the journal records it as acknowledged.
+    journal
+        .acknowledge_receipts(owed[0].cursor)
+        .expect("records the acknowledged cursor");
+    assert_eq!(
+        consumer_row(&store, "attention"),
+        Some((owed[0].cursor, owed[0].cursor)),
+        "the acknowledged cursor, not a count of rows"
+    );
     journal.prune(later).expect("prunes");
     assert!(journal.outbox_after(0, 64).expect("a page").is_empty());
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+/// What the store holds for one consumer: its retention cursor and its acknowledged cursor.
+fn consumer_row(store: &rusqlite::Connection, consumer: &str) -> Option<(u64, u64)> {
+    use rusqlite::OptionalExtension as _;
+
+    let row: Option<(i64, i64)> = store
+        .query_row(
+            "SELECT cursor, delivered FROM outbox_cursors WHERE consumer = ?1",
+            [consumer],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .expect("reads the consumer row");
+    row.map(|(cursor, delivered)| {
+        (
+            u64::try_from(cursor).expect("a cursor is not negative"),
+            u64::try_from(delivered).expect("an acknowledged cursor is not negative"),
+        )
+    })
+}
+
+#[test]
+fn a_new_journal_owes_its_first_row_to_the_attention_consumer_and_records_what_it_acknowledged() {
+    // KR-REQ-24.20: the row exists from creation, so a session is owed from its first row even
+    // when the daemon is away at its start; `delivered` is the highest cursor the daemon
+    // acknowledged, which is the progress itself and not a count of rows.
+    let path = journal_path("acknowledgement");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    assert_eq!(
+        consumer_row(&store, "attention"),
+        Some((0, 0)),
+        "a journal this build creates holds the consumer at nought"
+    );
+
+    for action in 1..=4_u8 {
+        journal
+            .accept(&submission(action, action))
+            .expect("accepts");
+    }
+    // A request that has read nothing moves nothing.
+    journal.acknowledge_receipts(0).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((0, 0)));
+    journal.acknowledge_receipts(3).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((3, 3)));
+    // The acknowledged cursor does not go back for a request from an engine that is behind.
+    journal.acknowledge_receipts(1).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((3, 3)));
+    // A request above the head names rows the journal has not written, and writes nothing.
+    journal.acknowledge_receipts(99).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((3, 3)));
+    journal.acknowledge_receipts(4).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((4, 4)));
+
+    // Rows that expire do not make the cursor a count: a hole is passed like a row.
+    store
+        .execute("DELETE FROM outbox WHERE cursor <= 2", [])
+        .expect("two rows expire");
+    journal.acknowledge_receipts(4).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((4, 4)));
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+#[test]
+fn a_journal_made_without_the_consumer_row_is_registered_at_its_first_request() {
+    // KR-REQ-24.20: a journal a 0.79 worker made, or the importer, has no row and gets one from
+    // the first request, placed where the journal's own history says the consumer stood.
+    let path = journal_path("registration");
+    let mut journal = Journal::open(&path).expect("opens");
+    for action in 1..=5_u8 {
+        journal
+            .accept(&submission(action, action))
+            .expect("accepts");
+    }
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    let without_the_row = |store: &rusqlite::Connection| {
+        store
+            .execute(
+                "DELETE FROM outbox_cursors WHERE consumer = 'attention'",
+                [],
+            )
+            .expect("the journal has no consumer row");
+    };
+
+    // Rows 1 and 2 were collected before the first read: the first request, with nothing read,
+    // registers just below the oldest row held, and the consumer has acknowledged nothing.
+    store
+        .execute("DELETE FROM outbox WHERE cursor <= 2", [])
+        .expect("two rows expire");
+    without_the_row(&store);
+    journal.acknowledge_receipts(0).expect("registers");
+    assert_eq!(consumer_row(&store, "attention"), Some((2, 0)));
+
+    // A first request that names a cursor records it as acknowledged: the evidence of earlier
+    // consumption that a count of the rows held could not give.
+    without_the_row(&store);
+    journal.acknowledge_receipts(4).expect("registers");
+    assert_eq!(consumer_row(&store, "attention"), Some((4, 4)));
+
+    // A cursor below the oldest row keeps the prune where the history ends.
+    without_the_row(&store);
+    journal.acknowledge_receipts(1).expect("registers");
+    assert_eq!(consumer_row(&store, "attention"), Some((2, 1)));
+
+    // A first request above the head registers nothing.
+    without_the_row(&store);
+    journal.acknowledge_receipts(99).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), None);
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+#[test]
+fn only_the_row_named_attention_is_read_or_moved_by_the_acknowledgement() {
+    // KR-REQ-24.20: a row under another name, such as the one a build of the first weeks of the
+    // outbox could have left, changes nothing about what the attention consumer is owed, and the
+    // acknowledgement does not touch it.
+    let path = journal_path("other-consumer");
+    let mut journal = Journal::open(&path).expect("opens");
+    for action in 1..=3_u8 {
+        journal
+            .accept(&submission(action, action))
+            .expect("accepts");
+    }
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    store
+        .execute(
+            "INSERT INTO outbox_cursors (consumer, cursor, delivered) VALUES ('another', 1, 7)",
+            [],
+        )
+        .expect("another consumer registers");
+    store
+        .execute(
+            "DELETE FROM outbox_cursors WHERE consumer = 'attention'",
+            [],
+        )
+        .expect("the journal has no consumer row");
+    journal.acknowledge_receipts(2).expect("registers");
+    assert_eq!(consumer_row(&store, "attention"), Some((2, 2)));
+    assert_eq!(consumer_row(&store, "another"), Some((1, 7)));
+    journal.acknowledge_receipts(3).expect("acknowledges");
+    assert_eq!(consumer_row(&store, "attention"), Some((3, 3)));
+    assert_eq!(consumer_row(&store, "another"), Some((1, 7)));
     drop(store);
     drop(journal);
     std::fs::remove_dir_all(path.parent().expect("a parent")).ok();

@@ -464,6 +464,7 @@ impl Journal {
             None => {
                 self.create_current_schema()?;
                 self.create_starting_privacy(kr_ipc::now_ms())?;
+                self.register_attention_consumer()?;
                 self.connection
                     .execute(
                         "INSERT INTO schema_version (version) VALUES (?1)",
@@ -518,6 +519,24 @@ impl Journal {
     /// being given a fresh one, which would read as a session that never changed privacy mode.
     fn create_starting_privacy(&self, now_ms: TimestampMs) -> Result<()> {
         write_starting_privacy(&self.connection, now_ms)
+            .map_err(|error| faulted(&self.health, error))?;
+        Ok(())
+    }
+
+    /// Registers the attention consumer in a journal being created, at nought.
+    ///
+    /// A session is then owed every row from its first one, even when the daemon is away at its
+    /// start. Only a journal being created gets the row: a journal an earlier build made, or the
+    /// importer, has none and gets one from the first request that names a cursor
+    /// ([`Self::acknowledge_receipts`]). The row is data in an existing table, so no schema version
+    /// moves.
+    fn register_attention_consumer(&self) -> Result<()> {
+        self.connection
+            .execute(
+                "INSERT OR IGNORE INTO outbox_cursors (consumer, cursor, delivered)
+                 VALUES (?1, 0, 0)",
+                params![crate::persistence::outbox::ATTENTION_CONSUMER],
+            )
             .map_err(|error| faulted(&self.health, error))?;
         Ok(())
     }
@@ -3726,6 +3745,93 @@ impl Journal {
         Ok(removed)
     }
 
+    /// Records that the attention consumer has taken the outbox through `after`.
+    ///
+    /// `after` is the highest cursor the daemon's attention store has committed, so the row's
+    /// `delivered` is that cursor itself, passed through holes as through rows, and its `cursor`
+    /// is the position the prune keeps the rows above. One transaction:
+    ///
+    /// - A cursor above the outbox's high-water mark writes nothing. The journal is behind the
+    ///   engine (a replaced copy), and acknowledging it would mark rows not yet written as
+    ///   delivered.
+    /// - A journal with no row of the consumer registers one at `after`, with the retention
+    ///   position no lower than just below the oldest row held, so a prune between this request
+    ///   and the read of its page cannot take a row the page has not shown.
+    /// - A journal with the row moves either value only upward, and writes only when one moves.
+    ///
+    /// A failure does not fault the journal: it maps to [`WorkerError::JournalUnavailable`] and
+    /// notes nothing, because a missed acknowledgement is safe (the daemon asks again and the rows
+    /// stay held) and a fault would fence the broker for a write the session does not need. The
+    /// exception is an error that names a store that cannot be trusted, which goes through
+    /// [`faulted`] as for any essential write.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::JournalUnavailable`] when the write fails.
+    pub fn acknowledge_receipts(&mut self, after: u64) -> Result<()> {
+        let health = &self.health;
+        let failed = |error: rusqlite::Error| acknowledgement_failure(health, error);
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        // The outbox's own high-water mark, not what it holds: pruning empties it without
+        // lowering the cursor it reached.
+        let head: i64 = transaction
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'outbox'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?
+            .unwrap_or(0);
+        let Ok(target) = i64::try_from(after) else {
+            return Ok(());
+        };
+        if target > head {
+            return Ok(());
+        }
+        let row: Option<(i64, i64)> = transaction
+            .query_row(
+                "SELECT cursor, delivered FROM outbox_cursors WHERE consumer = ?1",
+                params![crate::persistence::outbox::ATTENTION_CONSUMER],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(failed)?;
+        let (cursor, delivered) = if let Some((cursor, delivered)) = row {
+            let moved = (cursor.max(target), delivered.max(target));
+            if moved == (cursor, delivered) {
+                return Ok(());
+            }
+            moved
+        } else {
+            let oldest: Option<i64> = transaction
+                .query_row("SELECT MIN(cursor) FROM outbox", [], |row| row.get(0))
+                .map_err(failed)?;
+            // With no row held the oldest is the one after the head, so the position below it is
+            // the head itself.
+            let below_oldest = oldest.map_or(head, |oldest| oldest.saturating_sub(1));
+            (target.max(below_oldest), target)
+        };
+        transaction
+            .execute(
+                "INSERT INTO outbox_cursors (consumer, cursor, delivered) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (consumer) DO UPDATE
+                     SET cursor = excluded.cursor, delivered = excluded.delivered",
+                params![
+                    crate::persistence::outbox::ATTENTION_CONSUMER,
+                    cursor,
+                    delivered
+                ],
+            )
+            .map_err(failed)?;
+        crate::input_domain::assert_not_held("a journal commit");
+        transaction.commit().map_err(failed)?;
+        Ok(())
+    }
+
     /// How many names one page of a revocation's evidence carries.
     fn evidence_page_size(&self) -> u64 {
         #[cfg(feature = "testing")]
@@ -5453,6 +5559,26 @@ fn unavailable(error: rusqlite::Error) -> WorkerError {
     }
 }
 
+/// Turns one failure of the acknowledgement's transaction into the refusal it returns.
+///
+/// The acknowledgement is not an essential write: a missed one is made up by the daemon's next
+/// request, so a failure notes no fault. The one exception is an error that names a store that
+/// cannot be trusted (a malformed database, or a file that is not one): the archive has to be
+/// told, and the session may make no other write that says so, so that kind goes through
+/// [`faulted`] and the fence that follows.
+fn acknowledgement_failure(
+    health: &crate::persistence::fault::JournalHealth,
+    error: rusqlite::Error,
+) -> WorkerError {
+    if crate::persistence::fault::FaultKind::classify(&error)
+        == crate::persistence::fault::FaultKind::Corrupt
+    {
+        faulted(health, error)
+    } else {
+        unavailable(error)
+    }
+}
+
 fn unavailable_detail(detail: &str) -> WorkerError {
     WorkerError::JournalUnavailable {
         detail: detail.to_owned(),
@@ -5602,6 +5728,59 @@ mod tests {
             50,
             "none of the batch is recorded"
         );
+    }
+
+    /// KR-REQ-24.20: a journal is owed to the attention consumer from its first row, even when no
+    /// daemon is there at its start, so the registration is made when the journal is created.
+    #[test]
+    fn a_new_journal_holds_the_attention_consumer_at_nought() {
+        let journal = Journal::in_memory().expect("opens");
+        let row: Option<(i64, i64)> = journal
+            .connection
+            .query_row(
+                "SELECT cursor, delivered FROM outbox_cursors WHERE consumer = 'attention'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .expect("reads the consumer row");
+        assert_eq!(row, Some((0, 0)));
+    }
+
+    /// KR-REQ-24.20: an acknowledgement failure notes no fault, except that of a store
+    /// that cannot be trusted, which is what the archive has to be told.
+    #[test]
+    fn a_failed_acknowledgement_faults_the_journal_only_for_a_store_that_cannot_be_trusted() {
+        let journal = Journal::in_memory().expect("opens");
+        let failure = |code: i32, text: &str| {
+            rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), Some(text.to_owned()))
+        };
+        // A busy store (5), a read-only one (8), a full one (13) and a refused constraint (19).
+        for code in [5, 8, 13, 19] {
+            let refused = acknowledgement_failure(&journal.health, failure(code, "refused"));
+            assert_eq!(
+                refused.code(),
+                kr_protocol::error::ErrorCode::StorageUnavailable
+            );
+            assert!(
+                journal.health().is_healthy(),
+                "result code {code} notes no fault"
+            );
+            assert_eq!(journal.health().faults_opened(), 0);
+        }
+        // A malformed database (11) and a file that is not a database (26).
+        for code in [11, 26] {
+            let refused =
+                acknowledgement_failure(&journal.health, failure(code, "cannot be trusted"));
+            assert_eq!(
+                refused.code(),
+                kr_protocol::error::ErrorCode::StorageUnavailable
+            );
+            assert!(
+                !journal.health().is_healthy(),
+                "result code {code} faults the journal"
+            );
+        }
     }
 
     #[test]

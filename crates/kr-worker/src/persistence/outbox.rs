@@ -14,6 +14,12 @@
 //! own events and nothing else. An event from the transfer journal and an event from this one are
 //! not comparable, and nothing in this module pretends they are.
 
+/// The name the attention consumer is registered under in `outbox_cursors`.
+///
+/// A journal holds this row at nought from its creation, and the acknowledgement moves it. The
+/// prune and the receipt page read the row of this name and no other.
+pub(crate) const ATTENTION_CONSUMER: &str = "attention";
+
 #[cfg(any(test, feature = "testing"))]
 use kr_protocol::ids::{ActionId, ActorId};
 #[cfg(any(test, feature = "testing"))]
