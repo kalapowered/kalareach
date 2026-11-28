@@ -1815,10 +1815,15 @@ impl<'a> Resolver<'a> {
                 None,
             )];
         }
-        let step = self.executed.iter().enumerate().find(|(_, step)| {
-            matches!(&step.step.reading, plan::Reading::Vitest { directory } if directory == package)
-        });
-        let Some((index, step)) = step else {
+        let covering: Vec<(usize, &Executed)> = self
+            .executed
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| {
+                matches!(&step.step.reading, plan::Reading::Vitest { directory } if directory == package)
+            })
+            .collect();
+        let Some(&(index, step)) = covering.first() else {
             let reason = self
                 .options
                 .plan
@@ -1832,88 +1837,111 @@ impl<'a> Resolver<'a> {
                 Some(unreported),
             )];
         };
-        if let (Some(_), Some(why)) = (step.blocked, &step.error) {
-            let run = RunRecord {
-                step: index + 1,
-                outcome: Outcome::NotRun,
-                reason: Some(format!("the step that runs the package's tests was {why}")),
-                flaky: false,
-            };
-            return vec![record(
-                format!("{file} {title}"),
-                Outcome::NotRun,
-                run.reason.clone(),
-                vec![run],
-                Some(unreported),
-            )];
-        }
-        let Some(report) = &step.js else {
-            let run = RunRecord {
-                step: index + 1,
-                outcome: Outcome::Failed,
-                reason: Some(format!(
-                    "the package's tests did not report: {}",
-                    step.error.clone().unwrap_or_default()
-                )),
-                flaky: false,
-            };
-            return vec![record(
-                format!("{file} {title}"),
-                Outcome::Failed,
-                run.reason.clone(),
-                vec![run],
-                Some(unreported),
-            )];
-        };
-        let cases: Vec<&js::Case> = report.at(file, line).collect();
-        if cases.is_empty() {
-            let run = RunRecord {
-                step: index + 1,
-                outcome: Outcome::NotRun,
-                reason: Some("the package's test script did not report this test".to_owned()),
-                flaky: false,
-            };
-            return vec![record(
-                format!("{file} {title}"),
-                Outcome::NotRun,
-                run.reason.clone(),
-                vec![run],
-                Some(unreported),
-            )];
-        }
-        cases
+        // The cases that each step with a readable report holds at this place.
+        let reported: Vec<(usize, Vec<&js::Case>)> = covering
             .iter()
-            .zip(case_names(file, &cases))
-            .map(|(case, test)| {
-                let run = RunRecord {
-                    step: index + 1,
-                    outcome: match case.outcome {
+            .filter(|(_, step)| step.blocked.is_none())
+            .filter_map(|(index, step)| {
+                let cases: Vec<&js::Case> = step.js.as_ref()?.at(file, line).collect();
+                (!cases.is_empty()).then_some((*index, cases))
+            })
+            .collect();
+        if reported.is_empty() {
+            return self.typescript_unreported(index, step, file, title, record, unreported);
+        }
+        let mut records = Vec::new();
+        for rows in pair_rows(&reported) {
+            let first = &rows[0];
+            let unpaired = rows.len() == 1 && first.shared;
+            let runs: Vec<RunRecord> = rows
+                .iter()
+                .map(|row| RunRecord {
+                    step: row.step + 1,
+                    outcome: match row.case.outcome {
                         js::Outcome::Passed => Outcome::Passed,
                         js::Outcome::Failed => Outcome::Failed,
                         js::Outcome::Ignored => Outcome::Ignored,
                         js::Outcome::NotRun => Outcome::NotRun,
                     },
-                    reason: case.reason.clone(),
-                    flaky: case.flaky,
-                };
-                // Vitest matches a pattern against the titles joined by ` > `, outermost first.
-                let pattern = format!(
-                    "^{}$",
-                    case.titles
-                        .iter()
-                        .map(|title| escape_pattern(title))
-                        .collect::<Vec<_>>()
-                        .join(" > ")
-                );
-                record(
-                    test,
-                    run.outcome.clone(),
-                    run.reason.clone(),
-                    vec![run],
-                    Some(command(pattern)),
-                )
-            })
-            .collect()
+                    reason: match (&row.case.reason, unpaired) {
+                        (Some(reason), true) => Some(format!("{reason}; {UNPAIRED}")),
+                        (None, true) => Some(UNPAIRED.to_owned()),
+                        (reason, false) => reason.clone(),
+                    },
+                    flaky: row.case.flaky,
+                })
+                .collect();
+            // Vitest matches a pattern against the titles joined by ` > `, outermost first.
+            let pattern = format!(
+                "^{}$",
+                first
+                    .case
+                    .titles
+                    .iter()
+                    .map(|title| escape_pattern(title))
+                    .collect::<Vec<_>>()
+                    .join(" > ")
+            );
+            let (outcome, reason) = combine(&runs).unwrap_or((Outcome::NotRun, None));
+            records.push(record(
+                case_name(
+                    file,
+                    &first.case.titles,
+                    (first.n > 1).then_some((first.k, first.n)),
+                    unpaired.then_some(first.step + 1),
+                ),
+                outcome,
+                reason,
+                runs,
+                Some(command(pattern)),
+            ));
+        }
+        records
+    }
+
+    /// The record of a test that no step with a readable report holds, from the first step that
+    /// reads the package's tests.
+    fn typescript_unreported(
+        &self,
+        index: usize,
+        step: &Executed,
+        file: &str,
+        title: &str,
+        record: impl Fn(String, Outcome, Option<String>, Vec<RunRecord>, Option<String>) -> TestRecord,
+        unreported: String,
+    ) -> Vec<TestRecord> {
+        let (outcome, reason) = if let (Some(_), Some(why)) = (step.blocked, &step.error) {
+            (
+                Outcome::NotRun,
+                format!("the step that runs the package's tests was {why}"),
+            )
+        } else if step.js.is_none() {
+            (
+                Outcome::Failed,
+                format!(
+                    "the package's tests did not report: {}",
+                    step.error.clone().unwrap_or_default()
+                ),
+            )
+        } else {
+            (
+                Outcome::NotRun,
+                "the package's test script did not report this test".to_owned(),
+            )
+        };
+        let run = RunRecord {
+            step: index + 1,
+            outcome: outcome.clone(),
+            reason: Some(reason.clone()),
+            flaky: false,
+        };
+        vec![record(
+            format!("{file} {title}"),
+            outcome,
+            Some(reason),
+            vec![run],
+            Some(unreported),
+        )]
     }
 
     /// Tests that failed in some step and are keyed to no identifier.
@@ -2002,30 +2030,104 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// The name of each test a run reported at one place: the file and the titles the run gave it.
-/// Rows of one table can share a title; each is a test of its own, told apart by its place among
-/// the rows with that title, and the command that selects the title runs them all.
-fn case_names(file: &str, cases: &[&js::Case]) -> Vec<String> {
-    cases
-        .iter()
-        .enumerate()
-        .map(|(at, case)| {
-            let titles = case.titles.join(" > ");
-            let rows = cases
-                .iter()
-                .filter(|other| other.titles == case.titles)
-                .count();
-            if rows > 1 {
-                let row = cases[..=at]
-                    .iter()
-                    .filter(|other| other.titles == case.titles)
-                    .count();
-                format!("{file} {titles} (row {row} of the {rows} with this title)")
-            } else {
-                format!("{file} {titles}")
+/// Why two steps' rows of one title are not one test.
+const UNPAIRED: &str = "rows of this title could not be paired across steps";
+
+/// One case of one step, with its place among the step's cases of the same key.
+struct Row<'c> {
+    /// The step, from 0.
+    step: usize,
+    /// The case.
+    case: &'c js::Case,
+    /// Its place among the step's cases with this key, from 1, and how many there are.
+    k: usize,
+    n: usize,
+    /// Whether another step reports a case with this key where some step reports more than one.
+    shared: bool,
+}
+
+/// The cases of one place, grouped into the tests they are: cases with distinct keys pair across
+/// steps by key, and cases with an identical key in one step pair across steps only by the token the
+/// tool gave both, so a row never takes another row's outcome by its position.
+fn pair_rows<'c>(reported: &[(usize, Vec<&'c js::Case>)]) -> Vec<Vec<Row<'c>>> {
+    let mut keys: Vec<(&[String], Option<&str>)> = Vec::new();
+    for (_, cases) in reported {
+        for case in cases {
+            let key = (case.titles.as_slice(), case.project.as_deref());
+            if !keys.contains(&key) {
+                keys.push(key);
             }
-        })
-        .collect()
+        }
+    }
+    let mut tests = Vec::new();
+    for key in keys {
+        let mut rows: Vec<Row<'c>> = Vec::new();
+        for (step, cases) in reported {
+            let same: Vec<&&js::Case> = cases
+                .iter()
+                .filter(|case| (case.titles.as_slice(), case.project.as_deref()) == key)
+                .collect();
+            for (at, case) in same.iter().enumerate() {
+                rows.push(Row {
+                    step: *step,
+                    case,
+                    k: at + 1,
+                    n: same.len(),
+                    shared: false,
+                });
+            }
+        }
+        let steps = rows
+            .iter()
+            .map(|row| row.step)
+            .collect::<BTreeSet<_>>()
+            .len();
+        if rows.iter().all(|row| row.n == 1) {
+            tests.push(rows);
+            continue;
+        }
+        let mut buckets: Vec<Vec<Row<'c>>> = Vec::new();
+        for mut row in rows {
+            row.shared = steps > 1;
+            let bucket = row.case.identity.as_ref().and_then(|token| {
+                buckets.iter().position(|bucket| {
+                    bucket[0].case.identity.as_ref() == Some(token)
+                        && bucket.iter().all(|other| other.step != row.step)
+                })
+            });
+            match bucket {
+                Some(at) => buckets[at].push(row),
+                None => buckets.push(vec![row]),
+            }
+        }
+        tests.extend(buckets);
+    }
+    tests
+}
+
+/// The name of one test a run reported at one place: the file and the titles the run gave it. Rows
+/// of one table can share a title; each is a test of its own, told apart by its place among the rows
+/// with that title, and by its step when two steps report rows that do not pair. The command that
+/// selects the title runs them all.
+fn case_name(
+    file: &str,
+    titles: &[String],
+    row: Option<(usize, usize)>,
+    step: Option<usize>,
+) -> String {
+    let mut told_apart = Vec::new();
+    if let Some((row, rows)) = row {
+        told_apart.push(format!("row {row} of the {rows} with this title"));
+    }
+    if let Some(step) = step {
+        told_apart.push(format!("step {step}"));
+    }
+    let name = format!("{file} {}", titles.join(" > "));
+    if told_apart.is_empty() {
+        name
+    } else {
+        format!("{name} ({})", told_apart.join(", "))
+    }
 }
 
 /// The directory of a step's workspace as a package names it: `.` for the repository's root.
@@ -2414,23 +2516,19 @@ mod tests {
 
     #[test]
     fn rows_that_share_a_title_are_told_apart_by_their_place_among_them() {
-        let case = |title: &str| js::Case {
-            file: "t.test.ts".to_owned(),
-            line: 3,
-            titles: vec!["relay".to_owned(), title.to_owned()],
-            project: None,
-            identity: None,
-            outcome: js::Outcome::Passed,
-            reason: None,
-            flaky: false,
-        };
-        let (sends, stops) = (case("sends"), case("stops"));
+        let titles = |title: &str| vec!["relay".to_owned(), title.to_owned()];
         assert_eq!(
-            case_names("t.test.ts", &[&sends, &sends, &stops]),
+            [
+                case_name("t.test.ts", &titles("sends"), Some((1, 2)), None),
+                case_name("t.test.ts", &titles("sends"), Some((2, 2)), None),
+                case_name("t.test.ts", &titles("stops"), None, None),
+                case_name("t.test.ts", &titles("sends"), Some((1, 2)), Some(3)),
+            ],
             [
                 "t.test.ts relay > sends (row 1 of the 2 with this title)",
                 "t.test.ts relay > sends (row 2 of the 2 with this title)",
                 "t.test.ts relay > stops",
+                "t.test.ts relay > sends (row 1 of the 2 with this title, step 3)",
             ]
         );
     }
