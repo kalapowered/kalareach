@@ -242,6 +242,18 @@ fn drain(mut pipe: impl std::io::Read + Send + 'static) -> Read {
     receiver
 }
 
+/// What the runner knows of a step's program when it ends the step.
+#[derive(Clone, Copy, PartialEq)]
+enum Program {
+    /// It may still run: its end was not seen, or its state could not be read for a reason that does
+    /// not say that it is gone.
+    Running,
+    /// It has ended and nobody has collected it.
+    Ended,
+    /// Another wait has collected it, which `waitid` reports as `ECHILD`: no child has its number.
+    Gone,
+}
+
 /// How the runner reads whether a program has ended: the answer, or why none can be had.
 type State<'a> = &'a dyn Fn(rustix::process::Pid) -> Result<bool, rustix::io::Errno>;
 
@@ -291,15 +303,23 @@ fn group_of(program: u32) -> Result<rustix::process::Pid, String> {
 /// read from text. Any error of that signal other than "no such process" is returned, never taken
 /// for success.
 ///
-/// Without a `group`, no group is signalled: the program is ended through the child's own handle,
-/// unless it `ended` already, and what it started is left alone.
+/// Without a `group`, no group is signalled: a program that may still run is ended through the
+/// child's own handle, an ended one is only collected, and what it started is left alone. A program
+/// that is `Gone` (another wait has collected it) is neither ended nor collected: its number may
+/// name another process by now, so no call is made on it, and only the outputs are waited for.
 fn end_group(
     child: &mut std::process::Child,
     group: Option<rustix::process::Pid>,
-    ended: bool,
+    program: Program,
     streams: &mut [(Read, Option<Vec<u8>>)],
 ) -> (Option<std::process::ExitStatus>, Vec<String>) {
     let mut left = Vec::new();
+    if program == Program::Gone {
+        left.push(
+            "the program had been collected by another wait, so no call was made on its number"
+                .to_owned(),
+        );
+    }
     let by_handle = match group {
         Some(group) => {
             match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
@@ -311,29 +331,31 @@ fn end_group(
                 }
             }
         }
-        None => !ended,
+        None => program == Program::Running,
     };
     if by_handle && let Err(error) = child.kill() {
         left.push(format!("the program could not be ended: {error}"));
     }
     let by = Instant::now() + END_BOUND;
     let mut status = None;
-    loop {
-        match child.try_wait() {
-            Ok(Some(ended)) => {
-                status = Some(ended);
-                break;
-            }
-            Ok(None) if Instant::now() < by => std::thread::sleep(Duration::from_millis(20)),
-            Ok(None) => {
-                left.push(format!(
-                    "the program was not collected within {END_BOUND:?}"
-                ));
-                break;
-            }
-            Err(error) => {
-                left.push(format!("the program could not be collected: {error}"));
-                break;
+    if program != Program::Gone {
+        loop {
+            match child.try_wait() {
+                Ok(Some(ended)) => {
+                    status = Some(ended);
+                    break;
+                }
+                Ok(None) if Instant::now() < by => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => {
+                    left.push(format!(
+                        "the program was not collected within {END_BOUND:?}"
+                    ));
+                    break;
+                }
+                Err(error) => {
+                    left.push(format!("the program could not be collected: {error}"));
+                    break;
+                }
             }
         }
     }
@@ -370,8 +392,12 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
 /// program's state is read, and whether a group may be signalled at all.
 ///
 /// A state that cannot be read is a failure of the step like any other, and it is returned once the
-/// program is ended, but without a group signal: nothing proves any longer that the program is
-/// uncollected, so its number may name the group of another process by now.
+/// step is ended, but without a group signal: nothing proves any longer that the program is
+/// uncollected, so its number may name the group of another process by now. Most errors do not say
+/// that the program is gone, so it is ended through its own handle and collected. `ECHILD` says that
+/// no child has its number: another wait has collected the program, or an ignored `SIGCHLD` did when
+/// it ended. Then the number may name any process, so the runner makes no call on it, neither a
+/// signal nor a collect, waits for the outputs within `END_BOUND` and returns the failure.
 fn run_step(
     command: &mut Command,
     bound: Duration,
@@ -402,6 +428,7 @@ fn run_step(
     let deadline = Instant::now() + bound;
     let mut ended = None;
     let mut owned = true;
+    let mut gone = false;
     let failure = 'wait: loop {
         if ended.is_none() {
             match state(group) {
@@ -409,6 +436,7 @@ fn run_step(
                 Ok(false) => {}
                 Err(error) => {
                     owned = false;
+                    gone = error == rustix::io::Errno::CHILD;
                     break 'wait Some(format!(
                         "the state of the program could not be read: {error}"
                     ));
@@ -444,7 +472,12 @@ fn run_step(
         }
     };
     let signal = (owned && signalling).then_some(group);
-    let (status, left) = end_group(&mut child, signal, ended.is_some(), &mut streams);
+    let program = match (gone, ended.is_some()) {
+        (true, _) => Program::Gone,
+        (false, true) => Program::Ended,
+        (false, false) => Program::Running,
+    };
+    let (status, left) = end_group(&mut child, signal, program, &mut streams);
     let ending = match (signal, left.is_empty()) {
         (Some(_), true) => "its group was ended".to_owned(),
         (Some(_), false) => format!("its group was not ended whole: {}", left.join(", ")),
@@ -1799,14 +1832,15 @@ fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_fail
             "bash",
         ])
         .args([&late, &ready]);
-    // The state of the program cannot be read once the descendant is started.
+    // The state of the program cannot be read once the descendant is started, with an error that
+    // does not say that the program is gone (a seccomp filter can answer `NOSYS` to `waitid`).
     let outcome = run_apart(
         command,
         "the unreadable step",
         STEP_BOUND,
         move |_| {
             if ready.exists() {
-                Err(rustix::io::Errno::CHILD)
+                Err(rustix::io::Errno::NOSYS)
             } else {
                 Ok(false)
             }
