@@ -114,6 +114,7 @@ rustix = { workspace = true, features = ["fs", "process", "pty"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl.workspace = true
+system-configuration.workspace = true
 
 [dev-dependencies]
 # The reference bridge the tests drive the worker's endpoint with.
