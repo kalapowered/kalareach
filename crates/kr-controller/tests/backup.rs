@@ -6804,10 +6804,10 @@ fn version_9_admits_a_deletion_of_a_cancelled_objects_generation_and_version_8_d
     }
 }
 
-/// A host whose store a later build wrote at version 9: two generations whose production was
-/// cancelled after the service acknowledged their ciphertext, and a deletion of every object of the
-/// first that the later build asked for. This build has not opened the store since.
-fn a_host_a_later_build_asked_a_deletion_of_a_generation_this_build_cannot_judge() -> Host {
+/// A host whose store is at version 9 and holds two generations whose production was cancelled
+/// after the service acknowledged their ciphertext, and a deletion of every object of the first
+/// that was asked before the host last stopped.
+fn a_host_that_asked_a_deletion_of_a_cancelled_objects_generation() -> Host {
     let host = Host::open();
     host.set_up();
     host.admit(1, &[64]);
@@ -6821,7 +6821,7 @@ fn a_host_a_later_build_asked_a_deletion_of_a_generation_this_build_cannot_judge
         )
         .expect("both generations are cancelled with ciphertext at the service");
     as_version_9(&host.state);
-    // The build that writes version 9 asked the service to delete every object of generation 1.
+    // The host asked the service to delete every object of generation 1.
     let asked = rusqlite::Connection::open(host.state.join("backup.sqlite"))
         .expect("the backup store")
         .execute(
@@ -6835,56 +6835,96 @@ fn a_host_a_later_build_asked_a_deletion_of_a_generation_this_build_cannot_judge
     host
 }
 
-/// KR-REQ-24.29: a deletion a later build asked for, of a generation whose ciphertext a service
-/// holds and no descriptor was published, is shown by this build as asked and not confirmed. This
-/// build cannot judge it, so it sends nothing of it, and it asks no such deletion itself: the
-/// generations stay listed with their reason and not deletable.
+/// KR-REQ-24.29: a deletion asked of a generation whose production was cancelled with ciphertext
+/// at a service and no descriptor published is sent by the next pass after a restart, once, and
+/// the generation nobody asked for is left alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_9_store_shows_a_deletion_this_build_cannot_judge_and_sends_nothing_of_it() {
-    let mut host = a_host_a_later_build_asked_a_deletion_of_a_generation_this_build_cannot_judge();
+async fn a_deletion_asked_of_a_cancelled_objects_generation_is_sent_after_a_restart_once() {
+    let mut host = a_host_that_asked_a_deletion_of_a_cancelled_objects_generation();
     let (mut uploader, _) = host.restart(60_000).await;
-    let listed = privacy(&host.service).exported().expect("a list");
-    assert_eq!(listed.len(), 2);
-    assert!(
-        listed.iter().any(|copy| copy.kind
-            == "backup archive, deletion asked and not yet confirmed"
-            && !copy.deletable),
-        "the deletion that was asked is shown as asked and not confirmed: {listed:?}"
-    );
-    assert!(
-        listed
-            .iter()
-            .any(|copy| copy.kind.starts_with("backup object ciphertext") && !copy.deletable),
-        "the generation nobody asked for is listed with its reason and not deletable: {listed:?}"
-    );
-
     passes(&mut uploader, 61_000).await;
-    passes(&mut uploader, 62_000).await;
-    assert_eq!(
-        deletions(&host),
-        0,
-        "this build cannot judge the deletion, so it sends none"
-    );
+    assert_eq!(deletions(&host), 2, "the member and the manifest");
     for object in host
         .service
         .objects(archive_id(), BackupGeneration::new(1))
         .expect("a read")
     {
-        assert!(object.deletion_asked_at_ms.is_some());
-        assert!(object.released_at_ms.is_none());
+        assert!(object.released_at_ms.is_some(), "the service answered");
     }
-    let refused = host.service.ask_deletion(
+    for object in host
+        .service
+        .objects(archive_id(), BackupGeneration::new(2))
+        .expect("a read")
+    {
+        assert!(object.deletion_asked_at_ms.is_none(), "nobody asked for it");
+    }
+    passes(&mut uploader, 62_000).await;
+    assert_eq!(deletions(&host), 2, "nothing is sent twice");
+}
+
+/// The listing's copy of one generation.
+fn listed_copy(host: &Host, generation: u64) -> kr_worker::privacy::Exported {
+    privacy(&host.service)
+        .exported()
+        .expect("a list")
+        .into_iter()
+        .find(|copy| {
+            copy.reference
+                .ends_with(&format!("generation {generation}"))
+        })
+        .expect("the generation is listed")
+}
+
+/// KR-REQ-24.29, a data-loss claim: the person's deletion of a generation whose production was
+/// cancelled with ciphertext at a service and no descriptor published is accepted and carried to
+/// the service, and one whose production is not over is refused with nothing written and nothing
+/// sent. The control is the first half: the same store accepts the cancelled one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_deletes_a_cancelled_objects_generation_and_not_one_still_producing() {
+    let mut host = Host::open();
+    host.set_up();
+    host.admit(1, &[64]);
+    host.admit(2, &[64]);
+    rusqlite::Connection::open(host.state.join("backup.sqlite"))
+        .expect("the backup store")
+        .execute_batch(
+            "UPDATE outbox SET status = 'terminal', outcome = 'cancelled', settled_at_ms = 5200
+              WHERE backup_generation = 1;
+             UPDATE generations SET production = 'cancelled', remote = 'objects'
+              WHERE backup_generation = 1;
+             UPDATE generations SET remote = 'objects' WHERE backup_generation = 2;",
+        )
+        .expect("generation 1 is cancelled and generation 2 still produces, both with ciphertext");
+    as_version_9(&host.state);
+    let (mut uploader, _) = host.restart(60_000).await;
+
+    let cancelled = listed_copy(&host, 1);
+    assert!(cancelled.deletable, "{cancelled:?}");
+    assert_eq!(
+        cancelled.kind,
+        "backup object ciphertext, no archive was published from it"
+    );
+    let producing = listed_copy(&host, 2);
+    assert!(!producing.deletable, "{producing:?}");
+    assert!(
+        producing
+            .kind
+            .ends_with("this host cannot ask for its removal"),
+        "{producing:?}"
+    );
+
+    // The one whose production is not over is refused, and nothing of it is written or sent.
+    match host.service.ask_deletion(
         archive_id(),
         BackupGeneration::new(2),
-        TimestampMs::new(63_000),
+        TimestampMs::new(61_000),
         &|write| write(),
-    );
-    match refused {
+    ) {
         Err(ControllerError::Refused { detail, .. }) => assert!(
-            detail.contains("no descriptor was published"),
+            detail.contains("its production is not over"),
             "the reason is the generation's state: {detail}"
         ),
-        other => panic!("this build asked a deletion it does not write: {other:?}"),
+        other => panic!("a generation still producing was asked: {other:?}"),
     }
     assert!(
         host.service
@@ -6894,81 +6934,147 @@ async fn a_version_9_store_shows_a_deletion_this_build_cannot_judge_and_sends_no
             .all(|object| object.deletion_asked_at_ms.is_none()),
         "nothing was written down for generation 2"
     );
-}
+    passes(&mut uploader, 61_500).await;
+    assert_eq!(deletions(&host), 0, "nothing was sent");
 
-/// KR-REQ-24.29: the store decides again, before a request leaves, a deletion that is written
-/// down, and refuses one of a generation whose ciphertext a service holds and no descriptor was
-/// published: this build cannot judge it. This is the
-/// store's own hold, whatever the uploader leaves out of what it sends.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_store_refuses_to_confirm_a_deletion_a_later_build_asked_of_a_generation_it_cannot_judge()
- {
-    let mut host = a_host_a_later_build_asked_a_deletion_of_a_generation_this_build_cannot_judge();
-    let (_uploader, _) = host.restart(60_000).await;
-    let confirmed = host.service.confirm_asked_deletion(
-        archive_id(),
-        BackupGeneration::new(1),
-        member_of(1, 0),
-    );
-    match confirmed {
-        Err(ControllerError::Refused { detail, .. }) => assert!(
-            detail.contains("no descriptor was published"),
-            "the reason is the generation's state: {detail}"
-        ),
-        other => panic!("the store confirmed a deletion it cannot judge: {other:?}"),
-    }
-}
-
-/// What a person is told when a deletion of a generation whose ciphertext a service holds and no
-/// descriptor was published is refused.
-const OBJECTS_REFUSAL: &str = "a service holds ciphertext of that generation and no descriptor was \
-     published, so this version of KalaReach cannot delete it";
-
-/// KR-REQ-24.29: the refusal says what this build cannot do and not what it has recorded, so it is
-/// true when no build asked the deletion and when a later build did.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_refusal_to_delete_a_generation_a_service_holds_ciphertext_of_is_true_whether_or_not_a_build_asked()
- {
-    let mut host = a_host_a_later_build_asked_a_deletion_of_a_generation_this_build_cannot_judge();
-    let (_uploader, _) = host.restart(60_000).await;
-    // Generation 2 was never asked for; a later build asked the deletion of generation 1.
-    let not_asked = host.service.ask_deletion(
-        archive_id(),
-        BackupGeneration::new(2),
-        TimestampMs::new(63_000),
-        &|write| write(),
-    );
-    let asked = host.service.confirm_asked_deletion(
-        archive_id(),
-        BackupGeneration::new(1),
-        member_of(1, 0),
-    );
-    for (what, refusal) in [
-        ("no build asked it", not_asked.map(|_| ())),
-        ("a later build asked it", asked),
-    ] {
-        match refusal {
-            Err(ControllerError::Refused { detail, .. }) => assert!(
-                detail.contains(OBJECTS_REFUSAL),
-                "{what}: the refusal says what this build cannot do: {detail}"
-            ),
-            other => panic!("{what}: the deletion was not refused: {other:?}"),
-        }
-    }
-}
-
-/// KR-REQ-24.29: a pass takes no step for a deletion of that kind. The uploader leaves such a
-/// generation as it stands, so the pass does not spend itself on a request that cannot leave, and
-/// it reports no step waiting on it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pass_takes_no_step_for_a_deletion_a_later_build_asked_of_a_generation_it_cannot_judge() {
-    let mut host = a_host_a_later_build_asked_a_deletion_of_a_generation_this_build_cannot_judge();
-    let (mut uploader, _) = host.restart(60_000).await;
-    let steps = passes(&mut uploader, 61_000).await;
+    // The control: the cancelled one is accepted, carried to the service and listed as deleted.
+    let unconfirmed = host
+        .service
+        .ask_deletion(
+            archive_id(),
+            BackupGeneration::new(1),
+            TimestampMs::new(62_000),
+            &|write| write(),
+        )
+        .expect("the person's deletion is accepted");
+    assert_eq!(unconfirmed, 2, "the member and the manifest");
+    passes(&mut uploader, 62_500).await;
+    assert_eq!(deletions(&host), 2);
     assert!(
-        steps.is_empty(),
-        "no step is taken for a deletion this build cannot judge: {steps:?}"
+        host.service
+            .objects(archive_id(), BackupGeneration::new(1))
+            .expect("a read")
+            .iter()
+            .all(|object| object.released_at_ms.is_some()),
+        "the service answered for every object"
     );
+    assert_eq!(
+        host.service
+            .objects(archive_id(), BackupGeneration::new(2))
+            .expect("a read")
+            .len(),
+        2,
+        "generation 2 is untouched"
+    );
+}
+
+/// KR-REQ-24.29, a data-loss claim: a generation whose publication left this host is not deleted
+/// as one no publication can name, even when a late acknowledgement of an object has turned what
+/// the store says a service holds from "unknown" back to "ciphertext only". The descriptor that
+/// left may still land and name those objects. The control is a generation of the same store whose
+/// production was cancelled before any publication left: it is accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_generation_whose_publication_left_is_not_deleted_as_one_no_publication_can_name() {
+    let mut host = Host::open();
+    host.set_up();
+    let upload = host.admit(1, &[64]);
+    host.service
+        .note_dispatched(upload, EXECUTOR, TimestampMs::new(6_000))
+        .expect("the upload leaves");
+    let objects = host
+        .service
+        .objects(archive_id(), BackupGeneration::new(1))
+        .expect("a read");
+    for object in &objects {
+        host.service
+            .note_object_uploaded(
+                upload,
+                archive_id(),
+                BackupGeneration::new(1),
+                object.object_id,
+                TimestampMs::new(6_100),
+            )
+            .expect("the object is held");
+    }
+    host.service
+        .note_attempt_accepted(upload, TimestampMs::new(6_200))
+        .expect("the upload is over");
+    let publication = host
+        .service
+        .outbox()
+        .expect("a read")
+        .into_iter()
+        .find(|attempt| attempt.step == Step::Publish)
+        .expect("the publication is enqueued")
+        .sequence;
+    host.service
+        .note_dispatched(publication, EXECUTOR, TimestampMs::new(6_300))
+        .expect("the descriptor leaves this host");
+    host.service
+        .note_attempt_stopped(publication, TimestampMs::new(6_400))
+        .expect("the publication was never answered");
+    assert_eq!(host.generation(1).remote, Remote::Unknown);
+    // A late acknowledgement of an object, after the publication left and stopped.
+    host.service
+        .note_object_uploaded(
+            upload,
+            archive_id(),
+            BackupGeneration::new(1),
+            objects[0].object_id,
+            TimestampMs::new(6_500),
+        )
+        .expect("the repeated acknowledgement is recorded");
+    let record = host.generation(1);
+    assert_eq!(record.production, Production::Cancelled);
+    assert_eq!(
+        record.remote,
+        Remote::Objects,
+        "the store now says only ciphertext is held"
+    );
+
+    // The control: a generation cancelled with ciphertext before any publication left.
+    host.admit(2, &[64]);
+    rusqlite::Connection::open(host.state.join("backup.sqlite"))
+        .expect("the backup store")
+        .execute_batch(
+            "UPDATE outbox SET status = 'terminal', outcome = 'cancelled', settled_at_ms = 6600
+              WHERE backup_generation = 2;
+             UPDATE generations SET production = 'cancelled', remote = 'objects'
+              WHERE backup_generation = 2;",
+        )
+        .expect("generation 2 is cancelled with ciphertext at the service");
+    as_version_9(&host.state);
+    host.restart(60_000).await;
+
+    match host.service.ask_deletion(
+        archive_id(),
+        BackupGeneration::new(1),
+        TimestampMs::new(61_000),
+        &|write| write(),
+    ) {
+        Err(ControllerError::Refused { detail, .. }) => assert!(
+            detail.contains("a publication of that generation left this host"),
+            "the reason is that a descriptor left: {detail}"
+        ),
+        other => panic!("a generation whose publication left was asked: {other:?}"),
+    }
+    assert!(!listed_copy(&host, 1).deletable);
+    assert!(
+        host.service
+            .objects(archive_id(), BackupGeneration::new(1))
+            .expect("a read")
+            .iter()
+            .all(|object| object.deletion_asked_at_ms.is_none()),
+        "nothing was written down for generation 1"
+    );
+    host.service
+        .ask_deletion(
+            archive_id(),
+            BackupGeneration::new(2),
+            TimestampMs::new(62_000),
+            &|write| write(),
+        )
+        .expect("the control is accepted");
 }
 
 /// A deletion is written down before it is asked for, once, and the store decides it from its own

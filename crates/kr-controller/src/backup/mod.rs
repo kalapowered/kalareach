@@ -2355,10 +2355,14 @@ impl PrivacySubsystem for BackupPrivacy<'_> {
                             // Something of it left this host and nothing here knows whether a service
                             // kept it. A person is told that rather than told nothing.
                             "backup archive, outcome unknown".to_owned()
-                        } else {
+                        } else if refusal.is_none() {
                             // A service acknowledged its ciphertext and no descriptor of it was
-                            // published. The bytes are there; the archive is not complete, and
-                            // this host has no way to ask for their removal.
+                            // published. The bytes are there, the archive is not complete, and
+                            // the person may ask for their removal.
+                            "backup object ciphertext, no archive was published from it".to_owned()
+                        } else {
+                            // The same, and the store would not delete it now: its production is
+                            // not over, or the standing a deletion needs does not hold.
                             "backup object ciphertext, no archive was published from it, and \
                              this host cannot ask for its removal"
                                 .to_owned()

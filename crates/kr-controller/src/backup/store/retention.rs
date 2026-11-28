@@ -167,10 +167,38 @@ pub(super) fn person_refusal(
             }
             true
         }
-        "objects" => {
+        // A service holds ciphertext of it and no descriptor was published. Production that was
+        // cancelled never resumes, so no publication can name these objects later.
+        "objects" if production == "cancelled" => {
+            // What the store says a service holds is the last word of whichever acknowledgement
+            // came last, and a late one turns "unknown" back into "ciphertext only". A descriptor
+            // that left this host may still land and name these objects, so it is the attempt's
+            // own row that decides: an attempt that never left is a cancelled queued one.
+            let left: i64 = reader
+                .read_one(
+                    sql!(
+                        "SELECT COUNT(*) FROM outbox
+                          WHERE archive_id = ?1 AND backup_generation = ?2 AND step = 'publish'
+                            AND NOT (status = 'queued'
+                                     OR (status = 'terminal' AND outcome = 'cancelled'))"
+                    ),
+                    params![archive, generation],
+                    |row| row.get(0),
+                )
+                .map_err(ControllerError::registry)?;
+            if left > 0 {
+                return Ok(Some(
+                    "a publication of that generation left this host, so a service may hold a \
+                     descriptor that names its objects"
+                        .to_owned(),
+                ));
+            }
+            true
+        }
+        "objects" if production == "producing" => {
             return Ok(Some(
-                "a service holds ciphertext of that generation and no descriptor was published, \
-                 so this version of KalaReach cannot delete it"
+                "a service holds ciphertext of that generation and its production is not over, \
+                 so a publication of it may still follow"
                     .to_owned(),
             ));
         }
@@ -178,8 +206,9 @@ pub(super) fn person_refusal(
     };
     if !admitted {
         return Ok(Some(
-            "only an object of a published generation whose production is over, or of one that \
-             ended with its outcome unknown, is deleted"
+            "only an object of a published generation whose production is over, of one that \
+             ended with its outcome unknown, or of one whose production was cancelled after a \
+             service took its ciphertext, is deleted"
                 .to_owned(),
         ));
     }
