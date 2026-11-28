@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use kr_client::shown;
 use kr_client::shown::Shown;
+use kr_controller::config::{PROXY_CHECK_ID, ROUTE_CHECK_ID};
 use kr_ipc::install::{Permit, Written};
 use kr_ipc::paths::EnvironmentPaths;
 use kr_protocol::hostinfo::configuration::{self, Change};
@@ -258,6 +259,11 @@ pub fn gateways_said(listed: &[String], routes_wait_for_a_restart: bool) -> Show
 ///
 /// A document the host cannot use now gets no note: the command says that, and a restart would
 /// close the routes, not open them.
+///
+/// The note is the first of these that applies. A route that is closed is told as closed, since a
+/// restart is what ends it only when the setting it waits for can be used. A proxy setting that a
+/// restart may follow, or may close, is told as that. A change of the document's routes, and the
+/// credential warnings, keep the note they have always had, which points at the network check.
 #[must_use]
 pub fn routes_waiting_for_a_restart(
     result: &kr_protocol::hostinfo::HostDoctorResult,
@@ -265,22 +271,29 @@ pub fn routes_waiting_for_a_restart(
     if result.configuration.status.state.is_a_problem() {
         return None;
     }
-    result
-        .checks
-        .iter()
-        .any(|check| {
-            check.id() == NETWORK_CHECK
-                && check.status == kr_protocol::hostinfo::DoctorStatus::Warning
+    let warns = |id: &str| {
+        result.checks.iter().any(|check| {
+            check.id() == id && check.status == kr_protocol::hostinfo::DoctorStatus::Warning
         })
-        .then(|| {
-            Shown::said(
-                "a restart is needed to put the routes this host's configuration document \
-                 selects in force: the host sends over the routes it read when it started, and a \
-                 host that started over a document it could not use sends nothing to any gateway \
-                 until it restarts; the configuration-network check in kr doctor --json says \
-                 which applies",
-            )
-        })
+    };
+    let note = if warns(ROUTE_CHECK_ID) {
+        "this host's route to its services is closed, so it sends nothing to a gateway or any \
+         other service until it starts again; the configuration-route check in kr doctor --json \
+         says why, and the configuration-proxy and configuration-network checks say what a \
+         restart does"
+    } else if warns(PROXY_CHECK_ID) {
+        "this host sends over the routes it read when it started, and a restart may change \
+         them, or close them if a proxy setting cannot be followed; the configuration-proxy and \
+         configuration-network checks in kr doctor --json say which applies"
+    } else if warns(NETWORK_CHECK) {
+        "a restart is needed to put the routes this host's configuration document selects in \
+         force: the host sends over the routes it read when it started, and a host that started \
+         over a document it could not use sends nothing to any gateway until it restarts; the \
+         configuration-network check in kr doctor --json says which applies"
+    } else {
+        return None;
+    };
+    Some(Shown::said(note))
 }
 
 /// The identifier of the doctor check that compares the routes the host started with and the ones
@@ -538,6 +551,85 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    /// KR-REQ-10.02: the note says what a restart does to the route, by the first rule that
+    /// applies: a closed route, then a proxy setting that a restart may follow or may close, then
+    /// the document's routes and the login warnings, which keep the note they always had. A host
+    /// whose route is closed is never told that a restart puts routes in force.
+    #[test]
+    fn a_restart_note_says_what_a_restart_does_to_the_route() {
+        use kr_protocol::hostinfo::{DoctorCheck, DoctorStatus, HostDoctorResult};
+
+        const OLD_NOTE: &str = "a restart is needed to put the routes this host's configuration \
+            document selects in force: the host sends over the routes it read when it started, \
+            and a host that started over a document it could not use sends nothing to any \
+            gateway until it restarts; the configuration-network check in kr doctor --json \
+            says which applies";
+        let warning = |ids: &[&'static str], state: configuration::DocumentState| {
+            let checks = ids
+                .iter()
+                .map(|&id| {
+                    DoctorCheck::new(
+                        id,
+                        "A check",
+                        DoctorStatus::Warning,
+                        Sentence::new().stated("a check"),
+                        None,
+                    )
+                })
+                .collect();
+            let mut effective = reporting(Some(&[]), None);
+            effective.status.state = state;
+            routes_waiting_for_a_restart(&HostDoctorResult::new(checks, effective))
+                .map(|note| note.to_string())
+        };
+        let usable = configuration::DocumentState::Loaded;
+
+        // 1 and 7: a closed route says so, and a login warning beside it does not change that.
+        for ids in [
+            &[ROUTE_CHECK_ID][..],
+            &[ROUTE_CHECK_ID, NETWORK_CHECK],
+            &[ROUTE_CHECK_ID, PROXY_CHECK_ID, NETWORK_CHECK],
+        ] {
+            let note = warning(ids, usable).expect("a closed route is said");
+            assert!(
+                note.contains("route to its services is closed")
+                    && note.contains("configuration-route"),
+                "{note}"
+            );
+            assert!(!note.contains("put the routes"), "{note}");
+            // The line the command ends on names the gateways in force and nothing of delivery.
+            let gateways = gateways_said(&[], warning(ids, usable).is_some()).to_string();
+            assert!(!gateways.contains("deliver"), "{gateways}");
+        }
+        // 2, 3 and 6: a setting that a restart may follow or close, with an edit or a login
+        // warning beside it, is the note of the setting and not the note of the document.
+        for ids in [&[PROXY_CHECK_ID][..], &[PROXY_CHECK_ID, NETWORK_CHECK]] {
+            let note = warning(ids, usable).expect("a platform change is said");
+            assert!(
+                note.contains("close them if a proxy setting cannot be followed")
+                    && note.contains("configuration-proxy"),
+                "{note}"
+            );
+            assert_ne!(note, OLD_NOTE);
+        }
+        // 4 and 5: a login warning or a document change alone keeps the note of today.
+        assert_eq!(
+            warning(&[NETWORK_CHECK], usable).as_deref(),
+            Some(OLD_NOTE),
+            "a document change or a login warning alone"
+        );
+        // 8: a document the host cannot use now gets no note, whatever else warns.
+        assert!(
+            warning(
+                &[ROUTE_CHECK_ID, PROXY_CHECK_ID, NETWORK_CHECK],
+                configuration::DocumentState::Invalid
+            )
+            .is_none()
+        );
+        // The checks that do not warn say nothing.
+        assert!(warning(&[], usable).is_none());
     }
 
     /// KR-REQ-16.04: the line the command ends on says the host delivers through the gateways only
