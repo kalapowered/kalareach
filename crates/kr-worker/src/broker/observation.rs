@@ -36,6 +36,13 @@
 //! A view says whether the binding may be offered anything yet, and what its component has missed:
 //! each loss is numbered, a snapshot is requested for the number current when it is asked for and
 //! discharges that number only, so a loss that arrives while a snapshot runs asks for another.
+//!
+//! # The windows
+//!
+//! On a session that can replay, the lane also keeps a window for each binding ([`super::window`]):
+//! what the pump took off the lane and what the lane lost, kept for the component that starts again.
+//! The windows have a lock of their own, a leaf like the lane's, and the two are never held
+//! together.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,6 +55,7 @@ use kr_protocol::ids::{
 };
 use tokio::time::Instant;
 
+use super::window::{Batch, Stream, Windows};
 use super::{Broker, PackageIdentity};
 
 /// What one entry costs beyond its bytes, so a lane of empty entries is still bounded.
@@ -171,19 +179,49 @@ impl Entry {
     }
 }
 
-/// How many entries and bytes a loss took.
+/// How many entries and bytes a loss took, and the interval of sequence numbers that bounds them.
+///
+/// The interval is the lowest and the highest sequence number among the entries a loss counts. It
+/// bounds them and does not list them: entries inside it may have survived, and a merge of two
+/// tallies widens it and adds the counts. A tally that counts no entry has none, and so has one
+/// that counts what the lane did not number (an outage's).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
     /// Entries.
     pub events: u64,
     /// Bytes.
     pub bytes: u64,
+    /// The lowest sequence number among the entries counted, where they were numbered.
+    pub first_seq: Option<u64>,
+    /// The highest sequence number among the entries counted, where they were numbered.
+    pub last_seq: Option<u64>,
 }
 
 impl Tally {
     fn add(&mut self, bytes: u64) {
         self.events = self.events.saturating_add(1);
         self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    /// Counts one entry the lane numbered `seq`.
+    fn add_entry(&mut self, seq: u64, bytes: u64) {
+        self.add(bytes);
+        self.first_seq = Some(self.first_seq.map_or(seq, |first| first.min(seq)));
+        self.last_seq = Some(self.last_seq.map_or(seq, |last| last.max(seq)));
+    }
+
+    /// Counts everything `other` counts: the counts are added and the interval is widened.
+    fn absorb(&mut self, other: Self) {
+        self.events = self.events.saturating_add(other.events);
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        self.first_seq = match (self.first_seq, other.first_seq) {
+            (Some(ours), Some(theirs)) => Some(ours.min(theirs)),
+            (ours, theirs) => ours.or(theirs),
+        };
+        self.last_seq = match (self.last_seq, other.last_seq) {
+            (Some(ours), Some(theirs)) => Some(ours.max(theirs)),
+            (ours, theirs) => ours.or(theirs),
+        };
     }
 }
 
@@ -233,8 +271,9 @@ impl LaneLoss {
     /// Counts one lost entry.
     fn add(&mut self, entry: &Entry) {
         let bytes = entry.cost;
+        let seq = entry.seq;
         match &entry.source {
-            Source::Terminal(_) => self.terminal.add(bytes),
+            Source::Terminal(_) => self.terminal.add_entry(seq, bytes),
             Source::Native(frame) => {
                 let at = self.native.iter().position(|loss| {
                     loss.instance == frame.instance && loss.package == frame.package
@@ -250,23 +289,20 @@ impl LaneLoss {
                     let last = self.native.len() - 1;
                     &mut self.native[last]
                 };
-                loss.tally.add(bytes);
+                loss.tally.add_entry(seq, bytes);
             }
         }
     }
 
     /// Counts everything `other` counts.
     fn absorb(&mut self, other: Self) {
-        self.terminal.events = self.terminal.events.saturating_add(other.terminal.events);
-        self.terminal.bytes = self.terminal.bytes.saturating_add(other.terminal.bytes);
+        self.terminal.absorb(other.terminal);
         for theirs in other.native {
             let at = self.native.iter().position(|loss| {
                 loss.instance == theirs.instance && loss.package == theirs.package
             });
             if let Some(at) = at {
-                let tally = &mut self.native[at].tally;
-                tally.events = tally.events.saturating_add(theirs.tally.events);
-                tally.bytes = tally.bytes.saturating_add(theirs.tally.bytes);
+                self.native[at].tally.absorb(theirs.tally);
             } else {
                 self.native.push(theirs);
             }
@@ -445,6 +481,16 @@ pub struct ObservationLane {
     /// Advances each time privacy mode is turned on or off, so that what was taken in before a
     /// change can be told from what was taken in after it ([`Self::privacy_mark`]).
     privacy_epoch: AtomicU64,
+    /// Whether the session can replay: the link holds a connection over the fourth plugin host
+    /// protocol and the host's writer is open ([`Self::session_changed`]). Only then is anything
+    /// recorded in a window, so that a worker that cannot replay holds nothing that no replay reads.
+    capturing: AtomicBool,
+    /// The window of each binding that would be offered an entry, and the batches in flight.
+    windows: Mutex<Windows>,
+    /// What a test says the host's writer gate is, in place of the shipped constant: nought for the
+    /// constant, one for closed, two for open. For this host's own tests.
+    #[cfg(feature = "testing")]
+    writer_gate: std::sync::atomic::AtomicU8,
     /// Wakes the task that tells the plugin runtime whether privacy mode is on when that changes.
     privacy_wake: tokio::sync::Notify,
     /// What the plugin runtime was last told and acknowledged on the connection the link holds:
@@ -593,6 +639,10 @@ impl ObservationLane {
             terminal_wanted: AtomicBool::new(false),
             private: AtomicBool::new(false),
             privacy_epoch: AtomicU64::new(0),
+            capturing: AtomicBool::new(false),
+            windows: Mutex::new(Windows::default()),
+            #[cfg(feature = "testing")]
+            writer_gate: std::sync::atomic::AtomicU8::new(0),
             privacy_wake: tokio::sync::Notify::new(),
             #[cfg(feature = "testing")]
             runtime_told: std::sync::atomic::AtomicU8::new(0),
@@ -976,6 +1026,7 @@ impl ObservationLane {
     /// Forgets a binding's view.
     pub fn forget(&self, binding: BrokerBindingId) {
         self.inner().views.remove(&binding);
+        self.windows().forget(binding);
     }
 
     /// Forgets the view of every binding that is not in `wanted`: a binding that ended while the plugin runtime was lost is not unbound by anything else.
@@ -983,6 +1034,7 @@ impl ObservationLane {
         self.inner()
             .views
             .retain(|binding, _| wanted.contains(binding));
+        self.windows().retain(wanted);
     }
 
     /// Returns a copy of a binding's view.
@@ -1219,6 +1271,133 @@ impl ObservationLane {
         self.inner().in_flight_entries
     }
 
+    // -- the windows --------------------------------------------------------------------------
+
+    fn windows(&self) -> std::sync::MutexGuard<'_, Windows> {
+        self.windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Returns whether the host's writer is open for this worker: the shipped constant
+    /// ([`kr_protocol::retained::replay_writer_open`]), or what a test says in its place.
+    #[must_use]
+    pub fn writer_open(&self) -> bool {
+        #[cfg(feature = "testing")]
+        match self.writer_gate.load(Ordering::Acquire) {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        kr_protocol::retained::replay_writer_open()
+    }
+
+    /// Says what the host's writer gate is for this lane's own tests, in place of the shipped
+    /// constant, or the constant again where `open` is none.
+    #[cfg(feature = "testing")]
+    pub fn set_writer_open_for_tests(&self, open: Option<bool>) {
+        self.writer_gate.store(
+            match open {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            },
+            Ordering::Release,
+        );
+    }
+
+    /// Says what the link's connection to the plugin runtime speaks now: `four` when it is the
+    /// fourth protocol. The lane records only on a session that can replay, a connection over the
+    /// fourth protocol to a host whose writer is open. A session that cannot replay holds no
+    /// window: what was recorded is dropped, since nothing would read it.
+    pub fn session_changed(&self, four: bool) {
+        let capturing = four && self.writer_open();
+        if self.capturing.swap(capturing, Ordering::AcqRel) && !capturing {
+            self.windows().clear();
+        }
+    }
+
+    /// Returns true while the session can replay and the lane records.
+    #[must_use]
+    pub fn is_capturing(&self) -> bool {
+        self.capturing.load(Ordering::Acquire)
+    }
+
+    /// Records an entry in the window of a binding that would be offered it, and returns the handle
+    /// each piece of it must be offered under, so that the entry has one name for good.
+    ///
+    /// Nothing is recorded where the session cannot replay, and nothing under privacy mode: an entry
+    /// made in privacy mode, or taken while it stands, is a hole. Returns nothing where nothing is
+    /// recorded, and the entry is then offered under handles of its own.
+    pub fn capture(
+        &self,
+        binding: BrokerBindingId,
+        entry: &Entry,
+        fresh: impl Fn() -> Option<SourceEventHandle>,
+    ) -> Option<Vec<SourceEventHandle>> {
+        if !self.is_capturing() {
+            return None;
+        }
+        let handles = super::window::mint(entry, fresh)?;
+        let recordable = !entry.private && !self.is_private();
+        self.windows()
+            .capture(binding, entry, handles.clone(), recordable);
+        Some(handles)
+    }
+
+    /// Records what the lane lost of one source for a binding as a hole, bounded by the sequence
+    /// numbers of the entries the loss counts. Records nothing where the session cannot replay.
+    pub fn lose_to_window(&self, binding: BrokerBindingId, stream: Stream, loss: Tally) {
+        if self.is_capturing() && loss.events > 0 {
+            self.windows().lose(binding, stream, loss);
+        }
+    }
+
+    /// Returns what a binding's window holds now, for the reader and for the cases that look at it.
+    #[must_use]
+    pub fn window_of(&self, binding: BrokerBindingId) -> Option<WindowView> {
+        let windows = self.windows();
+        let window = windows.of(binding)?;
+        Some(WindowView {
+            kept: window
+                .kept()
+                .map(|kept| (kept.entry.seq(), kept.stream(), kept.handles.clone()))
+                .collect(),
+            holes: window.holes().to_vec(),
+            charged: window.charged(),
+        })
+    }
+
+    /// Returns the bytes every window is charged, and the batches in flight beside them.
+    #[must_use]
+    pub fn window_bytes(&self) -> (u64, u64) {
+        let windows = self.windows();
+        (windows.windows(), windows.batch_bytes())
+    }
+
+    /// Charges a batch of `bytes` that the pump holds in flight, beside the windows, until the
+    /// returned guard is dropped. When the charge pushes the total over the windows' budget the
+    /// windows give way, never the batch.
+    #[must_use]
+    pub fn begin_batch(&self, bytes: u64) -> Batch {
+        let mut windows = self.windows();
+        let batch = Batch::new(windows.batch_counter(), bytes);
+        windows.fit_total();
+        batch
+    }
+
+    /// Empties every window, which privacy mode does when it is turned on, and returns how many
+    /// entries and bytes they held.
+    pub fn remove_windows(&self) -> (u64, u64) {
+        self.windows().clear()
+    }
+
+    /// Returns the bytes of the batches the pump holds in flight.
+    #[must_use]
+    pub fn batches_in_flight(&self) -> u64 {
+        self.windows().batch_bytes()
+    }
+
     // -- the hold ------------------------------------------------------------------------------
 
     /// Holds the pump: until the returned hold is released it takes nothing off the lane. For this
@@ -1304,11 +1483,23 @@ impl ObservationLane {
     }
 }
 
+/// What a binding's window holds, copied out of the lane.
+#[derive(Clone, Debug)]
+pub struct WindowView {
+    /// The entries held, oldest first: the sequence number, the source and the handle of each piece.
+    pub kept: Vec<(u64, Stream, Vec<SourceEventHandle>)>,
+    /// What the window does not hold.
+    pub holes: Vec<super::window::Hole>,
+    /// What the window is charged.
+    pub charged: u64,
+}
+
 /// The observation lane's part in privacy mode.
 ///
 /// Observation for live use goes on under privacy mode, and the lane keeps nothing derived from it
-/// beyond the entries waiting, which the pump takes off in bounded time. There is nothing to remove
-/// when privacy mode is turned on, so the subsystem only records that it is on.
+/// beyond the entries waiting, which the pump takes off in bounded time, and the windows. Turning
+/// privacy mode on empties every window, and the batches the pump holds in flight are what the
+/// subsystem still has outstanding until the pump drops them.
 #[derive(Clone, Debug)]
 pub struct ObservationPrivacy {
     lane: Arc<ObservationLane>,
@@ -1349,12 +1540,14 @@ impl crate::privacy::PrivacySubsystem for ObservationPrivacy {
         &mut self,
         _generation: crate::privacy::PrivacyGeneration,
     ) -> Result<crate::privacy::Removed, crate::privacy::Unavailable> {
-        Ok(crate::privacy::Removed::default())
+        let (records, bytes) = self.lane.remove_windows();
+        Ok(crate::privacy::Removed { bytes, records })
     }
 
     fn outstanding(&self) -> Result<u64, crate::privacy::Unavailable> {
-        // The lane takes nothing from a component, so there is nothing in flight to wait for.
-        Ok(0)
+        // A batch the pump holds in flight keeps payloads alive whatever the windows were emptied
+        // of, so privacy mode is complete only once the pump has dropped it.
+        Ok(self.lane.batches_in_flight())
     }
 }
 

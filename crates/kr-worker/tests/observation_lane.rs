@@ -11,11 +11,18 @@
 //! at work in a running worker.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use kr_protocol::ids::{ApplicationInstanceId, BrokerBindingId, PluginId, PublisherId};
+use kr_protocol::ids::{
+    ApplicationInstanceId, BrokerBindingId, PluginId, PublisherId, SourceEventHandle,
+};
 use kr_protocol::scalars::{Digest256, Uuid};
 use kr_worker::broker::PackageIdentity;
-use kr_worker::broker::observation::{NativeFrame, ObservationLane, Outage, Tally};
+use kr_worker::broker::observation::{
+    Entry, NativeFrame, ObservationLane, ObservationPrivacy, Outage, Tally,
+};
+use kr_worker::broker::window::{FIXED_BYTES, Hole, Stream, WINDOWS_BYTES};
+use kr_worker::privacy::{PrivacyGeneration, PrivacySubsystem};
 
 /// A span of terminal output of `bytes` bytes.
 fn span(bytes: usize) -> Arc<Vec<u8>> {
@@ -304,14 +311,16 @@ fn kr_req_24_24_what_is_taken_while_the_runtime_is_away_is_counted_by_its_payloa
         binding,
         Tally {
             events: 2,
-            bytes: 456
+            bytes: 456,
+            ..Tally::default()
         }
     ));
     assert!(!lane.count_dropped(
         never,
         Tally {
             events: 1,
-            bytes: 10
+            bytes: 10,
+            ..Tally::default()
         }
     ));
 
@@ -323,15 +332,18 @@ fn kr_req_24_24_what_is_taken_while_the_runtime_is_away_is_counted_by_its_payloa
         Outage {
             passed: Tally {
                 events: 3,
-                bytes: 300
+                bytes: 300,
+                ..Tally::default()
             },
             terminal: Tally {
                 events: 2,
-                bytes: 1000
+                bytes: 1000,
+                ..Tally::default()
             },
             dropped: Tally {
                 events: 2,
-                bytes: 200
+                bytes: 200,
+                ..Tally::default()
             },
             decode_queued: 8,
             decode_full: 1,
@@ -438,4 +450,544 @@ fn kr_req_24_24_a_baseline_ends_only_for_the_registration_it_began_on() {
     assert!(lane.rebuild_owed_on(binding, second));
     assert!(lane.finish_rebuild(binding, 6, second).is_some());
     assert!(!lane.rebuild_owed_on(binding, second));
+}
+
+// -- the window ------------------------------------------------------------------------------
+
+const MEBIBYTE: usize = 1024 * 1024;
+
+/// A fresh handle for each piece the cases record.
+fn fresh() -> Option<SourceEventHandle> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    SourceEventHandle::new(format!("src-{}", NEXT.fetch_add(1, Ordering::Relaxed))).ok()
+}
+
+/// A lane of a session that can replay: the link speaks the fourth protocol, the host's writer is
+/// open, and both sources are taken.
+fn replaying_lane() -> ObservationLane {
+    let lane = ObservationLane::new();
+    lane.set_wanted(true, true);
+    lane.set_writer_open_for_tests(Some(true));
+    lane.session_changed(true);
+    assert!(lane.is_capturing());
+    lane
+}
+
+/// Takes the next entry off the lane and records it in the window of each of `bindings`, as the
+/// pump does before it asks whether a binding is ready.
+fn record(lane: &ObservationLane, bindings: &[BrokerBindingId]) -> Entry {
+    let taken = lane.take();
+    assert!(
+        taken.loss.is_none(),
+        "the case loses nothing: {:?}",
+        taken.loss
+    );
+    let entry = taken.entry.expect("an entry waits");
+    for binding in bindings {
+        assert!(lane.capture(*binding, &entry, fresh).is_some());
+    }
+    lane.finish(&entry);
+    entry
+}
+
+fn offer_news(lane: &ObservationLane, bindings: &[BrokerBindingId], bytes: usize) -> Entry {
+    lane.push_native(news(bytes), 1);
+    record(lane, bindings)
+}
+
+fn offer_request(lane: &ObservationLane, bindings: &[BrokerBindingId], bytes: usize) -> Entry {
+    lane.push_native(request(bytes), 1);
+    record(lane, bindings)
+}
+
+fn offer_span(lane: &ObservationLane, bindings: &[BrokerBindingId], bytes: usize) -> Entry {
+    lane.push_terminal(&span(bytes), 1);
+    record(lane, bindings)
+}
+
+/// The sequence numbers of the entries a binding's window holds, oldest first.
+fn kept_seqs(lane: &ObservationLane, binding: BrokerBindingId) -> Vec<u64> {
+    lane.window_of(binding)
+        .map(|window| window.kept.iter().map(|(seq, ..)| *seq).collect())
+        .unwrap_or_default()
+}
+
+/// The holes a binding's window has.
+fn holes_of(lane: &ObservationLane, binding: BrokerBindingId) -> Vec<Hole> {
+    lane.window_of(binding)
+        .map(|window| window.holes)
+        .unwrap_or_default()
+}
+
+/// Takes every entry the lane still holds.
+fn drain(lane: &ObservationLane) {
+    while let Some(entry) = lane.take().entry {
+        lane.finish(&entry);
+    }
+}
+
+/// A hole of one entry of `stream`.
+fn hole_of_one(stream: Stream, seq: u64, bytes: usize) -> Hole {
+    Hole {
+        stream,
+        first_seq: seq,
+        last_seq: seq,
+        events: 1,
+        bytes: bytes as u64,
+        merged: false,
+    }
+}
+
+/// KR-REQ-24.24: what the lane lost carries the interval of the sequence numbers it counts, a merge
+/// of two losses widens it and adds the counts, and the window records the loss as a hole bounded by
+/// that interval. Seq 1 is refused for its size and comes with seq 2 as it is held; seq 3 then pushes
+/// seq 0 and seq 2 out, and the loss that reaches it is the three merged.
+#[test]
+fn kr_req_24_24_a_loss_carries_the_interval_of_the_entries_it_counts_and_a_merge_widens_it() {
+    let lane = replaying_lane();
+    let binding = binding_of(31);
+    lane.push_terminal(&span(MEBIBYTE), 1);
+    lane.push_terminal(&span(5 * MEBIBYTE), 2);
+    lane.push_terminal(&span(MEBIBYTE), 3);
+    lane.push_terminal(&span(3 * MEBIBYTE), 4);
+    let taken = lane.take();
+    let loss = taken.loss.expect("the loss comes with the entry");
+    let entry = taken.entry.expect("the newest entry fits");
+    assert_eq!(entry.seq(), 3);
+    assert_eq!(loss.terminal.events, 3);
+    assert_eq!(
+        (loss.terminal.first_seq, loss.terminal.last_seq),
+        (Some(0), Some(2)),
+        "the interval spans the entry pushed out first and the one pushed out last: {:?}",
+        loss.terminal
+    );
+
+    lane.lose_to_window(binding, Stream::Terminal, loss.terminal);
+    assert_eq!(
+        holes_of(&lane, binding),
+        vec![Hole {
+            stream: Stream::Terminal,
+            first_seq: 0,
+            last_seq: 2,
+            events: 3,
+            bytes: 7 * MEBIBYTE as u64,
+            merged: false,
+        }],
+        "the hole counts the payload and not the lane's overhead, and bounds the interval"
+    );
+    lane.finish(&entry);
+}
+
+/// KR-REQ-24.24: a binding keeps 64 holes. The one that makes 65 merges the two oldest of one
+/// source, and holes of two sources are never merged, so each is judged against its own source.
+#[test]
+fn kr_req_24_24_the_sixty_fifth_hole_merges_the_two_oldest_of_one_source() {
+    let lane = replaying_lane();
+    let lost = |seq: u64| Tally {
+        events: 1,
+        bytes: 100 + 128,
+        first_seq: Some(seq),
+        last_seq: Some(seq),
+    };
+
+    // The oldest hole is a terminal one and there are two of them: those are merged.
+    let alternating = binding_of(32);
+    for seq in 0..64 {
+        let stream = if seq % 2 == 0 {
+            Stream::Terminal
+        } else {
+            Stream::Native
+        };
+        lane.lose_to_window(alternating, stream, lost(seq));
+    }
+    assert_eq!(holes_of(&lane, alternating).len(), 64);
+    lane.lose_to_window(alternating, Stream::Terminal, lost(64));
+    let holes = holes_of(&lane, alternating);
+    assert_eq!(holes.len(), 64);
+    assert_eq!(
+        holes.first(),
+        Some(&Hole {
+            stream: Stream::Terminal,
+            first_seq: 0,
+            last_seq: 2,
+            events: 2,
+            bytes: 200,
+            merged: true,
+        }),
+        "the two oldest terminal holes are one, bounded by both"
+    );
+    assert_eq!(
+        holes.get(1),
+        Some(&hole_of_one(Stream::Native, 1, 100)),
+        "a native hole between the two is left as it was"
+    );
+
+    // The only terminal hole is the oldest: the two oldest native holes are merged, and it is not.
+    let lopsided = binding_of(33);
+    lane.lose_to_window(lopsided, Stream::Terminal, lost(0));
+    for seq in 1..=64 {
+        lane.lose_to_window(lopsided, Stream::Native, lost(seq));
+    }
+    let holes = holes_of(&lane, lopsided);
+    assert_eq!(holes.len(), 64);
+    assert_eq!(holes.first(), Some(&hole_of_one(Stream::Terminal, 0, 100)));
+    assert_eq!(
+        holes.get(1),
+        Some(&Hole {
+            stream: Stream::Native,
+            first_seq: 1,
+            last_seq: 2,
+            events: 2,
+            bytes: 200,
+            merged: true,
+        })
+    );
+}
+
+/// KR-REQ-24.24: what `take` hands over for a binding is a hole in its window whether or not the
+/// binding is ready, with the interval the loss bounds, for each source; and a lane that does not
+/// record, on a session that cannot replay, makes none.
+#[test]
+fn kr_req_24_24_a_loss_for_a_binding_that_is_not_ready_becomes_a_hole_with_its_interval() {
+    let lane = replaying_lane();
+    // A binding the lane never saw ready: it has no view, and the window is still owed the hole.
+    let binding = binding_of(34);
+    assert!(lane.view(binding).is_none());
+
+    for _ in 0..5 {
+        lane.push_terminal(&span(MEBIBYTE), 1);
+    }
+    let first = lane.take();
+    let loss = first.loss.expect("the two oldest were lost for room");
+    let entry = first.entry.expect("the rest waits");
+    lane.finish(&entry);
+    drain(&lane);
+    lane.lose_to_window(binding, Stream::Terminal, loss.terminal);
+
+    for _ in 0..5 {
+        lane.push_native(news(MEBIBYTE), 2);
+    }
+    let second = lane.take();
+    let loss = second
+        .loss
+        .expect("the two oldest frames were lost for room");
+    let entry = second.entry.expect("the rest waits");
+    lane.finish(&entry);
+    drain(&lane);
+    let native = loss
+        .native
+        .first()
+        .expect("the loss names the frames' source");
+    lane.lose_to_window(binding, Stream::Native, native.tally);
+
+    assert_eq!(
+        holes_of(&lane, binding),
+        vec![
+            Hole {
+                stream: Stream::Terminal,
+                first_seq: 0,
+                last_seq: 1,
+                events: 2,
+                bytes: 2 * MEBIBYTE as u64,
+                merged: false,
+            },
+            Hole {
+                stream: Stream::Native,
+                first_seq: 5,
+                last_seq: 6,
+                events: 2,
+                bytes: 2 * MEBIBYTE as u64,
+                merged: false,
+            },
+        ]
+    );
+
+    // A session that cannot replay records nothing, and a window it had is gone.
+    lane.session_changed(false);
+    lane.lose_to_window(binding, Stream::Terminal, loss.terminal);
+    lane.lose_to_window(binding, Stream::Native, native.tally);
+    assert!(lane.window_of(binding).is_none());
+}
+
+/// KR-REQ-24.24: a flood of terminal output evicts terminal output and no upstream frame, because
+/// each source keeps its own budget.
+#[test]
+fn kr_req_24_24_a_terminal_flood_evicts_no_upstream_frame() {
+    let lane = replaying_lane();
+    let binding = binding_of(35);
+    let frames: Vec<u64> = (0..3)
+        .map(|_| offer_news(&lane, &[binding], 100 * 1024).seq())
+        .collect();
+    // Twelve mebibytes of terminal output into a window that keeps four.
+    for _ in 0..6 {
+        offer_span(&lane, &[binding], 2 * MEBIBYTE);
+    }
+    let window = lane.window_of(binding).expect("the binding has a window");
+    let native: Vec<u64> = window
+        .kept
+        .iter()
+        .filter(|(_, stream, _)| *stream == Stream::Native)
+        .map(|(seq, ..)| *seq)
+        .collect();
+    let terminal_kept = window.kept.len() - native.len();
+    assert_eq!(native, frames, "every upstream frame is still held");
+    assert!(
+        window
+            .holes
+            .iter()
+            .all(|hole| hole.stream == Stream::Terminal)
+    );
+    let evicted: u64 = window.holes.iter().map(|hole| hole.events).sum();
+    assert!(terminal_kept >= 1, "the newest terminal output is held");
+    assert_eq!(
+        terminal_kept as u64 + evicted,
+        6,
+        "what terminal output the window does not hold is a hole, and nothing is missing"
+    );
+}
+
+/// KR-REQ-24.24: when the windows of all bindings are over their budget together, terminal output
+/// goes first, the oldest across bindings; then upstream frames, the oldest; and a request the
+/// upstream waits on goes last, even where it is the oldest of all.
+#[test]
+fn kr_req_24_24_the_windows_give_way_terminal_output_first_then_frames_and_a_request_last() {
+    let (a, b, c) = (binding_of(36), binding_of(37), binding_of(38));
+
+    // Terminal output first, and the oldest of it, whichever binding holds it.
+    let lane = replaying_lane();
+    let frame = offer_news(&lane, &[a], MEBIBYTE).seq();
+    let oldest = offer_span(&lane, &[a], 3 * MEBIBYTE).seq();
+    let second = offer_span(&lane, &[b], 3 * MEBIBYTE + MEBIBYTE / 2).seq();
+    assert_eq!(
+        kept_seqs(&lane, a),
+        vec![frame, oldest],
+        "the windows fit so far"
+    );
+    let newest = offer_span(&lane, &[c], 3 * MEBIBYTE).seq();
+    assert_eq!(
+        kept_seqs(&lane, a),
+        vec![frame],
+        "the oldest terminal output went"
+    );
+    assert_eq!(
+        holes_of(&lane, a),
+        vec![hole_of_one(Stream::Terminal, oldest, 3 * MEBIBYTE)]
+    );
+    assert_eq!(kept_seqs(&lane, b), vec![second]);
+    assert_eq!(kept_seqs(&lane, c), vec![newest]);
+    let (windows, batches) = lane.window_bytes();
+    assert!(windows + batches <= WINDOWS_BYTES);
+
+    // Then frames, and a request last though it is the oldest.
+    let lane = replaying_lane();
+    let waiting = offer_request(&lane, &[a], 3 * MEBIBYTE).seq();
+    let older = offer_news(&lane, &[b], 3 * MEBIBYTE).seq();
+    let newer = offer_news(&lane, &[c], 3 * MEBIBYTE).seq();
+    assert_eq!(kept_seqs(&lane, a), vec![waiting], "the request is kept");
+    assert!(kept_seqs(&lane, b).is_empty());
+    assert_eq!(
+        holes_of(&lane, b),
+        vec![hole_of_one(Stream::Native, older, 3 * MEBIBYTE)]
+    );
+    assert_eq!(kept_seqs(&lane, c), vec![newer]);
+
+    // A request is evicted only where nothing else is left to give.
+    let lane = replaying_lane();
+    let first = offer_request(&lane, &[a], 3 * MEBIBYTE).seq();
+    let second = offer_request(&lane, &[b], 3 * MEBIBYTE).seq();
+    let third = offer_request(&lane, &[c], 3 * MEBIBYTE).seq();
+    assert!(kept_seqs(&lane, a).is_empty());
+    assert_eq!(
+        holes_of(&lane, a),
+        vec![hole_of_one(Stream::Native, first, 3 * MEBIBYTE)]
+    );
+    assert_eq!(kept_seqs(&lane, b), vec![second]);
+    assert_eq!(kept_seqs(&lane, c), vec![third]);
+}
+
+/// KR-REQ-24.24: an entry larger than its source's budget is never kept: it is a hole at once, and
+/// what follows it is kept as usual. Each is just under what the lane itself holds.
+#[test]
+fn kr_req_24_24_an_entry_larger_than_its_sources_budget_is_a_hole() {
+    let lane = replaying_lane();
+    let binding = binding_of(39);
+    let big = 4 * MEBIBYTE - 500;
+    let frame = offer_news(&lane, &[binding], big).seq();
+    let output = offer_span(&lane, &[binding], big).seq();
+    assert!(kept_seqs(&lane, binding).is_empty());
+    assert_eq!(
+        holes_of(&lane, binding),
+        vec![
+            hole_of_one(Stream::Native, frame, big),
+            hole_of_one(Stream::Terminal, output, big),
+        ]
+    );
+    let small = offer_span(&lane, &[binding], 1000).seq();
+    assert_eq!(kept_seqs(&lane, binding), vec![small]);
+}
+
+/// KR-REQ-24.24: each piece of an entry has a handle for good: a request keeps the handle the broker
+/// retained it under, any other frame is given one, and a span of terminal output is given one for
+/// each piece the host takes, a quarter of a mebibyte of it.
+#[test]
+fn kr_req_24_24_each_piece_of_an_entry_is_recorded_under_a_handle_of_its_own() {
+    let lane = replaying_lane();
+    let binding = binding_of(40);
+    let retained = fresh().expect("a handle");
+    lane.push_native(
+        NativeFrame {
+            handle: Some(retained.clone()),
+            ..request(1000)
+        },
+        1,
+    );
+    let taken = lane.take().entry.expect("the request waits");
+    let handles = lane.capture(binding, &taken, fresh).expect("recorded");
+    lane.finish(&taken);
+    assert_eq!(handles, vec![retained]);
+
+    lane.push_terminal(&span(600 * 1024), 2);
+    let taken = lane.take().entry.expect("the output waits");
+    let handles = lane.capture(binding, &taken, fresh).expect("recorded");
+    lane.finish(&taken);
+    assert_eq!(handles.len(), 3, "600 KiB is three pieces");
+    let mut distinct = handles.clone();
+    distinct.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    distinct.dedup();
+    assert_eq!(distinct.len(), 3);
+    let window = lane.window_of(binding).expect("a window");
+    assert_eq!(window.kept.last().map(|(_, _, held)| held), Some(&handles));
+}
+
+/// KR-REQ-24.24: the lane records only on a session that can replay, a connection over the fourth
+/// plugin host protocol to a host whose writer is open: with the writer closed, or on the third
+/// protocol, nothing is recorded and no window is held.
+#[test]
+fn kr_req_24_24_a_session_that_cannot_replay_records_nothing_and_holds_no_window() {
+    let lane = ObservationLane::new();
+    lane.set_wanted(true, true);
+    let binding = binding_of(41);
+
+    // As shipped: the lane follows the host's gate, which the part leaves closed.
+    lane.session_changed(true);
+    assert_eq!(
+        lane.is_capturing(),
+        kr_protocol::retained::replay_writer_open()
+    );
+
+    // The writer closed: nothing is recorded on the fourth protocol.
+    lane.set_writer_open_for_tests(Some(false));
+    lane.session_changed(true);
+    assert!(!lane.is_capturing());
+    lane.push_terminal(&span(1000), 1);
+    let entry = lane.take().entry.expect("the output waits");
+    assert!(lane.capture(binding, &entry, fresh).is_none());
+    lane.finish(&entry);
+    assert!(lane.window_of(binding).is_none());
+
+    // The writer open: recorded.
+    lane.set_writer_open_for_tests(Some(true));
+    lane.session_changed(true);
+    lane.push_terminal(&span(1000), 2);
+    let entry = lane.take().entry.expect("the output waits");
+    assert!(lane.capture(binding, &entry, fresh).is_some());
+    lane.finish(&entry);
+    assert_eq!(kept_seqs(&lane, binding), vec![entry.seq()]);
+
+    // A connection over the third protocol: the window is dropped, since nothing would read it.
+    lane.session_changed(false);
+    assert!(!lane.is_capturing());
+    assert!(lane.window_of(binding).is_none());
+    assert_eq!(lane.window_bytes(), (0, 0));
+}
+
+/// KR-REQ-24.27: privacy mode empties every window and the subsystem says what it removed, the
+/// entries and the bytes they were charged; an entry made in privacy mode is never kept, however
+/// privacy mode stands when the pump takes it, and is a hole.
+#[test]
+fn kr_req_24_27_privacy_mode_empties_the_windows_and_a_private_entry_is_a_hole() {
+    let lane = Arc::new(replaying_lane());
+    let binding = binding_of(42);
+    offer_news(&lane, &[binding], 100 * 1024);
+    offer_request(&lane, &[binding], 50 * 1024);
+    offer_span(&lane, &[binding], 200 * 1024);
+    let held = lane.window_of(binding).expect("a window");
+    assert_eq!(held.kept.len(), 3);
+
+    let mut privacy = ObservationPrivacy::over(Arc::clone(&lane));
+    let generation = PrivacyGeneration::new(1);
+    privacy.fence(generation).expect("the fence runs");
+    assert!(lane.is_private());
+    let removed = privacy.remove_retained(generation).expect("removal runs");
+    assert_eq!(removed.records, 3);
+    assert_eq!(removed.bytes, held.charged - FIXED_BYTES);
+    assert!(lane.window_of(binding).is_none());
+
+    // Made in privacy mode and taken in it.
+    lane.push_terminal(&span(1000), 1);
+    let private = record(&lane, &[binding]);
+    assert!(private.private);
+    assert!(kept_seqs(&lane, binding).is_empty());
+    assert_eq!(
+        holes_of(&lane, binding),
+        vec![hole_of_one(Stream::Terminal, private.seq(), 1000)]
+    );
+
+    // Made in privacy mode and taken after it ended: still a hole. Made after, kept.
+    lane.push_terminal(&span(2000), 2);
+    lane.set_private(false);
+    let late = record(&lane, &[binding]);
+    assert!(late.private);
+    let after = offer_span(&lane, &[binding], 3000);
+    assert!(!after.private);
+    assert_eq!(kept_seqs(&lane, binding), vec![after.seq()]);
+    assert_eq!(
+        holes_of(&lane, binding).last(),
+        Some(&hole_of_one(Stream::Terminal, late.seq(), 2000))
+    );
+}
+
+/// KR-REQ-24.24: a batch the pump holds in flight is charged beside the windows against their
+/// budget until it is dropped. The windows give way to it and evict their own references, and the
+/// batch is never evicted: the total still counts it. Privacy mode is not complete while the pump
+/// holds one, whatever the windows were emptied of.
+#[test]
+fn kr_req_24_24_a_batch_in_flight_is_charged_beside_the_windows_and_never_evicted() {
+    let lane = Arc::new(replaying_lane());
+    let (a, b) = (binding_of(43), binding_of(44));
+    let first = offer_span(&lane, &[a], 3 * MEBIBYTE).seq();
+    offer_span(&lane, &[b], 3 * MEBIBYTE);
+    let (windows, batches) = lane.window_bytes();
+    assert_eq!(batches, 0);
+    assert!(windows <= WINDOWS_BYTES);
+
+    let batch = lane.begin_batch(5 * MEBIBYTE as u64);
+    assert_eq!(batch.bytes(), 5 * MEBIBYTE as u64);
+    let (windows, batches) = lane.window_bytes();
+    assert_eq!(batches, 5 * MEBIBYTE as u64, "the batch is charged in full");
+    assert!(
+        windows + batches <= WINDOWS_BYTES,
+        "the windows gave way: {windows} and {batches}"
+    );
+    assert!(
+        kept_seqs(&lane, a).is_empty(),
+        "the oldest entry went first"
+    );
+    assert_eq!(
+        holes_of(&lane, a),
+        vec![hole_of_one(Stream::Terminal, first, 3 * MEBIBYTE)]
+    );
+
+    // The privacy subsystem is not done while the batch is held, though no window holds anything.
+    let mut privacy = ObservationPrivacy::over(Arc::clone(&lane));
+    assert_eq!(privacy.outstanding(), Ok(5 * MEBIBYTE as u64));
+    privacy
+        .remove_retained(PrivacyGeneration::new(1))
+        .expect("removal runs");
+    assert_eq!(lane.window_bytes(), (0, 5 * MEBIBYTE as u64));
+    assert_eq!(privacy.outstanding(), Ok(5 * MEBIBYTE as u64));
+
+    drop(batch);
+    assert_eq!(privacy.outstanding(), Ok(0));
+    assert_eq!(lane.batches_in_flight(), 0);
 }

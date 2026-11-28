@@ -43,6 +43,14 @@
 //! offered; a request the baseline gave, or left out, is not offered again from the lane. What the
 //! component was given and what it was not is put in its report.
 //!
+//! # What is kept for a component that starts again
+//!
+//! On a session that can replay (a connection over the fourth plugin host protocol to a host whose
+//! writer is open) the pump records each entry it takes off the lane in the window of every binding
+//! that would be offered it, before it asks whether the binding is ready, and offers the entry under
+//! the handles the window gave it ([`crate::broker::window`]). What the lane lost for those
+//! bindings is a hole in their windows. A session that cannot replay records nothing.
+//!
 //! Between the two sources there is no order, and none is claimed. Within a source the order is the
 //! order produced, and a snapshot is asked for after a loss and before any later entry is handed to
 //! the binding.
@@ -79,6 +87,7 @@ use crate::broker::observation::{
     Audience, Entry, LaneLoss, NativeFrame, ObservationLane, PIECE_BYTES, Source, Tally, View,
 };
 use crate::broker::rebuild::{Recovery, Stop};
+use crate::broker::window::Stream;
 
 /// How long a snapshot is given to reach its component.
 pub const CALL_WAIT: Duration = Duration::from_secs(5);
@@ -88,7 +97,7 @@ pub const CALL_WAIT: Duration = Duration::from_secs(5);
 const HAND_OFF_BARRIER: Duration = Duration::from_secs(1);
 
 /// What an event costs beyond its bytes on the wire: its envelope, handle and identifier.
-const EVENT_ENVELOPE_BYTES: u64 = 1024;
+pub(crate) const EVENT_ENVELOPE_BYTES: u64 = 1024;
 
 /// Returns true when an event of `bytes` bytes, for the request `request_id` where it is one, is
 /// too large for the plugin runtime to take in one event.
@@ -165,6 +174,7 @@ fn apply_loss(broker: &Broker, lane: &ObservationLane, loss: &LaneLoss) {
     };
     if loss.terminal.events > 0 {
         for binding in broker.retaining(Audience::Terminal) {
+            lane.lose_to_window(binding, Stream::Terminal, loss.terminal);
             add(binding, loss.terminal);
         }
     }
@@ -173,6 +183,7 @@ fn apply_loss(broker: &Broker, lane: &ObservationLane, loss: &LaneLoss) {
             instance: native.instance,
             package: Some(&native.package),
         }) {
+            lane.lose_to_window(binding, Stream::Native, native.tally);
             add(binding, native.tally);
         }
     }
@@ -281,6 +292,9 @@ async fn written(client: &PluginClient) -> bool {
 /// then: a wait for an earlier binding's hand-over may have lasted past a loss.
 async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
     for binding in broker.retaining(entry.audience()) {
+        // Kept for the component that starts again before anything asks whether the binding is
+        // ready, and offered under the handles the window gave it.
+        let handles = lane.capture(binding, entry, fresh_handle);
         let Some((client, view)) = offerable(broker, lane, binding, entry) else {
             lane.count_passed(binding, entry);
             continue;
@@ -327,10 +341,27 @@ async fn offer(broker: &Broker, lane: &ObservationLane, entry: &Entry) {
         lane.expose(entry.private);
         match &entry.source {
             Source::Native(frame) => {
-                deliver_frame(broker, lane, &client, binding, frame, entry).await;
+                deliver_frame(
+                    broker,
+                    lane,
+                    &client,
+                    binding,
+                    frame,
+                    entry,
+                    handles.as_deref(),
+                )
+                .await;
             }
             Source::Terminal(bytes) => {
-                offer_terminal(broker, lane, &client, binding, bytes, entry);
+                offer_terminal(
+                    broker,
+                    lane,
+                    &client,
+                    binding,
+                    bytes,
+                    entry,
+                    handles.as_deref(),
+                );
             }
         }
         #[cfg(feature = "testing")]
@@ -463,7 +494,8 @@ fn fresh_handle() -> Option<SourceEventHandle> {
     SourceEventHandle::new(format!("src-{}", kr_ipc::new_uuid())).ok()
 }
 
-/// Delivers one upstream frame, and learns what the component's queue did with it.
+/// Delivers one upstream frame, and learns what the component's queue did with it. `handles` are
+/// the handles the window gave the entry, where it recorded it.
 async fn deliver_frame(
     broker: &Broker,
     lane: &ObservationLane,
@@ -471,6 +503,7 @@ async fn deliver_frame(
     binding: BrokerBindingId,
     frame: &NativeFrame,
     entry: &Entry,
+    handles: Option<&[SourceEventHandle]>,
 ) {
     // Named by what it is and never by what it says: a request's identifier is the upstream's own
     // string, and this goes into a report a person reads.
@@ -479,7 +512,12 @@ async fn deliver_frame(
     } else {
         "a frame"
     };
-    let Some(handle) = frame.handle.clone().or_else(fresh_handle) else {
+    let Some(handle) = handles
+        .and_then(<[SourceEventHandle]>::first)
+        .cloned()
+        .or_else(|| frame.handle.clone())
+        .or_else(fresh_handle)
+    else {
         return;
     };
     if exceeds_one_event(frame.bytes.len(), frame.request_id.as_deref()) {
@@ -531,7 +569,8 @@ async fn deliver_frame(
     }
 }
 
-/// Offers one span of terminal output, in pieces, without waiting for anything.
+/// Offers one span of terminal output, in pieces, without waiting for anything. `handles` are the
+/// handles the window gave the pieces, where it recorded the entry.
 fn offer_terminal(
     broker: &Broker,
     lane: &ObservationLane,
@@ -539,9 +578,14 @@ fn offer_terminal(
     binding: BrokerBindingId,
     bytes: &[u8],
     entry: &Entry,
+    handles: Option<&[SourceEventHandle]>,
 ) {
-    for piece in bytes.chunks(PIECE_BYTES) {
-        let Some(handle) = fresh_handle() else {
+    for (at, piece) in bytes.chunks(PIECE_BYTES).enumerate() {
+        let Some(handle) = handles
+            .and_then(|handles| handles.get(at))
+            .cloned()
+            .or_else(fresh_handle)
+        else {
             return;
         };
         let event = ScopedSourceEvent::new(

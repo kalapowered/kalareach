@@ -1101,10 +1101,14 @@ impl Link {
     fn hold(&mut self, broker: &Weak<Broker>, client: Option<Arc<PluginClient>>) {
         // Registrations belong to the connection they were made on.
         self.abandoned.clear();
-        if client.is_some() {
+        if let Some(client) = &client {
             // Before anything is registered on it, so that its notices are judged by privacy mode
             // from the start of the connection.
             self.lane.began_connection();
+            // Whether this session can replay decides whether the lane records anything for it.
+            self.lane.session_changed(
+                client.protocol() == kr_plugin_service::protocol::HostProtocol::V4,
+            );
         }
         if let Some(broker) = broker.upgrade() {
             broker.component_calls().set(client.clone());

@@ -393,7 +393,11 @@ impl Recovery {
     /// five-digit counts of what was passed over and dropped. For the cases that bound a report.
     #[cfg(test)]
     pub(super) fn after_a_long_outage() -> Self {
-        let tally = |events, bytes| Tally { events, bytes };
+        let tally = |events, bytes| Tally {
+            events,
+            bytes,
+            ..Tally::default()
+        };
         Self {
             baseline: true,
             given: 64,
@@ -416,6 +420,7 @@ impl Recovery {
         let widest = Tally {
             events: u64::MAX,
             bytes: u64::MAX,
+            ..Tally::default()
         };
         Self {
             unavailable: 99_999,
@@ -510,7 +515,11 @@ mod tests {
     use super::*;
 
     fn tally(events: u64, bytes: u64) -> Tally {
-        Tally { events, bytes }
+        Tally {
+            events,
+            bytes,
+            ..Tally::default()
+        }
     }
 
     #[test]

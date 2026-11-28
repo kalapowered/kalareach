@@ -92,6 +92,7 @@ pub mod stream;
 pub mod tokens;
 pub mod volatile;
 pub mod websocket;
+pub mod window;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
