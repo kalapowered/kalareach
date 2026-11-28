@@ -808,6 +808,17 @@ impl Controller {
         use kr_protocol::hostinfo::{DoctorCheck, DoctorStatus};
 
         let Some(production) = &self.backup_production else {
+            if let Some(closed) =
+                self.route_closed_for(self.started.declared.storage.origin().is_some())
+            {
+                return closed.unreached_check(
+                    "backup-production",
+                    "This host makes its backups",
+                    "the managed storage service this host's configuration selects is not \
+                     reached, ",
+                    ", so this host makes no backup until it starts again with a setting it can use",
+                );
+            }
             return DoctorCheck::new(
                 "backup-production",
                 "This host makes its backups",

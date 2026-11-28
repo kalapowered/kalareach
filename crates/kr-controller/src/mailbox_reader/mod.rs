@@ -414,9 +414,22 @@ impl MailboxReader {
         )
     }
 
-    /// What `kr doctor` says of a host that selects no authority feed.
+    /// What `kr doctor` says of a host that reads no mailbox: one that selects no authority feed,
+    /// or one whose route is closed (`closed`, given only when the document selects a feed).
     #[must_use]
-    pub fn unconfigured_check() -> DoctorCheck {
+    pub fn unconfigured_check(
+        closed: Option<&crate::service::net::platform_proxy::Closed>,
+    ) -> DoctorCheck {
+        if let Some(closed) = closed {
+            return closed.unreached_check(
+                "mailbox-reader",
+                "This host reads its own mailbox",
+                "the mailbox this host's configuration reads through its authority feed is not \
+                 read, ",
+                ", so nothing is announced to it, and it learns no remote revocation until it \
+                 starts again with a setting it can use",
+            );
+        }
         DoctorCheck::new(
             "mailbox-reader",
             "This host reads its own mailbox",

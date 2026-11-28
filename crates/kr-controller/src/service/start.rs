@@ -983,6 +983,9 @@ impl Controller {
         // nothing a process inherited. They go through the proxy this daemon started with, the
         // endpoint's own, and nothing runs yet: settling comes before the store is reconciled,
         // and the carrier starts after it.
+        let release_matrix_closed = started.route_closed.filter(|_| {
+            crate::release_matrix::names_the_managed_relay(started.declared.relay.origin())
+        });
         let clients = Self::build_service_clients(
             &started,
             &super::clients::ClientParts {
@@ -1603,6 +1606,7 @@ impl Controller {
             relay_keeper,
             mailbox_reader,
             release_matrix,
+            release_matrix_closed,
             feed_notice_wake: Arc::new(tokio::sync::Notify::new()),
             feed_notice_task: std::sync::OnceLock::new(),
             feed_notice_attempts: tokio::sync::watch::channel(0).0,

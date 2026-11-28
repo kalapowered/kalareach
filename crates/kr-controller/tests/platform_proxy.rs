@@ -22,6 +22,7 @@ use kr_crypto::secret::SymmetricKey;
 use kr_ipc::client::LocalClient;
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::error::ErrorCode;
+use kr_protocol::hostinfo::DoctorStatus;
 use kr_protocol::hostinfo::configuration::ConfigurationDocument;
 use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{ActionId, InvitationId};
@@ -612,4 +613,255 @@ async fn fetch_error(
         .map_err(|_| "the answer did not end".to_owned())?
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// The reason a script gives, as every closed sentence of a Mac host that selected one says it.
+const PAC_REASON: &str = "a proxy auto-configuration script is set in this Mac's network \
+                          settings, which this host does not run";
+
+/// The tail of a doctor check that a closed route explains.
+fn closed_tail() -> String {
+    format!("because this host's route to its services is closed ({PAC_REASON})")
+}
+
+/// The remedy every closed form of a doctor check gives.
+const CLOSED_REMEDY: &str = "Follow the remedy of the configuration-proxy check, then run `kr \
+                             host stop`; the daemon uses what it changes from its next start.";
+
+/// What `kr doctor` says of a host that follows a script it does not run, over `document`, with
+/// the account service standing at `managed` when it is given.
+async fn the_doctor_of_a_closed_host(
+    document: &ConfigurationDocument,
+    managed: Option<&str>,
+) -> Vec<kr_protocol::hostinfo::DoctorCheck> {
+    let machine = TempHost::create();
+    write_document(&machine.environment(), document);
+    let settings = ScriptedSettings::pac();
+    let controller = kr_controller::testing::with_account_origin(
+        managed.map(str::to_owned),
+        start_following(&machine, &settings),
+    )
+    .await;
+    assert!(
+        controller.startup().route_closed.is_some() && controller.startup().unusable.is_none(),
+        "the route is closed over a document the host can use"
+    );
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let doctor: kr_protocol::hostinfo::HostDoctorResult =
+        net_support::pairing::read(&mut client, Method::HostDoctor, &())
+            .await
+            .expect("the host's diagnostics");
+    doctor.checks
+}
+
+/// The check `id` among `checks`, or a check that says it is missing.
+fn check_named<'a>(
+    checks: &'a [kr_protocol::hostinfo::DoctorCheck],
+    id: &str,
+) -> &'a kr_protocol::hostinfo::DoctorCheck {
+    checks
+        .iter()
+        .find(|check| check.id() == id)
+        .unwrap_or_else(|| panic!("the doctor has no check {id}"))
+}
+
+/// KR-REQ-10.02: every doctor check that explains a service the document selects and a closed
+/// route leaves unreached says so, with the reason; a check of a service the document does not
+/// select keeps its own sentence, and what a selection names is read from the document and not
+/// from what the closed daemon serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_route_is_the_reason_the_doctor_gives_for_a_service_it_does_not_reach() {
+    let tail = closed_tail();
+    let (storage, ..) = unreached();
+    let (feed, ..) = unreached();
+    let (mailbox, ..) = unreached();
+    let (broker, ..) = unreached();
+    let (managed, ..) = unreached();
+    let (other_relay, ..) = unreached();
+
+    // (a) Every selection, the relay at the managed origin.
+    let mut document = following();
+    document.storage.origin = Nullable::some(storage.clone());
+    document.authority.origin = Nullable::some(feed.clone());
+    document.mailbox.origin = Nullable::some(mailbox.clone());
+    document.voice.broker_origin = Nullable::some(broker.clone());
+    document.relay.origin = Nullable::some(managed.clone());
+    let checks = the_doctor_of_a_closed_host(&document, Some(&managed)).await;
+    for (id, before, after) in [
+        (
+            "managed-storage",
+            "the managed storage service this host's configuration selects is not reached, ",
+            ", so this host uploads nothing until it starts again with a setting it can use",
+        ),
+        (
+            "backup-production",
+            "the managed storage service this host's configuration selects is not reached, ",
+            ", so this host makes no backup until it starts again with a setting it can use",
+        ),
+        (
+            "relay-leases",
+            "the relay lease service this host's configuration selects is not reached, ",
+            ", so this host asks for no lease, and the leases it holds run out",
+        ),
+        (
+            "mailbox-reader",
+            "the mailbox this host's configuration reads through its authority feed is not read, ",
+            ", so nothing is announced to it, and it learns no remote revocation until it starts \
+             again with a setting it can use",
+        ),
+        (
+            "release-matrix",
+            "the release matrix this host's configuration selects is not read, ",
+            ", so it asks no tier of this build until it starts again with a setting it can use",
+        ),
+    ] {
+        let check = check_named(&checks, id);
+        assert_eq!(
+            check.detail(),
+            format!("{before}{tail}{after}"),
+            "(a) {id} says its closed form"
+        );
+        assert_eq!(check.status, DoctorStatus::Warning, "(a) {id}");
+        assert_eq!(check.remedy(), Some(CLOSED_REMEDY), "(a) {id}");
+    }
+    let feed_check = check_named(&checks, "authority-feed");
+    assert_eq!(
+        feed_check.detail(),
+        format!(
+            "the authority feed this host's configuration selects is not read, because this \
+             host's route to its services is closed ({PAC_REASON}); `kr doctor` says how to \
+             open it"
+        ),
+        "(a) the authority feed says its closed form"
+    );
+    let services = check_named(&checks, "managed-services");
+    assert!(
+        services
+            .detail()
+            .contains("relay leases: selected, not reached")
+            && services
+                .detail()
+                .contains("sync and backup: selected, not reached")
+            && services
+                .detail()
+                .contains("managed inference: selected, not reached")
+            && services.detail().contains(&format!(
+                ", {tail}. Each is optional: this host does the rest without it."
+            ))
+            && !services.detail().contains("relay leases: not configured")
+            && !services
+                .detail()
+                .contains("sync and backup: not configured")
+            && !services
+                .detail()
+                .contains("managed inference: not configured"),
+        "(a) every selected service is not reached: {}",
+        services.detail()
+    );
+    assert_eq!(
+        services.status,
+        DoctorStatus::Warning,
+        "(a) managed-services"
+    );
+
+    // (b) and (e): storage alone, and no relay.
+    let mut document = following();
+    document.storage.origin = Nullable::some(storage.clone());
+    let checks = the_doctor_of_a_closed_host(&document, None).await;
+    assert_eq!(
+        check_named(&checks, "managed-storage").detail(),
+        format!(
+            "the managed storage service this host's configuration selects is not reached, \
+             {tail}, so this host uploads nothing until it starts again with a setting it can use"
+        ),
+        "(b) storage is declared"
+    );
+    for (id, own) in [
+        ("authority-feed", "no authority feed is selected"),
+        ("mailbox-reader", "no authority feed is selected"),
+        (
+            "release-matrix",
+            "relay.origin does not name the managed service",
+        ),
+    ] {
+        assert!(
+            check_named(&checks, id).detail().contains(own),
+            "(b) {id} keeps its own sentence: {}",
+            check_named(&checks, id).detail()
+        );
+    }
+    let leases = check_named(&checks, "relay-leases");
+    assert_eq!(
+        leases.detail(),
+        format!(
+            "no relay lease service is selected, so this host asks for no lease; no device \
+             reaches this host, {tail}"
+        ),
+        "(e) no device reaches a host that is not on the network"
+    );
+    assert_eq!(leases.status, DoctorStatus::NotApplicable, "(e)");
+
+    // (c) and (d): everything but storage, the relay at an origin that is not the managed one.
+    let mut document = following();
+    document.authority.origin = Nullable::some(feed.clone());
+    document.mailbox.origin = Nullable::some(mailbox.clone());
+    document.voice.broker_origin = Nullable::some(broker);
+    document.relay.origin = Nullable::some(other_relay);
+    let checks = the_doctor_of_a_closed_host(&document, Some(&managed)).await;
+    assert!(
+        check_named(&checks, "managed-storage")
+            .detail()
+            .contains("no managed storage service is selected")
+            && check_named(&checks, "backup-production")
+                .detail()
+                .contains("no managed storage service is selected"),
+        "(c) storage is not declared, so it keeps its own sentences"
+    );
+    assert!(
+        check_named(&checks, "release-matrix")
+            .detail()
+            .contains("does not name the managed service"),
+        "(d) a relay that is not the managed one keeps the release matrix's own sentence"
+    );
+    assert!(
+        check_named(&checks, "relay-leases")
+            .detail()
+            .contains("the relay lease service this host's configuration selects is not reached"),
+        "(d) the relay is declared"
+    );
+    let services = check_named(&checks, "managed-services");
+    assert!(
+        services
+            .detail()
+            .contains("sync and backup: not configured, you can")
+            && services
+                .detail()
+                .contains("relay leases: selected, not reached"),
+        "(c) the service no selection names keeps its own words: {}",
+        services.detail()
+    );
+
+    // (f): the feed alone names a mailbox reader.
+    let mut document = following();
+    document.authority.origin = Nullable::some(feed);
+    let checks = the_doctor_of_a_closed_host(&document, None).await;
+    assert!(
+        check_named(&checks, "mailbox-reader")
+            .detail()
+            .contains("is not read, because this host's route to its services is closed"),
+        "(f) the mailbox reader is built from the feed: {}",
+        check_named(&checks, "mailbox-reader").detail()
+    );
+
+    // (g): `mailbox.origin` alone selects no reader.
+    let mut document = following();
+    document.mailbox.origin = Nullable::some(mailbox);
+    let checks = the_doctor_of_a_closed_host(&document, None).await;
+    assert!(
+        check_named(&checks, "mailbox-reader")
+            .detail()
+            .contains("no authority feed is selected"),
+        "(g) a mailbox origin alone keeps the reader's own sentence: {}",
+        check_named(&checks, "mailbox-reader").detail()
+    );
 }
