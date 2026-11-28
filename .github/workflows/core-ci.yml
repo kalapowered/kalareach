@@ -2789,28 +2789,40 @@ jobs:
   # never opens all pass those. The emulator is the Android SDK's own, started with the hardware
   # acceleration a hosted Linux runner offers.
   #
-  # No cache is saved: the repository's caches are at their limit, and a cache saved here would
-  # take the room of one every other job restores. The job's time is the cost of that, and so is
-  # every fetch from the public package servers, which answer a runner that asks too often with
-  # "too many requests". Three things make a short refusal survivable: the fetch of the Gradle
-  # distribution is tried again by its own step; Gradle is told to wait longer between the tries of
-  # each refused dependency fetch, which survives a refusal that stops within about two minutes
-  # for each fetch (a nested lookup can wait about twice that); and a build that still fails with
-  # the refusal in its output is run once more after ten minutes, with Gradle's own waits coming
-  # after that. A refusal that outlasts that fails the job as before. The fetches of the Android
-  # SDK manager, pnpm, rustup and Cargo are not covered: they keep their own defaults (see the
-  # steps).
+  # The dependencies the builds need (the build tool's Kotlin plugins, the Android Gradle plugin
+  # and the application's libraries) come from the public package servers, which answer a runner
+  # that asks too often with "too many requests", and a refusal has lasted more than an hour. So
+  # the job keeps Gradle's dependency cache, `~/.gradle/caches/modules-2`, in the Actions cache: it
+  # is restored before the first Gradle call, and a build asks a server only for what the cache
+  # lacks. A run on the default branch or a manual run saves the cache again when its builds
+  # fetched something the restored one lacked, after both builds ended well; a pull request saves
+  # nothing, since the repository's caches are at their limit and an entry that only that pull
+  # request restores would take the room of one every job restores. A miss fetches everything, as a
+  # job with no cache does, and so do the first run after the entry is gone and a dependency that
+  # was added since the entry was saved. Three more things make a short refusal survivable for what
+  # the cache lacks: the fetch of the Gradle distribution is tried again by its own step; Gradle is
+  # told to wait longer between the tries of each refused dependency fetch, which survives a
+  # refusal that stops within about two minutes for each fetch (a nested lookup can wait about
+  # twice that); and a build that still fails with the refusal in its output is run once more after
+  # ten minutes, with Gradle's own waits coming after that. A refusal that outlasts that fails the
+  # job as before. The Gradle distribution is not in the cache: it comes from another host and has
+  # its own step. The fetches of the Android SDK manager, pnpm, rustup and Cargo are not covered:
+  # they keep their own defaults (see the steps).
   #
   # Every step has a limit of its own, so that a step that hangs is ended, and the evidence upload
   # after it still has its time. A step that installs or builds has twice the longest it took in the
-  # 59 to 65 hosted runs of 16 to 24 November, all of them with no cache, since the job restores
-  # none, rounded up: the NDK, emulator and system image 5 (1.6 at most), the debug build 26 (13.0,
-  # run 45345872273) and the minified build 47 (23.2, run 44759162215); the two builds have five
-  # minutes more, 31 and 52, for the ten-minute wait before the second run that a refusal brings. That
-  # wait of ten minutes and the second run are inside those limits, not added to them (the steps
-  # say when the second run fits). The steps that only set up or read, none of which took more than
-  # 1.5 minutes, have 5, or 6 for the disk, as the other jobs' do; the evidence upload has 3, its
-  # pause 2 and its second try 3, as in the macOS jobs.
+  # 59 to 65 hosted runs of 16 to 24 November, all of them before the job kept a cache, so those
+  # times are a miss's, rounded up: the NDK, emulator and system image 5 (1.6 at most), the debug
+  # build 26 (13.0, run 45345872273) and the minified build 47 (23.2, run 44759162215); the two
+  # builds have five minutes more, 31 and 52, for the ten-minute wait before the second run that a
+  # refusal brings. That wait of ten minutes and the second run are inside those limits, not added
+  # to them (the steps say when the second run fits). The steps that only set up or read, none of
+  # which took more than 1.5 minutes, have 5, or 6 for the disk, as the other jobs' do; the
+  # evidence upload has 3, its pause 2 and its second try 3, as in the macOS jobs. The steps that
+  # restore and save Gradle's dependency cache have 5 each, as the steps that only set up (a miss
+  # or a failed save costs a cold run, so they have room), the list of the files it holds 2, and
+  # the step that stops Gradle's daemons and names the files the builds fetched 5, since Gradle
+  # cleans its home as a daemon stops.
   # The step that fetches the Gradle distribution has 12: five tries, each of which downloads one
   # file, and the waits between them, 30, 60, 90 and 120 seconds, 300 in all. The step that sets
   # Gradle's waits has 5, as the steps that only set up. The step that starts the emulator has 65:
@@ -2818,13 +2830,13 @@ jobs:
   # of 240 seconds (the install's four, seven waits and the two looks after them) and 30 for its
   # clean-up, and a run that waits that long should still reach its own error line and keep the
   # device's log; the 6.5 minutes over are for the device's creation and the library's cases, which
-  # took 4.7 minutes in all in the longest of 63 runs. All the limits add up to 226 of the job's 229
+  # took 4.7 minutes in all in the longest of 63 runs. All the limits add up to 243 of the job's 246
   # minutes, which leaves 3 for the set-up and clean-up that no step limit counts. The whole job
-  # took 42.4 minutes at most (run 45051604117).
+  # took 42.4 minutes at most (run 45051604117), before the job kept a cache.
   android-app:
     name: android-app
     runs-on: ubuntu-24.04
-    timeout-minutes: 229
+    timeout-minutes: 246
     steps:
       # The runner arrives with toolchains this project never uses; the Android SDK stays, with the
       # emulator and a system image to be added to it.
@@ -2846,8 +2858,8 @@ jobs:
         with:
           version: 11.14.0
 
-      # No package cache: the job saves none (see the job's comment), and the packages come from the
-      # registry.
+      # No package cache: the job keeps only Gradle's dependencies (see the job's comment), and the
+      # packages come from the registry.
       - name: Install Node
         timeout-minutes: 5
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -2900,6 +2912,39 @@ jobs:
       - name: Check the class check
         timeout-minutes: 5
         run: node apps/companion/scripts/android-classes-selftest.mjs
+
+      # Gradle's dependency cache: the artefacts the builds fetched and the metadata that tells
+      # Gradle it holds them, restored before the first Gradle call so that a build asks the package
+      # servers only for what the cache lacks (the job's comment says why). The restore never has an
+      # exact hit: the entry is named by what it holds (the save step below), so the restore takes
+      # the newest entry of the prefix, saved by this branch or by the default branch. A miss
+      # restores nothing and the builds fetch everything, as a job with no cache does. A restore
+      # that fails is a miss and does not fail the job.
+      - name: Restore Gradle's dependencies
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      # The files the restored cache holds, as a list that the step after the builds compares with
+      # the files it finds then, and the count and size, so that the log shows what the restore
+      # brought. An entry that holds no file is an empty list.
+      - name: List the dependency files Gradle holds
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          held="$HOME/.gradle/caches/modules-2/files-2.1"
+          list="$RUNNER_TEMP/gradle-files-before.txt"
+          if [ -d "$held" ]; then
+            (cd "$held" && find . -type f | LC_ALL=C sort) > "$list"
+          else
+            : > "$list"
+          fi
+          echo "Gradle holds $(wc -l < "$list") dependency files before the builds"
+          du -sh "$HOME/.gradle/caches/modules-2" 2> /dev/null || echo "Gradle holds no dependency cache"
 
       # The distribution the wrapper names comes from the Gradle service, a server of its own that
       # refuses a runner at times. Asking for the version fetches it and runs nothing of the build,
@@ -3032,6 +3077,7 @@ jobs:
       # files of the checkout and can write the job's environment. A local run of this text puts a
       # stand-in `sleep` first on the path to shorten and count the wait.
       - name: Build the debug application
+        id: debug-build
         timeout-minutes: 31
         run: |
           set -euo pipefail
@@ -3154,6 +3200,7 @@ jobs:
       # does not disable the repository, so a long refusal of jars can end at the limit with no
       # refusal line, and then there is no second run.
       - name: Build the minified application and read its libraries back
+        id: minified-build
         if: ${{ !cancelled() }}
         timeout-minutes: 52
         env:
@@ -3186,8 +3233,64 @@ jobs:
           echo "the second run of the build"
           build
 
-      # What a cache of this job would hold, which the job saves none of: the target directory, the
-      # registries and the package store as the disk report lists them, and Gradle's home.
+      # Gradle's daemons are stopped first, so that Gradle has closed the dependency cache and run
+      # its own cleanup (what no build has used for 30 days) before anything is read or saved from
+      # it; a stop that fails fails the step, and nothing is saved. Then the dependency files the
+      # builds fetched, that is the files that were not on the list taken before the builds: the log
+      # names them (the first sixty), so that a run that should have asked no server shows none, and
+      # the size of the cache. A run that fetched none saves nothing, since the entry restored
+      # holds all it needs. One that fetched some names the entry for the save step by the digest
+      # of the list of everything the cache now holds, so that an entry is never overwritten (the
+      # Actions cache keeps an existing key as it is) and the same content has the same name. A
+      # step that cannot read either list says so and leaves the outputs unset, which saves nothing.
+      - name: Name the dependency files the builds fetched
+        id: gradle-fetched
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: apps/companion/src-tauri/gen/android
+        run: |
+          set -euo pipefail
+          sh gradlew --stop
+          held="$HOME/.gradle/caches/modules-2/files-2.1"
+          before="$RUNNER_TEMP/gradle-files-before.txt"
+          after="$RUNNER_TEMP/gradle-files-after.txt"
+          added="$RUNNER_TEMP/gradle-files-added.txt"
+          if [ ! -f "$before" ]; then
+            echo "::error::the list of the dependency files held before the builds was not made"
+            exit 1
+          fi
+          (cd "$held" && find . -type f | LC_ALL=C sort) > "$after"
+          LC_ALL=C comm -13 "$before" "$after" > "$added"
+          count="$(wc -l < "$added")"
+          echo "the builds fetched $count dependency files that the cache did not hold"
+          head -n 60 "$added"
+          du -sh "$HOME/.gradle/caches/modules-2"
+          if [ "$count" -gt 0 ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+            echo "entry=$(sha256sum "$after" | cut -c1-32)" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The entry is saved by a run on the default branch or a manual run (a manual run's entry is
+      # visible to its own branch alone), and by no pull request: the repository's caches hold ten
+      # gigabytes in all, and an entry that only one pull request restores takes the room of one
+      # every job restores. Nothing is saved from a build that did not end well, which would put a
+      # half-resolved cache under a name that later runs trust, so both builds must have succeeded;
+      # a later step that fails, the emulator's among them, does not lose the entry. A save that
+      # fails does not fail the job: the next run fetches again and saves again.
+      - name: Save Gradle's dependencies
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.gradle-fetched.outputs.save == 'true' && steps.debug-build.outcome == 'success' && steps.minified-build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.gradle-fetched.outputs.entry }}
+
+      # What the build left: the target directory, the registries and the package store as the disk
+      # report lists them, and Gradle's home, of which the dependency cache above is the part kept.
       - name: What the build left on the disk
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -3233,7 +3336,7 @@ jobs:
   # macOS jobs, so a run holds nine hosted macOS runners at once: three of the macos job's legs, the
   # shipped-programs, PowerShell, shell-package and reference jobs, the companion's and this one.
   #
-  # As the Android job, it saves no cache, and its time is the cost of that.
+  # It saves no cache, and its time is the cost of that.
   #
   # Every step has a limit of its own, so that a step that hangs is ended, and the evidence upload
   # after it still has its time. A step that lints, builds or runs has twice the longest it took in
