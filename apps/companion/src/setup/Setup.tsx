@@ -816,7 +816,7 @@ function IdentityStep({
                 </dd>
               </div>
             ) : null}
-            {identity.helper.status === 'named' ? (
+            {filed && identity.helper.status === 'named' ? (
               <div>
                 <dt>Worker identity</dt>
                 <dd data-testid="setup-helper-stable">
@@ -828,7 +828,7 @@ function IdentityStep({
           {identity.helper.note && filed && !identity.helper.stable && identity.helper.program ? (
             <Banner
               tone="warning"
-              title="Grants given to the worker would have to be given again"
+              title="Worker identity could not be confirmed"
               detail={identity.helper.note}
             />
           ) : identity.helper.note ? (
