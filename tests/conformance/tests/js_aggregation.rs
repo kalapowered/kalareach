@@ -599,6 +599,26 @@ fn a_report_of_a_step_that_does_not_cover_the_file_adds_no_run() {
     let record = &document.identifiers[ROW].tests[0];
     assert_eq!(record.outcome, Outcome::Passed, "{record:?}");
     assert_eq!(steps_of(&document), [vec![1]]);
+    // The second step reported a failed case for a file its `covers` do not match: the case is
+    // keyed, so no failure is left outside, and the step's exit status is 0, so the result says the
+    // two disagree, one problem for the case, and the run does not pass.
+    assert_eq!(document.problems.len(), 1, "{:?}", document.problems);
+    let problem = &document.problems[0];
+    assert!(
+        problem.contains("step 2") && problem.contains(FILE) && problem.contains("`covers`"),
+        "{problem}"
+    );
+    assert!(!document.passed());
+    // The same first step alone reports nothing outside its `covers`.
+    let alone = assembled(
+        &[(3, "t")],
+        &[ran(
+            covering(&["apps/companion/src/**"]),
+            report_of(vec![case(3, "t", Passed)]),
+        )],
+    );
+    assert!(alone.problems.is_empty(), "{:?}", alone.problems);
+    assert!(alone.passed());
 }
 
 fn reasons(document: &Document) -> Vec<String> {

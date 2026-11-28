@@ -713,7 +713,9 @@ optional. `config` is the configuration file the step runs with, relative to the
 lists patterns, relative to the repository, for the files whose tests that configuration runs (`*`
 stands for one path component and `**` for any number); a step that names none covers its package's
 directory. A package that Vitest runs under two configurations has a step for each, and a test belongs
-to every step whose `covers` match its file.
+to every step whose `covers` match its file. A step whose report holds a case for a file that none of
+its `covers` match is a problem of the result, one for each such case, and the run fails: the step's
+`covers` and its configuration disagree.
 
 The report reads a step's output as Vitest's JSON report, which needs `--includeTaskLocation`, so
 each test has its file, the line its call starts on and its titles as the run gave them. A test's

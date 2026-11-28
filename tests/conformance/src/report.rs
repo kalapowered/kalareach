@@ -839,6 +839,7 @@ pub fn assemble(
     problems.extend(unowned_lane_cases(options, map, executed));
     let resolver = Resolver::new(options, groups, map, executed, &known);
     problems.extend(resolver.ran_without_cover());
+    problems.extend(resolver.reported_outside_cover());
     // The identifiers of each test that recorded a known difference.
     let mut recorded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut identifiers = BTreeMap::new();
@@ -1633,6 +1634,35 @@ impl<'a> Resolver<'a> {
                 )
             })
             .collect()
+    }
+
+    /// The cases that a Vitest step reported for a file that none of its `covers` patterns match,
+    /// each as a problem of the result: the step's `covers` and its tool's configuration disagree,
+    /// and a test of such a file would read as not run, or, when it failed, count nowhere.
+    fn reported_outside_cover(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        for (index, done) in self.executed.iter().enumerate() {
+            let plan::Reading::Vitest { covers, .. } = &done.step.reading else {
+                continue;
+            };
+            for case in done.js.iter().flat_map(|report| &report.cases) {
+                if !covers
+                    .iter()
+                    .any(|pattern| plan::matches(pattern, &case.file))
+                {
+                    found.push(format!(
+                        "step {} reported the test {} > {} at line {}, but no `covers` pattern \
+                         of the step matches its file: the step's `covers` and its tool's \
+                         configuration disagree",
+                        index + 1,
+                        case.file,
+                        case.titles.join(" > "),
+                        case.line
+                    ));
+                }
+            }
+        }
+        found
     }
 
     /// What `target` reads when no step of the selection covers it: the workspace holds no step of
