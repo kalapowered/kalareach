@@ -4780,10 +4780,12 @@ mod tests {
             failures: Arc::default(),
         };
 
-        store
-            .remove(kr_ipc::new_uuid())
-            .expect("nothing is left behind");
+        let removed = store.remove(kr_ipc::new_uuid());
 
+        assert!(
+            removed.is_ok(),
+            "nothing is left behind, so the removal answers no error: {removed:?}"
+        );
         assert_eq!(
             store.failures.load(Ordering::Acquire),
             0,
