@@ -90,6 +90,10 @@ clap = { version = "=4.6.7", features = ["derive"] }
 # refuse replacing a document whose protection this host cannot carry across, and to refuse a
 # directory that an access entry lets another account into, rather than to grant anything.
 exacl = { version = "=0.13.0", default-features = false }
+# Reads the proxy this Mac's network settings name, which no other crate of the build reads: the
+# system configuration store holds the HTTPS proxy, the SOCKS and script settings, and the list of
+# addresses that bypass it.
+system-configuration = "=0.8.0"
 # The byte buffers the update client's transport streams carry, which the host's own transport of
 # the bundled generation fills as the network transport does.
 bytes = "=1.12.1"
