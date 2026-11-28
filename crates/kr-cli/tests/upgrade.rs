@@ -6941,22 +6941,59 @@ fn the_seeded_archive() -> kr_protocol::ids::ArchiveId {
     kr_protocol::ids::ArchiveId::new(Uuid::from_bytes([0x11; 16]))
 }
 
-/// Makes the backup store beside `state` hold one generation whose production was cancelled after
-/// the storage service acknowledged its ciphertext and before a descriptor was published, and
-/// returns the identifier of every object of that generation. The daemon of the host is stopped
-/// while this runs.
-fn seed_a_generation_cancelled_with_ciphertext_at_the_service(state: &Path) -> Vec<String> {
+/// The keys the daemon of `host` signs and sends its generations with: its backup writer and the
+/// stored-envelope key of its device keys. Each is made here the way the daemon makes it when it
+/// has not yet, and the daemon loads the same one afterwards.
+fn the_daemons_backup_keys(
+    host: &Host,
+) -> (
+    kr_crypto::keys::AuthorisationKeyPair,
+    kr_crypto::keys::StoredEnvelopeKeyPair,
+) {
+    use kr_crypto::keys::DeviceKeys;
+    use kr_crypto::store::{
+        load_device_keys, load_or_create_backup_writer, open_store_in, store_device_keys,
+    };
+
+    let store = open_store_in(&host.tree.environment().secrets_dir()).expect("the secret store");
+    let scope = kr_controller::service::net::device_key_scope(host.tree.environment_id());
+    let writer = load_or_create_backup_writer(store.store.as_ref(), &scope)
+        .expect("the daemon's writer key");
+    let keys = load_device_keys(store.store.as_ref(), &scope)
+        .expect("the device keys read")
+        .unwrap_or_else(|| {
+            let keys = DeviceKeys::generate().expect("device keys");
+            store_device_keys(store.store.as_ref(), &scope, &keys)
+                .expect("the device keys are kept");
+            keys
+        });
+    (writer, keys.stored_envelope)
+}
+
+/// Makes the backup store beside the daemon's state hold the owner's setup for the account `mark`
+/// names at the service at `origin`, and one generation of that setup's archive whose production
+/// was cancelled after the storage service acknowledged its ciphertext and before a descriptor was
+/// published. Returns the identifier of every object of that generation. The daemon of the host is
+/// stopped while this runs.
+fn seed_a_generation_cancelled_with_ciphertext_at_the_service(
+    host: &Host,
+    origin: &str,
+    mark: kr_client::services::AccountMark,
+) -> Vec<String> {
     use kr_controller::backup::BackupService;
+    use kr_controller::backup::store::SetupRecord;
     use kr_crypto::backup::{
         ArchivePlan, ArchiveRecipients, CollectionKind, KeyRotation, ObjectSource, seal_archive,
         stage_object,
     };
-    use kr_crypto::keys::{AuthorisationKeyPair, StoredEnvelopeKeyPair};
+    use kr_crypto::keys::StoredEnvelopeKeyPair;
     use kr_protocol::ids::{BackupGeneration, BackupObjectId, DeviceId};
     use kr_protocol::scalars::TimestampMs;
+    use kr_protocol::service::GatewayOrigin;
 
-    let writer = AuthorisationKeyPair::generate().expect("a writer key");
-    let sender = StoredEnvelopeKeyPair::generate().expect("a producer key");
+    let environment = host.tree.environment();
+    let state = environment.state_dir();
+    let (writer, sender) = the_daemons_backup_keys(host);
     let device = StoredEnvelopeKeyPair::generate().expect("a device key");
     let objects = [stage_object(
         &ObjectSource {
@@ -6987,6 +7024,28 @@ fn seed_a_generation_cancelled_with_ciphertext_at_the_service(state: &Path) -> V
     service
         .reconcile(TimestampMs::new(4_000))
         .expect("the startup reconciliation");
+    // The setup first, so that the generation admitted below is counted in it and the daemon's own
+    // next generation is numbered after it.
+    service
+        .commit_setup(
+            &SetupRecord {
+                archive_id: the_seeded_archive(),
+                origin: GatewayOrigin::new(origin)
+                    .expect("the service's origin")
+                    .as_str()
+                    .to_owned(),
+                account_mark: mark.to_bytes(),
+                recovery_public_key: *device.public(),
+                kit_fingerprint: kr_client::recovery::kit_fingerprint(device.public()),
+                writer_key_id: writer.key_id(),
+                producer_key_id: sender.key_id(),
+                enabled_at_ms: TimestampMs::new(1_000),
+            },
+            false,
+            TimestampMs::new(1_000),
+            &|write| write(),
+        )
+        .expect("the setup is written");
     service
         .enrol_writer(writer.key_id(), the_seeded_archive(), TimestampMs::new(1))
         .expect("the writer is enrolled");
@@ -7012,7 +7071,11 @@ fn seed_a_generation_cancelled_with_ciphertext_at_the_service(state: &Path) -> V
 
 /// Writes the configuration document that selects the storage service at `origin`, and keeps a
 /// sign-in for it in the host's own secrets directory, as a finished browser sign-in leaves one.
-async fn select_the_storage_service_at(host: &Host, origin: &str) {
+/// Returns the mark of the account that sign-in is for.
+async fn select_the_storage_service_at(
+    host: &Host,
+    origin: &str,
+) -> kr_client::services::AccountMark {
     use kr_client::services::account::{AccountToken, IssuedGrant, RefreshToken};
     use kr_controller::account::{HostAccount, Service};
     use kr_controller::config::Outbound;
@@ -7056,6 +7119,13 @@ async fn select_the_storage_service_at(host: &Host, origin: &str) {
             subject: "account-1".to_owned(),
         })
         .await;
+    account
+        .mark_at(
+            GatewayOrigin::new(origin)
+                .expect("the service's origin")
+                .as_str(),
+        )
+        .expect("the sign-in names an account")
 }
 
 /// The rows of one table of the backup store beside the daemon's state.
@@ -7082,12 +7152,29 @@ fn backup_store_version_of(host: &Host) -> i64 {
     .expect("reads the backup store's version")
 }
 
+/// What a daemon of this release answered when a person asked it to delete a generation that was
+/// cancelled with its ciphertext at a storage service.
+struct Asked {
+    updated: Updated,
+    served: kr_service_stand_in::Served,
+    /// The identifier of every object the generation held.
+    objects: Vec<String>,
+    /// Whether privacy mode listed the generation as one the person can have deleted.
+    deletable: bool,
+    /// The kind privacy mode listed the generation under.
+    kind: String,
+    /// The daemon's answer to the request to delete it.
+    answer: Result<
+        kr_protocol::privacy::PrivacyRetainedDeleteResult,
+        kr_protocol::error::ProtocolError,
+    >,
+}
+
 /// A host on the release before, updated to this release, whose store holds a generation that was
 /// cancelled with its ciphertext at a storage service (a stand-in the case serves), and whose
-/// daemon of this release has asked the service to delete that generation and has been told that
-/// every object is deleted. Returns the host, the stand-in and the objects the generation held.
-async fn an_updated_host_that_deleted_a_cancelled_generation()
--> (Updated, kr_service_stand_in::Served, Vec<String>) {
+/// daemon of this release a person has asked to delete that generation. The cases say what they
+/// make of the answer.
+async fn an_updated_host_that_asked_to_delete_a_cancelled_generation() -> Asked {
     use kr_protocol::privacy::{
         PrivacyReport, PrivacyRetainedDeleteParams, PrivacyRetainedDeleteResult,
         PrivacyStatusParams,
@@ -7099,9 +7186,12 @@ async fn an_updated_host_that_deleted_a_cancelled_generation()
         updated.host.stop_the_daemon().await,
         "the daemon of this release stops while the store is written"
     );
-    let environment = updated.host.tree.environment();
-    let objects =
-        seed_a_generation_cancelled_with_ciphertext_at_the_service(environment.state_dir());
+    let mark = select_the_storage_service_at(&updated.host, served.origin()).await;
+    let objects = seed_a_generation_cancelled_with_ciphertext_at_the_service(
+        &updated.host,
+        served.origin(),
+        mark,
+    );
     assert!(!objects.is_empty(), "the generation holds objects");
     for object in &objects {
         served.web().put_object(
@@ -7111,7 +7201,6 @@ async fn an_updated_host_that_deleted_a_cancelled_generation()
             b"ciphertext".to_vec(),
         );
     }
-    select_the_storage_service_at(&updated.host, served.origin()).await;
     let controller = updated.host.store.stable(Program::Controller);
     updated.host.start_daemon(&controller).await;
 
@@ -7137,11 +7226,8 @@ async fn an_updated_host_that_deleted_a_cancelled_generation()
         .iter()
         .find(|copy| copy.reference == reference)
         .unwrap_or_else(|| panic!("{reference} is listed: {:?}", report.exported));
-    assert!(
-        copy.deletable,
-        "a generation cancelled with its ciphertext at the service is listed as deletable: {copy:?}"
-    );
-    let result: PrivacyRetainedDeleteResult = client
+    let (deletable, kind) = (copy.deletable, copy.kind.clone());
+    let answer: Result<PrivacyRetainedDeleteResult, _> = client
         .mutate(
             Method::PrivacyRetainedDelete,
             ActionId::new(kr_ipc::new_uuid()),
@@ -7150,14 +7236,15 @@ async fn an_updated_host_that_deleted_a_cancelled_generation()
         )
         .await
         .expect("the call reaches the daemon")
-        .expect("the daemon asks the deletion")
-        .to_typed()
-        .expect("this release reads the result");
-    assert!(
-        result.deleted,
-        "the service confirmed every object: {result:?}"
-    );
-    (updated, served, objects)
+        .map(|value| value.to_typed().expect("this release reads the result"));
+    Asked {
+        updated,
+        served,
+        objects,
+        deletable,
+        kind,
+        answer,
+    }
 }
 
 /// KR-REQ-24.29, KR-ACC-033: the daemon of this release asks the storage service to delete the
@@ -7169,14 +7256,32 @@ async fn an_updated_host_that_deleted_a_cancelled_generation()
 #[ignore = "runs once this build writes version 9"]
 async fn the_daemon_of_this_release_deletes_a_cancelled_generation_a_service_holds_only_ciphertext_of()
  {
-    let (updated, served, objects) = an_updated_host_that_deleted_a_cancelled_generation().await;
+    let asked = an_updated_host_that_asked_to_delete_a_cancelled_generation().await;
+    assert!(
+        asked.deletable,
+        "a generation cancelled with its ciphertext at the service is listed as deletable: {}",
+        asked.kind
+    );
+    let Ok(result) = &asked.answer else {
+        panic!("the daemon asks the deletion: {:?}", asked.answer);
+    };
+    assert!(
+        result.deleted,
+        "the service confirmed every object: {result:?}"
+    );
+    let Asked {
+        updated,
+        served,
+        objects,
+        ..
+    } = &asked;
     let host = &updated.host;
     assert_eq!(
         served.web().requests_to("/api/storage/object/delete"),
         objects.len(),
         "the daemon asked the service to delete each object once"
     );
-    for object in &objects {
+    for object in objects {
         assert_eq!(
             served
                 .web()
@@ -7205,7 +7310,10 @@ async fn the_daemon_of_this_release_deletes_a_cancelled_generation_a_service_hol
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs once the release before this one reads the backup store at schema version 9"]
 async fn the_release_before_starts_over_the_backup_store_this_release_wrote_at_version_9() {
-    let (updated, _served, objects) = an_updated_host_that_deleted_a_cancelled_generation().await;
+    let asked = an_updated_host_that_asked_to_delete_a_cancelled_generation().await;
+    let Asked {
+        updated, objects, ..
+    } = &asked;
     let host = &updated.host;
     let deletions = i64::try_from(objects.len()).expect("a small count");
     assert_eq!(backup_store_rows(host, "releases"), deletions);
