@@ -385,6 +385,115 @@ fn two_titles_at_one_line_pair_normally_and_two_keys_for_one_test_make_one_recor
     );
 }
 
+/// The outcome and the flag of each test of the identifier, in its order.
+fn outcomes_and_flags(document: &Document) -> Vec<(Outcome, bool)> {
+    document.identifiers[ROW]
+        .tests
+        .iter()
+        .map(|test| (test.outcome.clone(), test.flaky))
+        .collect()
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: two
+/// tests of one file that hold equal titles at two lines are two tests, reported or not: neither
+/// takes the other's outcome, flag or place in the counts.
+#[test]
+fn equal_titles_at_two_lines_are_two_records_with_their_own_outcomes_and_flags() {
+    use js::Outcome::{Failed, Passed};
+    let mut first = case(3, "same", Passed);
+    first.flaky = true;
+    let second = case(9, "same", Failed);
+    let places = [(3, "same"), (9, "same")];
+    let document = assembled(
+        &places,
+        &[ran(companion_step(), report_of(vec![first, second]))],
+    );
+    let identifier = &document.identifiers[ROW];
+    assert_eq!(
+        outcomes_and_flags(&document),
+        [(Outcome::Passed, true), (Outcome::Failed, false)],
+        "{identifier:?}"
+    );
+    let counts = &identifier.counts;
+    assert_eq!((counts.passed, counts.failed, counts.flaky), (1, 1, 1));
+    assert_eq!(document.summary.tests.failed, 1);
+    // Two tests that no report holds are two records too.
+    let unreported = assembled(
+        &places,
+        &[ran(
+            companion_step(),
+            report_of(vec![case(5, "other", Passed)]),
+        )],
+    );
+    assert_eq!(unreported.identifiers[ROW].tests.len(), 2);
+    assert_eq!(unreported.identifiers[ROW].counts.not_run, 2);
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// that two projects run under one title is a test for each project, and each record's name says the
+/// project.
+#[test]
+fn one_title_run_by_two_projects_is_two_records_each_naming_its_project() {
+    use js::Outcome::{Failed, Passed};
+    let mut chromium = case(3, "same", Passed);
+    chromium.project = Some("chromium".to_owned());
+    chromium.flaky = true;
+    let mut firefox = case(3, "same", Failed);
+    firefox.project = Some("firefox".to_owned());
+    let document = assembled(
+        &[(3, "same")],
+        &[ran(companion_step(), report_of(vec![chromium, firefox]))],
+    );
+    let identifier = &document.identifiers[ROW];
+    assert_eq!(
+        outcomes_and_flags(&document),
+        [(Outcome::Passed, true), (Outcome::Failed, false)],
+        "{identifier:?}"
+    );
+    assert!(identifier.tests[0].test.ends_with("(project chromium)"));
+    assert!(identifier.tests[1].test.ends_with("(project firefox)"));
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: three
+/// steps whose rows of one title carry the tokens `[a, b]`, `[b, c]` and `[c, a]` give three tests,
+/// each with the two runs that carry its token, its own outcome and its own flag.
+#[test]
+fn rows_whose_tokens_overlap_across_three_steps_stay_three_tests() {
+    use js::Outcome::{Failed, Passed};
+    let row = |token: &str, outcome: js::Outcome, flaky: bool| {
+        let mut row = case(3, "row", outcome);
+        row.identity = Some(token.to_owned());
+        row.flaky = flaky;
+        row
+    };
+    let (a, b, c) = (
+        || row("a", Passed, false),
+        || row("b", Failed, false),
+        || row("c", Passed, true),
+    );
+    let document = assembled(
+        &[(3, "row")],
+        &[
+            ran(companion_step(), report_of(vec![a(), b()])),
+            second(report_of(vec![b(), c()])),
+            second(report_of(vec![c(), a()])),
+        ],
+    );
+    let identifier = &document.identifiers[ROW];
+    assert_eq!(steps_of(&document), [vec![1, 3], vec![1, 2], vec![2, 3]]);
+    assert_eq!(
+        outcomes_and_flags(&document),
+        [
+            (Outcome::Passed, false),
+            (Outcome::Failed, false),
+            (Outcome::Passed, true)
+        ],
+        "{identifier:?}"
+    );
+    let counts = &identifier.counts;
+    assert_eq!((counts.passed, counts.failed, counts.flaky), (2, 1, 1));
+}
+
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: only a
 /// step whose `covers` match a test's file reads for it, so a report of another configuration that
 /// names the same file adds no run.

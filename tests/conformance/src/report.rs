@@ -101,9 +101,34 @@ pub struct RunRecord {
     pub flaky: bool,
 }
 
+/// What makes a record one test, apart from the name it is shown under: two tests can share a
+/// name and stay two records, and a test that two keys reach is one record.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Identity {
+    /// A test that its name alone tells: a Rust test, or the part of a file of a phone lane.
+    Named(String),
+    /// A test of a TypeScript file.
+    Script {
+        /// The file.
+        file: String,
+        /// The line its call starts on.
+        line: usize,
+        /// The project that ran it, where the tool names one.
+        project: Option<String>,
+        /// The titles the run gave it, or the title of the key that no report held.
+        titles: Vec<String>,
+        /// Among the rows of that place that the reports gave, the step of the first row of this
+        /// test and its place among that step's rows with this key; none for a test no report held.
+        row: Option<(usize, usize)>,
+    },
+}
+
 /// One keyed test of one identifier.
 #[derive(Clone, Debug, Serialize)]
 pub struct TestRecord {
+    /// What tells this record from another that carries the same name.
+    #[serde(skip)]
+    pub identity: Identity,
     /// How the test is named: its package, target and name, or its file and title.
     pub test: String,
     /// Where the key is written.
@@ -830,7 +855,7 @@ pub fn assemble(
         for (place, key) in map.keys.get(&identifier).into_iter().flatten() {
             for mut record in resolver.resolve(place, key) {
                 if (options.selection.is_none() || resolver.selected(place))
-                    && seen.insert(record.test.clone())
+                    && seen.insert(record.identity.clone())
                 {
                     record.flaky = record.runs.iter().any(|run| run.flaky);
                     tests.push(record);
@@ -1191,6 +1216,7 @@ impl<'a> Resolver<'a> {
                       reason: Option<String>,
                       runs: Vec<RunRecord>,
                       command: Option<String>| TestRecord {
+            identity: Identity::Named(test.clone()),
             test,
             source: key.source.clone(),
             keyed_by: key.binding,
@@ -1382,6 +1408,7 @@ impl<'a> Resolver<'a> {
     fn rust(&self, target: &TargetId, name: &str, key: &map::Key) -> TestRecord {
         if !run::has_harness(&self.map.packages, target) {
             return TestRecord {
+                identity: Identity::Named(format!("{target} {name}")),
                 test: format!("{target} {name}"),
                 source: key.source.clone(),
                 keyed_by: key.binding,
@@ -1530,6 +1557,7 @@ impl<'a> Resolver<'a> {
             outcome = Outcome::KnownDifference;
         }
         TestRecord {
+            identity: Identity::Named(format!("{target} {name}")),
             test: format!("{target} {name}"),
             source: key.source.clone(),
             keyed_by: key.binding,
@@ -1780,6 +1808,14 @@ impl<'a> Resolver<'a> {
                       reason: Option<String>,
                       runs: Vec<RunRecord>,
                       command: Option<String>| TestRecord {
+            // A test that no report holds is told by the place the key names.
+            identity: Identity::Script {
+                file: file.to_owned(),
+                line,
+                project: None,
+                titles: vec![title.to_owned()],
+                row: None,
+            },
             test,
             source: key.source.clone(),
             keyed_by: key.binding,
@@ -1896,10 +1932,11 @@ impl<'a> Resolver<'a> {
             let reporting = reproducing(&runs).map_or(first.step, |run| run.step - 1);
             let config = configuration(&self.executed[reporting]);
             let (outcome, reason) = combine(&runs).unwrap_or((Outcome::NotRun, None));
-            records.push(record(
+            let mut test = record(
                 case_name(
                     file,
                     &first.case.titles,
+                    first.case.project.as_deref(),
                     (first.n > 1).then_some((first.k, first.n)),
                     unpaired.then_some(first.step + 1),
                 ),
@@ -1907,7 +1944,15 @@ impl<'a> Resolver<'a> {
                 reason,
                 runs,
                 Some(command(config.as_deref(), pattern)),
-            ));
+            );
+            test.identity = Identity::Script {
+                file: file.to_owned(),
+                line,
+                project: first.case.project.clone(),
+                titles: first.case.titles.clone(),
+                row: Some((first.step, first.k)),
+            };
+            records.push(test);
         }
         records
     }
@@ -2128,17 +2173,22 @@ fn pair_rows<'c>(reported: &[(usize, Vec<&'c js::Case>)]) -> Vec<Vec<Row<'c>>> {
     tests
 }
 
-/// The name of one test a run reported at one place: the file and the titles the run gave it. Rows
-/// of one table can share a title; each is a test of its own, told apart by its place among the rows
-/// with that title, and by its step when two steps report rows that do not pair. The command that
-/// selects the title runs them all.
+/// The name of one test a run reported at one place: the file and the titles the run gave it. A
+/// test that more than one project runs names its project. Rows of one table can share a title; each
+/// is a test of its own, told apart by its place among the rows with that title, and by its step when
+/// two steps report rows that do not pair. The command that selects the title runs them all. A name
+/// is what a reader sees, and does not tell tests apart: [`Identity`] does.
 fn case_name(
     file: &str,
     titles: &[String],
+    project: Option<&str>,
     row: Option<(usize, usize)>,
     step: Option<usize>,
 ) -> String {
     let mut told_apart = Vec::new();
+    if let Some(project) = project {
+        told_apart.push(format!("project {project}"));
+    }
     if let Some((row, rows)) = row {
         told_apart.push(format!("row {row} of the {rows} with this title"));
     }
@@ -2542,16 +2592,26 @@ mod tests {
         let titles = |title: &str| vec!["relay".to_owned(), title.to_owned()];
         assert_eq!(
             [
-                case_name("t.test.ts", &titles("sends"), Some((1, 2)), None),
-                case_name("t.test.ts", &titles("sends"), Some((2, 2)), None),
-                case_name("t.test.ts", &titles("stops"), None, None),
-                case_name("t.test.ts", &titles("sends"), Some((1, 2)), Some(3)),
+                case_name("t.test.ts", &titles("sends"), None, Some((1, 2)), None),
+                case_name("t.test.ts", &titles("sends"), None, Some((2, 2)), None),
+                case_name("t.test.ts", &titles("stops"), None, None, None),
+                case_name("t.test.ts", &titles("sends"), None, Some((1, 2)), Some(3)),
+                case_name("t.test.ts", &titles("stops"), Some("webkit"), None, None),
+                case_name(
+                    "t.test.ts",
+                    &titles("sends"),
+                    Some("webkit"),
+                    Some((1, 2)),
+                    Some(3)
+                ),
             ],
             [
                 "t.test.ts relay > sends (row 1 of the 2 with this title)",
                 "t.test.ts relay > sends (row 2 of the 2 with this title)",
                 "t.test.ts relay > stops",
                 "t.test.ts relay > sends (row 1 of the 2 with this title, step 3)",
+                "t.test.ts relay > stops (project webkit)",
+                "t.test.ts relay > sends (project webkit, row 1 of the 2 with this title, step 3)",
             ]
         );
     }
