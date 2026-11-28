@@ -763,6 +763,8 @@ pub enum Runtime {
     /// restore with a position. The worker's lane is told the same by the case, since both read the
     /// shipped gate otherwise.
     WriterOpen,
+    /// The third protocol only, as a host built before the fourth is.
+    ThreeOnly,
 }
 
 /// A pipe between this process and the plugin host, through which a case reaches the host.
@@ -962,6 +964,7 @@ pub async fn hosted_in(
     match runtime {
         Runtime::Shipped => {}
         Runtime::WriterOpen => host_arguments.push("--writer-open".to_owned()),
+        Runtime::ThreeOnly => host_arguments.push("--three-only".to_owned()),
     }
     let host_program = tree
         .root()
@@ -983,7 +986,7 @@ pub async fn hosted_in(
             .unwrap_or_default();
         panic!(
             "this world starts the plugin host with {host_arguments:?}, which the one at {} would \
-             not take: {said}. A host with its epoch held or its writer open is built with `cargo build -p \
+             not take: {said}. A host with its epoch held, its writer open or only the third protocol is built with `cargo build -p \
              kr-plugin-host --features testing`, which a workspace test run does itself",
             host_source.display()
         );

@@ -2793,3 +2793,330 @@ async fn kr_req_24_24_a_component_restored_twice_is_given_each_event_once_and_in
     );
     assert_eq!(account.binds, 1, "{account:?}");
 }
+
+/// Starts a world whose runtime has its writer open, sends the frames given and waits until the
+/// component of binding 1 has observed them and the lane holds a state that covers them.
+async fn with_a_state_held(specs: Vec<Spec>, frames: &[serde_json::Value]) -> Option<Observing> {
+    let world = Observing::start(Options {
+        runtime: Runtime::WriterOpen,
+        ..Options::with(specs)
+    })
+    .await?;
+    world.until_ready(1).await;
+    assert!(
+        world.broker().observation().is_capturing(),
+        "the session speaks the fourth protocol to a host whose writer is open: it replays"
+    );
+    for frame in frames {
+        world.send(frame);
+    }
+    let wanted = frames.len() as u64;
+    world
+        .until_account(1, "the component to have observed the frames", |account| {
+            account.observes >= wanted
+        })
+        .await;
+    until_a_state_covers_the_window(&world, 1).await;
+    Some(world)
+}
+
+/// KR-REQ-24.24: a replay that ends before the runtime has confirmed it leaves the binding a fresh
+/// component that is given what the broker holds and nothing of what was replayed.
+///
+/// A state of the component is held that covers two notifications and a request, and the runtime is
+/// lost. Two more notifications arrive while it is away. The restored component is given the first
+/// of them, and privacy mode begins and ends while it is. The replay ends at its next hand-over:
+/// the component is unbound, registered again with no state, and given the pending request alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_replay_that_ends_early_leaves_a_fresh_component_given_the_baseline_alone() {
+    let Some(world) = with_a_state_held(
+        vec![Spec::semantic_only(1), Spec::interpreter(2)],
+        &[notification("one"), notification("two"), request(7)],
+    )
+    .await
+    else {
+        return;
+    };
+    until_recorded(&world, 7).await;
+    let lane = world.broker().observation();
+    let mut authority = world
+        .hosted
+        .daemon_connection(ControllerConnectionRole::Authority)
+        .await;
+
+    lose_the_runtime(&world).await;
+    world.send(&notification("three"));
+    world.send(&notification("four"));
+    let stop = lane.pause_at(Pause::ReplayGiven(1));
+    world.let_the_compiles_go();
+    until("the replay to have given its first event", || async {
+        stop.parked().then_some(())
+    })
+    .await;
+
+    // The fence waits for what the pump holds in flight, so the pump is let go once privacy mode
+    // stands in the lane.
+    let release = async {
+        until("privacy mode to stand in the lane", || async {
+            lane.is_private().then_some(())
+        })
+        .await;
+        stop.release();
+    };
+    tokio::join!(world.tell_privacy(&mut authority, 1, true), release);
+    world.tell_privacy(&mut authority, 2, false).await;
+
+    until_started_again(&world, 1).await;
+    let account = world.account(1).await.expect("the component answers");
+    assert_eq!(
+        account.restores, 0,
+        "nothing of the state that was restored is left: {account:?}"
+    );
+    assert_eq!(account.binds, 1, "{account:?}");
+    assert_eq!(
+        account.requests,
+        ["7"],
+        "the pending request, which the broker holds: {account:?}"
+    );
+    assert_eq!(
+        account.observes, 1,
+        "the baseline alone: neither the state, nor the notifications that were replayed: {account:?}"
+    );
+}
+
+/// KR-REQ-24.24: a state held for a component is restored only into the execution it was taken
+/// from. The instance moves to another conversation while the runtime is away, which is another
+/// source; the component starts again with no state, as it did before replays existed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_state_taken_from_another_execution_of_the_source_is_not_restored() {
+    let Some(world) = with_a_state_held(
+        vec![Spec::semantic_only(1)],
+        &[notification("one"), notification("two")],
+    )
+    .await
+    else {
+        return;
+    };
+
+    lose_the_runtime(&world).await;
+    world
+        .broker()
+        .advance_binding(
+            instance(),
+            Some(kr_protocol::ids::AgentThreadId::new("thread-5").expect("a thread")),
+            kr_protocol::scalars::TimestampMs::new(5),
+        )
+        .expect("the instance moves to a conversation");
+    world.let_the_compiles_go();
+    until_started_again(&world, 1).await;
+
+    let account = world.account(1).await.expect("the component answers");
+    assert_eq!(account.restores, 0, "{account:?}");
+    assert_eq!(account.binds, 1, "{account:?}");
+    assert_eq!(account.observes, 0, "{account:?}");
+    let reason = world.reason(1);
+    assert!(
+        reason.contains("with no state or history from before the loss"),
+        "{reason}"
+    );
+    assert!(!reason.contains("restored from a checkpoint"), "{reason}");
+}
+
+/// KR-REQ-24.24: events that arrive while a replay runs fill the window past what it holds, and the
+/// replay ends where the window no longer holds what the component was owed.
+///
+/// A state is held that covers one notification, the runtime is lost and two more arrive while it is
+/// away. The restored component is given the first of them, and seventy more arrive before the pump
+/// goes on, more than the window holds. The replay ends when the pump next looks for what to send;
+/// the component starts again with no state, and the words say the replay was cut short.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_replay_the_window_cannot_keep_up_with_ends_and_the_component_starts_again()
+{
+    let Some(world) = with_a_state_held(vec![Spec::semantic_only(1)], &[notification("one")]).await
+    else {
+        return;
+    };
+    let lane = world.broker().observation();
+
+    lose_the_runtime(&world).await;
+    world.send(&notification("two"));
+    world.send(&notification("three"));
+    let stop = lane.pause_at(Pause::ReplayGiven(1));
+    world.let_the_compiles_go();
+    until("the replay to have given its first event", || async {
+        stop.parked().then_some(())
+    })
+    .await;
+    for number in 0..70 {
+        world
+            .send_and_wait_for_the_terminal(&notification(&format!("load-{number}")))
+            .await;
+    }
+    stop.release();
+
+    world
+        .until_reason(
+            1,
+            "the replay was cut short because events arrived faster than they could be sent",
+        )
+        .await;
+    until_started_again(&world, 1).await;
+    let account = world.account(1).await.expect("the component answers");
+    assert_eq!(account.restores, 0, "{account:?}");
+    assert_eq!(account.binds, 1, "{account:?}");
+}
+
+/// KR-REQ-24.24: the wait for the runtime's report that a replay was observed is bounded. A runtime
+/// whose reports never arrive leaves the replay unproved, and past the bound the replay ends, the
+/// component starts again with no state, and the words say the runtime did not confirm it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_replay_the_runtime_does_not_confirm_ends_at_its_bound() {
+    let Some(world) = with_a_state_held(
+        vec![Spec::semantic_only(1)],
+        &[notification("one"), notification("two")],
+    )
+    .await
+    else {
+        return;
+    };
+    let lane = world.broker().observation();
+    lane.set_reports_dropped_for_tests(true);
+
+    lose_the_runtime(&world).await;
+    world.send(&notification("three"));
+    world.let_the_compiles_go();
+    let reason = world
+        .until_reason(
+            1,
+            "the runtime did not confirm that the replay was observed",
+        )
+        .await;
+    assert!(
+        !reason.contains("the runtime confirmed they were observed"),
+        "{reason}"
+    );
+    until_started_again(&world, 1).await;
+    let account = world.account(1).await.expect("the component answers");
+    assert_eq!(account.restores, 0, "{account:?}");
+    assert_eq!(account.binds, 1, "{account:?}");
+}
+
+/// KR-REQ-24.24: what a loss tells a person follows what the session could replay. A host of the
+/// third protocol, and one of the fourth whose writer is closed, give a component that starts again
+/// the words of a restart with no state and take no state of it; a host of the fourth whose writer
+/// is open restores it, replays what it missed, and says so once the runtime confirmed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_the_words_after_a_loss_follow_what_the_session_could_replay() {
+    for runtime in [Runtime::ThreeOnly, Runtime::Shipped, Runtime::WriterOpen] {
+        let Some(world) = Observing::start(Options {
+            runtime,
+            ..Options::with(vec![Spec::semantic_only(1)])
+        })
+        .await
+        else {
+            return;
+        };
+        world.until_ready(1).await;
+        let lane = world.broker().observation();
+        let replays = runtime == Runtime::WriterOpen;
+        assert_eq!(lane.writer_open(), replays, "{runtime:?}");
+        assert_eq!(lane.is_capturing(), replays, "{runtime:?}");
+
+        world.send(&notification("one"));
+        world.send(&notification("two"));
+        world
+            .until_account(1, "the component to have observed both", |account| {
+                account.observes >= 2
+            })
+            .await;
+        if replays {
+            until_a_state_covers_the_window(&world, 1).await;
+        } else {
+            assert!(
+                lane.window_of(binding(1))
+                    .is_none_or(|window| window.kept.is_empty() && window.native_anchor.is_none())
+                    && lane.states_held().0 == 0,
+                "{runtime:?}: a session that cannot replay keeps no window and holds no state"
+            );
+        }
+
+        lose_the_runtime(&world).await;
+        world.send(&notification("three"));
+        world.let_the_compiles_go();
+        if replays {
+            world
+                .until_reason(
+                    1,
+                    "were replayed and the runtime confirmed they were observed",
+                )
+                .await;
+        } else {
+            until_started_again(&world, 1).await;
+        }
+        let account = world.account(1).await.expect("the component answers");
+        let reason = world.reason(1);
+        if replays {
+            assert_eq!(account.restores, 1, "{runtime:?}: {account:?}");
+            assert_eq!(account.observes, 3, "{runtime:?}: {account:?}");
+        } else {
+            assert_eq!(account.restores, 0, "{runtime:?}: {account:?}");
+            assert_eq!(account.observes, 0, "{runtime:?}: {account:?}");
+            assert!(
+                reason.contains("with no state or history from before the loss"),
+                "{runtime:?}: {reason}"
+            );
+            assert!(
+                !reason.contains("restored") && !reason.contains("replayed"),
+                "{runtime:?}: {reason}"
+            );
+        }
+        assert_eq!(account.binds, 1, "{runtime:?}: {account:?}");
+    }
+}
+
+/// KR-REQ-24.24: what the lane loses while a component's runtime is away is a hole in what can be
+/// replayed. The runtime is lost with a state held, the pump is held, and the lane takes more than
+/// it holds; the state is not restored, and the component starts again with no state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_what_the_lane_lost_while_the_runtime_was_away_leaves_nothing_to_replay() {
+    let Some(world) = with_a_state_held(
+        vec![Spec::semantic_only(1)],
+        &[notification("one"), notification("two")],
+    )
+    .await
+    else {
+        return;
+    };
+    let lane = world.broker().observation();
+
+    lose_the_runtime(&world).await;
+    let hold = lane.hold_pump();
+    until("the pump to stop at the hold", || async {
+        hold.parked().then_some(())
+    })
+    .await;
+    for _ in 0..40 {
+        world
+            .send_and_wait_for_the_terminal(&large_notification())
+            .await;
+    }
+    until("the lane to have lost what did not fit", || async {
+        (lane.account().evicted.events > 0).then_some(())
+    })
+    .await;
+    hold.release();
+    world.let_the_compiles_go();
+    until_started_again(&world, 1).await;
+
+    let account = world.account(1).await.expect("the component answers");
+    assert_eq!(
+        account.restores, 0,
+        "the window has a hole above the state: {account:?}"
+    );
+    assert_eq!(account.binds, 1, "{account:?}");
+    let reason = world.reason(1);
+    assert!(
+        reason.contains("with no state or history from before the loss"),
+        "{reason}"
+    );
+}

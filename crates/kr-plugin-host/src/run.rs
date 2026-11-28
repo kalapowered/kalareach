@@ -195,6 +195,8 @@ fn prepare(options: &Options) -> Result<Prepared, Box<StartFailure>> {
             );
         })
         .ok();
+    #[cfg(feature = "testing")]
+    let listener4 = if options.three_only { None } else { listener4 };
 
     let config = HostConfig {
         endpoint: endpoint.clone(),
@@ -473,6 +475,8 @@ mod tests {
             hold_epoch: false,
             #[cfg(feature = "testing")]
             writer_open: false,
+            #[cfg(feature = "testing")]
+            three_only: false,
         };
         let error = run(options)
             .await

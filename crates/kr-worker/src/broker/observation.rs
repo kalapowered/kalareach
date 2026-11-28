@@ -595,6 +595,10 @@ pub struct ObservationLane {
     /// constant, one for closed, two for open. For this host's own tests.
     #[cfg(feature = "testing")]
     writer_gate: std::sync::atomic::AtomicU8,
+    /// Whether a test has the lane drop what the host reports it consumed, as a host that never
+    /// reports it would. For this host's own tests.
+    #[cfg(feature = "testing")]
+    reports_dropped: AtomicBool,
     /// Wakes the task that tells the plugin runtime whether privacy mode is on when that changes.
     privacy_wake: tokio::sync::Notify,
     /// What the plugin runtime was last told and acknowledged on the connection the link holds:
@@ -750,6 +754,8 @@ impl ObservationLane {
             windows: Mutex::new(Windows::default()),
             #[cfg(feature = "testing")]
             writer_gate: std::sync::atomic::AtomicU8::new(0),
+            #[cfg(feature = "testing")]
+            reports_dropped: AtomicBool::new(false),
             privacy_wake: tokio::sync::Notify::new(),
             #[cfg(feature = "testing")]
             runtime_told: std::sync::atomic::AtomicU8::new(0),
@@ -1488,6 +1494,13 @@ impl ObservationLane {
         );
     }
 
+    /// Has the lane drop what the host reports it consumed, or take it again, for this lane's own
+    /// tests: a replay is then never proved.
+    #[cfg(feature = "testing")]
+    pub fn set_reports_dropped_for_tests(&self, dropped: bool) {
+        self.reports_dropped.store(dropped, Ordering::Release);
+    }
+
     /// Says what the link's connection to the plugin runtime speaks now: `four` when it is the
     /// fourth protocol. The lane records only on a session that can replay, a connection over the
     /// fourth protocol to a host whose writer is open. A session that cannot replay holds no
@@ -1834,6 +1847,10 @@ impl ObservationLane {
     /// replaced, and is dropped.
     pub fn consumed(&self, binding: BrokerBindingId, cursor: Cursor, restores: u32) {
         if restores == 0 {
+            return;
+        }
+        #[cfg(feature = "testing")]
+        if self.reports_dropped.load(Ordering::Acquire) {
             return;
         }
         if let Some(replay) = self
