@@ -371,8 +371,15 @@ fn gateway_a_turn_that_ends_in_a_typed_claude_code_is_one_review_one_item_and_on
             // The owner reads the review, acknowledges that version, and the agent's turn ends again.
             let acknowledgement: ReviewAcknowledgeResult = ctx
                 .runtime
-                .block_on(remote.mutate_environment(
+                .block_on(remote.mutate(
                     Method::ReviewAcknowledge,
+                    ActionTarget {
+                        environment_id: remote.environment_id(),
+                        session_id: Nullable::some(session_id),
+                        session_epoch: Nullable::some(SessionEpoch::V1),
+                        application_instance_id: Nullable::null(),
+                        agent_binding_revision: Nullable::null(),
+                    },
                     &ReviewAcknowledgeParams {
                         session_id,
                         subject: review.subject.clone(),
