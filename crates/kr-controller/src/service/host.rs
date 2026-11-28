@@ -245,6 +245,7 @@ impl Controller {
             // it. A copy that never waits: the lock itself is held across a delivery exchange
             // while a change of privacy mode queues.
             privacy: Some(self.privacy.state().observed()),
+            worker_program: None,
         })
     }
 

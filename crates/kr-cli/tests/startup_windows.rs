@@ -1846,6 +1846,7 @@ impl DaemonThatEnds {
             machine: None,
             privacy: None,
             default_shell_mode: None,
+            worker_program: None,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

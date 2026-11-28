@@ -570,6 +570,7 @@ mod tests {
                 machine: None,
                 privacy: None,
                 default_shell_mode,
+                worker_program: None,
             })
             .expect("a payload"),
         )

@@ -43,6 +43,7 @@ fn host_info() -> HostInfoResult {
             changing: false,
         }),
         default_shell_mode: None,
+        worker_program: None,
     }
 }
 
@@ -173,6 +174,46 @@ fn read_only_metadata_may_carry_an_optional_field_a_receiver_does_not_know() {
     let inner = CanonicalValue::Map(CanonicalMap::from_entries(entries).expect("distinct"));
     let error = wire::from_value::<HostInfoResult>(&inner).expect_err("refused");
     assert_eq!(error.rule(), "unknown_field", "{error}");
+}
+
+/// KR-REQ-03.28: `worker_program` is an optional member of `host.info`, read through the wire
+/// decoder as every answer is. An answer of a host of an earlier release has none and reads as
+/// naming no worker, an answer that names one is read with it, and a stated null is refused as a
+/// second form of the same answer, as the other optional members of the answer are.
+///
+/// The member is looked at in the value the decoder returns, serialised again, so that the case
+/// holds the decoder to the schema and not to a field's name.
+#[test]
+fn an_answer_names_its_worker_program_or_names_none_and_never_states_null() {
+    let info = host_info();
+    let member = |value: &CanonicalValue| -> Option<Value> {
+        let read: HostInfoResult = wire::from_value(value).expect("the answer is read");
+        serde_json::to_value(read)
+            .expect("the answer serialises")
+            .get("worker_program")
+            .cloned()
+    };
+
+    let silent = kr_cbor::to_canonical_value(&info).expect("a value");
+    assert_eq!(member(&silent), None, "an earlier host names no worker");
+
+    let named = with(
+        &info,
+        &[(
+            "worker_program",
+            CanonicalValue::text("/opt/kalareach/versions/1/bin/kr-worker"),
+        )],
+    );
+    assert_eq!(
+        member(&named),
+        Some(json!("/opt/kalareach/versions/1/bin/kr-worker")),
+        "a path the host names is read, not dropped as an unknown member"
+    );
+
+    let stated_null = with(&info, &[("worker_program", CanonicalValue::Null)]);
+    let error = wire::from_value::<HostInfoResult>(&stated_null)
+        .expect_err("a null that stands for an absent member is refused");
+    assert_eq!(error.rule(), "non_canonical", "{error}");
 }
 
 /// KR-REQ-23.14: only a read method's result is ever read-only metadata. No parameter schema,
