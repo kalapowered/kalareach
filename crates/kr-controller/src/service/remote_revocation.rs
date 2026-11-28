@@ -1772,17 +1772,20 @@ impl Controller {
     }
 
     /// Puts the authority feed's removal right at start: kept for the origin that answered it,
-    /// forgotten for any other, with the item that told the owner ended with it. `selected` is the
-    /// feed this host's configuration selects, and `unusable` is whether the document could not be
-    /// used: a document that cannot be read is no choice of another feed, so the removal and what
-    /// it refuses stand until a start reads one that selects another feed or none.
+    /// forgotten for any other, with the item that told the owner ended with it. `declared` is what
+    /// this host's configuration document selects, whether or not the route lets the host serve
+    /// it: a refused platform setting is no choice of another feed, so it costs no removal. And
+    /// `unusable` is whether the document could not be used: a document that cannot be read is no
+    /// choice of another feed either, so the removal and what it refuses stand until a start reads
+    /// one that selects another feed or none.
     ///
     /// Returns whether the feed this host reads removed it.
     pub(crate) async fn authority_feed_at_start(
         &self,
-        selected: Option<&str>,
+        declared: &crate::config::declared::Declared,
         unusable: bool,
     ) -> Result<bool> {
+        let selected = declared.authority.origin();
         let grants = self.sharing.grants();
         let Some(mut held) = grants.stored_feed_removal()? else {
             return Ok(false);
@@ -2644,9 +2647,13 @@ mod tests {
         let starting = tokio::spawn({
             let controller = std::sync::Arc::clone(&controller);
             async move {
-                controller
-                    .authority_feed_at_start(Some("https://feed.example"), false)
-                    .await
+                let declared = crate::config::declared::Declared {
+                    authority: kr_protocol::hostinfo::configuration::AuthoritySelection {
+                        origin: Some("https://feed.example".to_owned()).into(),
+                    },
+                    ..crate::config::declared::Declared::default()
+                };
+                controller.authority_feed_at_start(&declared, false).await
             }
         });
         tokio::time::timeout(std::time::Duration::from_secs(120), async {

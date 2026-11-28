@@ -45,8 +45,11 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const OLDEST_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 
 /// What the record is kept for.
+///
+/// It is private to this module: [`Record::open_for`] chooses it from the document's own
+/// selections, so that no caller can ask for a scope from a value that is not the document's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept<'a> {
+enum Kept<'a> {
     /// The service and host key named by this text. A record kept for another scope is emptied.
     For(&'a str),
     /// No service is selected. A record kept for a service is emptied.
@@ -164,7 +167,14 @@ fn counter_of(value: i64) -> u64 {
 }
 
 impl Record {
-    /// Opens the record in `state_dir`, kept for `kept`.
+    /// Opens the record in `state_dir`, kept for the relay service and host key that the document
+    /// `declared` selects: what it holds for another service or key is emptied, and a document
+    /// that selects no relay empties it.
+    ///
+    /// It reads the document's own selections, never the ones a closed route serves, because a
+    /// refused platform setting is no change of the document and costs no record. A document the
+    /// host could not use (`unusable`) leaves the record as it is. `device_key` is the host's
+    /// authorisation public key.
     ///
     /// A database that holds a schema this build does not read is refused before anything is
     /// written to it.
@@ -172,7 +182,29 @@ impl Record {
     /// # Errors
     ///
     /// Returns an error when the file cannot be opened, or holds a schema this build does not read.
-    pub fn open(state_dir: &Path, kept: Kept<'_>) -> Result<Self> {
+    pub fn open_for(
+        state_dir: &Path,
+        declared: &crate::config::declared::Declared,
+        unusable: bool,
+        device_key: &[u8],
+    ) -> Result<Self> {
+        let scope = declared.relay.origin().map(|origin| {
+            format!(
+                "{origin}\n{}",
+                kr_protocol::scalars::to_base64url(device_key)
+            )
+        });
+        Self::open(
+            state_dir,
+            match (unusable, &scope) {
+                (true, _) => Kept::AsFound,
+                (false, Some(scope)) => Kept::For(scope),
+                (false, None) => Kept::Nothing,
+            },
+        )
+    }
+
+    fn open(state_dir: &Path, kept: Kept<'_>) -> Result<Self> {
         std::fs::create_dir_all(state_dir).map_err(ControllerError::registry)?;
         let connection =
             kr_flush::release::open_connection(&state_dir.join(RELAY_LEASE_RECORD), None)

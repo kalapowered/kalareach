@@ -438,6 +438,16 @@ impl Rig {
 
     /// Stops the daemon, lets `change` alter its tree, and starts it again on the tree.
     async fn restarted_after(self, change: impl FnOnce(&kr_ipc::testing::TempHost)) -> Self {
+        self.restarted_over(None, change).await
+    }
+
+    /// Restarts as `restarted_after` does, on a machine whose proxy settings are `settings` when
+    /// they are given.
+    async fn restarted_over(
+        self,
+        settings: Option<Arc<net_support::ScriptedSettings>>,
+        change: impl FnOnce(&kr_ipc::testing::TempHost),
+    ) -> Self {
         let Self {
             host,
             served,
@@ -450,7 +460,11 @@ impl Rig {
         let stopped = host.shut_down().await;
         change(stopped.tree());
         let timer = HeldTimer::held();
-        let host = stopped.start_with_timer(Arc::clone(&timer) as _).await;
+        let start = stopped.start_with_timer(Arc::clone(&timer) as _);
+        let host = match settings {
+            Some(settings) => kr_controller::testing::with_platform_settings(settings, start).await,
+            None => start.await,
+        };
         Self {
             host,
             served,
@@ -4447,11 +4461,83 @@ async fn a_document_that_cannot_be_used_does_not_cost_an_ending_the_host_owes() 
     .await;
 }
 
+/// KR-REQ-10.02: a platform setting this host cannot follow closes its route and costs it no
+/// lease record. The rows and the ending it owes are what an open start finds, and the next open
+/// start sends the ending; only a change of the declared relay empties the record, whether the
+/// route is open or closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_route_the_platforms_proxy_setting_closes_costs_the_host_no_lease_or_ending() {
+    let rig = Rig::start().await;
+    let (_phone, record) = rig.pairs().await;
+    let (_second_phone, kept) = rig.pairs().await;
+    rig.until("both paired devices hold a lease", || {
+        rig.holds(&record) && rig.holds(&kept)
+    })
+    .await;
+    rig.served.web().fail(REVOKE, 1, Moment::Before);
+    rig.host
+        .network()
+        .revoke_device(record.device_id)
+        .await
+        .expect("the device is revoked");
+    rig.until("the ending is owed", || {
+        rig.endings_owed() == 1 && rig.requests(REVOKE) == 1
+    })
+    .await;
+    let origin = rig.served.origin().to_owned();
+    let following = |tree: &kr_ipc::testing::TempHost| {
+        net_support::write_following_document(tree, None, Some(&origin));
+    };
+
+    // Closed: a proxy auto-configuration script this host does not run.
+    let rig = rig
+        .restarted_over(Some(net_support::ScriptedSettings::pac()), following)
+        .await;
+    assert!(
+        rig.host.controller().startup().route_closed.is_some()
+            && rig.host.controller().startup().unusable.is_none(),
+        "the route is closed and the document is usable"
+    );
+    assert!(
+        rig.host.controller().relay_keeper().is_none(),
+        "a closed route serves no lease service"
+    );
+    assert_eq!(rig.endings_owed(), 1, "the ending is still owed");
+    assert!(rig.holds(&kept), "the row of the other pair is still there");
+
+    // Open: the ending is sent and the rows stay.
+    let direct = net_support::ScriptedSettings::of(
+        kr_controller::service::net::platform_proxy::Raw::MacOs(Default::default()),
+    );
+    let rig = rig.restarted_over(Some(direct), following).await;
+    rig.until("the service has ended the lease", || {
+        rig.live_lease_for(&record).is_none() && rig.endings_owed() == 0
+    })
+    .await;
+    assert!(rig.holds(&kept), "the other pair keeps its lease");
+
+    // Closed, with the relay the document declares changed: the record is emptied, as an open
+    // start empties it.
+    let rig = rig
+        .restarted_over(Some(net_support::ScriptedSettings::pac()), |tree| {
+            net_support::write_following_document(
+                tree,
+                None,
+                Some("https://another-relay.example"),
+            );
+        })
+        .await;
+    assert!(
+        !rig.holds(&kept),
+        "the rows kept for the first relay are gone"
+    );
+}
+
 /// A record written by a build that reads a newer schema is refused before anything is written to
 /// it, so that build still finds it as it left it.
 #[test]
 fn a_record_of_a_newer_schema_is_refused_before_anything_is_written() {
-    use kr_controller::relay_leases::record::{Kept, Record};
+    use kr_controller::relay_leases::record::Record;
 
     let directory = kr_ipc::testing::PrivateTempDir::create();
     let path = directory.path().join("relay-leases.sqlite3");
@@ -4464,7 +4550,15 @@ fn a_record_of_a_newer_schema_is_refused_before_anything_is_written() {
             )
             .expect("a newer schema");
     }
-    assert!(Record::open(directory.path(), Kept::Nothing).is_err());
+    assert!(
+        Record::open_for(
+            directory.path(),
+            &kr_controller::config::declared::Declared::default(),
+            false,
+            &[0; 32],
+        )
+        .is_err()
+    );
 
     let connection = rusqlite::Connection::open(&path).expect("the database");
     let tables: i64 = connection

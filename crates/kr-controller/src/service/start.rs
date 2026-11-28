@@ -521,7 +521,12 @@ impl Controller {
         // The network and the voice broker come from this same reading, and from nothing a
         // process inherited: section 26 keeps a provider origin out of reach of an environment
         // variable. They apply for as long as this daemon runs.
-        let mut started = crate::config::Started::of(startup_configuration.loaded());
+        //
+        // The platform's own proxy settings are read here too, and only when the document asks to
+        // follow them (the key is true and `network.proxy_url` names none): a document that is
+        // not followed makes no read at all.
+        let reading = Self::read_the_platform(startup_configuration.loaded()).await;
+        let mut started = crate::config::Started::of(startup_configuration.loaded(), &reading);
         drop(startup_configuration);
         let identity = (setup.identity)()?;
         let boot_epoch = kr_ipc::identity::boot_epoch(&setup.boot_identity)?;
@@ -728,14 +733,18 @@ impl Controller {
         let secret_store: Arc<dyn kr_crypto::store::SecretStore> = Arc::from(opened_store.store);
         // The login the proxy is asked for is read now, with the store, before any client is built,
         // so every client holds the one credential and the one verdict.
-        let document_proxy = net::config::proxy_of(&started.network).ok().flatten();
+        let followed_proxy = Self::proxy_of(&started).ok().flatten();
         let (proxy_login, proxy_item) = net::proxy_login::read_item(
             &*secret_store,
             setup.environment_id,
-            document_proxy.as_ref(),
+            followed_proxy.as_ref(),
         );
         started.proxy_login = proxy_login;
         started.proxy_item = proxy_item;
+        // What this daemon starts services from: the document's sections while the route is open,
+        // none while it is closed. The two steps on stored state below take `started.declared`,
+        // which a closed route does not empty.
+        let served = started.served();
         let plugin_bridge = Arc::new(crate::catalogue::bridge::WorkerBridge::new(generation));
         // The budgets in force from the start, so the limits they set hold every package from
         // the catalogue's first check on, and the disable policy this reading decides, so the
@@ -758,7 +767,7 @@ impl Controller {
         let policy = Arc::new(std::sync::Mutex::new(policy));
         let mut feed = match sharing.grants().stored_feed()? {
             Some(stored) => {
-                crate::grants::AuthorityFeed::restore(&stored, started.authority.origin())
+                crate::grants::AuthorityFeed::restore(&stored, started.declared.authority.origin())
             }
             None => crate::grants::AuthorityFeed::new(host_device_id, authority_revision),
         };
@@ -928,7 +937,7 @@ impl Controller {
         // The managed storage service this host uploads its backups to, when its configuration
         // document selects one, and the writer key only this host holds that its uploads are
         // signed with, made the first time one is needed and loaded after that.
-        let storage_parts = match started.storage.origin() {
+        let storage_parts = match served.storage.origin() {
             None => None,
             Some(origin) => {
                 let origin = super::clients::selected_origin(
@@ -1018,7 +1027,7 @@ impl Controller {
         // document selects one. It signs as the host, with the authorisation key its pairings
         // recorded, which is what the feed is addressed by. It goes through the proxy this daemon
         // started with, the endpoint's own. Nothing runs yet.
-        let feed_runtime = match started.authority.origin() {
+        let feed_runtime = match served.authority.origin() {
             None => None,
             Some(origin) => {
                 let origin = kr_protocol::service::GatewayOrigin::new(origin).map_err(|error| {
@@ -1061,21 +1070,13 @@ impl Controller {
         // of the leases it holds is opened whether or not a service is selected, and emptied when
         // the service and key it was kept for are not the ones in force now. A document that
         // cannot be used leaves it as it is.
-        let lease_scope = started.relay.origin().map(|origin| {
-            format!(
-                "{origin}\n{}",
-                kr_protocol::scalars::to_base64url(device_keys.authorisation.public().as_bytes())
-            )
-        });
-        let lease_record = crate::relay_leases::record::Record::open(
+        let lease_record = crate::relay_leases::record::Record::open_for(
             setup.paths.state_dir(),
-            match (&started.unusable, &lease_scope) {
-                (Some(_), _) => crate::relay_leases::record::Kept::AsFound,
-                (None, Some(scope)) => crate::relay_leases::record::Kept::For(scope),
-                (None, None) => crate::relay_leases::record::Kept::Nothing,
-            },
+            &started.declared,
+            started.unusable.is_some(),
+            device_keys.authorisation.public().as_bytes(),
         )?;
-        let relay_keeper = match (started.relay.origin(), clients.relay_leases.as_ref()) {
+        let relay_keeper = match (served.relay.origin(), clients.relay_leases.as_ref()) {
             (Some(origin), Some(service)) => {
                 let origin = super::clients::selected_origin(
                     &kr_protocol::hostinfo::configuration::RELAY_ORIGIN,
@@ -1084,7 +1085,7 @@ impl Controller {
                 Some(crate::relay_leases::RelayKeeper::new(
                     Arc::clone(service),
                     &origin,
-                    started.network.relay_only(),
+                    served.network.relay_only(),
                     Arc::clone(&account),
                     lease_record,
                     Arc::clone(&timer),
@@ -1111,7 +1112,7 @@ impl Controller {
         let own_key_calls = Arc::new(crate::voice::own_key_calls::OwnKeyCalls::open(
             setup.paths.state_dir(),
         )?);
-        let mailbox_reader = match started.authority.origin() {
+        let mailbox_reader = match served.authority.origin() {
             None => None,
             Some(origin) => {
                 let origin = kr_protocol::service::GatewayOrigin::new(origin).map_err(|error| {
@@ -1242,7 +1243,7 @@ impl Controller {
         // The mailbox service this host places a preview's encrypted object in, when its
         // configuration document selects one. It is named before a transport is attached, which
         // is what builds the placer that reaches it.
-        if let Some(origin) = started.mailbox.origin() {
+        if let Some(origin) = served.mailbox.origin() {
             let origin = kr_protocol::service::GatewayOrigin::new(origin).map_err(|error| {
                 ControllerError::NotConfigured(format!(
                     "{} in this host's configuration document ({}) is not usable: {error}",
@@ -1836,7 +1837,7 @@ impl Controller {
         // it leaves the removal as it was.
         let removed = controller
             .authority_feed_at_start(
-                controller.started.authority.origin(),
+                &controller.started.declared,
                 controller.started.unusable.is_some(),
             )
             .await?;
@@ -1960,7 +1961,8 @@ impl Controller {
             crate::config::Outbound::Through(proxy) => Some(proxy),
             _ => None,
         };
-        let skipped = controller.started.network.joins()
+        let served = controller.started.served();
+        let skipped = served.network.joins()
             && (matches!(
                 controller.proxy_start.get(),
                 Some(
@@ -1977,7 +1979,7 @@ impl Controller {
                 .proxy_skipped
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         } else if let Some(setup) = net::NetworkSetup::from_configuration(
-            &controller.started.network,
+            served.network,
             Arc::clone(controller.secret_store()),
             proxy,
         )? {
@@ -2037,7 +2039,7 @@ impl Controller {
             return;
         };
         let timing = net::proxy_login::timing_of_the_start();
-        let anchors = net::proxy_login::read_anchors(&self.started.network);
+        let anchors = net::proxy_login::read_anchors(self.started.served().network);
         let tls = anchors
             .as_ref()
             .ok()
@@ -2209,10 +2211,13 @@ impl Controller {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// How this host's connections to services leave it: through the configuration document's
-    /// `network.proxy_url` as this daemon read it when it started, directly when it named none,
-    /// and not at all when the document could not be used, because the proxy it may have named is
-    /// not known and nothing goes around it.
+    /// How this host's connections to services leave it: through the proxy the route names, which
+    /// is the configuration document's `network.proxy_url` as this daemon read it when it started
+    /// or, when the document names none and asks to follow them, the proxy this machine's own
+    /// settings name; directly when neither names one; and not at all when the document could not
+    /// be used, because the proxy it may have named is not known, or when the setting the platform
+    /// holds cannot be followed or read. Nothing goes around a proxy that is named and cannot be
+    /// used.
     ///
     /// It is the reading the network endpoint was built from, so the endpoint, the rendezvous,
     /// delivery and mail submission, the managed voice broker and account service, backups to the
@@ -2228,6 +2233,14 @@ impl Controller {
         Self::outbound_of(&self.started)
     }
 
+    /// What this daemon read when it started: the document's sections, the platform's reading and
+    /// the route they gave.
+    #[must_use]
+    #[cfg(any(test, feature = "testing"))]
+    pub const fn startup(&self) -> &crate::config::Started {
+        &self.started
+    }
+
     /// The route `started` selects, read as the network endpoint reads it.
     pub(super) fn outbound_of(started: &crate::config::Started) -> Result<crate::config::Outbound> {
         use crate::config::Outbound;
@@ -2235,13 +2248,51 @@ impl Controller {
         if let Some(unusable) = &started.unusable {
             return Ok(Outbound::Closed(unusable.outbound_refusal()));
         }
-        Ok(match net::config::proxy_of(&started.network)? {
+        if let Some(closed) = &started.route_closed {
+            return Ok(Outbound::Closed(closed.refusal()));
+        }
+        Ok(match Self::proxy_of(started)? {
             Some(proxy) => Outbound::Through(match &started.proxy_login {
                 Some(login) => proxy.with_login(login.clone()),
                 None => proxy,
             }),
             None => Outbound::Direct,
         })
+    }
+
+    /// The proxy the route of `started` goes through, when it goes through one: the document's
+    /// own, or the one the platform names when the document follows it.
+    fn proxy_of(
+        started: &crate::config::Started,
+    ) -> Result<Option<kr_transport::config::ProxyUrl>> {
+        use net::platform_proxy::Followed;
+
+        match &started.followed {
+            Followed::NotFollowed => net::config::proxy_of(&started.declared.network),
+            Followed::Through(proxy, ..) => Ok(Some(proxy.clone())),
+            Followed::Direct(..) | Followed::Closed(_) => Ok(None),
+        }
+    }
+
+    /// What this machine's proxy settings hold, read in a blocking task, when `loaded` follows
+    /// them; and [`net::platform_proxy::Reading::NotRead`], with no read, when it does not. A
+    /// reader that panics reads as a store that could not be read, which closes the route.
+    async fn read_the_platform(
+        loaded: &kr_protocol::hostinfo::configuration::Loaded,
+    ) -> net::platform_proxy::Reading {
+        use net::platform_proxy::{Raw, Reading, Source};
+
+        if !loaded
+            .document
+            .as_ref()
+            .is_some_and(|document| net::platform_proxy::follows(&document.network))
+        {
+            return Reading::NotRead;
+        }
+        let settings = net::platform_proxy::settings_of_the_start();
+        tokio::task::spawn_blocking(move || settings.read())
+            .await
+            .unwrap_or(Reading::Read(Raw::Unreadable(Source::Platform)))
     }
 
     /// Closes every session recorded in an earlier boot.

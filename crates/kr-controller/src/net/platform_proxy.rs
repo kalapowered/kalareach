@@ -88,9 +88,10 @@ impl fmt::Debug for MacOsSettings {
 /// The start reads the platform only when it follows it: the key true, `network.proxy_url` empty
 /// and a document it can use. Otherwise the reading is [`Reading::NotRead`] and nothing is read
 /// at all.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum Reading {
     /// The start did not follow the platform, so it read nothing.
+    #[default]
     NotRead,
     /// What the store held.
     Read(Raw),
@@ -185,6 +186,19 @@ impl Closed {
         }
     }
 
+    /// What a request is told while the route is closed for this reason (clause S of the
+    /// sentences a person reads): the daemon sends nothing to a service, and `kr doctor` says how
+    /// to put it right.
+    #[must_use]
+    pub fn refusal(&self) -> String {
+        format!(
+            "this host's daemon started with its route to services closed ({}), so it sends \
+             nothing to a service until it starts again with a setting it can use; `kr doctor` \
+             says how",
+            self.sentence()
+        )
+    }
+
     /// What to do about it, ending in the command that applies the change.
     #[must_use]
     pub const fn remedy(&self) -> &'static str {
@@ -218,9 +232,10 @@ pub struct Notes {
 }
 
 /// The route the document and the platform give.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Followed {
     /// The platform is not followed: the key is not true, or the document names a proxy.
+    #[default]
     NotFollowed,
     /// The platform names no proxy for https.
     Direct(Notes, Source),
@@ -230,11 +245,29 @@ pub enum Followed {
     Closed(Closed),
 }
 
+/// Whether the document asks this host to follow the platform's proxy: the key is true and
+/// `network.proxy_url` names none, which comes first. The start reads the platform only then.
+#[must_use]
+pub fn follows(network: &NetworkSelection) -> bool {
+    network.platform_proxy() && network.proxy_url().is_none()
+}
+
+/// The settings this start reads: the platform's own, or the ones a suite gave the start in
+/// progress.
+#[must_use]
+pub fn settings_of_the_start() -> std::sync::Arc<dyn PlatformSettings> {
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(settings) = crate::testing::platform_settings() {
+        return settings;
+    }
+    std::sync::Arc::new(System)
+}
+
 /// Which route the document and the reading give. It is total: every reading, including a
 /// reading not made, has an answer, and none of them is a route around a proxy the platform names.
 #[must_use]
 pub fn route_of(network: &NetworkSelection, reading: &Reading) -> Followed {
-    if network.proxy_url().is_some() || !network.platform_proxy() {
+    if !follows(network) {
         return Followed::NotFollowed;
     }
     match reading {

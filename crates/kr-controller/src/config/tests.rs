@@ -10,6 +10,7 @@ use kr_protocol::hostinfo::export::Sentence;
 use kr_protocol::scalars::Nullable;
 
 use super::*;
+use crate::service::net::platform_proxy::Reading;
 
 /// One edit, applied the way the host applies it, with the lock released before the assertion.
 fn edit_once(
@@ -1649,7 +1650,7 @@ fn a_document_that_spells_out_a_default_it_left_unsaid_selects_nothing_new() {
         configuration::load(Some(configuration::contents(document).as_bytes()))
     };
     let document = ConfigurationDocument::empty();
-    let started = Started::of(&read(&document));
+    let started = Started::of(&read(&document), &Reading::NotRead);
     let running = Running {
         network: None,
         names_a_broker: false,
@@ -1783,7 +1784,7 @@ fn the_network_check_says_what_is_in_force_and_what_waits_for_the_next_start() {
     let read = |document: &ConfigurationDocument| {
         configuration::load(Some(configuration::contents(document).as_bytes()))
     };
-    let started = Started::of(&read(&document));
+    let started = Started::of(&read(&document), &Reading::NotRead);
     let endpoint =
         crate::service::net::config::NetworkSettings::from_selection(&document.network, None)
             .expect("a usable selection")
@@ -1836,7 +1837,7 @@ fn the_network_check_says_what_is_in_force_and_what_waits_for_the_next_start() {
             .is_some_and(|remedy| remedy.contains("Put the configuration document right")),
         "{check:?}"
     );
-    let closed = Started::of(&unusable(r#"{"version": 99}"#));
+    let closed = Started::of(&unusable(r#"{"version": 99}"#), &Reading::NotRead);
     let check = network_check(&closed, &unusable(r#"{"version": 98}"#), Running::default());
     assert_eq!(
         check.status,
@@ -2091,7 +2092,7 @@ fn proxy_row(
     let mut document = ConfigurationDocument::empty();
     document.network = network;
     let loaded = configuration::load(Some(configuration::contents(&document).as_bytes()));
-    let mut started = Started::of(&loaded);
+    let mut started = Started::of(&loaded, &Reading::NotRead);
     started.proxy_login = holds_a_login.then(|| {
         kr_transport::proxy::ProxyCredential::new(
             kr_crypto::secret::SecretVec::new(b"user".to_vec()),
