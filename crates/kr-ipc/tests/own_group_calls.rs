@@ -1867,6 +1867,25 @@ fn the_reader_refuses_each_text_it_cannot_read_and_reads_each_form_of_the_lexer(
             format!("\n  ---\nfn a() {{ {call}; }}"),
             source_scan::DASH_LINE,
         ),
+        // The compiler's white space is the Unicode `Pattern_White_Space` set. A no-break space is
+        // none, so the `[` after it does not make the line an attribute and the compiler drops the
+        // line, block comment and all, while the lexer reads an attribute and one comment that
+        // ends on the fourth line.
+        (
+            format!(
+                "#!\u{a0}[allow(unused)] /*\nfn setsid() {{}}\npub fn f() {{ {call}; }}\n// */\n"
+            ),
+            source_scan::SHEBANG,
+        ),
+        // A left-to-right mark is white space to the compiler, so a line that holds only it before a
+        // front matter is a blank line, and the lexer reads the front matter as tokens (one string
+        // that ends at the quote before the `//`).
+        (
+            format!(
+                "\u{200e}\n---\n\"\n---\nfn setsid() {{}}\npub fn f() {{ {call}; let _ = \"//\"; }}\n"
+            ),
+            source_scan::DASH_LINE,
+        ),
     ] {
         assert_eq!(
             source_scan::read_tokens(&text).map(|tokens| tokens.len()),
@@ -1874,6 +1893,16 @@ fn the_reader_refuses_each_text_it_cannot_read_and_reads_each_form_of_the_lexer(
             "`{text}`"
         );
     }
+    // The whole-file reading refuses the no-break-space shebang too, and reads an inner attribute
+    // that a left-to-right mark separates from `#!` (white space to the compiler and the lexer).
+    assert_eq!(
+        source_scan::read_file("#!\u{a0}[allow(unused)] /*\nfn setsid() {}\n// */\n").map(|_| ()),
+        Err(source_scan::SHEBANG.to_owned())
+    );
+    assert!(
+        source_scan::read_file("#!\u{200e}[allow(unused)]\nfn a() {}\n").is_ok(),
+        "an inner attribute after a left-to-right mark is read"
+    );
     // A text that lexes and does not parse as a Rust file is an error of its own, never an empty
     // reading.
     for text in ["fn a() { extern(1); }", "let x = ;", "fn a() { 1 + }"] {

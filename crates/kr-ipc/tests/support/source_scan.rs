@@ -174,18 +174,28 @@ fn walk(stream: TokenStream, found: &mut Vec<Token>) -> Result<(), &'static str>
     Ok(())
 }
 
+/// Whether the compiler's lexer reads `character` as white space: the Unicode `Pattern_White_Space`
+/// set, which is not the set of `char::is_whitespace` (a no-break space is none, a left-to-right
+/// mark and a right-to-left mark are).
+fn is_white_space(character: char) -> bool {
+    matches!(
+        character,
+        '\u{9}'..='\u{d}' | ' ' | '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 /// The stream of `text`, or the reason that it is not read. The lexer drops a byte order mark; the
 /// compiler then drops a shebang line, which the lexer reads as tokens, so the checks are made on
-/// the text after the mark.
+/// the text after the mark, with the compiler's white space.
 fn lex(text: &str) -> Result<TokenStream, &'static str> {
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     if body
         .strip_prefix("#!")
-        .is_some_and(|after| !after.trim_start().starts_with('['))
+        .is_some_and(|after| !after.trim_start_matches(is_white_space).starts_with('['))
     {
         return Err(SHEBANG);
     }
-    if body.trim_start().starts_with('-') {
+    if body.trim_start_matches(is_white_space).starts_with('-') {
         return Err(DASH_LINE);
     }
     body.parse().map_err(|_| NOT_LEXED)
