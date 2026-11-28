@@ -393,7 +393,7 @@ describe('what the machine can do, and how that is known', () => {
     await screen.findByTestId('setup-identity')
     const tally = await screen.findByTestId('setup-tally')
     await waitFor(() => {
-      expect(tally.textContent).toMatch(/3 of 6 with a passing result/)
+      expect(tally.textContent).toMatch(/3 of 6 ready or passed/)
     })
     expect(tally.textContent).toMatch(/2 waiting on you/)
     expect(tally.textContent).toMatch(/1 not checked/)

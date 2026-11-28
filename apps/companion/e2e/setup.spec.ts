@@ -193,7 +193,7 @@ test.describe('the first-start assistant', () => {
   test('never reports a grant the host cannot see', async ({ page }) => {
     await openSetup(page)
     const tally = page.getByTestId('setup-tally')
-    await expect(tally).toContainText('3 of 6 with a passing result')
+    await expect(tally).toContainText('3 of 6 ready or passed')
     await expect(tally).toContainText('1 not checked')
     // Granting one does not move any of the others.
     await page.evaluate(() => {

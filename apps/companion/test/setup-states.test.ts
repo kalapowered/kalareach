@@ -272,7 +272,9 @@ describe('what the progress line counts', () => {
       NOT_OFFERED
     )
     expect(counted).toEqual({ ready: 2, waiting: 1, unchecked: 2, total: 5 })
-    expect(tallyLine(counted)).toBe('2 of 5 with a passing result · 1 waiting on you · 2 not checked')
+    // "Ready or passed", the two words the cards use: the system's own answer is counted under its
+    // own name, and only a check's result is a passing one.
+    expect(tallyLine(counted)).toBe('2 of 5 ready or passed · 1 waiting on you · 2 not checked')
   })
 
   it('never reports everything done on a machine where nothing was established', () => {
@@ -284,7 +286,7 @@ describe('what the progress line counts', () => {
       NOT_OFFERED
     )
     expect(counted.ready).toBe(0)
-    expect(tallyLine(counted)).toBe('0 of 2 with a passing result · 2 not checked')
+    expect(tallyLine(counted)).toBe('0 of 2 ready or passed · 2 not checked')
   })
 })
 

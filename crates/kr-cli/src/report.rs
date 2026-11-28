@@ -742,7 +742,7 @@ pub fn desktop_summary_line(report: &DesktopCapabilityReport) -> Line {
         .filter(|record| !record.state.is_available())
         .count();
     stdout_line!(
-        "desktop {} ({}, {}; capabilities with a passing result: {} of {})",
+        "desktop {} ({}, {}; capabilities ready or passed: {} of {})",
         Asked::text(Request::Sessions, &name.to_string()),
         desktop.display_server.as_str(),
         desktop.availability.as_str(),
@@ -1711,10 +1711,10 @@ mod tests {
     }
 
     /// KR-REQ-11.17: the summary of a desktop does not say its capabilities are established; it says
-    /// how many have a passing result, for one capability as for six, and a platform's own yes
-    /// counts as it always did.
+    /// how many are ready or passed, for one capability as for six. A platform's own yes counts as
+    /// it always did, under the word ready, and so does a check's result, under the word passed.
     #[test]
-    fn the_summary_counts_capabilities_with_a_passing_result_and_establishes_nothing() {
+    fn the_summary_counts_capabilities_ready_or_passed_and_establishes_nothing() {
         let ended = now_ms();
         let words = || Sentence::new().stated("the words of the check");
         let record =
@@ -1767,7 +1767,7 @@ mod tests {
                 line.text(),
                 format!(
                     "desktop macos_security_session:uid=501:session=100019:generation=7:boot=ab \
-                     ({}, {}; capabilities with a passing result: {passing} of {all})",
+                     ({}, {}; capabilities ready or passed: {passing} of {all})",
                     report.desktop.display_server.as_str(),
                     report.desktop.availability.as_str()
                 )

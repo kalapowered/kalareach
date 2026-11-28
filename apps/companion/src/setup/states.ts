@@ -295,11 +295,12 @@ export interface Tally {
 /**
  * Counts what the records say.
  *
- * Progress is counted from established answers and from nothing else. A capability nobody has
- * performed the operation for counts as unchecked, never as done, because a first-run flow that
- * showed four of four complete on a machine where nothing had been established would be lying to
- * somebody who is about to rely on it. A passed result counts as done, as a ready answer does,
- * and a tool that ran and cannot do the thing does not.
+ * Progress is counted from the answers that say a capability can be used, the system's own (ready)
+ * and a check's result (passed), and from nothing else. A capability the host holds no result for
+ * counts as unchecked, never as done, because a first-run flow that showed four of four complete
+ * on a machine where nothing had been established would be lying to somebody who is about to rely
+ * on it. A passed result counts as done, as a ready answer does, and a tool that ran and cannot do
+ * the thing does not.
  */
 export function tally(records: readonly CapabilityRecord[], since: SinceRead): Tally {
   let ready = 0
@@ -317,7 +318,7 @@ export function tally(records: readonly CapabilityRecord[], since: SinceRead): T
 /** The line the progress rail shows for the capabilities, which never implies a grant. */
 export function tallyLine(counted: Tally): string {
   if (counted.total === 0) return 'Nothing to report yet'
-  const parts = [`${counted.ready} of ${counted.total} with a passing result`]
+  const parts = [`${counted.ready} of ${counted.total} ready or passed`]
   if (counted.waiting > 0) parts.push(`${counted.waiting} waiting on you`)
   if (counted.unchecked > 0) parts.push(`${counted.unchecked} not checked`)
   return parts.join(' · ')
