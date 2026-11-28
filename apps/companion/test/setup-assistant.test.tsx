@@ -150,6 +150,83 @@ describe('the identity setup checks before anything else', () => {
   })
 })
 
+describe('the host\'s worker beside the identity of the application', () => {
+  it('names the file the host on this machine starts, and the team that signed it', async () => {
+    start()
+    const card = await screen.findByTestId('setup-helper')
+    expect(within(card).getByTestId('setup-helper-program').textContent).toMatch(/kr-worker$/)
+    expect(within(card).getByTestId('setup-helper-signature').textContent).toBe(
+      'Developer ID Application: Kala (ABCDE12345)'
+    )
+    expect(within(card).getByTestId('setup-helper-stable').textContent).toBe('stable')
+    // What the reading proves is one file at one moment, and the page says so.
+    expect(within(card).getByTestId('setup-ceiling-helper').textContent).toMatch(/next time/)
+  })
+
+  it('says a worker is not stable when the identity of the application moves', async () => {
+    const { controls } = start()
+    await screen.findByTestId('setup-identity')
+    controls.setIdentityStable(false)
+    await goTo('capabilities')
+    await userEvent.click(screen.getByTestId('setup-recheck'))
+    await goTo('identity')
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-helper-stable').textContent).toBe('not stable')
+    })
+    expect(screen.getByTestId('setup-helper').textContent).toMatch(
+      /Grants given to the worker would have to be given again/
+    )
+  })
+
+  it('reads no worker of a host paired from somewhere else, and says where it is', async () => {
+    const { controls } = start()
+    await screen.findByTestId('setup-identity')
+    controls.reachAsPhone()
+    await goTo('capabilities')
+    await userEvent.click(screen.getByTestId('setup-recheck'))
+    await goTo('identity')
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-helper-note').textContent).toMatch(/paired from somewhere else/)
+    })
+    expect(screen.getByTestId('setup-helper-program').textContent).toBe('not named')
+    expect(screen.queryByTestId('setup-helper-signature')).toBeNull()
+    expect(screen.queryByTestId('setup-helper-stable')).toBeNull()
+  })
+
+  it('says so when the host did not report its worker', async () => {
+    const host = fakeHost()
+    render(
+      <AppProvider
+        port={{
+          ...host.port,
+          setupIdentity: async () => {
+            const identity = await host.port.setupIdentity()
+            return {
+              ...identity,
+              helper: {
+                ...identity.helper,
+                status: 'not_reported',
+                program: null,
+                signature: null,
+                stable: false,
+                note:
+                  'This host did not report its worker, so the file it starts is not named and ' +
+                  'its signature was not read.'
+              }
+            }
+          }
+        }}
+        initialPlace={{ view: 'setup' }}
+      >
+        <App />
+      </AppProvider>
+    )
+    const note = await screen.findByTestId('setup-helper-note')
+    expect(note.textContent).toMatch(/did not report its worker/)
+    expect(screen.getByTestId('setup-helper-program').textContent).toBe('not named')
+  })
+})
+
 describe('the permission categories', () => {
   it('guides each one on its own, with the route the person has to take', async () => {
     start()
