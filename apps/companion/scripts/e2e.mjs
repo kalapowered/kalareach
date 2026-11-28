@@ -63,6 +63,12 @@ const holdingHarnessOnly = (directory) =>
     return found.length > 0 ? [`${file} (${found.join(', ')})`] : []
   })
 
+/** The markers of the test harness that no file of a bundle holds. */
+const lackingHarnessOnly = (directory) => {
+  const texts = filesUnder(directory).map((file) => readFileSync(file, 'utf8'))
+  return HARNESS_ONLY_MARKERS.filter((marker) => !texts.some((text) => text.includes(marker)))
+}
+
 /**
  * How long a server is given to say its port before it is called not started. A server says it as
  * soon as it listens, and one that cannot ends with its reason, so this only bounds a server that
@@ -119,10 +125,11 @@ const serve = (script) =>
 
 run('vite', ['build'], { KR_COMPANION_HARNESS: '1' })
 run('vite', ['build'], { KR_COMPANION_HARNESS: '0' })
-// The harness's own strings are searched for in both bundles after they are built: the harness bundle must hold them, or the search would find
-// nothing in any bundle, and the bundle that ships must not.
-if (holdingHarnessOnly(fileURLToPath(new URL('../dist-harness/', import.meta.url))).length === 0) {
-  console.error('the harness bundle holds none of the harness-only strings, so a search of the production bundle for them proves nothing')
+// The harness's own strings are searched for in both bundles after they are built: the harness bundle must hold every one of them, or a
+// search of the production bundle for the one it lacks would find nothing whatever that bundle holds, and the bundle that ships must hold none.
+const lacking = lackingHarnessOnly(fileURLToPath(new URL('../dist-harness/', import.meta.url)))
+if (lacking.length > 0) {
+  console.error(`the harness bundle lacks harness-only strings (${lacking.join(', ')}), so a search of the production bundle for them proves nothing`)
   process.exit(1)
 }
 const shipping = holdingHarnessOnly(fileURLToPath(new URL('../dist/', import.meta.url)))
