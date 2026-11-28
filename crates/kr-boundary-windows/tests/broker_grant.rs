@@ -1086,7 +1086,7 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
                 fs::write(&object, b"x").unwrap();
                 let name = wide_path(&object);
                 // SAFETY: the name is NUL-terminated and outlives the call; no list is passed, which
-                // makes the object's list empty of entries and present.
+                // removes the object's list: the object then has no list at all.
                 let code = unsafe {
                     SetNamedSecurityInfoW(
                         name.as_ptr(),
@@ -1110,16 +1110,12 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
         let (hold, rows) = started.finish();
         drop(hold);
         let after = scan(&project.root);
-        assert_eq!(refusal.rule, rule, "{name}");
-        assert_eq!(
-            refusal.detail(),
-            format!("{}: {words}", display(&object)),
-            "{name}"
-        );
 
         // Nothing was written after the object: the rows are those of the objects before it, none
         // says the grant is complete, every object that has a row was changed and every other was
         // not, and the object itself and the last object of the walk are among those that were not.
+        // These checks come before the words of the refusal, so that a grant that refuses with the
+        // wrong rule or words is judged on what it wrote first.
         let given = given_by(&rows);
         assert!(
             !rows
@@ -1133,7 +1129,11 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
             given.len()
         );
         let keys: BTreeSet<FileKey> = given.iter().map(|each| each.key).collect();
-        for (below, was) in &before {
+        // The refused object is left out of the compare: a refusal by the recheck of its handle
+        // comes after its row and before the write, so a row that was never written through is
+        // valid for it; that it is as it was is the next check.
+        let refused = before[name].key;
+        for (below, was) in before.iter().filter(|(_, was)| was.key != refused) {
             let now = &after[below];
             assert_eq!(
                 keys.contains(&was.key),
@@ -1152,6 +1152,13 @@ fn broker_grant_refuses_a_second_name_a_junction_a_named_group_and_a_missing_lis
         assert!(
             outside == (scan(&decoy), scan(&elsewhere)),
             "{name}: an object outside the tree was changed, by a link or by another name"
+        );
+
+        assert_eq!(refusal.rule, rule, "{name}");
+        assert_eq!(
+            refusal.detail(),
+            format!("{}: {words}", display(&object)),
+            "{name}"
         );
     }
 }
