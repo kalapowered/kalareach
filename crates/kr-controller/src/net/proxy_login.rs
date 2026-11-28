@@ -48,10 +48,11 @@ pub fn item_bytes(origin: &str, line: &[u8]) -> SecretVec {
     SecretVec::new(bytes)
 }
 
-/// Reads the stored login for `proxy`, the proxy this document names.
+/// Reads the stored login for `proxy`, the proxy the route goes through: the one the document
+/// names, or the one this host follows from its machine's settings.
 ///
-/// The item is used only when the origin it was made for, parsed as a [`ProxyUrl`], equals the
-/// document's. An item that does not decode, and a store that fails, read as [`ProxyItem::Unreadable`]
+/// The item is used only when the origin it was made for, parsed as a [`ProxyUrl`], equals that
+/// proxy's. An item that does not decode, and a store that fails, read as [`ProxyItem::Unreadable`]
 /// and the route holds no login; neither stops the daemon.
 #[must_use]
 pub fn read_item(

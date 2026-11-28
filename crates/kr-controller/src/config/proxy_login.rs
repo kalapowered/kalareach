@@ -37,7 +37,8 @@ pub enum ProxyItem {
     /// No login is stored.
     #[default]
     Absent,
-    /// A login is stored for the proxy the document names, and the route holds it.
+    /// A login is stored for the proxy the route goes through, whether the document names it or
+    /// this host follows it from its machine's settings, and the route holds it.
     Held,
     /// The item could not be read or did not decode; the route holds no login.
     Unreadable,
