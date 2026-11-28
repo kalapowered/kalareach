@@ -3,8 +3,9 @@
 //! Everything here needs a real pseudo-console, a real PowerShell and a real job object, so it
 //! exists only on that platform. What it covers:
 //!
-//! - A process started outside the job is not held by it and survives its closure; the broker
-//!   that records it as an external resource is not in this build.
+//! - A process started outside the job is not held by it and survives its closure, and a program
+//!   the worker starts outside it for the owner is listed by the closure as an external resource
+//!   and ended by nobody.
 //! - Resize, draining, the text the console carries, the interrupt, the process tree, and
 //!   PowerShell itself.
 //! - Each worker keeps a write-ahead-logged SQLite journal of its own and is reached on a named
@@ -610,22 +611,15 @@ fn closing_the_last_handle_ends_what_the_job_holds() {
     panic!("process {child} is still running after the last handle to its job was closed");
 }
 
-/// KR-REQ-07.63, the part about a resource created outside the job: a process started as a plain
-/// child of the test, not through the job, is not among the job's processes, and ending the job
-/// does not end it. Not shown here: that a desktop broker creates the resource and records it as an
-/// external resource in the closure receipt, since nothing in this build creates a resource through
-/// a broker.
+/// KR-REQ-07.63, the job's half: a process started as a plain child of the test, not through the
+/// job, is not among the job's processes, and ending the job does not end it. That the worker
+/// starts such a program for the owner and the closure lists it is
+/// `a_program_the_worker_starts_outside_the_job_is_listed_by_the_closure_and_outlives_it`.
 #[test]
 fn a_resource_started_outside_the_job_is_not_held_by_it() {
-    // A GUI resource with a lifetime of its own is created through the desktop broker, outside the
-    // session's job. This starts one the same way the broker does - as a plain child of this test
-    // process, which is not in the job - and checks the two halves of the promise the *job* makes:
-    // it does not hold such a resource, and ending it does not end one.
-    //
-    // What this does not establish is the other half of the row: that the broker records what it
-    // started as an external resource in the closure receipt. Nothing in this build creates a
-    // resource through a broker, so there is nothing to record; the row stays open for the task
-    // that builds one.
+    // A program with a lifetime of its own is started outside the session's job. This starts one as
+    // a plain child of this test process, which is not in the job, and checks the two halves of the
+    // promise the *job* makes: it does not hold such a resource, and ending it does not end one.
     let (_pty, _reader, mut shell) = powershell_in_a_console("Start-Sleep -Seconds 120");
     let root = u32::try_from(shell.identity().pid.get()).expect("an identifier");
     let job = kr_worker::windows::job::holding(root).expect("the session's job");
@@ -653,8 +647,8 @@ fn a_resource_started_outside_the_job_is_not_held_by_it() {
     job.terminate(1).expect("the job ends");
     shell.wait().expect("the shell ends");
 
-    // Still there: closing a session never ends a browser, a simulator or anything else the broker
-    // started for somebody else's lifetime.
+    // Still there: closing a session never ends a browser, a simulator or anything else started
+    // for somebody else's lifetime.
     assert!(
         outside.try_wait().expect("the external process").is_none(),
         "the external resource survived the session's closure"
@@ -1820,5 +1814,149 @@ async fn key_records_reach_the_application(temp: &kr_ipc::testing::TempHost) {
     assert!(
         shown.contains("kr-key:13:13:Shift:kr-end"),
         "the application was given Return with Shift held: {shown:?}"
+    );
+}
+
+/// KR-REQ-07.63: a program the worker starts for the owner is outside the session's job, the
+/// closure lists it as an external resource and does not end it, and it is still running after the
+/// closure. Controls: the job does hold the session's root shell, and the closure's own list of the
+/// processes it terminated does not name the program.
+///
+/// The program is started by the worker's own start, the one `session.external.start` runs. It is
+/// the one process this test makes, and the test ends it by the identity the answer names, which
+/// the kernel checks against the process's start.
+#[test]
+fn a_program_the_worker_starts_outside_the_job_is_listed_by_the_closure_and_outlives_it() {
+    on_a_tree(|temp| Box::pin(a_program_started_outside_the_job_outlives_the_closure(temp)));
+}
+
+async fn a_program_started_outside_the_job_outlives_the_closure(temp: &kr_ipc::testing::TempHost) {
+    let hosted = worker(temp, 1).await;
+    let params = kr_protocol::session_external::SessionExternalStartParams {
+        session_id: hosted.session_id,
+        program: system_program("ping.exe").to_string_lossy().into_owned(),
+        arguments: vec!["-n".to_owned(), "120".to_owned(), "127.0.0.1".to_owned()],
+    };
+    let started = kr_worker::external::start(&mut hosted.service.runtime().session(), &params)
+        .expect("the worker starts the program");
+
+    let root = hosted
+        .service
+        .runtime()
+        .session()
+        .root_identity()
+        .expect("the root shell runs");
+    let root = u32::try_from(root.pid.get()).expect("an identifier");
+    let job = kr_worker::windows::job::holding(root).expect("the session's job");
+    let held = job.process_ids().expect("the job's process list");
+    let program = u32::try_from(started.process.pid.get()).expect("an identifier");
+    assert!(
+        held.contains(&root),
+        "control: the job holds the root shell"
+    );
+    assert!(
+        !held.contains(&program),
+        "the job holds {held:?}, which must not include the program {program}"
+    );
+
+    let closure = {
+        let runtime = hosted.service.runtime();
+        let mut session = runtime.session();
+        session.begin_close(kr_protocol::session::ClosureReason::CloseRequested);
+        session.finish_close()
+    };
+    let listed: Vec<_> = closure
+        .surviving
+        .iter()
+        .filter(|resource| resource.kind == kr_worker::ownership::EXTERNAL)
+        .collect();
+    assert_eq!(
+        listed.len(),
+        1,
+        "the closure lists the program: {closure:?}"
+    );
+    assert!(
+        listed[0].detail.contains("ping.exe")
+            && listed[0]
+                .detail
+                .contains(&format!("process {}", started.process.pid)),
+        "it is named by its executable and its process: {}",
+        listed[0].detail
+    );
+    assert!(
+        !closure
+            .terminated
+            .iter()
+            .any(|ended| ended.identity == started.process),
+        "the closure did not end it"
+    );
+    assert_eq!(
+        kr_ipc::identity::process_state(&started.process),
+        kr_ipc::identity::ProcessState::Running,
+        "the program survived the session's closure"
+    );
+
+    // The test ends the one process it made, by the identity the kernel checks.
+    let ended = kr_ipc::identity::stop_process(&started.process, kr_ipc::identity::Stop::Kill);
+    assert_eq!(ended, kr_ipc::identity::Stopped::Signalled, "{ended:?}");
+}
+
+/// KR-REQ-07.63: the owner on a worker's pipe who is outside the session is refused by name when
+/// the worker is headless, and nothing starts. The refusal is `UNSUPPORTED_CAPABILITY`, not
+/// `PERMISSION_DENIED`: the pipe's caller is the person at this machine, outside the session, and
+/// what the worker refuses is its own desktop.
+#[test]
+fn a_headless_worker_refuses_the_owner_a_program_outside_its_job_by_name() {
+    on_a_tree(|temp| Box::pin(a_headless_worker_refuses_a_program_outside_its_job(temp)));
+}
+
+async fn a_headless_worker_refuses_a_program_outside_its_job(temp: &kr_ipc::testing::TempHost) {
+    use kr_protocol::scalars::Nullable;
+
+    let hosted = worker(temp, 1).await;
+    let mut client = kr_ipc::client::LocalClient::connect(
+        &hosted.endpoint,
+        kr_protocol::local::LocalClientKind::Cli,
+        build(),
+    )
+    .await
+    .expect("the owner reaches the worker on its pipe");
+    let outcome = client
+        .mutate(
+            kr_protocol::method::Method::SessionExternalStart,
+            kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+            kr_protocol::envelope::ActionTarget {
+                environment_id: hosted.environment_id,
+                session_id: Nullable::some(hosted.session_id),
+                session_epoch: Nullable::some(kr_protocol::ids::SessionEpoch::V1),
+                application_instance_id: Nullable::null(),
+                agent_binding_revision: Nullable::null(),
+            },
+            &kr_protocol::session_external::SessionExternalStartParams {
+                session_id: hosted.session_id,
+                program: system_program("ping.exe").to_string_lossy().into_owned(),
+                arguments: Vec::new(),
+            },
+        )
+        .await
+        .expect("the call reaches the worker");
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(kr_protocol::error::ErrorCode::UnsupportedCapability),
+        "a headless worker refuses by name"
+    );
+    let record = hosted
+        .service
+        .runtime()
+        .session()
+        .journal()
+        .expect("a journal")
+        .read_owned(hosted.session_id)
+        .expect("reads the record");
+    assert!(
+        record.is_none_or(|record| !record
+            .limits
+            .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())),
+        "nothing recorded that a program was started"
     );
 }
