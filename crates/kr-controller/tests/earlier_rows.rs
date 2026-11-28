@@ -1086,13 +1086,13 @@ fn boot_schema(path: &Path) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// KR-REQ-23.45: this build writes the registry at schema version 22 and reads through 23, and a
-/// registry at 19 is brought to 22: both tables made, with the schema of a new file's, and the
+/// KR-REQ-23.45: this build writes the registry at schema version 23 and reads through 24, and a
+/// registry at 19 is brought to 23: both tables made, with the schema of a new file's, and the
 /// version written after them, so a step that stops in the middle leaves the file at 19.
 #[test]
 fn a_registry_at_19_is_brought_forward_with_the_two_boot_tables_and_the_version_last() {
-    assert_eq!(kr_controller::registry::SCHEMA_VERSION, 22);
-    assert_eq!(kr_controller::registry::READS_THROUGH_SCHEMA_VERSION, 23);
+    assert_eq!(kr_controller::registry::SCHEMA_VERSION, 23);
+    assert_eq!(kr_controller::registry::READS_THROUGH_SCHEMA_VERSION, 24);
     let temp = tempfile::tempdir().expect("a directory on the internal disk");
     let fresh = temp.path().join("fresh.db");
     drop(open_registry(&fresh).expect("a new registry"));
@@ -1128,7 +1128,7 @@ fn a_registry_at_19_is_brought_forward_with_the_two_boot_tables_and_the_version_
         opened.err()
     );
     drop(opened);
-    assert_eq!(recorded_version(&path), 22);
+    assert_eq!(recorded_version(&path), 23);
     assert_eq!(
         boot_schema(&path),
         boot_schema(&fresh),
@@ -1158,11 +1158,11 @@ fn a_registry_at_20_is_refused_as_a_version_no_release_wrote_and_no_table_is_mad
 /// KR-REQ-23.45: a registry file that this build refuses is left byte for byte as it was, also when
 /// it lacks a table that an ordinary writer makes as it opens the file: the version is read, and the
 /// refusal made, before any table is. The file here is at 20, which no release wrote, at 17, which
-/// none wrote either, and at 24, past what this build reads, and it lacks one ordinary table and
+/// none wrote either, and at 25, past what this build reads, and it lacks one ordinary table and
 /// the clock table.
 #[test]
 fn a_refused_registry_that_lacks_an_ordinary_table_is_left_byte_for_byte_as_it_was() {
-    for version in [20_i64, 17, 24] {
+    for version in [20_i64, 17, 25] {
         let temp = tempfile::tempdir().expect("a directory on the internal disk");
         let path = temp.path().join("registry.db");
         drop(open_registry(&path).expect("a registry"));
@@ -1293,15 +1293,15 @@ fn registry_in_mode(path: &Path, version: i64, journal: Journal) {
 /// KR-REQ-23.45: a registry file that this build refuses is left as it was in either journal mode:
 /// the file's bytes, which include the two header bytes that record the mode, and the folder's
 /// listing are the same after the refusal, so no table is made, no mode is set and no file is left
-/// beside it. A daemon's start refuses 17 and 20, which no release wrote, and 24, past what this
+/// beside it. A daemon's start refuses 17 and 20, which no release wrote, and 25, past what this
 /// build reads. An update that brings a registry forward refuses 17 and 20 the same way, and leaves
-/// 24 for the reader to refuse in its own words.
+/// 25 for the reader to refuse in its own words.
 #[test]
 fn a_refused_registry_is_left_as_it_was_in_either_journal_mode() {
     let environment = kr_protocol::ids::EnvironmentId::new(Uuid::from_bytes([7; 16]));
     let mut failures: Vec<String> = Vec::new();
     for journal in [Journal::Rollback, Journal::WriteAhead] {
-        for version in [17_i64, 20, 24] {
+        for version in [17_i64, 20, 25] {
             for opener in [Opener::Open, Opener::BringForward] {
                 let temp = tempfile::tempdir().expect("a directory on the internal disk");
                 let path = temp.path().join("registry.db");
@@ -1318,7 +1318,7 @@ fn a_refused_registry_is_left_as_it_was_in_either_journal_mode() {
                     }
                 };
                 let what = format!("{opener:?} at {version} in {journal:?} mode");
-                match (opener == Opener::Open || version != 24, outcome) {
+                match (opener == Opener::Open || version != 25, outcome) {
                     (true, Err(refusal))
                         if refusal.contains(&format!("schema version {version}")) => {}
                     (false, Ok(())) => {}
@@ -1503,12 +1503,12 @@ fn an_update_refuses_a_registry_at_17_or_20_by_its_version_in_a_folder_that_take
 /// recovery does: the version, the schema's text and every table's rows (SQLite's own sequence
 /// table among them), read through the log, are the same before and after. The log is the only
 /// place that holds the version here, so the file alone would read as a supported registry. An
-/// update leaves 24 for the reader to refuse in its own words, so it returns no registry there.
+/// update leaves 25 for the reader to refuse in its own words, so it returns no registry there.
 #[test]
 fn a_refused_registry_with_a_log_that_holds_writes_reads_the_same_after_the_refusal() {
     let environment = kr_protocol::ids::EnvironmentId::new(Uuid::from_bytes([7; 16]));
     for opener in [Opener::Open, Opener::BringForward] {
-        for version in [17_i64, 20, 24] {
+        for version in [17_i64, 20, 25] {
             let what = format!("{opener:?} at {version}");
             let temp = tempfile::tempdir().expect("a directory on the internal disk");
             let path = registry_with_a_log(temp.path(), version);
@@ -1540,7 +1540,7 @@ fn a_refused_registry_with_a_log_that_holds_writes_reads_the_same_after_the_refu
                         .map_err(|e| e.to_string())
                 }
             };
-            match (opener == Opener::Open || version != 24, outcome) {
+            match (opener == Opener::Open || version != 25, outcome) {
                 (true, Err(refusal)) if refusal.contains(&format!("schema version {version}")) => {}
                 (false, Ok(())) => {}
                 (_, other) => panic!("{what}: not refused as it should be: {other:?}"),
@@ -1554,18 +1554,18 @@ fn a_refused_registry_with_a_log_that_holds_writes_reads_the_same_after_the_refu
     }
 }
 
-/// KR-REQ-23.45: a registry at 23 is the tables of 22 with the configuration document at its next
+/// KR-REQ-23.45: a registry at 24 is the tables of 23 with the configuration document at its next
 /// version, and this build opens it as it finds it: nothing is brought forward, no table is made
 /// and no version is written.
 #[test]
-fn a_registry_at_23_is_opened_as_found() {
+fn a_registry_at_24_is_opened_as_found() {
     let temp = tempfile::tempdir().expect("a directory on the internal disk");
     let path = temp.path().join("registry.db");
-    registry_without_the_boot_tables_at(&path, 23);
+    registry_without_the_boot_tables_at(&path, 24);
     let before = schema_of(&path);
     let opened = open_registry(&path);
-    assert!(opened.is_ok(), "a registry at 23 opens: {:?}", opened.err());
+    assert!(opened.is_ok(), "a registry at 24 opens: {:?}", opened.err());
     drop(opened);
-    assert_eq!(recorded_version(&path), 23, "no version was written");
+    assert_eq!(recorded_version(&path), 24, "no version was written");
     assert_eq!(schema_of(&path), before, "nothing was brought forward");
 }
