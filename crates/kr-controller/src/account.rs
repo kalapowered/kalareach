@@ -126,6 +126,9 @@ pub struct Service {
     /// Why every request to it is turned away, when the host's outbound route is closed: the
     /// account it keeps can be read and ended, and nothing is sent until the route is open.
     closed: Option<String>,
+    /// Whether the route is closed because the configuration document could not be used, which a
+    /// start over a document the host can use ends, and not because of a setting it refused.
+    closed_by_document: bool,
 }
 
 impl Service {
@@ -165,7 +168,16 @@ impl Service {
                 Client::Desktop,
             )),
             closed,
+            closed_by_document: false,
         }
+    }
+
+    /// Tells the service that its closed route is closed because the configuration document could
+    /// not be used, when `unusable` is true.
+    #[must_use]
+    pub fn over_an_unusable_document(mut self, unusable: bool) -> Self {
+        self.closed_by_document = unusable;
+        self
     }
 }
 
@@ -343,6 +355,8 @@ struct Inner {
     unavailable: Option<SignInUnavailable>,
     /// The refusal of a closed outbound route, which a refusal for `NotUsable` then carries.
     closed: Option<String>,
+    /// Whether that route is closed because the configuration document could not be used.
+    closed_by_document: bool,
     state: Mutex<State>,
     /// What this host's two accounts share.
     accounts: Arc<Accounts>,
@@ -498,7 +512,7 @@ impl HostAccount {
         accounts: Arc<Accounts>,
         only: Option<&'static str>,
     ) -> Self {
-        let (held, unavailable, closed) = match service {
+        let (held, unavailable, closed, closed_by_document) = match service {
             Ok(service) => {
                 // Everything kept for the sign-in lives under the service that issued it.
                 let signed_in = SignedInAccount::at_origin(
@@ -517,15 +531,17 @@ impl HostAccount {
                     }),
                     refused,
                     service.closed,
+                    service.closed_by_document,
                 )
             }
-            Err(unavailable) => (None, Some(unavailable), None),
+            Err(unavailable) => (None, Some(unavailable), None, false),
         };
         let account = Self {
             inner: Arc::new(Inner {
                 held,
                 unavailable,
                 closed,
+                closed_by_document,
                 state: Mutex::new(State::default()),
                 accounts,
                 only,
@@ -1240,10 +1256,14 @@ impl Inner {
         // to reach the managed services: that would move its backups.
         let storage = self.accounts.storage_origin.get();
         ControllerError::NotConfigured(match (reason, &self.closed, storage) {
-            (SignInUnavailable::NotUsable, Some(closed), _) => format!(
-                "{closed}; this host reaches the account service again when its daemon starts \
-                 over a document it can use"
-            ),
+            (SignInUnavailable::NotUsable, Some(closed), _) if self.closed_by_document => {
+                format!(
+                    "{closed}; this host's daemon reads its configuration document again when it \
+                     starts, and the configuration-proxy check of `kr doctor` says what its proxy \
+                     setting does then"
+                )
+            }
+            (SignInUnavailable::NotUsable, Some(closed), _) => closed.clone(),
             (SignInUnavailable::NotUsable, None, _) => "this host cannot reach the account \
                  service the way its configuration says: see the daemon's log"
                 .to_owned(),

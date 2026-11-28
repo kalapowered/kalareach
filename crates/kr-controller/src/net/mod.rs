@@ -3145,6 +3145,14 @@ impl Controller {
         self.started.route_closed.as_ref().filter(|_| selected)
     }
 
+    /// What a refusal says of a closed route (clause S), when the document selects a storage
+    /// service the closed route leaves unreached.
+    #[must_use]
+    pub(crate) fn storage_unreached_clause(&self) -> Option<String> {
+        self.route_closed_for(self.started.declared.storage.origin().is_some())
+            .map(platform_proxy::Closed::refusal)
+    }
+
     /// What a refusal that needs the network says of the closed route, when it is closed (clauses
     /// S and N).
     #[must_use]

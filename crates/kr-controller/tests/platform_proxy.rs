@@ -1052,3 +1052,210 @@ async fn a_closed_route_is_the_reason_a_request_that_needs_an_owner_device_is_re
         );
     }
 }
+
+/// What a host says to the five requests that need a service it may not reach: its own sign-in,
+/// the sign-in to a storage service its owner runs, `backup.read`, `backup.bundle.write` and
+/// `backup.status`, which `backup.enable` shares its refusal with.
+struct ServiceRefusals {
+    sign_in: String,
+    storage_sign_in: String,
+    read: String,
+    write: String,
+    status: String,
+}
+
+/// The refusals of a daemon that starts over `document`, or over one it cannot use when `unusable`
+/// is true, on a machine whose proxy settings are `settings`, with the managed account
+/// service standing at `https://account.example`.
+async fn what_a_host_says_to_a_request_for_a_service(
+    document: &ConfigurationDocument,
+    unusable: bool,
+    settings: &std::sync::Arc<ScriptedSettings>,
+) -> ServiceRefusals {
+    use kr_protocol::backup_bundle::{BackupBundlePlace, BackupBundleWriteParams};
+    use kr_protocol::backup_read::BackupReadParams;
+    use kr_protocol::backup_setup::BackupStatusParams;
+    use kr_protocol::host_account::AccountSignInParams;
+    use kr_protocol::scalars::{Bytes, U64};
+
+    let machine = TempHost::create();
+    if unusable {
+        let path = kr_worker::config::document_path(&machine.environment());
+        std::fs::create_dir_all(path.parent().expect("the state directory")).expect("created");
+        kr_ipc::paths::write_owner_only_file(&path, b"{ this is not a configuration document")
+            .expect("the document");
+    } else {
+        write_document(&machine.environment(), document);
+    }
+    let controller = kr_controller::testing::with_account_origin(
+        Some("https://account.example".to_owned()),
+        start_following(&machine, settings),
+    )
+    .await;
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let environment_id = machine.environment_id();
+    let refusal = |answer: Result<_, kr_protocol::error::ProtocolError>| -> String {
+        let error = answer.expect_err("the host is refused the request");
+        assert_eq!(error.code, ErrorCode::HostNotConfigured, "{error:?}");
+        error.message
+    };
+
+    let sign_in = client
+        .mutate(
+            Method::AccountSignIn,
+            ActionId::new(kr_ipc::new_uuid()),
+            target(environment_id),
+            &AccountSignInParams {},
+        )
+        .await
+        .expect("the request reaches the daemon");
+    let storage_sign_in = client
+        .mutate(
+            Method::AccountStorageSignIn,
+            ActionId::new(kr_ipc::new_uuid()),
+            target(environment_id),
+            &AccountSignInParams {},
+        )
+        .await
+        .expect("the request reaches the daemon");
+    let read = client
+        .request(
+            Method::BackupRead,
+            &BackupReadParams::Bundle {
+                locator: Uuid::from_bytes([0x61; 16]),
+            },
+        )
+        .await
+        .expect("the request reaches the daemon");
+    let write = client
+        .mutate(
+            Method::BackupBundleWrite,
+            ActionId::new(kr_ipc::new_uuid()),
+            target(environment_id),
+            &BackupBundleWriteParams {
+                locator: Uuid::from_bytes([0x61; 16]),
+                expected: BackupBundlePlace {
+                    write_sequence: U64::new(1),
+                    revision: Nullable::null(),
+                    recovery: Nullable::null(),
+                },
+                request_id: Uuid::from_bytes([0x62; 16]),
+                signed_at_ms: TimestampMs::new(1),
+                sealed_bundle: Bytes::new(vec![0; 2048]),
+            },
+        )
+        .await
+        .expect("the request reaches the daemon");
+    let status = client
+        .request(Method::BackupStatus, &BackupStatusParams {})
+        .await
+        .expect("the request reaches the daemon");
+    ServiceRefusals {
+        sign_in: refusal(sign_in),
+        storage_sign_in: refusal(storage_sign_in),
+        read: refusal(read),
+        write: refusal(write),
+        status: refusal(status),
+    }
+}
+
+/// KR-REQ-10.02: the requests that need a service the configuration selects, made to a host whose
+/// route is closed, are refused with the reason of the closure, whatever the network section says;
+/// a service the configuration does not select keeps its own sentence, on a closed host and on an
+/// open one; a document the host could not use ends its sign-in refusal with the document's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_route_is_the_reason_a_request_that_needs_a_service_is_refused() {
+    use kr_protocol::hostinfo::configuration::{FILE_NAME, STORAGE_ORIGIN};
+
+    let key = STORAGE_ORIGIN.key;
+    let closed_form = |ending: &str| {
+        format!(
+            "{key} in this host's configuration document ({FILE_NAME}) selects a storage service, \
+             and this host does not reach it, {}, so {ending} until it starts again with a \
+             setting it can use",
+            closed_tail()
+        )
+    };
+    let open_form = |ending: &str| {
+        format!(
+            "{key} in this host's configuration document ({FILE_NAME}) selects no storage \
+             service, so {ending}"
+        )
+    };
+    let read = "there is nothing to read a backup from";
+    let write = "there is no bundle to write";
+    let status = "there is nothing to set backups up at";
+    let no_managed_service = "this host names no managed service: set voice.broker_origin, \
+                              storage.origin or relay.origin in its configuration document to the \
+                              managed account service's origin";
+
+    // The managed account service is the storage service, and the network is not selected.
+    let mut document = following();
+    document.network.enabled = Nullable::some(false);
+    document.storage.origin = Nullable::some("https://account.example".to_owned());
+    let said =
+        what_a_host_says_to_a_request_for_a_service(&document, false, &ScriptedSettings::pac())
+            .await;
+    assert_eq!(
+        said.sign_in,
+        closed_clause(),
+        "a refused setting is the whole of the sign-in refusal"
+    );
+    assert_eq!(said.read, closed_form(read));
+    assert_eq!(said.write, closed_form(write));
+    assert_eq!(said.status, closed_form(status));
+
+    // A storage service its owner runs: its own sign-in is refused for the closure too, and the
+    // managed account, which nothing selects, keeps its own sentence.
+    let mut document = following();
+    document.network.enabled = Nullable::some(false);
+    document.storage.origin = Nullable::some("https://storage.example".to_owned());
+    let said =
+        what_a_host_says_to_a_request_for_a_service(&document, false, &ScriptedSettings::pac())
+            .await;
+    assert_eq!(
+        said.sign_in,
+        "this host names no managed service. Its storage.origin names https://storage.example, a \
+         service you run, and `kr account sign-in --storage` signs this host in there. To use \
+         managed voice or relay leases, set voice.broker_origin or relay.origin to the managed \
+         account service's origin",
+        "no managed service is named, and the sentence of a host that is not closed stands"
+    );
+    assert_eq!(said.storage_sign_in, closed_clause());
+    assert_eq!(said.read, closed_form(read));
+
+    // No service selected: every sentence is the one of a host that selects none, on a closed host
+    // and on an open one.
+    for (settings, document) in [
+        (ScriptedSettings::pac(), following()),
+        (
+            ScriptedSettings::of(Raw::MacOs(MacOsSettings::default())),
+            following(),
+        ),
+    ] {
+        let said = what_a_host_says_to_a_request_for_a_service(&document, false, &settings).await;
+        assert_eq!(said.sign_in, no_managed_service);
+        assert_eq!(said.read, open_form(read));
+        assert_eq!(said.write, open_form(write));
+        assert_eq!(said.status, open_form(status));
+    }
+
+    // A document the host could not use: the sign-in refusal says the document's words, and ends
+    // by saying what a start does, which is not the promise that it reaches the service again.
+    let said = what_a_host_says_to_a_request_for_a_service(
+        &ConfigurationDocument::empty(),
+        true,
+        &ScriptedSettings::pac(),
+    )
+    .await;
+    assert!(
+        said.sign_in.contains("could not use")
+            && said.sign_in.ends_with(
+                "; this host's daemon reads its configuration document again when it starts, and \
+                 the configuration-proxy check of `kr doctor` says what its proxy setting does \
+                 then"
+            ),
+        "{}",
+        said.sign_in
+    );
+}

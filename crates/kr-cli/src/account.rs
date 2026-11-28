@@ -457,8 +457,9 @@ fn lines(report: &AccountReport, which: Which) -> Vec<Line> {
             )),
             (_, Some(SignInUnavailable::NotUsable)) => lines.push(stdout_line!(
                 "This host cannot reach the managed account service the way its configuration \
-                 says: when its configuration document cannot be used, `kr doctor` says how to \
-                 put it right; otherwise the daemon's log says why."
+                 says: when its configuration document cannot be used, or its route to its \
+                 services is closed, `kr doctor` says how to put it right; otherwise the \
+                 daemon's log says why."
             )),
             (_, Some(SignInUnavailable::NoManagedService)) | (None, None) => {
                 lines.push(stdout_line!(
@@ -478,8 +479,8 @@ fn lines(report: &AccountReport, which: Which) -> Vec<Line> {
             )),
             _ => lines.push(stdout_line!(
                 "This host cannot reach the storage service the way its configuration says: when \
-                 its configuration document cannot be used, `kr doctor` says how to put it right; \
-                 otherwise the daemon's log says why."
+                 its configuration document cannot be used, or its route to its services is \
+                 closed, `kr doctor` says how to put it right; otherwise the daemon's log says why."
             )),
         },
     }

@@ -34,12 +34,7 @@ impl Controller {
     pub(super) async fn backup_read(&self, params: &ParamsValue) -> Result<ParamsValue> {
         let read: BackupReadParams = parse(params)?;
         let Some(relay) = &self.backup_relay else {
-            return Err(ControllerError::NotConfigured(format!(
-                "{} in this host's configuration document ({}) selects no storage service, so there \
-                 is nothing to read a backup from",
-                kr_protocol::hostinfo::configuration::STORAGE_ORIGIN.key,
-                kr_protocol::hostinfo::configuration::FILE_NAME,
-            )));
+            return Err(self.no_storage_service("there is nothing to read a backup from"));
         };
         let held = !matches!(read, BackupReadParams::Service {});
         let before = self.privacy.state().now();
@@ -78,12 +73,7 @@ impl Controller {
     ) -> Result<ParamsValue> {
         let write: BackupBundleWriteParams = parse(&mutation.params)?;
         let Some(relay) = &self.backup_relay else {
-            return Err(ControllerError::NotConfigured(format!(
-                "{} in this host's configuration document ({}) selects no storage service, so there \
-                 is no bundle to write",
-                kr_protocol::hostinfo::configuration::STORAGE_ORIGIN.key,
-                kr_protocol::hostinfo::configuration::FILE_NAME,
-            )));
+            return Err(self.no_storage_service("there is no bundle to write"));
         };
         let answer = relay.write_bundle(write).await?;
         ParamsValue::from_typed(&answer)
@@ -233,14 +223,31 @@ impl Controller {
     }
 
     fn backup_setup_of(&self) -> Result<&std::sync::Arc<crate::backup::setup::BackupSetup>> {
-        self.backup_setup.as_ref().ok_or_else(|| {
-            ControllerError::NotConfigured(format!(
-                "{} in this host's configuration document ({}) selects no storage service, so \
-                 there is nothing to set backups up at",
-                kr_protocol::hostinfo::configuration::STORAGE_ORIGIN.key,
-                kr_protocol::hostinfo::configuration::FILE_NAME,
-            ))
-        })
+        self.backup_setup
+            .as_ref()
+            .ok_or_else(|| self.no_storage_service("there is nothing to set backups up at"))
+    }
+
+    /// The refusal of a backup request on a host that runs no storage service, ending `ending`: a
+    /// host whose document selects one and whose route to its services is closed says that it does
+    /// not reach it, and why; a host that selects none says so.
+    fn no_storage_service(&self, ending: &str) -> ControllerError {
+        let key = kr_protocol::hostinfo::configuration::STORAGE_ORIGIN.key;
+        let file = kr_protocol::hostinfo::configuration::FILE_NAME;
+        ControllerError::NotConfigured(
+            match self.route_closed_for(self.started.declared.storage.origin().is_some()) {
+                Some(closed) => format!(
+                    "{key} in this host's configuration document ({file}) selects a storage \
+                     service, and this host does not reach it, {}, so {ending} until it starts \
+                     again with a setting it can use",
+                    closed.tail()
+                ),
+                None => format!(
+                    "{key} in this host's configuration document ({file}) selects no storage \
+                     service, so {ending}"
+                ),
+            },
+        )
     }
 }
 
