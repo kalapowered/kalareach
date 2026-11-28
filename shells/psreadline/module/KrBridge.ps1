@@ -692,7 +692,7 @@ function Read-KrAccept {
         $variant = Get-KrVariant $Accepted['gesture']
         if ($null -ne $variant) {
             switch ($variant.Name) {
-                'disabled' { $script:Kr.GestureDisabled = $true }
+                'disabled' { }
                 'terminal_eof' { $script:Kr.GestureByte = [uint64]$variant.Payload['byte'] }
                 'chord' { $script:Kr.GestureChord = @($variant.Payload['keys'])[0] }
             }
