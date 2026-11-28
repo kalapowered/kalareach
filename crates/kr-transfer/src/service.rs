@@ -2855,6 +2855,12 @@ impl TransferService {
     /// another application than `application_instance_id`, the one the prompt is for, or under
     /// another binding revision of it than `binding_revision`, the one the prompt names, and what
     /// [`Store::record_prompt`] returns otherwise.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a prompt's record is the draft it sends, the session, application and binding \
+                  revision it is for, the privacy generation it arrived under and the admission \
+                  it must still stand under; none of them can be derived from another"
+    )]
     pub fn record_prompt(
         &self,
         actor: &ActorId,

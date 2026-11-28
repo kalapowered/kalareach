@@ -123,6 +123,12 @@ impl Controller {
 
     /// Records the draft a prompt names, if it names one, and puts the prompt to the worker that
     /// owns `session_id`, as [`Self::local_prompt`] describes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the prompt's session, actor, mutation, connection, deadline, admission and \
+                  the draft stamped when the prompt arrived are one admitted prompt, read at the \
+                  same moment and handed on together"
+    )]
     async fn prompt_the_worker(
         self: &Arc<Self>,
         session_id: kr_protocol::ids::SessionId,
