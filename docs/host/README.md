@@ -379,6 +379,22 @@ the route. No proxy environment variable is read in any case, and this host read
 on Linux, where a proxy is named in `network.proxy_url`. The key is this machine's own choice: no
 invitation or host bundle carries it, and a change applies when the daemon starts again.
 
+This host follows the HTTPS entry of the setting, and one proxy serves every request it sends. The
+bypass list (`ExceptionsList` on macOS, `ProxyOverride` on Windows) is not applied, so a request to
+a service on this machine's own network goes through the proxy like any other. A proxy
+auto-configuration script is not run, and an entry for another protocol alone is not used.
+
+A setting this host cannot follow closes its route when it starts: a script, a SOCKS proxy with no
+HTTPS entry, an address this host cannot use as a proxy, an address that carries a user name or a
+password, a setting it cannot read, and the key set on a platform with no reader. A closed route is
+an outage of every service. This host sends nothing to any service, and nothing goes around the
+proxy. Credentials and leases still expire, and local backup production stops as well as uploads.
+The daemon keeps running and answers `kr doctor`, which gives the reason in the
+`configuration-route` check and what to do in the `configuration-proxy` check. The route stays
+closed until the daemon starts again, also when the machine's setting is put right in the meantime.
+Put the setting right, name the proxy in `network.proxy_url` or set the key to `false`, then run
+`kr host stop`; the daemon uses the change from its next start.
+
 A plain-HTTP `voice.broker_origin` is refused while the key is `true`, because the proxy this
 machine names would carry the account token in clear text.
 
@@ -386,8 +402,9 @@ machine names would carry the account token in clear text.
 
 A proxy that asks for a sign-in gets a user name and a password by HTTP Basic authentication and by
 no other method. The address in `network.proxy_url` names no user and no password. The login is kept
-in this host's secret store, under one item for the proxy the document names, and the daemon reads
-it once, when it starts. It is never in the document, a backup, an answer or a log.
+in this host's secret store, under one item for the proxy the route goes through, whether
+`network.proxy_url` names it or this host follows it from the machine's settings, and the daemon
+reads it once, when it starts. It is never in the document, a backup, an answer or a log.
 
 `kr host network --proxy-login --proxy-credential-file <file>` sends the login to the daemon, which
 is the only process that writes the store; `network.proxy_login.set` is the method it calls, and `kr
@@ -396,7 +413,10 @@ host network --proxy-logout` calls `network.proxy_login.clear`. The file holds o
 a control character or more than 255 bytes. Both commands answer that the change applies when the
 daemon starts again: run `kr host stop` from outside a KalaReach session, and the daemon starts
 again at the next `kr new` when `kr host startup` chose `service` or `standalone`. A login stored
-for another proxy is not used.
+for another proxy is not used: the item records the address of the proxy it was made for, and a
+proxy at another scheme, host or port gets none, a followed proxy included; `kr doctor` says that
+the login was made for another proxy. A login sent to an `http` proxy goes in clear, and `kr doctor`
+says so.
 
 The daemon tries the proxy once when it starts, with one `CONNECT` to the first relay, Pkarr server
 or service address the document names. A proxy that asks for a login this host does not hold, that
