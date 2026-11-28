@@ -5977,8 +5977,6 @@ async fn kr_req_13_12_a_draft_sweep_that_cannot_read_the_hosts_sessions_ends_and
 /// answered, a draft, and an upload still held by the desk and paused. All of it is the account's.
 struct Left {
     handle: kr_protocol::transfer::AttachmentHandle,
-    sending:
-        tokio::task::JoinHandle<companion_tauri::Result<kr_protocol::transfer::AttachmentHandle>>,
     live_key: Uuid,
     entry_key: Uuid,
     /// The connection that replaced the one the account's upload was sent on.
@@ -6059,9 +6057,19 @@ async fn left_by(adopted: &Adopted, phone: &Phone, desk: &Arc<Desk>, earlier: &P
         .await
         .expect("the sender of the upload ends");
     desk.idle().await;
+    // The upload is paused while another account's connection is the newest: its command is told
+    // that the file is kept for its account.
+    let told = tokio::time::timeout(WATCHDOG, sending)
+        .await
+        .expect("the command is answered")
+        .expect("the task ran")
+        .expect_err("the command is told that the file is kept");
+    assert_eq!(
+        told.message,
+        companion_tauri::open_transfers::KEPT_FOR_ITS_ACCOUNT
+    );
     Left {
         handle,
-        sending,
         live_key,
         entry_key,
         newer,
@@ -6157,8 +6165,9 @@ async fn kr_req_13_12_another_accounts_entries_are_neither_shown_nor_acted_on() 
         "nothing of the earlier account is read from the host"
     );
     assert_eq!(control.sent(Method::UploadBegin), begins);
-    assert!(
-        !left.sending.is_finished(),
+    assert_eq!(
+        desk.phase_for_test(left.live_key),
+        Some("paused"),
         "the paused upload was not ended"
     );
     assert!(
@@ -6208,7 +6217,7 @@ async fn kr_req_13_12_an_account_sees_its_own_entries_and_drafts_again_when_it_s
         .sweep_after_reach(now.clone(), &pairing_in_force)
         .await;
     desk.idle().await;
-    assert!(!left.sending.is_finished());
+    assert_eq!(desk.phase_for_test(left.live_key), Some("paused"));
 
     // The earlier account reaches the host again: its upload goes on and is published, and its
     // draft is read again.
@@ -6217,12 +6226,11 @@ async fn kr_req_13_12_an_account_sees_its_own_entries_and_drafts_again_when_it_s
         ..left.newer.clone()
     };
     desk.host_reached(again.clone());
-    let handle = tokio::time::timeout(WATCHDOG, left.sending)
-        .await
-        .expect("the upload goes on when its account reaches the host")
-        .expect("the task ran")
-        .expect("the upload is published");
-    assert_eq!(handle.byte_len.get(), pattern(5).len() as u64);
+    until(
+        "the upload goes on when its account reaches the host",
+        || desk.phase_for_test(left.live_key).is_none(),
+    )
+    .await;
     assert!(
         drafts
             .kept(&again, session)
@@ -6291,26 +6299,103 @@ async fn kr_req_13_12_a_send_is_not_resumed_on_a_connection_of_another_account()
         Some("paused"),
         "the upload waits for a connection of its own account"
     );
-    assert!(
-        !sending.is_finished(),
-        "the upload was not sent on the other account's connection"
+    // The command is told that the file is kept for its account; the upload is not sent on the other
+    // account's connection, and it is not cancelled.
+    let told = tokio::time::timeout(WATCHDOG, sending)
+        .await
+        .expect("the command is answered")
+        .expect("the task ran")
+        .expect_err("the command is told that the file is kept");
+    assert_eq!(
+        told.message,
+        companion_tauri::open_transfers::KEPT_FOR_ITS_ACCOUNT
     );
+    assert_eq!(desk.phase_for_test(key), Some("paused"), "still held");
     assert_eq!(
         control.sent(kr_protocol::method::Method::UploadChunk),
         chunks,
         "the host was sent no more of the upload"
     );
 
-    // Its own account's connection takes it up.
+    // Its own account's connection takes it up, and the host publishes the file.
     desk.host_reached(Paired {
         account: earlier.account,
         ..newer
     });
-    tokio::time::timeout(WATCHDOG, sending)
+    until("the upload is published", || {
+        desk.phase_for_test(key).is_none()
+    })
+    .await;
+    assert_eq!(
+        control.sent(kr_protocol::method::Method::UploadFinish),
+        1,
+        "the host was asked to publish the file once"
+    );
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.12: an upload whose command was answered as kept stays paused through the reach of
+/// another account, and the reach of its own account resumes it and the host publishes the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_12_a_reach_of_another_account_leaves_the_answered_upload_paused_and_its_own_resumes_it()
+ {
+    use kr_client::services::AccountMark;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let companion = &phone.companion;
+    let desk = desk_of(companion);
+    let paired = paired_of(companion).await;
+    let earlier = Paired {
+        account: Some(AccountMark::from_bytes([1; 32])),
+        ..paired.clone()
+    };
+    let bytes = pattern(5);
+    let (content, gate, _release) = gated(&bytes);
+    let key = kr_ipc::new_uuid();
+    let sending = {
+        let sent = request(&adopted, &bytes, content, key);
+        let (desk, earlier) = (Arc::clone(&desk), earlier.clone());
+        tokio::spawn(async move { desk.send(earlier, sent).await })
+    };
+    gate.reached().await;
+    // The connection ends and the phone makes another that is not the account's.
+    earlier.session.transport().close();
+    let newer = on_another_connection(companion, &earlier.session).await;
+    until("the desk is told of the new connection", || {
+        desk.holds_newest_for_test(&newer)
+    })
+    .await;
+    gate.release();
+    let told = tokio::time::timeout(WATCHDOG, sending)
         .await
-        .expect("the upload goes on under its own account")
+        .expect("the command is answered")
         .expect("the task ran")
-        .expect("the upload is published");
+        .expect_err("the command is told that the file is kept");
+    assert_eq!(
+        told.message,
+        companion_tauri::open_transfers::KEPT_FOR_ITS_ACCOUNT
+    );
+    desk.idle().await;
+    assert_eq!(desk.phase_for_test(key), Some("paused"));
+    let chunks = control.sent(kr_protocol::method::Method::UploadChunk);
+
+    // Another account reaches the host: the upload stays paused and nothing more is sent.
+    desk.host_reached(on_account(&newer, 2, 100));
+    desk.idle().await;
+    assert_eq!(desk.phase_for_test(key), Some("paused"));
+    assert_eq!(
+        control.sent(kr_protocol::method::Method::UploadChunk),
+        chunks
+    );
+
+    // The upload's own account reaches the host again: the upload goes on and is published.
+    desk.host_reached(on_account(&newer, 1, 200));
+    until("the upload is published", || {
+        desk.phase_for_test(key).is_none()
+    })
+    .await;
+    assert_eq!(control.sent(kr_protocol::method::Method::UploadFinish), 1);
     adopted.stop().await;
 }
 

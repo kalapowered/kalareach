@@ -90,6 +90,11 @@ pub const UNRECOVERABLE: &str = "this device asked the host to take this file an
 /// What the command that waited for an upload is told when the person cancelled it.
 pub const CANCELLED: &str = "this file was cancelled before it was sent in full";
 
+/// What the command that waited for an upload is told when another account is signed in and the
+/// upload stays kept for the account it was picked under. The upload is not cancelled: its entry and
+/// its copy stay, and it goes on only if that account reaches the host again.
+pub const KEPT_FOR_ITS_ACCOUNT: &str = "this file is kept for the account it was picked under, and is not sent while another account is signed in";
+
 /// What the command that waited for an upload is told when its send ended with no answer.
 const ENDED_WITHOUT_OUTCOME: &str = "the upload ended without an outcome";
 
@@ -447,6 +452,9 @@ impl Owner {
 struct Live {
     key: Uuid,
     owner: Owner,
+    /// Whether the entry keeps a copy of the content in this folder (`Source::Copy`), fixed when the
+    /// upload is made so that the gate reads it without taking the entry.
+    keeps_copy: bool,
     /// Whether the entry says the handle is published; kept in step with it by [`Live::change`]
     /// and [`Live::adopt`], so that the gate reads it without taking the entry.
     published: AtomicBool,
@@ -520,6 +528,7 @@ impl Live {
         Arc::new(Self {
             key: file.key,
             owner: Owner::of(&file),
+            keeps_copy: file.source == Source::Copy,
             cancel_asked: AtomicBool::new(file.cancel_asked),
             reached: AtomicU64::new(0),
             sent_link: AtomicU64::new(0),
@@ -964,6 +973,43 @@ struct Registry {
 }
 
 impl Registry {
+    /// Tells the command of the paused upload `live` that its file is kept for the account it was
+    /// picked under, when the newest connection of its host and device is another account's. It is
+    /// the one place that does this, and its caller holds the gate (it holds `self`), so the newest
+    /// connection that `newest` names was read in the same section: a reach that another reach has
+    /// replaced since the desk was told of it decides nothing.
+    ///
+    /// It acts on an upload that this registry holds (by identity), whose entry keeps a copy that is
+    /// placed (its send is not still writing it, and none failed) and not yet removed (the handle is
+    /// not published), that is `Paused`, whose cancel is not owed, and whose command has no outcome:
+    /// an outcome that is there already, a failure of this device's own journal above all, stands.
+    /// A connection of the upload's own account, as a lease stop leaves, answers nothing. The upload
+    /// stays held, paused, with its entry and its copy.
+    fn keep_for_its_account(&self, live: &Arc<Live>, newest: Option<&Connection>) {
+        let held = self
+            .held
+            .get(&live.key)
+            .is_some_and(|held| Arc::ptr_eq(held, live));
+        let another_account = newest.is_some_and(|newest| newest.account != live.owner.account);
+        if !held
+            || !live.keeps_copy
+            || !another_account
+            || *locked(&live.phase) != Phase::Paused
+            || self.cancelled.contains(&live.key)
+            || live.cancel_asked.load(Ordering::Acquire)
+            || live.copy_pending.load(Ordering::Acquire)
+            || live.copy_gone.load(Ordering::Acquire)
+            || live.published.load(Ordering::Acquire)
+            || live.outcome.borrow().is_some()
+        {
+            return;
+        }
+        live.outcome
+            .send_replace(Some(Outcome::Failed(CommandError::refused(
+                KEPT_FOR_ITS_ACCOUNT,
+            ))));
+    }
+
     /// Records that the person cancelled `key`: from now on no sender is started for it.
     fn record_cancel(&mut self, key: Uuid) {
         self.cancelled.insert(key);
@@ -2030,6 +2076,23 @@ impl Desk {
             // the resuming, the restart and the stop of another principal's uploads.
             return;
         }
+        #[cfg(feature = "testing")]
+        testing::pause(device_id.get(), testing::Point::ReachObserved);
+        // The paused uploads of this host and device that another account holds are told that their
+        // files are kept, if the newest connection that the gate section reads is another account's:
+        // a pass of its own, so that the selection of `mine` and `other` below is left as it is.
+        {
+            let registry = locked(&self.registry);
+            let newest = locked(&self.sessions)
+                .get(&(environment_id, device_id))
+                .and_then(|known| known.newest.clone());
+            for live in registry.held.values() {
+                if live.owner.environment_id == environment_id && live.owner.device_id == device_id
+                {
+                    registry.keep_for_its_account(live, newest.as_ref());
+                }
+            }
+        }
         let who = paired.who();
         let (paused, other) = {
             let registry = locked(&self.registry);
@@ -2934,8 +2997,9 @@ impl Desk {
             Self::end_under(&mut registry, live, Outcome::Cancelled);
             return;
         }
-        let usable =
-            newest.filter(|newest| newest.account == live.owner.account && newest.link > used);
+        let usable = newest
+            .clone()
+            .filter(|newest| newest.account == live.owner.account && newest.link > used);
         // The command's failure is written in the section that validated the sender's generation,
         // before any new start, so that an old sender never overwrites the outcome of the one that
         // replaced it.
@@ -2943,6 +3007,9 @@ impl Desk {
             live.outcome.send_replace(Some(failed));
         }
         *locked(&live.phase) = Phase::Paused;
+        // With the failure above written, the command already has its outcome and is not told that
+        // the file is kept: the journal's failure is this device's own.
+        registry.keep_for_its_account(live, newest.as_ref());
         match usable {
             Some(newest) if !owed => {
                 self.start_under(&mut registry, live, newest, true);
@@ -3408,6 +3475,9 @@ pub mod testing {
         /// The host was reached, and every task the reach starts is registered with the desk. Noted
         /// under the device's identifier, never held.
         HostReached,
+        /// A reach was told to the desk as the newest connection and has not yet taken the gate for
+        /// what it does to the uploads of other accounts. Held, under the device's identifier.
+        ReachObserved,
     }
 
     /// A place in the desk's code where an operation waits without blocking its thread, so that a
@@ -4558,6 +4628,274 @@ mod tests {
         assert!(locked(&desk.registry).held.contains_key(&key));
         assert!(store.path(key, UPLOAD_EXTENSION).exists());
         assert!(store.path(key, COPY_EXTENSION).exists());
+    }
+
+    /// The desk is told of a connection of the account `account` (the way an entry keeps an account:
+    /// the text repeated) numbered `link`, for the host and the device that `live` belongs to.
+    fn newest_of(desk: &Desk, live: &Live, account: &str, link: u64) {
+        let _ = locked(&desk.sessions)
+            .entry((live.owner.environment_id, live.owner.device_id))
+            .or_default()
+            .observe(Connection {
+                account: Some(account.repeat(32)),
+                session: silent_session(),
+                link,
+            });
+    }
+
+    /// What the upload's command ends with: the words of a failure, or the name of any other outcome,
+    /// and none while the command has no outcome.
+    fn outcome_words(live: &Live) -> Option<String> {
+        match &*live.outcome.borrow() {
+            Some(Outcome::Failed(error)) => Some(error.message.clone()),
+            Some(other) => Some(format!("{other:?}")),
+            None => None,
+        }
+    }
+
+    /// A reach of the host that `live` is held for, as the account `account` (as for [`newest_of`]).
+    fn reach_as(live: &Live, account: u8, link: u64) -> Paired {
+        Paired {
+            device_id: live.owner.device_id,
+            environment_id: live.owner.environment_id,
+            account: Some(AccountMark::from_bytes([account; 32])),
+            session: silent_session(),
+            link,
+        }
+    }
+
+    /// KR-REQ-13.12: the command of an upload of an account that this device's own end of the
+    /// connection left paused is answered with the words that the file is kept for its account when
+    /// the newest connection is another account's. The upload is not cancelled: it stays held,
+    /// paused, with its entry and its copy.
+    #[tokio::test]
+    async fn a_paused_account_upload_is_answered_when_another_account_is_newest() {
+        let (_dir, desk, live, store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        newest_of(&desk, &live, "cd", 9);
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        let key = live.file().key;
+        assert_eq!(*locked(&live.phase), Phase::Paused);
+        assert_eq!(
+            outcome_words(&live).as_deref(),
+            Some(KEPT_FOR_ITS_ACCOUNT),
+            "the command is told that the file is kept for its account"
+        );
+        assert!(locked(&desk.registry).held.contains_key(&key));
+        assert!(store.path(key, UPLOAD_EXTENSION).exists());
+        assert!(store.path(key, COPY_EXTENSION).exists());
+    }
+
+    /// KR-REQ-13.12: the reach of another account at a host that holds the paused upload of an account
+    /// answers its command too, whichever of the two comes first.
+    #[tokio::test]
+    async fn a_reach_of_another_account_answers_the_paused_upload_of_an_account() {
+        let (_dir, desk, live, store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        // The sender's end comes first, with no other account known: nothing to say yet.
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        assert_eq!(outcome_words(&live), None);
+        desk.host_reached(reach_as(&live, 0xcd, 9));
+        let key = live.file().key;
+        assert_eq!(*locked(&live.phase), Phase::Paused);
+        assert_eq!(
+            outcome_words(&live).as_deref(),
+            Some(KEPT_FOR_ITS_ACCOUNT),
+            "the reach of another account tells the command that the file is kept"
+        );
+        assert!(locked(&desk.registry).held.contains_key(&key));
+        assert!(store.path(key, UPLOAD_EXTENSION).exists());
+        assert!(store.path(key, COPY_EXTENSION).exists());
+    }
+
+    /// KR-REQ-13.12: a reach that another reach replaced between the desk being told of it and the
+    /// gate answers nothing for another account: the answer is decided on the newest connection read
+    /// in the gate section, so a newer connection of the upload's own account stops it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_reach_that_a_newer_reach_of_the_uploads_account_replaced_answers_nothing() {
+        let (_dir, desk, live, _store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        let reach = reach_as(&live, 0xcd, 9);
+        let hold = testing::hold_at(reach.device_id.get(), testing::Point::ReachObserved);
+        let reaching = {
+            let desk = Arc::clone(&desk);
+            tokio::spawn(async move { desk.host_reached(reach) })
+        };
+        hold.until_passed(1).await;
+        // The upload's own account reached the host meanwhile, on a newer connection.
+        newest_of(&desk, &live, "ab", 11);
+        hold.release();
+        reaching.await.expect("the reach ended");
+        assert_eq!(
+            outcome_words(&live),
+            None,
+            "the newest connection is the upload's own"
+        );
+    }
+
+    /// An upload of the account `ab`, its sender's end settled while the newest connection is the
+    /// account `cd`'s: what the command of the upload ends with, and what the upload stands in.
+    async fn settled_beside_another_account(
+        change: impl FnOnce(&Desk, &Live),
+    ) -> (Option<String>, Phase, bool) {
+        let (_dir, desk, live, _store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        newest_of(&desk, &live, "cd", 9);
+        change(&desk, &live);
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        let phase = *locked(&live.phase);
+        let held = locked(&desk.registry).held.contains_key(&live.key);
+        (outcome_words(&live), phase, held)
+    }
+
+    /// KR-REQ-13.12: an upload whose cancel is owed, in the desk's record of the keys the person
+    /// cancelled or in its entry, is not told that its file is kept: it is cancelled, not kept.
+    #[tokio::test]
+    async fn an_upload_whose_cancel_is_owed_is_not_answered_as_kept() {
+        let (outcome, phase, held) = settled_beside_another_account(|desk, live| {
+            locked(&desk.registry).record_cancel(live.key);
+        })
+        .await;
+        assert_eq!(outcome, None, "a key the person cancelled");
+        assert_eq!(phase, Phase::Paused);
+        assert!(held);
+        let (outcome, phase, held) = settled_beside_another_account(|_, live| {
+            live.cancel_asked.store(true, Ordering::Release);
+        })
+        .await;
+        assert_eq!(outcome, None, "an entry that says the cancel was asked");
+        assert_eq!(phase, Phase::Paused);
+        assert!(held);
+    }
+
+    /// KR-REQ-13.12: the connection of the upload's own account, newest after a lease stop, answers
+    /// nothing: the upload goes on under the same command.
+    #[tokio::test]
+    async fn a_connection_of_the_uploads_own_account_does_not_answer_it() {
+        let (_dir, desk, live, _store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        // The connection the sender went on is the newest, as after a lease stop.
+        live.sent_link.store(9, Ordering::Release);
+        newest_of(&desk, &live, "ab", 9);
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        assert_eq!(*locked(&live.phase), Phase::Paused);
+        assert_eq!(outcome_words(&live), None);
+    }
+
+    /// KR-REQ-13.12: a failure of this device's own journal, and any outcome the command has already,
+    /// stand: the answer that the file is kept does not replace them.
+    #[tokio::test]
+    async fn an_outcome_the_command_has_stands_against_the_kept_answer() {
+        let (_dir, desk, live, _store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        newest_of(&desk, &live, "cd", 9);
+        live.journal_failed.store(true, Ordering::Release);
+        desk.settle_as(
+            &live,
+            0,
+            true,
+            Err(not_kept(&std::io::Error::other("disk full"))),
+        );
+        let words = outcome_words(&live).unwrap_or_default();
+        assert!(
+            words.contains("disk full"),
+            "the journal's failure: {words}"
+        );
+
+        let (outcome, _, _) = settled_beside_another_account(|_, live| {
+            live.outcome
+                .send_replace(Some(Outcome::Failed(CommandError::refused(
+                    "an earlier word",
+                ))));
+        })
+        .await;
+        assert_eq!(outcome.as_deref(), Some("an earlier word"));
+    }
+
+    /// KR-REQ-13.12: an upload whose entry says the handle is published has no copy left, and one whose
+    /// send is still writing its copy has none yet: neither is told that its file is kept.
+    #[tokio::test]
+    async fn an_upload_with_no_copy_in_place_is_not_answered_as_kept() {
+        let (outcome, ..) = settled_beside_another_account(|_, live| {
+            live.published.store(true, Ordering::Release);
+        })
+        .await;
+        assert_eq!(outcome, None, "a published entry");
+        let (outcome, ..) = settled_beside_another_account(|_, live| {
+            live.copy_pending.store(true, Ordering::Release);
+        })
+        .await;
+        assert_eq!(outcome, None, "a copy that is being written");
+    }
+
+    /// KR-REQ-13.12: a file read from where it is keeps no copy here, and its command keeps its
+    /// meaning: it is not told that the file is kept.
+    #[tokio::test]
+    async fn an_upload_read_from_where_it_is_is_not_answered_as_kept() {
+        let (_dir, desk, _live, _store) = held_for(None, None, Reached::Beginning);
+        let key = kr_ipc::new_uuid();
+        let entry = UploadFile {
+            account: Some("ab".repeat(32)),
+            source: Source::Path {
+                path: PathBuf::from("kept.bin"),
+            },
+            ..file(
+                key,
+                Some(TransferId::new(kr_ipc::new_uuid())),
+                Reached::Begun,
+            )
+        };
+        let live = Live::new(entry, Arc::new(Held::new(vec![1; 4])), true);
+        locked(&desk.registry).held.insert(key, Arc::clone(&live));
+        newest_of(&desk, &live, "cd", 9);
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        assert_eq!(*locked(&live.phase), Phase::Paused);
+        assert_eq!(outcome_words(&live), None);
+    }
+
+    /// KR-REQ-13.12: a reach of another host, or as another device, answers no command of an upload
+    /// that belongs to neither.
+    #[tokio::test]
+    async fn a_reach_at_another_host_or_as_another_device_answers_no_upload() {
+        let (_dir, desk, live, _store) = held_for(
+            Some("ab".repeat(32)),
+            Some(TransferId::new(kr_ipc::new_uuid())),
+            Reached::Begun,
+        );
+        desk.settle_as(&live, 0, true, Err(ClientError::ConnectionEnded));
+        let elsewhere = Paired {
+            environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+            ..reach_as(&live, 0xcd, 9)
+        };
+        desk.host_reached(elsewhere);
+        assert_eq!(outcome_words(&live), None, "another host");
+        let another_device = Paired {
+            device_id: DeviceId::new(kr_ipc::new_uuid()),
+            ..reach_as(&live, 0xcd, 9)
+        };
+        // The check comes before the first await: the cleanup that the reach of another device
+        // starts for this upload has not run, so only the answer itself could have written.
+        desk.host_reached(another_device);
+        assert_eq!(outcome_words(&live), None, "another device");
     }
 
     /// KR-REQ-13.12: the failure a sender ends its command with is written in the gate
