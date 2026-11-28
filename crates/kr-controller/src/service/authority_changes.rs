@@ -2181,11 +2181,16 @@ impl Controller {
             .get()
             .map(|guard| std::sync::Arc::clone(guard.pairing()))
             .ok_or_else(|| {
-                ControllerError::NotConfigured(
-                    "this transfer needs an owner device's confirmation, and this host is not on \
-                     the network, so it has none to ask; select a network and restart it"
+                ControllerError::NotConfigured(match self.route_closed_network_clause() {
+                    Some(clause) => format!(
+                        "this transfer needs an owner device's confirmation, and this host is not \
+                         on the network, so it has none to ask: {clause}"
+                    ),
+                    None => "this transfer needs an owner device's confirmation, and this host is \
+                             not on the network, so it has none to ask; select a network and \
+                             restart it"
                         .to_owned(),
-                )
+                })
             })?;
         let digest = plan
             .action_digest()
