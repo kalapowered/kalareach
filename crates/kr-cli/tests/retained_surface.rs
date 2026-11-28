@@ -138,11 +138,13 @@ const SAME: &[Same] = &[
     Same {
         root: "Sentence",
         digest: "69c3941fb10879468587c1912048e4f0008bb6f253443d012429316941c82c99",
-        reason: "The rules of a sentence read the export table through the lookup of a field's \
-                 class, and the table gained one row: the optional `worker_program` member of \
-                 the host's answer, exported as a path's class and length. What a sentence may \
-                 carry and what an export states of it are as they were, and a host of the \
-                 retained level never writes the member.",
+        reason: "The rules of a sentence reach the export table through `Sentence::field`, which \
+                 looks up a field's class, and the table gained one row: the optional \
+                 `worker_program` member of `host.info`. A sentence is read and written as \
+                 before, since its decoder and encoder do not read the table; no call composes a \
+                 sentence from the new row, and every earlier row gives the class it gave. \
+                 `HostInfoResult` is on no surface of the retained level, so no frame a worker of \
+                 that level reads or writes carries the member.",
     },
 ];
 
