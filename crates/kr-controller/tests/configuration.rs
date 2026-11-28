@@ -778,6 +778,10 @@ async fn a_paired_device_reads_no_account_and_no_path_of_its_host() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn host_info_names_the_worker_program_to_the_owner_and_only_its_length_to_a_device() {
     const WORKER: &str = "/nonexistent/kr-worker";
+    // The daemon resolves the program it was given with `std::path::absolute` at start, which
+    // gives a drive-qualified path on Windows: the answer is that path, not the literal name.
+    let named = std::path::absolute(WORKER).expect("the working directory is known");
+    let named = named.to_str().expect("a path of this suite's own making");
     let owner = DeviceKeys::generate().expect("owner keys");
     let host = Host::start(&owner).await;
     let (_device, session) = net_support::paired_device(&host, &owner, VIEWER).await;
@@ -790,7 +794,7 @@ async fn host_info_names_the_worker_program_to_the_owner_and_only_its_length_to_
             .expect("the call reaches the daemon")
             .expect("host.info is served on the local socket"),
     );
-    assert_eq!(owners.worker_program.as_deref(), Some(WORKER));
+    assert_eq!(owners.worker_program.as_deref(), Some(named));
 
     let devices: HostInfoResult = session
         .read(Method::HostInfo, &())
@@ -798,7 +802,7 @@ async fn host_info_names_the_worker_program_to_the_owner_and_only_its_length_to_
         .expect("host.info is served to the device");
     assert_eq!(
         devices.worker_program.as_deref(),
-        Some(format!("[path withheld, {} bytes]", WORKER.len()).as_str())
+        Some(format!("[path withheld, {} bytes]", named.len()).as_str())
     );
     let sent = serde_json::to_string(&devices).expect("the answer serialises");
     assert!(!sent.contains("kr-worker"), "{sent}");
