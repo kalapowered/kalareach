@@ -56,7 +56,8 @@ use kr_protocol::ids::{
 use tokio::time::Instant;
 
 use super::window::{
-    Anchor, Batch, Broken, Held, NoRestore, Progress, ReplayStep, Restorable, Stream, Windows,
+    Anchor, Batch, Broken, Cursor, Held, NoRestore, Progress, ReplayStep, Restorable, Stream,
+    Windows,
 };
 use super::{Broker, PackageIdentity};
 
@@ -227,6 +228,85 @@ impl Tally {
     }
 }
 
+/// How long a binding is quiet for before its state is taken.
+pub const QUIET_BEFORE_CHECKPOINT: Duration = Duration::from_secs(2);
+
+/// The longest a binding that is still being offered events goes between attempts to take its
+/// state.
+pub const CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
+
+/// The most payload bytes a replay sends in one step, whatever room the host says its queue has.
+pub const REPLAY_STEP_BYTES: u64 = 1024 * 1024;
+
+/// How long a replay waits, once its last piece is admitted, for the host to report that the
+/// instance consumed it: sixteen events (the host's pass) at the observation deadline, and five
+/// seconds. Past it the replay is not clean.
+pub const PROOF_WAIT: Duration =
+    Duration::from_millis(16 * kr_plugin_sdk::limits::OBSERVATION_DEADLINE_MS + 5_000);
+
+/// Why a component's state was not restored, or the restore did not hold, in the words a person
+/// is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotRestored {
+    /// The host refused the state or did not take its position.
+    Refused,
+    /// The replay ended because the window lost or evicted an entry above the state: events arrived
+    /// faster than they could be sent.
+    CutShort,
+    /// The host did not report, in time, that the instance consumed what was replayed.
+    Unconfirmed,
+    /// The replay ended for another reason: the connection was replaced, privacy mode changed, or
+    /// the host dropped events or refused one.
+    Interrupted,
+}
+
+/// How a replay's end was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// The host reported everything the replay sent as consumed and nothing waits above it: the
+    /// binding is live. It says what was replayed, and the decode counts of the restart.
+    Done(Sent, Outage),
+    /// The host reported it, but the window holds something new above what was sent.
+    More,
+    /// The host has not reported it.
+    Unproved,
+}
+
+/// What a replay has sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sent {
+    /// Upstream frames.
+    pub frames: u64,
+    /// Pieces of terminal output.
+    pub pieces: u64,
+    /// Payload bytes of both.
+    pub bytes: u64,
+}
+
+/// A replay a restored component is owed: what it has sent, and what it waits for.
+#[derive(Clone, Debug)]
+pub struct Replay {
+    /// How far it has got.
+    pub progress: Progress,
+    /// The last piece of each source it sent, which the host must report as consumed.
+    pub last: Progress,
+    /// What it has sent.
+    pub sent: Sent,
+    /// Where privacy mode stood when it began: a change ends it.
+    pub epoch: u64,
+    /// The connection to the plugin runtime it is on.
+    pub connection: u64,
+    /// How many bytes the host's queue said it can still take.
+    pub free: u64,
+    /// When its last piece was admitted, once it was.
+    pub done_at: Option<Instant>,
+    /// The newest report of what the instance consumed.
+    pub consumed: Option<Cursor>,
+    /// What the worker passed over or dropped for the binding meanwhile: told only if the replay
+    /// does not hold, since a replay that holds sends what was passed over.
+    pub during: Outage,
+}
+
 /// What a binding's component did not see while the plugin runtime was away and it was started
 /// again, counted from the moment the runtime was lost until its baseline has been given. Bytes are
 /// the payload bytes, without the lane's own cost for an entry.
@@ -243,6 +323,8 @@ pub struct Outage {
     pub decode_queued: u64,
     /// Pending requests that could not be queued to be decoded again.
     pub decode_full: u64,
+    /// Why the state held for the component was not restored, where a restore was tried.
+    pub not_restored: Option<NotRestored>,
 }
 
 /// What the lane lost of the upstream frames one package's table read on one instance.
@@ -377,6 +459,15 @@ pub struct View {
     /// What the component has not seen since the plugin runtime was lost, until its baseline is
     /// given.
     pub outage: Outage,
+    /// The replay the component is owed, where it was restored from a held state. It is offered
+    /// nothing live until the replay is proved or ended.
+    pub replay: Option<Replay>,
+    /// How many events have been offered since the last attempt to take the binding's state.
+    pub offered_since_checkpoint: u64,
+    /// When an event was last offered.
+    pub last_offer: Option<Instant>,
+    /// When the binding's state was last asked for, answered or not.
+    pub last_checkpoint_attempt: Option<Instant>,
 }
 
 impl View {
@@ -420,6 +511,8 @@ struct Inner {
     /// unbound and registered again on the same connection can be reached by a call that was
     /// started before it was unbound, and that call finds the mark.
     marks: BTreeMap<BrokerBindingId, u64>,
+    /// The bindings whose replay ended unclean: each is unbound and registered again by the link.
+    resets: std::collections::BTreeSet<BrokerBindingId>,
 }
 
 impl Inner {
@@ -480,6 +573,9 @@ pub struct PrivacyMark {
 pub struct ObservationLane {
     inner: Mutex<Inner>,
     wake: tokio::sync::Notify,
+    /// Wakes the link when a binding that was owed nothing is offered something, so that the time
+    /// its state falls due is worked out again, and when a binding is to be reset.
+    link_wake: tokio::sync::Notify,
     /// Whether any binding takes upstream frames. A producer that finds it false pushes nothing.
     native_wanted: AtomicBool,
     /// Whether any binding takes terminal output.
@@ -643,6 +739,7 @@ impl ObservationLane {
         Self {
             inner: Mutex::new(Inner::default()),
             wake: tokio::sync::Notify::new(),
+            link_wake: tokio::sync::Notify::new(),
             native_wanted: AtomicBool::new(false),
             terminal_wanted: AtomicBool::new(false),
             private: AtomicBool::new(false),
@@ -934,6 +1031,13 @@ impl ObservationLane {
             inner.marks.remove(&binding);
         }
         let view = inner.views.entry(binding).or_default();
+        // A replay that did not finish: what was passed over meanwhile was not given to the new
+        // component, and is told.
+        if let Some(replay) = view.replay.take() {
+            view.outage.passed.absorb(replay.during.passed);
+            view.outage.terminal.absorb(replay.during.terminal);
+            view.outage.dropped.absorb(replay.during.dropped);
+        }
         view.ready = true;
         view.rebuild_owed = true;
         view.connection = connection;
@@ -966,14 +1070,20 @@ impl ObservationLane {
         let Some(view) = inner
             .views
             .get_mut(&binding)
-            .filter(|view| !view.ready || view.rebuild_owed)
+            .filter(|view| !view.ready || view.rebuild_owed || view.replay.is_some())
         else {
             return false;
         };
         let payload = entry.cost.saturating_sub(ENTRY_OVERHEAD_BYTES);
+        // A replay sends what the window holds, this entry too: it is told only if the replay ends
+        // without holding.
+        let outage = view
+            .replay
+            .as_mut()
+            .map_or(&mut view.outage, |replay| &mut replay.during);
         match entry.source {
-            Source::Native(_) => view.outage.passed.add(payload),
-            Source::Terminal(_) => view.outage.terminal.add(payload),
+            Source::Native(_) => outage.passed.add(payload),
+            Source::Terminal(_) => outage.terminal.add(payload),
         }
         true
     }
@@ -986,11 +1096,16 @@ impl ObservationLane {
         let Some(view) = inner
             .views
             .get_mut(&binding)
-            .filter(|view| !view.ready || view.rebuild_owed)
+            .filter(|view| !view.ready || view.rebuild_owed || view.replay.is_some())
         else {
             return false;
         };
-        let dropped = &mut view.outage.dropped;
+        let dropped = view
+            .replay
+            .as_mut()
+            .map_or(&mut view.outage.dropped, |replay| {
+                &mut replay.during.dropped
+            });
         dropped.events = dropped.events.saturating_add(lost.events);
         dropped.bytes = dropped.bytes.saturating_add(
             lost.bytes
@@ -1526,6 +1641,312 @@ impl ObservationLane {
     #[must_use]
     pub fn batches_in_flight(&self) -> u64 {
         self.windows().batch_bytes()
+    }
+
+    // -- checkpoints and replays --------------------------------------------------------------
+
+    /// Records that something was offered to the binding, which is one more thing its state holds
+    /// that has not been taken. Whether it was made in privacy mode is marked before the
+    /// hand-over ([`Self::expose`]), not here.
+    pub fn offered(&self, binding: BrokerBindingId, now: Instant) {
+        let mut inner = self.inner();
+        let Some(view) = inner.views.get_mut(&binding) else {
+            return;
+        };
+        let first = view.offered_since_checkpoint == 0;
+        view.offered_since_checkpoint = view.offered_since_checkpoint.saturating_add(1);
+        view.last_offer = Some(now);
+        drop(inner);
+        if first {
+            self.link_wake.notify_one();
+        }
+    }
+
+    /// Waits until a binding that had been offered nothing since its state was last asked for is
+    /// offered something, or a binding is to be reset: the time the link's next step falls due
+    /// changes.
+    pub async fn until_state_is_owed(&self) {
+        self.link_wake.notified().await;
+    }
+
+    /// Whether a binding's state may be taken: it is ready, owed neither a baseline nor a replay,
+    /// has been offered something since the last attempt, and its component was handed nothing
+    /// made in privacy mode.
+    fn may_checkpoint(inner: &Inner, binding: &BrokerBindingId, view: &View) -> bool {
+        view.ready
+            && view.replay.is_none()
+            && !view.rebuild_owed
+            && view.offered_since_checkpoint > 0
+            && !inner.marks.contains_key(binding)
+    }
+
+    /// Returns the bindings whose state is due: events have been offered since the last attempt,
+    /// and the binding has been quiet for [`QUIET_BEFORE_CHECKPOINT`] or the last attempt is
+    /// [`CHECKPOINT_EVERY`] old. Nothing is due while privacy mode stands or the session cannot
+    /// replay.
+    #[must_use]
+    pub fn checkpoint_due(&self, now: Instant) -> Vec<BrokerBindingId> {
+        if self.is_private() || !self.is_capturing() {
+            return Vec::new();
+        }
+        let inner = self.inner();
+        inner
+            .views
+            .iter()
+            .filter(|(binding, view)| Self::may_checkpoint(&inner, binding, view))
+            .filter(|(_, view)| {
+                let quiet = view
+                    .last_offer
+                    .is_none_or(|at| now.saturating_duration_since(at) >= QUIET_BEFORE_CHECKPOINT);
+                let old = view
+                    .last_checkpoint_attempt
+                    .is_none_or(|at| now.saturating_duration_since(at) >= CHECKPOINT_EVERY);
+                quiet || old
+            })
+            .map(|(binding, _)| *binding)
+            .collect()
+    }
+
+    /// Returns how long until some binding is due its state, where one is.
+    #[must_use]
+    pub fn next_checkpoint(&self, now: Instant) -> Option<Duration> {
+        if self.is_private() || !self.is_capturing() {
+            return None;
+        }
+        let inner = self.inner();
+        inner
+            .views
+            .iter()
+            .filter(|(binding, view)| Self::may_checkpoint(&inner, binding, view))
+            .map(|(_, view)| {
+                let quiet_at = view.last_offer.map(|at| at + QUIET_BEFORE_CHECKPOINT);
+                let old_at = view.last_checkpoint_attempt.map(|at| at + CHECKPOINT_EVERY);
+                let due = match (quiet_at, old_at) {
+                    (Some(quiet), Some(old)) => quiet.min(old),
+                    (Some(at), None) | (None, Some(at)) => at,
+                    (None, None) => now,
+                };
+                due.saturating_duration_since(now)
+            })
+            .min()
+    }
+
+    /// Records that this binding's state was asked for, whatever came of it.
+    pub fn checkpoint_attempted(&self, binding: BrokerBindingId, now: Instant) {
+        if let Some(view) = self.inner().views.get_mut(&binding) {
+            view.offered_since_checkpoint = 0;
+            view.last_checkpoint_attempt = Some(now);
+        }
+    }
+
+    /// Makes a binding whose component was restored from its held state ready, owed the replay of
+    /// what the window holds above the state.
+    ///
+    /// The component holds its state, so the losses the view records are not owed a snapshot: what
+    /// the worker failed to hand it is in the window, above the state, and the replay sends it. The
+    /// window keeps its entries, and what the worker passes over until the replay is proved is
+    /// counted apart ([`Replay::during`]). `decode_queued` and `decode_full` are as for
+    /// [`Self::set_ready_for_rebuild`].
+    pub fn set_ready_for_replay(
+        &self,
+        binding: BrokerBindingId,
+        connection: u64,
+        decode_queued: u64,
+        decode_full: u64,
+    ) {
+        let mut inner = self.inner();
+        let next = inner.next_seq;
+        if inner
+            .marks
+            .get(&binding)
+            .is_some_and(|made| *made < connection)
+        {
+            inner.marks.remove(&binding);
+        }
+        let start = self.windows().replay_start(binding);
+        let epoch = self.privacy_epoch();
+        let view = inner.views.entry(binding).or_default();
+        // A replay that a loss of the runtime interrupted: what was passed over meanwhile is still
+        // in the window, and is replayed by this one or told by the restart that follows.
+        let during = view.replay.take().map(|old| old.during).unwrap_or_default();
+        view.ready = true;
+        view.rebuild_owed = false;
+        view.connection = connection;
+        view.silent_until = None;
+        view.silence = None;
+        view.snapshot_retry = None;
+        view.ready_from = next;
+        view.snapshot_through = view.lost_seq;
+        view.loss_note = None;
+        view.outage.decode_queued = decode_queued;
+        view.outage.decode_full = decode_full;
+        view.replay = Some(Replay {
+            progress: start,
+            last: start,
+            sent: Sent::default(),
+            epoch,
+            connection,
+            free: OBSERVATION_QUEUE_BYTES,
+            done_at: None,
+            consumed: None,
+            during,
+        });
+        drop(inner);
+        self.wake.notify_one();
+    }
+
+    /// Changes what the lane holds of a binding's replay, where it has one.
+    pub fn update_replay(&self, binding: BrokerBindingId, change: impl FnOnce(&mut Replay)) {
+        if let Some(replay) = self
+            .inner()
+            .views
+            .get_mut(&binding)
+            .and_then(|view| view.replay.as_mut())
+        {
+            change(replay);
+        }
+    }
+
+    /// Returns a copy of a binding's replay, where it has one.
+    #[must_use]
+    pub fn replay_of(&self, binding: BrokerBindingId) -> Option<Replay> {
+        self.inner()
+            .views
+            .get(&binding)
+            .and_then(|view| view.replay.clone())
+    }
+
+    /// Returns the bindings that are ready and owed a replay.
+    #[must_use]
+    pub fn replaying(&self) -> Vec<BrokerBindingId> {
+        self.inner()
+            .views
+            .iter()
+            .filter(|(_, view)| view.ready && view.replay.is_some())
+            .map(|(binding, _)| *binding)
+            .collect()
+    }
+
+    /// Records what the host says the instance of a binding has consumed, as of the restore it
+    /// took in `restores` times. A report made before the restore describes a state the restore
+    /// replaced, and is dropped.
+    pub fn consumed(&self, binding: BrokerBindingId, cursor: Cursor, restores: u32) {
+        if restores == 0 {
+            return;
+        }
+        if let Some(replay) = self
+            .inner()
+            .views
+            .get_mut(&binding)
+            .and_then(|view| view.replay.as_mut())
+        {
+            replay.consumed = Some(cursor);
+        }
+        self.wake.notify_one();
+    }
+
+    /// Whether `replay` is proved: its last piece was admitted, and either it sent nothing, or the
+    /// host reported that the instance consumed the last piece of each source it sent.
+    fn proved(&self, binding: BrokerBindingId, replay: &Replay) -> bool {
+        replay.done_at.is_some()
+            && (replay.sent.frames + replay.sent.pieces == 0
+                || replay
+                    .consumed
+                    .as_ref()
+                    .is_some_and(|cursor| self.windows().proves(binding, &replay.last, cursor)))
+    }
+
+    /// Returns true when the host's report covers the last piece the replay sent of each source.
+    #[must_use]
+    pub fn replay_proved(&self, binding: BrokerBindingId) -> bool {
+        self.inner()
+            .views
+            .get(&binding)
+            .and_then(|view| view.replay.as_ref())
+            .is_some_and(|replay| self.proved(binding, replay))
+    }
+
+    /// Returns true when the replay waited for the host's report for longer than [`PROOF_WAIT`].
+    #[must_use]
+    pub fn replay_overdue(&self, binding: BrokerBindingId, now: Instant) -> bool {
+        self.inner()
+            .views
+            .get(&binding)
+            .and_then(|view| view.replay.as_ref())
+            .and_then(|replay| replay.done_at)
+            .is_some_and(|at| now >= at + PROOF_WAIT)
+    }
+
+    /// Returns how long until the replays next need the pump: at once while one has pieces to
+    /// send, and when the soonest wait for a report runs out otherwise.
+    #[must_use]
+    pub fn next_replay(&self, now: Instant) -> Option<Duration> {
+        self.inner()
+            .views
+            .values()
+            .filter(|view| view.ready)
+            .filter_map(|view| view.replay.as_ref())
+            .map(|replay| {
+                replay.done_at.map_or(Duration::ZERO, |at| {
+                    (at + PROOF_WAIT).saturating_duration_since(now)
+                })
+            })
+            .min()
+    }
+
+    /// Ends a proved replay: the binding is offered what is pushed from now on, and the restart's
+    /// counts are handed back to be told. Where the window holds something new above what was
+    /// sent, the replay goes on and nothing is ended; where the host has not reported it, nothing
+    /// is ended either.
+    pub fn finish_replay(&self, binding: BrokerBindingId) -> Finish {
+        let mut inner = self.inner();
+        let Some(view) = inner.views.get_mut(&binding) else {
+            return Finish::Unproved;
+        };
+        let Some(replay) = view.replay.as_ref() else {
+            return Finish::Unproved;
+        };
+        if !self.proved(binding, replay) {
+            return Finish::Unproved;
+        }
+        if self.windows().more_above(binding, &replay.progress) {
+            if let Some(replay) = view.replay.as_mut() {
+                replay.done_at = None;
+            }
+            return Finish::More;
+        }
+        let sent = replay.sent;
+        view.replay = None;
+        Finish::Done(sent, std::mem::take(&mut view.outage))
+    }
+
+    /// Ends a replay that did not hold: the binding is not ready, the state held for it is gone,
+    /// what was passed over meanwhile is told with the restart, and the link is asked to unbind the
+    /// binding and register it again.
+    pub fn abandon_replay(&self, binding: BrokerBindingId, why: NotRestored) {
+        let mut inner = self.inner();
+        let Some(view) = inner.views.get_mut(&binding) else {
+            return;
+        };
+        if let Some(replay) = view.replay.take() {
+            view.outage.passed.absorb(replay.during.passed);
+            view.outage.terminal.absorb(replay.during.terminal);
+            view.outage.dropped.absorb(replay.during.dropped);
+        }
+        view.ready = false;
+        view.outage.not_restored = Some(why);
+        inner.resets.insert(binding);
+        drop(inner);
+        self.windows().dispose_held(binding);
+        self.link_wake.notify_one();
+        self.wake.notify_one();
+    }
+
+    /// Takes the bindings the link is to unbind and register again.
+    pub fn take_resets(&self) -> Vec<BrokerBindingId> {
+        std::mem::take(&mut self.inner().resets)
+            .into_iter()
+            .collect()
     }
 
     // -- the hold ------------------------------------------------------------------------------

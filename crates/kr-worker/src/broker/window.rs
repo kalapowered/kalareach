@@ -865,6 +865,40 @@ impl Windows {
         })
     }
 
+    /// Returns true when a report of what the instance consumed covers the last piece a replay sent
+    /// of each source: the report is a prefix, and each source's handle in it is one the window
+    /// knows (kept, or the anchor) and stands at or past that piece. The two sources are judged
+    /// apart, since nothing orders one's consumption against the other's. A handle the window does
+    /// not know proves nothing.
+    #[must_use]
+    pub fn proves(&self, binding: BrokerBindingId, last: &Progress, cursor: &Cursor) -> bool {
+        let Some(window) = self.per.get(&binding) else {
+            return false;
+        };
+        cursor.clean
+            && [
+                (Stream::Native, cursor.native.as_ref()),
+                (Stream::Terminal, cursor.terminal.as_ref()),
+            ]
+            .into_iter()
+            .all(|(stream, handle)| {
+                last.of(stream).is_none_or(|sent| {
+                    handle
+                        .and_then(|handle| window.place_of(stream, handle))
+                        .is_some_and(|(place, _)| place >= sent)
+                })
+            })
+    }
+
+    /// Returns true when the window holds a piece above what a replay has sent, or can no longer
+    /// vouch for the replay.
+    #[must_use]
+    pub fn more_above(&self, binding: BrokerBindingId, progress: &Progress) -> bool {
+        let mut seen = *progress;
+        self.replay_step(binding, &mut seen, 0)
+            .map_or(true, |step| !step.pieces.is_empty())
+    }
+
     /// Starts a binding's component afresh at `floor`: the state held for it, its anchors, and
     /// everything the window holds below `floor` are of no use to a component built from the
     /// broker's records at that point, and nothing older is recorded from now on.

@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use kr_protocol::ids::{
     ApplicationInstanceId, BrokerBindingId, PluginId, PublisherId, SourceEventHandle,
@@ -19,7 +20,8 @@ use kr_protocol::ids::{
 use kr_protocol::scalars::{Digest256, Uuid};
 use kr_worker::broker::PackageIdentity;
 use kr_worker::broker::observation::{
-    Entry, NativeFrame, ObservationLane, ObservationPrivacy, Outage, Tally,
+    CHECKPOINT_EVERY, Entry, Finish, NativeFrame, NotRestored, ObservationLane, ObservationPrivacy,
+    Outage, PROOF_WAIT, QUIET_BEFORE_CHECKPOINT, Sent, Tally,
 };
 use kr_worker::broker::window::{
     Broken, Cursor, FIXED_BYTES, Held, Hole, NoRestore, Place, Stream, WINDOWS_BYTES,
@@ -349,6 +351,7 @@ fn kr_req_24_24_what_is_taken_while_the_runtime_is_away_is_counted_by_its_payloa
             },
             decode_queued: 8,
             decode_full: 1,
+            ..Outage::default()
         }
     );
 }
@@ -1355,4 +1358,297 @@ fn kr_req_24_24_a_replay_ends_where_the_window_lost_something_above_the_state() 
         lane.replay_step(binding, &mut progress, u64::MAX).err(),
         Some(Broken)
     );
+}
+
+/// KR-REQ-24.24: a binding that was offered events is due its state when it has been quiet, or when
+/// the last attempt is old, and never while privacy mode stands, after its component was handed
+/// something made in it, or while a replay is owed.
+#[test]
+fn kr_req_24_24_a_binding_is_due_its_state_when_quiet_and_never_under_privacy_or_marked_or_owed_a_replay()
+ {
+    let binding = binding_of(70);
+    let lane = ready_lane(binding);
+    let start = tokio::time::Instant::now();
+    assert!(lane.checkpoint_due(start).is_empty(), "nothing was offered");
+    lane.offered(binding, start);
+    assert_eq!(
+        lane.checkpoint_due(start),
+        vec![binding],
+        "a binding never asked is due as soon as it was offered something"
+    );
+    lane.checkpoint_attempted(binding, start);
+    assert!(
+        lane.checkpoint_due(start).is_empty(),
+        "asked, and nothing since"
+    );
+    assert_eq!(lane.next_checkpoint(start), None);
+
+    // Offered after the attempt: due when quiet, or when the attempt is old.
+    let busy = start + Duration::from_secs(10);
+    lane.offered(binding, busy);
+    assert!(
+        lane.checkpoint_due(busy).is_empty(),
+        "not quiet, and the attempt is young"
+    );
+    assert_eq!(lane.next_checkpoint(busy), Some(QUIET_BEFORE_CHECKPOINT));
+    let quiet = busy + QUIET_BEFORE_CHECKPOINT;
+    assert_eq!(lane.checkpoint_due(quiet), vec![binding]);
+    lane.offered(binding, start + Duration::from_secs(59));
+    assert!(
+        lane.checkpoint_due(start + Duration::from_secs(59))
+            .is_empty()
+    );
+    assert_eq!(
+        lane.checkpoint_due(start + CHECKPOINT_EVERY),
+        vec![binding],
+        "an attempt a minute old, though the binding is never quiet"
+    );
+
+    lane.set_private(true);
+    assert!(lane.checkpoint_due(quiet + CHECKPOINT_EVERY).is_empty());
+    assert_eq!(lane.next_checkpoint(quiet), None);
+    lane.set_private(false);
+    assert_eq!(lane.checkpoint_due(quiet + CHECKPOINT_EVERY), vec![binding]);
+    lane.set_ready_for_replay(binding, lane.connection(), 0, 0);
+    assert!(
+        lane.checkpoint_due(quiet + CHECKPOINT_EVERY).is_empty(),
+        "a state is not taken in the middle of a replay"
+    );
+    lane.abandon_replay(binding, NotRestored::Interrupted);
+    lane.set_ready(binding, lane.connection());
+    lane.offered(binding, start);
+    lane.expose(binding, true);
+    assert!(
+        lane.checkpoint_due(quiet + CHECKPOINT_EVERY).is_empty(),
+        "no state is taken from a component handed something made in privacy mode"
+    );
+}
+
+/// A lane whose `binding` held a state at its first frame and whose component was restored from it
+/// after the runtime was lost: the entries above the state wait in the window to be replayed.
+/// Returns the handles the state covers of each source, and the entries above.
+fn restored(binding: BrokerBindingId) -> (ObservationLane, [SourceEventHandle; 2], [Entry; 2]) {
+    let lane = ready_lane(binding);
+    let news = offer_news(&lane, &[binding], 100);
+    let output = offer_span(&lane, &[binding], 100);
+    let covered = [
+        handle_of(&lane, binding, news.seq()),
+        handle_of(&lane, binding, output.seq()),
+    ];
+    let state = held_at(Some(covered[0].clone()), Some(covered[1].clone()), 10);
+    assert!(lane.hold(binding, state, lane.privacy_epoch()));
+    let above = [
+        offer_news(&lane, &[binding], 100),
+        offer_span(&lane, &[binding], 100),
+    ];
+    lane.all_not_ready();
+    lane.set_ready_for_replay(binding, lane.connection(), 2, 1);
+    (lane, covered, above)
+}
+
+/// Sends what the window holds above the state, as the pump does, and says so to the lane.
+fn send_all(lane: &ObservationLane, binding: BrokerBindingId, sent: Sent) {
+    let mut progress = lane.replay_start(binding);
+    let step = lane
+        .replay_step(binding, &mut progress, u64::MAX)
+        .expect("the window holds everything above the state");
+    assert!(step.complete);
+    let now = tokio::time::Instant::now();
+    lane.update_replay(binding, |replay| {
+        replay.progress = progress;
+        replay.last = progress;
+        replay.sent = sent;
+        replay.done_at = Some(now);
+    });
+}
+
+/// KR-REQ-24.24 (a restored component's losses): a component restored from its state owes no
+/// snapshot for what it failed to be handed before the loss, since the replay sends what it was
+/// not handed, and the binding is offered nothing live until the replay is proved.
+#[test]
+fn kr_req_24_24_a_restored_component_owes_no_snapshot_and_is_offered_nothing_live() {
+    let binding = binding_of(71);
+    let lane = ready_lane(binding);
+    let news = offer_news(&lane, &[binding], 100);
+    let covered = handle_of(&lane, binding, news.seq());
+    assert!(lane.hold(
+        binding,
+        held_at(Some(covered), None, 10),
+        lane.privacy_epoch()
+    ));
+    offer_news(&lane, &[binding], 100);
+    // A hand-over failed while the runtime stopped answering: a loss, and a snapshot owed.
+    assert!(
+        lane.lose(binding, "the runtime did not answer".to_owned())
+            .is_some()
+    );
+    assert!(lane.view(binding).unwrap().owes().is_some());
+
+    lane.all_not_ready();
+    lane.set_ready_for_replay(binding, lane.connection(), 3, 0);
+    let view = lane.view(binding).expect("a view");
+    assert!(view.ready && view.replay.is_some(), "owed a replay");
+    assert!(!view.rebuild_owed, "no baseline: the state is restored");
+    assert!(
+        view.owes().is_none(),
+        "the replay covers the failed hand-overs"
+    );
+    assert!(view.loss_note.is_none());
+    assert!(lane.owing(tokio::time::Instant::now()).is_empty());
+    assert_eq!(
+        view.outage.decode_queued, 3,
+        "the decode is queued again all the same"
+    );
+}
+
+/// KR-REQ-24.24 (the proof): the replay is proved by the host's report that the instance consumed
+/// what was replayed, and by nothing else: the report is clean, comes after the restore, names
+/// handles the window holds, and reaches the last piece sent of EACH source, since nothing orders
+/// one source's consumption against the other's.
+#[test]
+fn kr_req_24_24_a_replay_is_proved_only_by_a_clean_report_that_reaches_each_sources_last_piece() {
+    let binding = binding_of(72);
+    let (lane, covered, above) = restored(binding);
+    let last = [
+        handle_of(&lane, binding, above[0].seq()),
+        handle_of(&lane, binding, above[1].seq()),
+    ];
+    assert_eq!(
+        lane.finish_replay(binding),
+        Finish::Unproved,
+        "nothing sent yet"
+    );
+    let sent = Sent {
+        frames: 1,
+        pieces: 1,
+        bytes: 200,
+    };
+    send_all(&lane, binding, sent);
+    let report = |native: &SourceEventHandle, terminal: &SourceEventHandle, clean, restores| {
+        lane.consumed(
+            binding,
+            Cursor {
+                native: Some(native.clone()),
+                terminal: Some(terminal.clone()),
+                clean,
+            },
+            restores,
+        );
+        lane.replay_proved(binding)
+    };
+    assert!(!lane.replay_proved(binding), "nothing was reported");
+    assert!(
+        !report(&last[0], &covered[1], true, 1),
+        "the frame was consumed and the terminal output was not: the sources are not ordered"
+    );
+    assert!(
+        !report(&covered[0], &last[1], true, 1),
+        "and the other way round"
+    );
+    assert!(!report(&last[0], &last[1], false, 1), "not a prefix");
+    let never = SourceEventHandle::new("src-never").unwrap();
+    assert!(
+        !report(&last[0], &never, true, 1),
+        "a handle the window never held"
+    );
+    assert!(
+        !report(&last[0], &last[1], true, 0),
+        "a report made before the restore describes a state the restore replaced"
+    );
+    assert!(report(&last[0], &last[1], true, 1));
+
+    // An entry that came while the proof was awaited is not covered: the replay goes on.
+    let more = offer_news(&lane, &[binding], 100);
+    assert_eq!(lane.finish_replay(binding), Finish::More);
+    assert!(lane.view(binding).unwrap().replay.is_some());
+    send_all(&lane, binding, sent);
+    let again = handle_of(&lane, binding, more.seq());
+    assert!(!lane.replay_proved(binding) || !report(&last[0], &last[1], true, 1));
+    assert!(report(&again, &last[1], true, 1));
+    assert!(matches!(lane.finish_replay(binding), Finish::Done(done, _) if done == sent));
+    let view = lane.view(binding).unwrap();
+    assert!(view.replay.is_none() && view.ready, "the binding is live");
+}
+
+/// KR-REQ-24.24 (a bounded wait): the host is given sixteen events at the observation deadline and
+/// five seconds to report that the instance consumed what was replayed, counted from the last
+/// piece's admission, and no longer.
+#[test]
+fn kr_req_24_24_the_wait_for_the_proof_is_bounded() {
+    assert_eq!(PROOF_WAIT, Duration::from_millis(16 * 10 + 5_000));
+    let binding = binding_of(73);
+    let (lane, ..) = restored(binding);
+    let now = tokio::time::Instant::now();
+    assert!(
+        !lane.replay_overdue(binding, now + PROOF_WAIT),
+        "nothing waits for a report yet"
+    );
+    send_all(&lane, binding, Sent::default());
+    let began = lane.view(binding).unwrap().replay.unwrap().done_at.unwrap();
+    assert!(!lane.replay_overdue(binding, began + PROOF_WAIT - Duration::from_millis(1)));
+    assert!(lane.replay_overdue(binding, began + PROOF_WAIT));
+}
+
+/// KR-REQ-24.24 (what a replay that does not hold costs): what the worker passes over or the lane
+/// drops for the binding meanwhile is counted apart, and told only when the replay ends unclean,
+/// since a replay that holds sends it. The binding is not ready, its state is gone, and the link
+/// is asked to unbind it and register it again.
+#[test]
+fn kr_req_24_24_what_is_passed_over_during_a_replay_is_told_only_when_it_does_not_hold() {
+    let binding = binding_of(74);
+    let (lane, ..) = restored(binding);
+    let late = offer_news(&lane, &[binding], 100);
+    assert!(
+        lane.count_passed(binding, &late),
+        "counted, and no loss owed"
+    );
+    let view = lane.view(binding).unwrap();
+    assert_eq!(view.outage.passed.events, 0, "not yet an outage");
+    assert!(view.owes().is_none());
+    assert_eq!(view.replay.unwrap().during.passed.events, 1);
+
+    lane.abandon_replay(binding, NotRestored::CutShort);
+    let view = lane.view(binding).unwrap();
+    assert!(
+        view.replay.is_none() && !view.ready,
+        "nothing is offered until it is registered again"
+    );
+    assert_eq!(view.outage.passed.events, 1, "told now");
+    assert_eq!(view.outage.not_restored, Some(NotRestored::CutShort));
+    assert_eq!(lane.take_resets(), vec![binding]);
+    assert!(lane.take_resets().is_empty());
+    assert_eq!(
+        lane.restore_of(binding, Digest256::from_bytes([7; 32]), 3)
+            .err(),
+        Some(NoRestore::NoState),
+        "the state is disposed of: the fresh-instance path follows"
+    );
+
+    // A replay that holds sends what was passed over, and tells none of it.
+    let other = binding_of(75);
+    let (lane, _, above) = restored(other);
+    let late = offer_news(&lane, &[other], 100);
+    assert!(lane.count_passed(other, &late));
+    send_all(
+        &lane,
+        other,
+        Sent {
+            frames: 2,
+            pieces: 1,
+            bytes: 300,
+        },
+    );
+    lane.consumed(
+        other,
+        Cursor {
+            native: Some(handle_of(&lane, other, late.seq())),
+            terminal: Some(handle_of(&lane, other, above[1].seq())),
+            clean: true,
+        },
+        1,
+    );
+    assert!(matches!(lane.finish_replay(other), Finish::Done(..)));
+    let view = lane.view(other).unwrap();
+    assert_eq!(view.outage.passed.events, 0, "the replay sent it");
+    assert!(view.ready && view.replay.is_none());
 }
