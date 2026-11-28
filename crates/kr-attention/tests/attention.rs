@@ -1676,11 +1676,23 @@ fn a_turn_s_change_set_carries_its_own_version() {
 }
 
 /// A device whose history reaches back to `history_from_ms`, over every session, whose grant
-/// reaches the versions of a change set from the number `floor` gives, when it gives one.
+/// reaches the versions of a change set from the number `floor` gives, when it gives one, and
+/// whose host found every version the device could send back to exist.
 fn a_device<'a>(
     admits: &'a dyn Fn(SessionId) -> bool,
     history_from_ms: u64,
     floor: &'a dyn Fn(ChangeSetId) -> Option<u64>,
+) -> Viewer<'a> {
+    a_device_holding(admits, history_from_ms, floor, &|_, _| true)
+}
+
+/// A device as [`a_device`] builds it, for which the host read which exact versions of a change
+/// set exist and lie inside its grant: `holds` says it for one version.
+fn a_device_holding<'a>(
+    admits: &'a dyn Fn(SessionId) -> bool,
+    history_from_ms: u64,
+    floor: &'a dyn Fn(ChangeSetId) -> Option<u64>,
+    holds: &'a dyn Fn(ChangeSetId, u64) -> bool,
 ) -> Viewer<'a> {
     Viewer::Device(DeviceScope {
         grant_id: GrantId::new(Uuid::from_bytes([1; 16])),
@@ -1690,6 +1702,7 @@ fn a_device<'a>(
         admits_session: admits,
         history_from_ms,
         change_set_floor: floor,
+        change_set_holds: holds,
     })
 }
 
@@ -2074,6 +2087,70 @@ fn a_device_is_shown_a_review_version_of_a_change_set_as_the_hosts_number_plus_a
     assert!(!shown.outstanding);
 }
 
+/// KR-REQ-10.49: a number inside a gap of the versions a device was shown is taken only for a
+/// version that the host found to exist inside the device's grant. A device that was shown versions
+/// 3 and 5 of a change set, from the floor 3, holds a range of numbers that also covers version 4:
+/// the number of 4 is refused in the device's numbers, the one shown for the current version, when
+/// 4 never was or was recorded for a session the grant does not admit, and it takes when 4 exists
+/// inside the grant. A refused number stores nothing.
+#[test]
+fn a_number_inside_a_gap_of_the_versions_shown_is_taken_only_for_a_version_the_grant_reaches() {
+    let mut attention = engine();
+    let change_set_id = ChangeSetId::new(Uuid::from_bytes([7; 16]));
+    let subject = ReviewSubject::ChangeSet {
+        session_id: session(2),
+        change_set_id,
+    };
+    let phone = actor("device:phone");
+    change_set_captured(&mut attention, 1, 200, 2, change_set_id, 3);
+    change_set_captured(&mut attention, 2, 300, 2, change_set_id, 5);
+    let bound = NOON + 150;
+    let offset = attention
+        .engine()
+        .expect("the store is this owner's")
+        .key_secret()
+        .change_set_offset(change_set_id, bound);
+    let admits = |_: SessionId| true;
+    let floor = |asked: ChangeSetId| (asked == change_set_id).then_some(3);
+    let shown_only =
+        |asked: ChangeSetId, version: u64| asked == change_set_id && (version == 3 || version == 5);
+    let all_four =
+        |asked: ChangeSetId, version: u64| asked == change_set_id && (3..=5).contains(&version);
+    let held = |attention: &Attention| {
+        attention
+            .reviews()
+            .expect("the store is this owner's")
+            .all_acknowledgements()
+            .clone()
+    };
+
+    let device = a_device_holding(&admits, bound, &floor, &shown_only);
+    let before = held(&attention);
+    let refused = attention
+        .acknowledge_review(&phone, &device, &subject, 4 + offset, reading(1_000))
+        .expect_err("version 4 is not one the grant reaches, and its number is in the range shown");
+    assert_eq!(
+        unknown_review_version(refused),
+        (4 + offset, 5 + offset),
+        "the refusal is the one of a number that was never shown"
+    );
+    assert_eq!(held(&attention), before, "a refused number stores nothing");
+    attention
+        .acknowledge_review(&phone, &device, &subject, 3 + offset, reading(1_000))
+        .expect("version 3, which the grant reaches, takes");
+
+    let reaching_four = a_device_holding(&admits, bound, &floor, &all_four);
+    attention
+        .acknowledge_review(&phone, &reaching_four, &subject, 4 + offset, reading(2_000))
+        .expect("version 4 takes where it exists inside the grant");
+    let recorded = attention
+        .reviews()
+        .expect("the store is this owner's")
+        .state(&phone, &subject)
+        .expect("the subject is held");
+    assert_eq!(recorded.acknowledged_version, Nullable::some(U64::new(4)));
+}
+
 /// A turn that completes, with the version the record gives it.
 fn turn_ended(sequence: u64, at_ms: u64, version: u64) -> SourceEvent {
     event(
@@ -2220,6 +2297,7 @@ fn a_viewer_is_shown_the_changes_its_history_reaches_and_no_earlier_ones() {
             admits_session: &admits_one,
             history_from_ms,
             change_set_floor: &|_| None,
+            change_set_holds: &|_, _| false,
         })
     };
     let phone = actor("device:phone");
@@ -2318,6 +2396,7 @@ fn a_change_the_viewer_does_not_reach_at_the_end_of_the_log_leaves_nothing_more_
         admits_session: &admits_one,
         history_from_ms: NOON + 2_000,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     let page = attention
         .changed(
@@ -2360,6 +2439,7 @@ fn device_from(admits: &dyn Fn(SessionId) -> bool, history_from_ms: u64) -> View
         admits_session: admits,
         history_from_ms,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     })
 }
 
@@ -2796,6 +2876,7 @@ fn automation_device_from(admits: &dyn Fn(SessionId) -> bool, history_from_ms: u
         admits_session: admits,
         history_from_ms,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     })
 }
 
@@ -6981,6 +7062,7 @@ fn a_token_shown_to_one_device_acknowledges_nothing_for_another_device_of_the_sa
         admits_session: &admits_two,
         history_from_ms: NOON + 90,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     let (phone, tablet) = (actor("device:phone"), actor("device:tablet"));
     attention

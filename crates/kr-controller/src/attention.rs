@@ -200,18 +200,27 @@ const AUTOMATION_EVERY: Duration = Duration::from_secs(2);
 /// The workflow journal's attention records one read takes.
 const AUTOMATION_PAGE: usize = 256;
 
-/// The first version of each change set that a device's history reaches, as the host read it from
-/// the store of change sets before it took the attention store.
+/// The first version of each change set that a device's history reaches, and the exact versions
+/// the host found inside its grant, as the host read them from the store of change sets before it
+/// took the attention store.
 ///
 /// A change set that has no entry, or an entry with no version, shows no version of it to the
 /// device: the table is read for the change sets a request names, and a version recorded after it
-/// was read is shown from the next request.
+/// was read is shown from the next request. A version the device sends back is held only when the
+/// host read it, for that request, and found its record inside the grant.
 #[derive(Clone, Debug, Default)]
-pub struct Floors(Arc<BTreeMap<kr_protocol::ids::ChangeSetId, Option<u64>>>);
+pub struct Floors {
+    floors: Arc<BTreeMap<kr_protocol::ids::ChangeSetId, Option<u64>>>,
+    held: Arc<BTreeSet<(kr_protocol::ids::ChangeSetId, u64)>>,
+}
 
 impl Floors {
     fn floor(&self, change_set_id: kr_protocol::ids::ChangeSetId) -> Option<u64> {
-        self.0.get(&change_set_id).copied().flatten()
+        self.floors.get(&change_set_id).copied().flatten()
+    }
+
+    fn holds(&self, change_set_id: kr_protocol::ids::ChangeSetId, version: u64) -> bool {
+        self.held.contains(&(change_set_id, version))
     }
 }
 
@@ -230,6 +239,8 @@ pub enum Caller {
         automation_manage: bool,
         /// Whether the grant carries `host.manage`.
         host_manage: bool,
+        /// The environments the grant's selector admits.
+        environments: kr_protocol::grant::EnvironmentSelector,
         /// The sessions the grant's selector admits.
         sessions: kr_protocol::grant::SessionSelector,
         /// What the grant's history reaches, decided by the one filter every delivery path asks.
@@ -255,6 +266,7 @@ impl Caller {
             session_view: grant.permits(kr_protocol::rights::ActionRight::SessionView),
             automation_manage: grant.permits(kr_protocol::rights::ActionRight::AutomationManage),
             host_manage: grant.permits(kr_protocol::rights::ActionRight::HostManage),
+            environments: grant.environment_selector.clone(),
             sessions: grant.session_selector.clone(),
             history: HistoryFilter::new(ViewerScope::from_history(
                 &grant.history.clone().from_start(started_at_ms),
@@ -269,12 +281,41 @@ impl Caller {
     fn with_floors_table(
         &self,
         table: BTreeMap<kr_protocol::ids::ChangeSetId, Option<u64>>,
+        held: BTreeSet<(kr_protocol::ids::ChangeSetId, u64)>,
     ) -> Self {
         let mut caller = self.clone();
         if let Self::Device { floors, .. } = &mut caller {
-            *floors = Floors(Arc::new(table));
+            *floors = Floors {
+                floors: Arc::new(table),
+                held: Arc::new(held),
+            };
         }
         caller
+    }
+
+    /// What a recorded version of a change set has to be inside for this caller's grant to reach
+    /// it, as the change-set service judges one: the environments and the sessions the grant
+    /// selects, and the moment its history reaches back to. The owner's reach is not bounded, and
+    /// has none.
+    fn version_scope(&self) -> Option<crate::changeset::VersionScope> {
+        match self {
+            Self::Owner => None,
+            Self::Device {
+                environments,
+                sessions,
+                history,
+                ..
+            } => Some(crate::changeset::VersionScope {
+                environments: crate::changeset::ScopedEnvironments::Selected(environments.clone()),
+                workspace: None,
+                sessions: Some(sessions.clone()),
+                captured_since: Some(TimestampMs::new(
+                    history
+                        .first_moment(Surface::ChangedSinceLastVisit)
+                        .unwrap_or(u64::MAX),
+                )),
+            }),
+        }
     }
 
     /// Whether this caller's authority reaches back to every moment, so that nothing a record or a
@@ -320,12 +361,14 @@ impl Caller {
                 session_view,
                 automation_manage,
                 host_manage,
+                environments: _,
                 sessions,
                 history,
                 floors,
             } => {
                 let admits = |session_id: SessionId| sessions.admits(session_id);
                 let floor = |change_set_id| floors.floor(change_set_id);
+                let holds = |change_set_id, version| floors.holds(change_set_id, version);
                 with(&Viewer::Device(DeviceScope {
                     grant_id: *grant_id,
                     session_view: *session_view,
@@ -333,6 +376,7 @@ impl Caller {
                     host_manage: *host_manage,
                     admits_session: &admits,
                     change_set_floor: &floor,
+                    change_set_holds: &holds,
                     // A grant whose history reaches back to no moment reaches no dated item.
                     history_from_ms: history
                         .first_moment(Surface::ChangedSinceLastVisit)
@@ -1533,7 +1577,7 @@ impl AttentionModule {
             Method::ReviewRead => {
                 let params: ReviewReadParams = typed(&request.params)?;
                 let caller = &self
-                    .with_floors(caller, params.session_id.0, params.subject.as_ref())
+                    .with_floors(caller, params.session_id.0, params.subject.as_ref(), None)
                     .await?;
                 let store = self.store()?;
                 let (reviews, more) = match params.subject.as_ref() {
@@ -2240,7 +2284,10 @@ impl AttentionModule {
         let floored;
         let caller = if method == Method::ReviewAcknowledge {
             let table = match typed::<ReviewAcknowledgeParams>(&mutation.params) {
-                Ok(params) => self.with_floors(caller, None, Some(&params.subject)).await,
+                Ok(params) => {
+                    self.with_floors(caller, None, Some(&params.subject), None)
+                        .await
+                }
                 Err(refused) => Err(refused),
             };
             match table {
@@ -2431,7 +2478,12 @@ impl AttentionModule {
         let caller = if method == Method::ReviewAcknowledge {
             let params: ReviewAcknowledgeParams = typed(&mutation.params)?;
             floored = self
-                .with_floors(caller, None, Some(&params.subject))
+                .with_floors(
+                    caller,
+                    None,
+                    Some(&params.subject),
+                    Some(params.version.get()),
+                )
                 .await?;
             &floored
         } else {
@@ -2951,13 +3003,20 @@ impl AttentionModule {
     /// a request that is shown review subjects: the one `subject` names, or, when none is named,
     /// every change set of a subject the caller may see by the session and the date.
     ///
+    /// When `sent` is the number a device sends back for the version of a change set's subject, the
+    /// version it stands for is also read: it is held when its record exists and lies inside the
+    /// grant, for the environment, the session and the date, as a read of the version is judged. A
+    /// number inside a gap of the versions shown stands for a version that never was, or one the
+    /// grant does not reach, and is held for neither.
+    ///
     /// The table is read before the attention store is held, from the change-set service, so that
     /// nothing in the hold reads the change-set store and no lock is taken from the one to the
     /// other. It holds one entry for each distinct change set that a request names, which is at
     /// most the number of change sets with a review subject, and each entry is one read of that
     /// change set's retained dates, which the service keeps and scans again only after another
-    /// writer changed them. A subject recorded after the table was read is shown from the next
-    /// request; a change set without an entry shows none.
+    /// writer changed them, and at most one read of a version's record. A subject recorded after
+    /// the table was read is shown from the next request; a change set without an entry shows
+    /// none.
     ///
     /// # Errors
     ///
@@ -2967,6 +3026,7 @@ impl AttentionModule {
         caller: &Caller,
         session: Option<SessionId>,
         subject: Option<&ReviewSubject>,
+        sent: Option<u64>,
     ) -> Answer<Caller> {
         let Some(bound) = caller.view(|viewer| viewer.numbering_bound()) else {
             return Ok(caller.clone());
@@ -2982,12 +3042,23 @@ impl AttentionModule {
                 caller.view(|viewer| reviews.candidate_change_sets(viewer, session))
             }
         };
+        // The version a number sent back stands for, which is the number less the offset its
+        // change set's versions are shown by.
+        let sent = match (subject, sent) {
+            (Some(ReviewSubject::ChangeSet { change_set_id, .. }), Some(sent)) => self
+                .change_set_offset(*change_set_id, bound)
+                .ok()
+                .and_then(|offset| sent.checked_sub(offset))
+                .map(|version| (*change_set_id, version)),
+            _ => None,
+        };
+        let scope = caller.version_scope();
         let service = self
             .change_set_service
             .get()
             .and_then(std::sync::Weak::upgrade);
-        let table = tokio::task::spawn_blocking(move || {
-            wanted
+        let (table, held) = tokio::task::spawn_blocking(move || {
+            let table = wanted
                 .into_iter()
                 .map(|change_set_id| {
                     let floor = service.as_ref().and_then(|service| {
@@ -2999,7 +3070,25 @@ impl AttentionModule {
                     });
                     (change_set_id, floor)
                 })
-                .collect::<BTreeMap<_, _>>()
+                .collect::<BTreeMap<_, _>>();
+            let held = sent
+                .filter(|(change_set_id, version)| {
+                    service
+                        .as_ref()
+                        .zip(scope.as_ref())
+                        .is_some_and(|(service, scope)| {
+                            crate::changeset::version_in_scope(
+                                service,
+                                *change_set_id,
+                                Some(kr_protocol::ids::ChangeSetVersion::new(*version)),
+                                scope,
+                            )
+                            .is_ok()
+                        })
+                })
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            (table, held)
         })
         .await
         .map_err(|_| {
@@ -3008,7 +3097,7 @@ impl AttentionModule {
                 "this host could not read the versions this caller's history reaches",
             )
         })?;
-        Ok(caller.with_floors_table(table))
+        Ok(caller.with_floors_table(table, held))
     }
 
     /// Returns the key one session's fingerprints are made under, derived from the store's own
@@ -5943,6 +6032,7 @@ pub(crate) mod tests {
             session_view: true,
             automation_manage: false,
             host_manage: false,
+            environments: kr_protocol::grant::EnvironmentSelector::Any,
             sessions: kr_protocol::grant::SessionSelector::Any,
             history: HistoryFilter::new(ViewerScope::from_history(
                 &kr_protocol::grant::HistoryScope {
@@ -6056,7 +6146,10 @@ pub(crate) mod tests {
                 .change_set_offset(change_set_id, bound)
         };
         let reaching = |bound: u64, floor: u64| {
-            device_from(bound).with_floors_table(BTreeMap::from([(change_set_id, Some(floor))]))
+            device_from(bound).with_floors_table(
+                BTreeMap::from([(change_set_id, Some(floor))]),
+                BTreeSet::new(),
+            )
         };
         let given = |caller: &Caller| {
             world

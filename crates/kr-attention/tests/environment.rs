@@ -419,6 +419,7 @@ fn a_device_sees_what_its_grant_admits_and_nothing_else() {
         admits_session: &admits_one,
         history_from_ms: 0,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     let seen = attention
         .read(
@@ -480,6 +481,7 @@ fn a_device_sees_what_its_grant_admits_and_nothing_else() {
         admits_session: &admits_one,
         history_from_ms: 0,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     let host_only = attention
         .inbox(&actor("device:phone"), &viewer_only, true)
@@ -497,6 +499,7 @@ fn a_device_sees_what_its_grant_admits_and_nothing_else() {
         admits_session: &admits_both,
         history_from_ms: 0,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     let across = attention
         .inbox(&actor("device:phone"), &both, true)
@@ -544,6 +547,7 @@ fn review_state_and_acknowledgement_keep_to_the_same_scope() {
         admits_session: &admits_one,
         history_from_ms: 0,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     let phone = actor("device:phone");
 
@@ -925,6 +929,7 @@ fn a_reminder_belongs_to_the_session_whose_record_raised_it() {
         admits_session: &admits_two,
         history_from_ms: 0,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     assert!(
         attention
@@ -997,6 +1002,7 @@ fn a_device_is_shown_what_was_first_seen_at_or_after_its_history_and_a_reminder_
             admits_session: &admits_one,
             history_from_ms,
             change_set_floor: &|_| None,
+            change_set_holds: &|_, _| false,
         })
     };
     let first_seen = |viewer: &Viewer<'_>| -> Vec<u64> {
@@ -1301,6 +1307,7 @@ fn a_removed_authority_feed_raises_one_item_until_the_host_reads_another() {
         admits_session: &|_| true,
         history_from_ms: 0,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     };
     let managing = attention
         .inbox(&actor("device:phone"), &Viewer::Device(scope(true)), true)
@@ -1487,6 +1494,7 @@ fn an_adapter_failing_for_two_sessions_is_two_failures() {
         admits_session: &admits_one,
         history_from_ms: 0,
         change_set_floor: &|_| None,
+        change_set_holds: &|_, _| false,
     });
     let seen = attention
         .inbox(&actor("device:phone"), &device, true)

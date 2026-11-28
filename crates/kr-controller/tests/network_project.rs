@@ -7710,6 +7710,134 @@ async fn a_review_of_a_change_set_is_acknowledged_by_the_number_the_device_was_s
     recorded.stop().await;
 }
 
+/// KR-REQ-10.49: a number inside a gap of the versions a device was shown is taken as an
+/// acknowledgement only when its version exists inside the device's grant. A change set has three
+/// versions, the second captured for a session the grant does not admit; the device is shown the
+/// first and the third, and the number of the second lies between them. It is refused as a number
+/// that was never shown, and the numbers of the first and the third take.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn a_number_between_two_versions_a_device_was_shown_is_taken_only_for_a_version_its_grant_reaches()
+ {
+    use kr_protocol::attention::{ReviewAcknowledgeParams, ReviewSubject};
+    use kr_protocol::ids::{ChangeSetVersion, SessionEpoch};
+    use kr_protocol::scalars::{TimestampMs, U64};
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let service = recorded.host.controller().changesets().service().clone();
+    let reached = SessionId::new(kr_ipc::new_uuid());
+    let excluded = SessionId::new(kr_ipc::new_uuid());
+    let mut change_set_id = Nullable::null();
+    for session in [reached, excluded, reached] {
+        let captured: kr_protocol::changeset::ChangesetCaptureResult = typed(
+            &local_mutation(
+                &mut recorded.control,
+                env,
+                Method::ChangesetCapture,
+                &kr_protocol::changeset::ChangesetCaptureParams {
+                    change_set_id,
+                    session_id: Nullable::some(session),
+                    ..a_capture_of(recorded.workspace)
+                },
+            )
+            .await
+            .expect("the owner captures a version for a session"),
+        );
+        change_set_id = Nullable::some(captured.version.change_set_id);
+    }
+    let change_set_id = change_set_id.0.expect("a change set was made");
+    let dates: Vec<u64> = (1..=3)
+        .map(|number| {
+            service
+                .record(change_set_id, Some(ChangeSetVersion::new(number)))
+                .expect("the version is recorded")
+                .captured_at_ms
+                .get()
+        })
+        .collect();
+    assert!(dates[0] < dates[1] && dates[1] < dates[2], "{dates:?}");
+    let bound = TimestampMs::new(dates[0]);
+    let offset = recorded
+        .host
+        .controller()
+        .attention()
+        .change_set_offset(change_set_id, bound.get())
+        .expect("the host draws the offset of this change set and bound");
+    heard_captured(&recorded, reached, change_set_id, &[1, 3]);
+    let subject = ReviewSubject::ChangeSet {
+        session_id: reached,
+        change_set_id,
+    };
+
+    let (_device, session) = recorded
+        .device(|grant| {
+            grant.history.lower_bound_ms = Nullable::some(bound);
+            grant.session_selector = kr_protocol::grant::SessionSelector::These {
+                session_ids: [reached].into_iter().collect(),
+            };
+        })
+        .await;
+    let shown = listed_of_change_set(&session, change_set_id).await;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].current_version.get(), 3 + offset);
+
+    let acknowledge = |version: u64| {
+        let params = ReviewAcknowledgeParams {
+            session_id: reached,
+            subject: subject.clone(),
+            version: U64::new(version),
+        };
+        let session = &session;
+        async move {
+            session
+                .mutate(
+                    Method::ReviewAcknowledge,
+                    ActionTarget {
+                        session_id: Nullable::some(reached),
+                        session_epoch: Nullable::some(SessionEpoch::new(1)),
+                        ..ActionTarget::environment(env)
+                    },
+                    None,
+                    &ParamsValue::empty(),
+                    &params,
+                    LIFETIME,
+                )
+                .await
+        }
+    };
+    // The number of the second version lies between the two shown.
+    let refused = acknowledge(2 + offset)
+        .await
+        .expect_err("the second version is one the grant does not reach");
+    assert!(
+        said(&refused).contains(&(3 + offset).to_string()),
+        "the refusal states the number shown for the current version: {refused}"
+    );
+    let unread = listed_of_change_set(&session, change_set_id).await;
+    assert_eq!(unread[0].acknowledged_version, Nullable::null());
+    assert!(unread[0].outstanding);
+
+    acknowledge(1 + offset)
+        .await
+        .expect("the first version, which the grant reaches");
+    let first = listed_of_change_set(&session, change_set_id).await;
+    assert_eq!(
+        first[0].acknowledged_version,
+        Nullable::some(U64::new(1 + offset))
+    );
+    acknowledge(3 + offset)
+        .await
+        .expect("the current version, which the grant reaches");
+    let read = listed_of_change_set(&session, change_set_id).await;
+    assert!(!read[0].outstanding);
+    recorded.stop().await;
+}
+
 /// KR-REQ-10.49: a device paired under a grant that sets no lower bound reaches what the host
 /// recorded from its pairing on. The version a review of a change set is at is numbered for it
 /// from that moment, the device acknowledges by that number, and a read of the version shows the

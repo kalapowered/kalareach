@@ -49,6 +49,14 @@ pub struct DeviceScope<'a> {
     /// read at all: nothing of a version of that change set is shown to the device then. It is not
     /// asked for a grant whose history reaches back to every moment.
     pub change_set_floor: &'a dyn Fn(ChangeSetId) -> Option<u64>,
+    /// Whether the host read, before it took the store, that one exact version of a change set
+    /// exists and lies inside what the grant reaches: its record is there, for a session and an
+    /// environment the grant admits, and dated at or after the moment its history reaches back to.
+    /// It is asked for a version a device sends back, and for no other: a version above the floor
+    /// can still be one that never was, or one that the grant does not reach, and the numbers in
+    /// between are shown to the device as gaps. It is not asked for a grant whose history reaches
+    /// back to every moment.
+    pub change_set_holds: &'a dyn Fn(ChangeSetId, u64) -> bool,
 }
 
 impl core::fmt::Debug for DeviceScope<'_> {
@@ -147,6 +155,19 @@ impl Viewer<'_> {
         match self {
             Self::Owner => None,
             Self::Device(scope) => (scope.change_set_floor)(change_set_id),
+        }
+    }
+
+    /// Whether the host read that one exact version of a change set exists and lies inside what this
+    /// caller's grant reaches. The owner and a caller whose history reaches every moment are not
+    /// asked: the host cannot know which versions its store holds, and they send the host's numbers.
+    #[must_use]
+    pub fn holds_version(&self, change_set_id: ChangeSetId, version: u64) -> bool {
+        match self {
+            Self::Owner => true,
+            Self::Device(scope) => {
+                self.reaches_every_moment() || (scope.change_set_holds)(change_set_id, version)
+            }
         }
     }
 

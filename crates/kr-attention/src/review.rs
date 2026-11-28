@@ -133,7 +133,9 @@ pub fn shown_review(
 ///
 /// A caller whose history reaches every moment sends the host's own number, and any number up to
 /// the current one stands for itself. Any other sends what it was shown: for a change set, a
-/// number that gives back a version from the first one its history reaches to the current one, and
+/// number that gives back a version from the first one its history reaches to the current one
+/// that the host found to exist inside the caller's grant, so that a number inside a gap of the
+/// versions shown is not taken for a version that never was or that the grant does not reach, and
 /// for a completed turn, the number of the current version or of the version it last
 /// acknowledged. A turn's numbers carry no order, so they are compared for equality and never
 /// otherwise.
@@ -163,6 +165,7 @@ fn version_sent(
             viewer
                 .change_set_floor(*change_set_id)
                 .and_then(|floor| Offset::new(offset, floor, held.version).cursor(sent))
+                .filter(|version| viewer.holds_version(*change_set_id, *version))
                 .ok_or_else(|| refused(held.version.saturating_add(offset)))
         }
         ReviewSubject::CompletedTurn { .. } => [Some(held.version), acknowledged]
