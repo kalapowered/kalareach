@@ -1,7 +1,7 @@
 //! A daemon over a registry one schema version ahead of the one it writes, and over the
 //! configuration document that registry accepted at the next version.
 //!
-//! A later release writes the next registry version and records the document it accepted at version 5 of
+//! A later release writes the next registry version and records the document it accepted at version 6 of
 //! the document. This build reads both as found when the document holds nothing it lacks. When the
 //! document holds a ceiling this build lacks, the daemon refuses to start: the copy decides the
 //! restrictions in force from the first request, and read as no copy it would lift the rights
@@ -146,7 +146,7 @@ fn recorded(temp: &kr_ipc::testing::TempHost) -> (i64, Option<String>, i64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_daemon_starts_over_the_next_registry_version_and_the_document_it_accepted() {
     let temp = a_stopped_environment().await;
-    let golden = fixture("version-5.json");
+    let golden = fixture("version-6.json");
     as_a_later_release_left_it(&temp, NEXT_REGISTRY_VERSION, Some(&golden));
     write_the_document(&temp, &golden);
     let before = recorded(&temp);
@@ -274,7 +274,7 @@ async fn a_daemon_starts_over_the_document_the_release_before_it_accepted_at_ver
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_daemon_with_no_document_keeps_the_description_budgets_its_accepted_copy_holds() {
     let temp = a_stopped_environment().await;
-    let accepted = fixture("version-4-description-budgets.json");
+    let accepted = fixture("version-5-description-budgets.json");
     as_a_later_release_left_it(&temp, recorded(&temp).0, Some(&accepted));
     assert!(
         !document_path(&temp).exists(),
@@ -319,11 +319,11 @@ async fn a_daemon_with_no_document_keeps_the_description_budgets_its_accepted_co
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_daemon_refuses_to_start_over_an_accepted_copy_it_cannot_read() {
     let temp = a_stopped_environment().await;
-    let readable = fixture("version-5.json");
+    let readable = fixture("version-6.json");
     let empty = Value::Object(serde_json::Map::new());
     let mut copies: Vec<(String, String)> = Vec::new();
     {
-        let (name, member) = ("version-4-limits.json", "limits");
+        let (name, member) = ("version-5-limits.json", "limits");
         let forms = [
             (format!("{member} set"), fixture(name)),
             (
@@ -337,17 +337,17 @@ async fn a_daemon_refuses_to_start_over_an_accepted_copy_it_cannot_read() {
         ];
         // At the version this build writes and at the one it reads through.
         for (what, copy) in forms {
-            copies.push((format!("{what} at version 4"), copy.clone()));
+            copies.push((format!("{what} at version 5"), copy.clone()));
             copies.push((
-                format!("{what} at version 5"),
-                copy.replace("\"version\": 4", "\"version\": 5"),
+                format!("{what} at version 6"),
+                copy.replace("\"version\": 5", "\"version\": 6"),
             ));
         }
     }
     copies.push(("not a document".to_owned(), "not json".to_owned()));
     copies.push((
         "a version this build does not know".to_owned(),
-        readable.replace("\"version\": 5", "\"version\": 6"),
+        readable.replace("\"version\": 6", "\"version\": 7"),
     ));
 
     for (what, copy) in copies {
@@ -386,4 +386,45 @@ async fn a_daemon_refuses_to_start_over_an_accepted_copy_it_cannot_read() {
         NEXT_REGISTRY_VERSION,
         "the version stays as it was found"
     );
+}
+
+/// KR-REQ-10.02: the copy of the accepted document that the registry keeps holds the platform proxy
+/// switch exactly when the owner set it to true or false. A key that is unset and one the owner
+/// wrote as `null` leave no member in the copy, so the release before opens the registry's copy of a
+/// host that never chose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_accepted_copy_holds_the_platform_proxy_switch_only_when_the_owner_set_it() {
+    for (state, member, written) in [
+        ("unset", None, None),
+        ("null", Some(Value::Null), None),
+        ("false", Some(Value::Bool(false)), Some(false)),
+        ("true", Some(Value::Bool(true)), Some(true)),
+    ] {
+        let temp = a_stopped_environment().await;
+        let mut document: Value =
+            serde_json::from_str(&fixture("version-5.json")).expect("a JSON document");
+        if let Some(member) = member {
+            document["network"]["platform_proxy"] = member;
+        }
+        write_the_document(
+            &temp,
+            &serde_json::to_string_pretty(&document).expect("a document"),
+        );
+        let controller = start(&temp)
+            .await
+            .expect("the daemon starts over the document");
+        // A question about what is in force puts the document through acceptance.
+        let effective = controller.effective_configuration().await;
+        assert_eq!(effective.status.state, DocumentState::Loaded, "{state}");
+        drop(controller);
+        let copy = recorded(&temp)
+            .1
+            .unwrap_or_else(|| panic!("{state}: the registry holds no accepted copy"));
+        let copy: Value = serde_json::from_str(&copy).expect("a JSON document");
+        assert_eq!(
+            copy["network"].get("platform_proxy"),
+            written.map(Value::Bool).as_ref(),
+            "{state}"
+        );
+    }
 }

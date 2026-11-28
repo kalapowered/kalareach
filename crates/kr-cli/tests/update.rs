@@ -5250,7 +5250,7 @@ fn not_reading_through() -> Vec<ReleaseStore> {
 /// this one writes it with no new ceiling set: the golden file the document's own cases read.
 fn the_document_one_version_ahead() -> String {
     let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/configuration/version-5.json");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/configuration/version-6.json");
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
@@ -5935,6 +5935,95 @@ async fn a_rollback_is_refused_naming_a_store_the_older_release_cannot_read() {
         i64::from(registry_version()),
         "the registry was left as it was"
     );
+}
+
+/// KR-REQ-10.02: a rollback to a release that reads the registry through 16 is refused for the
+/// registry this build writes, which is at 20, with the platform proxy key on or off. The refusal
+/// names the registry, its environment, the version it is at and what the release reads, and every
+/// other store is at a version that release reads, so that no other store can be the reason. This
+/// is the switch's own refusal (the stores of the release are checked before anything is stopped),
+/// apart from what the registry's accepted copy holds.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_to_a_release_that_reads_the_registry_through_16_is_refused_with_the_proxy_key_on_or_off()
+ {
+    for key in [false, true] {
+        let mut host = Host::bare();
+        let stores = release_stores()
+            .into_iter()
+            .map(|store| {
+                if store.store == "registry" {
+                    ReleaseStore {
+                        migrates_from: 1,
+                        reads_through: Some(16),
+                        version: 15,
+                        ..store
+                    }
+                } else {
+                    store
+                }
+            })
+            .collect();
+        let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(stores);
+        let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+        host.install(&one);
+        if key {
+            let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
+            document.revision = 1;
+            document.network.platform_proxy = kr_protocol::scalars::Nullable::some(true);
+            host.write_the_configuration_as(
+                kr_protocol::hostinfo::configuration::contents(&document).as_bytes(),
+                0o600,
+            );
+        }
+        let controller = host.store.stable(Program::Controller);
+        host.start_daemon(&controller).await;
+        let scratch = host.scratch("archives");
+        let archive = scratch.join("two.tar.gz");
+        two.archive(&archive);
+        let (output, said) = host.kr_json(&[
+            "host",
+            "update",
+            "--archive",
+            &archive.display().to_string(),
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "key {key}: kr host update: {said} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let registry = host.tree.environment().registry_database();
+        let recorded = || -> i64 {
+            rusqlite::Connection::open(&registry)
+                .expect("opens")
+                .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+                .expect("reads")
+        };
+        assert_eq!(recorded(), 20, "key {key}: the registry this build wrote");
+
+        let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "key {key}: kr host rollback: {said} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let message = said["message"].as_str().unwrap_or_default().to_owned();
+        assert!(
+            message.contains("registry")
+                && message.contains(&host.tree.environment_id().to_string())
+                && message.contains("schema version 20")
+                && message.contains("versions 1 to 16"),
+            "key {key}: {said}"
+        );
+        assert_eq!(
+            host.store.current().expect("reads"),
+            Some(two.name().clone()),
+            "key {key}: nothing was switched"
+        );
+        assert_eq!(recorded(), 20, "key {key}: the registry was left as it was");
+    }
 }
 
 /// KR-REQ-26.10, KR-REQ-26.13: a rollback over a host whose daemon, of this build, wrote the attention

@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "level": 1,
   "revision": 3,
   "preferences": {
@@ -28,12 +28,9 @@
       "compilation_ms": null,
       "full_offline_mirror": null
     },
-    "limits": {
-      "control_frame_bytes": 917504,
-      "input_frame_bytes": 16384,
-      "outstanding_mutations": 4,
-      "attachments_per_host": 16,
-      "send_queue_bytes": 4194304
+    "description_budgets": {
+      "process_memory_bytes": 2147483648,
+      "reserve_bytes": 2147483648
     }
   },
   "secrets": [],

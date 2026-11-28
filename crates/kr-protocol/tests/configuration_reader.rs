@@ -9,10 +9,11 @@
 //! stored-format lock does not (it holds the version number alone). The later release's writer
 //! has to write them byte for byte.
 //!
-//! This build writes version 4, where the owner's description budgets arrived
-//! (`version-4-description-budgets.json`, which this build writes byte for byte), and reads
-//! through version 5 (`version-5.json`). `version-4-limits.json` pins a ceiling that this build
-//! still lacks.
+//! This build writes version 5, where the platform proxy switch arrived (`version-5.json`), and
+//! its ceilings include the owner's description budgets, which arrived at version 4
+//! (`version-5-description-budgets.json`, which this build writes byte for byte). It reads through
+//! version 6 (`version-6.json`). `version-5-limits.json` pins a ceiling that this build still
+//! lacks.
 
 use std::path::PathBuf;
 
@@ -46,7 +47,7 @@ fn with_ceiling(name: &str, member: &str, value: &Value) -> String {
 /// next edit writes it at that version.
 #[test]
 fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_build_writes() {
-    let ahead = load(&fixture("version-5.json"));
+    let ahead = load(&fixture("version-6.json"));
     assert_eq!(ahead.status.state, DocumentState::Loaded);
     assert!(!ahead.fails_closed());
     let document = ahead.document.clone().expect("the document is used");
@@ -61,13 +62,13 @@ fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_
             .status
             .detail
             .as_str()
-            .contains("version 5, read as version 4"),
+            .contains("version 6, read as version 5"),
         "{:?}",
         ahead.status
     );
 
     // The control: the same bytes at the version this build writes are the same document.
-    let own = load(&fixture("version-5.json").replace("\"version\": 5", "\"version\": 4"));
+    let own = load(&fixture("version-6.json").replace("\"version\": 6", "\"version\": 5"));
     assert_eq!(own.status.state, DocumentState::Loaded);
     assert_eq!(own.document, ahead.document);
 
@@ -78,7 +79,7 @@ fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_
     .expect("a document this build reads is edited");
     let written: Value = serde_json::from_str(&edited.contents).expect("a JSON document");
     assert_eq!(
-        written["version"], 4,
+        written["version"], 5,
         "the edit writes the version this build writes"
     );
     assert_eq!(written["ceilings"]["session_limit"], 16);
@@ -96,7 +97,7 @@ fn a_document_one_version_ahead_with_no_new_ceiling_is_read_as_the_version_this_
 fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
     let empty = Value::Object(serde_json::Map::new());
     {
-        let (name, member) = ("version-4-limits.json", "limits");
+        let (name, member) = ("version-5-limits.json", "limits");
         let set = fixture(name);
         let forms = [
             ("set", set.clone()),
@@ -107,8 +108,8 @@ fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
         // read-through version is read as the one this build writes, and a ceiling it lacks makes
         // it unusable all the same.
         for (form, text) in forms {
-            for version in [4, 5] {
-                let text = text.replace("\"version\": 4", &format!("\"version\": {version}"));
+            for version in [5, 6] {
+                let text = text.replace("\"version\": 5", &format!("\"version\": {version}"));
                 let loaded = load(&text);
                 assert_eq!(
                     loaded.status.state,
@@ -128,9 +129,9 @@ fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
         }
         // The same ceiling at the version before is refused alike: the version does not make a
         // name known.
-        let at_three = set.replace("\"version\": 4", "\"version\": 3");
+        let at_four = set.replace("\"version\": 5", "\"version\": 4");
         assert_eq!(
-            load(&at_three).status.state,
+            load(&at_four).status.state,
             DocumentState::Invalid,
             "{member}"
         );
@@ -140,7 +141,7 @@ fn a_ceiling_this_build_lacks_makes_the_document_unusable_in_every_form() {
 /// KR-REQ-26.13: the version after the one this build reads through is still one it does not know.
 #[test]
 fn a_document_two_versions_ahead_is_still_a_version_this_build_does_not_know() {
-    let loaded = load(&fixture("version-5.json").replace("\"version\": 5", "\"version\": 6"));
+    let loaded = load(&fixture("version-6.json").replace("\"version\": 6", "\"version\": 7"));
     assert_eq!(loaded.status.state, DocumentState::UnknownVersion);
     assert!(loaded.fails_closed());
     assert!(loaded.document.is_none());
@@ -150,15 +151,15 @@ fn a_document_two_versions_ahead_is_still_a_version_this_build_does_not_know() {
 /// with the version it reads it at, so a host moving between the two keeps one document.
 #[test]
 fn the_document_this_build_writes_is_the_golden_document_at_the_version_it_writes() {
-    let loaded = load(&fixture("version-5.json"));
+    let loaded = load(&fixture("version-6.json"));
     let document: ConfigurationDocument = loaded.document.expect("the document is used");
     assert_eq!(
         configuration::contents(&document),
-        fixture("version-5.json").replace("\"version\": 5", "\"version\": 4"),
+        fixture("version-6.json").replace("\"version\": 6", "\"version\": 5"),
     );
     // And the golden that is already at the version this build writes is read as it is and
     // written as it was.
-    let own = load(&fixture("version-4.json"));
+    let own = load(&fixture("version-5.json"));
     assert_eq!(own.status.state, DocumentState::Loaded);
     assert!(
         !own.status.detail.as_str().contains("read as"),
@@ -167,7 +168,7 @@ fn the_document_this_build_writes_is_the_golden_document_at_the_version_it_write
     );
     assert_eq!(
         configuration::contents(&own.document.expect("the document is used")),
-        fixture("version-4.json"),
+        fixture("version-5.json"),
     );
 }
 
@@ -176,7 +177,7 @@ fn the_document_this_build_writes_is_the_golden_document_at_the_version_it_write
 /// for byte.
 #[test]
 fn this_build_writes_the_golden_document_with_the_description_budgets_byte_for_byte() {
-    let golden = fixture("version-4-description-budgets.json");
+    let golden = fixture("version-5-description-budgets.json");
     let loaded = load(&golden);
     assert_eq!(
         loaded.status.state,
@@ -201,10 +202,10 @@ fn this_build_writes_the_golden_document_with_the_description_budgets_byte_for_b
 /// unusable whole.
 #[test]
 fn the_description_budgets_read_as_absent_as_one_budget_or_as_a_document_that_is_refused() {
-    let name = "version-4-description-budgets.json";
+    let name = "version-5-description-budgets.json";
     let member = "description_budgets";
 
-    let absent = load(&fixture("version-4.json"));
+    let absent = load(&fixture("version-5.json"));
     let document = absent.document.expect("the document is used");
     assert_eq!(document.ceilings.description_budgets, None);
 
@@ -273,7 +274,7 @@ fn the_description_budgets_read_as_absent_as_one_budget_or_as_a_document_that_is
 /// closed and nothing is read out of it.
 #[test]
 fn a_document_with_a_description_budget_the_host_cannot_honour_is_unusable() {
-    let name = "version-4-description-budgets.json";
+    let name = "version-5-description-budgets.json";
     let member = "description_budgets";
     for (what, value, rule) in [
         (
@@ -323,4 +324,89 @@ fn a_document_with_a_description_budget_the_host_cannot_honour_is_unusable() {
             loaded.status
         );
     }
+}
+
+/// KR-REQ-10.02: the platform proxy switch is written only when the owner set it. A document that
+/// never set it and one the owner wrote with `null` are written with no member, so the release
+/// before reads the document of a host that never chose; `false` and `true` are written, and that
+/// release refuses them as a member it does not know. Both writers are read: the one that records
+/// the accepted copy and the one an owner's edit goes through.
+#[test]
+fn the_platform_proxy_switch_is_written_only_when_the_owner_set_it() {
+    let own = fixture("version-5.json");
+    let mut states: Vec<(&str, String, Option<bool>)> = vec![("unset", own.clone(), None)];
+    for (state, member, written) in [
+        ("null", Value::Null, None),
+        ("false", Value::Bool(false), Some(false)),
+        ("true", Value::Bool(true), Some(true)),
+    ] {
+        let mut document: Value = serde_json::from_str(&own).expect("a JSON document");
+        document["network"]["platform_proxy"] = member;
+        let text = serde_json::to_string_pretty(&document).expect("a document");
+        states.push((state, text, written));
+    }
+    for (state, text, written) in states {
+        let loaded = load(&text);
+        assert_eq!(
+            loaded.status.state,
+            DocumentState::Loaded,
+            "{state}: {:?}",
+            loaded.status
+        );
+        let document: ConfigurationDocument =
+            loaded.document.clone().expect("the document is used");
+        assert_eq!(
+            document.network.platform_proxy(),
+            written == Some(true),
+            "{state}"
+        );
+        let edited = configuration::edit(
+            &loaded,
+            &Change::SleepInhibition(SleepInhibitionSetting::Off),
+        )
+        .expect("a document this build reads is edited");
+        for (writer, contents) in [
+            ("the accepted copy", configuration::contents(&document)),
+            ("an edit", edited.contents),
+        ] {
+            let written_document: Value = serde_json::from_str(&contents).expect("a JSON document");
+            assert_eq!(
+                written_document["network"].get("platform_proxy"),
+                written.map(Value::Bool).as_ref(),
+                "{state}, by {writer}"
+            );
+        }
+    }
+}
+
+/// KR-REQ-26.13, KR-REQ-10.02: the versions of the raise as literals, so that a constant left at an
+/// older value moves a case that does not follow the constant: this build writes 5 and reads through
+/// 6. A document at 6 is read strictly, and one at 7 is a version it does not know.
+#[test]
+fn the_document_is_written_at_5_and_read_through_6() {
+    assert_eq!(
+        (configuration::VERSION, configuration::READS_THROUGH),
+        (5, 6)
+    );
+    let own = fixture("version-5.json");
+    for (version, state) in [
+        (4, DocumentState::Loaded),
+        (5, DocumentState::Loaded),
+        (6, DocumentState::Loaded),
+        (7, DocumentState::UnknownVersion),
+    ] {
+        let text = own.replace("\"version\": 5", &format!("\"version\": {version}"));
+        assert_eq!(load(&text).status.state, state, "version {version}");
+    }
+    let mut document: Value =
+        serde_json::from_str(&fixture("version-6.json")).expect("a JSON document");
+    document["network"]["a_member_a_later_release_adds"] = Value::Bool(true);
+    let loaded = load(&serde_json::to_string_pretty(&document).expect("a document"));
+    assert_eq!(
+        loaded.status.state,
+        DocumentState::Invalid,
+        "{:?}",
+        loaded.status
+    );
+    assert!(loaded.fails_closed());
 }
