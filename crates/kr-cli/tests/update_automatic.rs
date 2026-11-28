@@ -1079,6 +1079,55 @@ fn a_proxy_that_asks_for_a_login_is_named_as_the_reason() {
     );
     assert_not_admitted(&host, &two);
     assert_staging_is_empty(&host);
+
+    // An automatic run refuses it too, with exit 1 and a line of its own in the log: the next run
+    // meets the same proxy, so this is no skip to be tried again.
+    let (output, _) = from_channel(&host, &["--automatic"]);
+    assert_eq!(output.status.code(), Some(1), "{}", words(&output));
+    assert!(
+        words(&output).contains("asks for a login"),
+        "{}",
+        words(&output)
+    );
+    assert!(automatic_log(&host).contains(" failed "));
+}
+
+/// KR-REQ-26.09: a proxy that refuses the tunnel an `https` channel needs, because it asks for a
+/// login, is named as the reason, for the update a person runs and for an automatic one: the
+/// refusal reaches the client as an error before any answer, it is exit 1, and the command names
+/// `--archive`. The proxy is asked for a tunnel and nothing reaches the channel.
+#[test]
+fn a_proxy_that_refuses_the_tunnel_to_an_https_channel_is_named_as_the_reason() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    let proxy = AskingProxy::start();
+    choose_channel_through(&host, "https://updates.example/channel", &proxy.address());
+    for more in [&[][..], &["--automatic"][..]] {
+        let (output, _) = from_channel(&host, more);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{more:?}: {}",
+            words(&output)
+        );
+        assert!(
+            words(&output).contains("asks for a login") && words(&output).contains("--archive"),
+            "{more:?}: {}",
+            words(&output)
+        );
+    }
+    let asked = proxy.requests();
+    assert!(
+        asked.len() >= 2
+            && asked
+                .iter()
+                .all(|line| line.starts_with("CONNECT updates.example:443")),
+        "the proxy was asked for a tunnel each time: {asked:?}"
+    );
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+    assert!(automatic_log(&host).contains(" failed "));
 }
 
 /// A release that the disk has no room for is refused before any of it is read.

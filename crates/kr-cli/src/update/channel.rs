@@ -253,12 +253,14 @@ impl Transport for Reader {
                 url,
             ));
         }
-        let answer = self
-            .client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|_| failed(TransportErrorKind::Other, "the channel did not answer"))?;
+        let answer = self.client.get(url.clone()).send().await.map_err(|error| {
+            // A proxy that asks for a login refuses the tunnel an `https` channel needs, and
+            // that reaches here as the request's error, before there is a status to read.
+            if kr_transport::proxy::proxy_login_kind(&error).is_some() {
+                self.proxy_asked.store(true, Ordering::SeqCst);
+            }
+            failed(TransportErrorKind::Other, "the channel did not answer")
+        })?;
         let status = answer.status();
         if status.as_u16() == 407 {
             self.proxy_asked.store(true, Ordering::SeqCst);
@@ -331,7 +333,8 @@ pub fn leftovers(store: &Store) -> Vec<PathBuf> {
 fn failure(error: &tough::error::Error, proxy_asked: bool) -> Failure {
     use tough::error::Error as E;
     if proxy_asked {
-        return Failure::Unreachable(Shown::said(
+        // The next run meets the same proxy, so this is a refusal and not a channel to try again.
+        return Failure::Refused(Shown::said(
             "the proxy this host goes through asks for a login, which an update outside the \
              control daemon cannot give; kr host update --archive <file> updates this host",
         ));
