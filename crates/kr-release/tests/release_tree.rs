@@ -378,18 +378,18 @@ fn end_group(
 }
 
 /// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. The
-/// program leads a process group of its own. Where a group may be signalled (only inside a process
-/// namespace of its own, see [`contained`]), the group is ended on every path that returns, the
-/// clean end of the program too, before this returns, so that what the step started and left in
-/// that group does not outlive the step; a descendant that leaves the group is not reached.
-/// Elsewhere no group is signalled and a program still running is ended through its handle alone.
-/// A program still running at the bound, or an output that a descendant still holds after the
-/// program has ended, fails the step, and the failure comes back naming it once the end is done.
-/// This is the one bounded runner of this file.
+/// program leads a process group of its own. Where a group may be signalled (only inside a PID
+/// namespace other than the machine's first, see [`contained`]), the group is ended on every path
+/// that returns, the clean end of the program too, before this returns, so that what the step
+/// started and left in that group does not outlive the step; a descendant that leaves the group is
+/// not reached. Elsewhere no group is signalled and a program still running is ended through its
+/// handle alone. A program still running at the bound, or an output that a descendant still holds
+/// after the program has ended, fails the step, and the failure comes back naming it once the end
+/// is done. This is the one bounded runner of this file.
 ///
-/// Three things panic before the end, and none of them signals: a program that does not start,
-/// a number that names no group (the program is ended through its handle first), and a thread that
-/// cannot start to read an output.
+/// Three things panic before the end, and none of them signals a group: a program that does not
+/// start, a number that names no group (the program is ended through its handle first), and a
+/// thread that cannot start to read an output.
 fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
     run_step(command, bound, step, &program_state, contained())
 }
@@ -1644,8 +1644,8 @@ fn start_step(script: &'static str, name: &'static str) -> Step {
 
 /// A step that waits on a descendant that never ends is failed at its bound, and the descendant
 /// goes with it: a write to the fifo it held then breaks. This case ends processes, so it runs
-/// only in a process namespace of its own and elsewhere passes after a line that says it did
-/// not run.
+/// only in a PID namespace other than the machine's first and elsewhere passes after a line that
+/// says it did not run.
 #[test]
 fn a_step_stuck_on_a_descendant_is_ended_with_the_descendant() {
     const CASE: &str = "a_step_stuck_on_a_descendant_is_ended_with_the_descendant";
@@ -1673,8 +1673,8 @@ fn a_step_stuck_on_a_descendant_is_ended_with_the_descendant() {
 }
 
 /// A step whose script ends while a descendant still holds its output is failed, and the
-/// descendant goes with it. This case ends processes, so it runs only in a process namespace of
-/// its own and elsewhere passes after a line that says it did not run.
+/// descendant goes with it. This case ends processes, so it runs only in a PID namespace other
+/// than the machine's first and elsewhere passes after a line that says it did not run.
 #[test]
 fn a_step_whose_descendant_keeps_its_output_open_is_ended_with_the_descendant() {
     const CASE: &str = "a_step_whose_descendant_keeps_its_output_open_is_ended_with_the_descendant";
@@ -1703,8 +1703,8 @@ fn a_step_whose_descendant_keeps_its_output_open_is_ended_with_the_descendant() 
 
 /// A step whose script ends at 0 while a descendant that holds no output waits to write a file
 /// leaves nothing running once the step has returned: the descendant, which would write as soon as
-/// it is told to, writes nothing. This case ends processes, so it runs only in a process namespace
-/// of its own and elsewhere passes after a line that says it did not run.
+/// it is told to, writes nothing. This case ends processes, so it runs only in a PID namespace
+/// other than the machine's first and elsewhere passes after a line that says it did not run.
 #[test]
 fn a_step_that_ends_cleanly_leaves_no_descendant_to_write_late() {
     const CASE: &str = "a_step_that_ends_cleanly_leaves_no_descendant_to_write_late";
@@ -1815,8 +1815,8 @@ fn appears(path: &Path, within: Duration) -> bool {
 /// group, so the runner signals no group: it ends the program through its own handle, collects it
 /// within a bound, and returns the failure instead of panicking before the program is ended. What
 /// the program started is left alone, and the case sees it write a file two seconds on. This case
-/// ends a process, so it runs only in a process namespace of its own and elsewhere passes after a
-/// line that says it did not run.
+/// ends a process, so it runs only in a PID namespace other than the machine's first and elsewhere
+/// passes after a line that says it did not run.
 #[test]
 fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_failure() {
     const CASE: &str =
@@ -1880,9 +1880,9 @@ fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_fail
 /// number, so the number may name another process by now. The runner makes no call on it, neither a
 /// signal nor a collect, waits for the outputs and returns the failure. The stand-in for the state
 /// collects the program itself with a blocking wait and then reads its state, which gives that error.
-/// An old runner would send one signal to the freed number, so this case runs only in a process
-/// namespace of its own, where that number can name nothing outside it, and elsewhere passes after a
-/// line that says it did not run.
+/// An old runner would send one signal to the freed number, so this case runs only in a PID
+/// namespace other than the machine's first (see [`contained`]), where that number can name nothing
+/// outside the namespace, and elsewhere passes after a line that says it did not run.
 #[test]
 fn a_step_whose_program_another_wait_collected_is_not_ended_by_its_number() {
     const CASE: &str = "a_step_whose_program_another_wait_collected_is_not_ended_by_its_number";
@@ -1923,11 +1923,13 @@ fn a_step_whose_program_another_wait_collected_is_not_ended_by_its_number() {
     );
 }
 
-/// A step run where no group may be signalled fails at its bound like any other and ends its
-/// program through its handle alone: a descendant that holds the output past the grace writes its
-/// file, and the failure says that no group was signalled. This is the form in which a step runs
-/// outside a process namespace of its own, so this case shows it inside one. It ends a process, so
-/// it runs only there and elsewhere passes after a line that says it did not run.
+/// A step run where no group may be signalled leaves what its program started and says so. The
+/// program ends by itself, a descendant holds the output past the grace, and the step fails at the
+/// grace; the runner ends nothing, since the program had ended, so the descendant writes its file,
+/// and the failure says that no group was signalled. This is the form in which a step runs outside
+/// a PID namespace other than the machine's first, so this case shows it inside one. A runner that
+/// ignored the flag would signal a group, so the case runs only in such a namespace and elsewhere
+/// passes after a line that says it did not run.
 #[test]
 fn a_step_run_without_signalling_a_group_leaves_what_it_started_and_says_so() {
     const CASE: &str = "a_step_run_without_signalling_a_group_leaves_what_it_started_and_says_so";
