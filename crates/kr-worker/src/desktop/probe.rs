@@ -5065,6 +5065,41 @@ mod tests {
         );
         assert!(!reason.as_str().contains("kr-marker"), "{reason}");
     }
+
+    /// The permissions demonstration says what it expects a screen record to be invalidated by,
+    /// and that is the list the record is made with, not a second copy that can drift from it.
+    #[test]
+    fn the_permissions_script_expects_the_invalidation_the_record_carries() {
+        const SCRIPT: &str = include_str!("../../../../scripts/e2e-permissions.sh");
+        let carried = invalidation()
+            .iter()
+            .map(|trigger| {
+                serde_json::to_value(trigger)
+                    .expect("an invalidation serialises")
+                    .as_str()
+                    .expect("an invalidation serialises as a name")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let expectations = SCRIPT
+            .lines()
+            .filter(|line| {
+                line.trim_start()
+                    .starts_with("require \"$invalidation\" \"")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            expectations.len(),
+            1,
+            "the script states one expectation of the invalidation"
+        );
+        let expected = expectations[0]
+            .split('"')
+            .nth(3)
+            .expect("the expectation is a quoted value");
+        assert_eq!(expected, carried);
+    }
 }
 
 /// The disclosed checks, performed on the desktop this process is actually running on.
