@@ -10,12 +10,19 @@
 //! platform's choice: the terminal application for a host that terminal started, and the host
 //! program itself for a host that is its own responsible process.
 //!
-//! The record of the read check names no file: its binary is null and no part of the nominated path
-//! is in it. What ties the findings to the nominated file is the request that carried it, the two
-//! guards made before the request (the default profile is headless and no run is going) and the run
-//! having begun after the request. That holds while nothing else asks this host for a read check,
-//! so use a host for this case alone, and give the file a name that is no word of the record's own
-//! text.
+//! The record of the read check names no file: its binary is null, and the case refuses a record
+//! if any string in it holds the nominated file's name, the last part of its path. A whole path
+//! holds that name too; the name of a parent folder alone is not looked for. What ties the
+//! findings to the nominated file is the request that carried it, the two guards made before the
+//! request (the default profile is headless and no run is going) and the run having begun after
+//! the request. That holds while nothing else asks this host for the checks: every run performs
+//! the read, and a run with no file nominated gives a read record that passes every check here. So
+//! use a host for this case alone.
+//!
+//! Give the file a long name, such as one with a random token. The name is tested as a substring
+//! of every string in the record, identifiers, numbers and state names included, so a short or
+//! common name refuses a correct record: `file` is in the capability's own name, and `mission` is
+//! in `permission_required`.
 //!
 //! It is ignored by default because it can raise a prompt on the screen of whoever is at the
 //! machine. Run it by hand against a running host, as this process, with:
@@ -90,7 +97,7 @@ fn holds(value: &Value, needle: &str) -> bool {
 
 /// What is wrong with the findings as the answer to a request for the read check on `file` made at
 /// `asked_at`: nothing when the list is empty. The record of the read check is accepted only as the
-/// worker writes it, with no binary and no part of `file` in it.
+/// worker writes it, with no binary and with no string in it that holds the file's name.
 fn problems_with(
     found: &EnvironmentCapabilitiesResult,
     file: &str,
@@ -168,10 +175,11 @@ fn problems_with(
 
 /// KR-REQ-03.02: asks the running host for the read check on a nominated file and writes what the
 /// host then holds. It fails if the host's default profile is not headless, if a run of the checks
-/// was already going, if any check other than the read was performed, or if the record it reads
-/// is not this request's: taken before the request, in another session, not a disclosed probe or
-/// one that names a binary or holds the file's name. It passes for every state the read check can
-/// end in, so a person reads the written findings for what the platform decided.
+/// was already going, if any check other than the read was performed, or if the record it reads is
+/// not the record the worker writes for a read made after this request: taken before the request,
+/// in another session, not a disclosed probe, or one that names a binary or holds the file's name.
+/// It passes for every state the read check can end in, so a person reads the written findings for
+/// what the platform decided.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "raises the platform's file-access prompt; run by hand against a running host with KR_FILE_ACCESS_FILE and KR_FILE_ACCESS_OUT"]
 async fn the_read_check_of_a_running_host_names_what_the_platform_decided() {
@@ -250,8 +258,9 @@ async fn the_read_check_of_a_running_host_names_what_the_platform_decided() {
     .unwrap_or_else(|error| panic!("{out} could not be written: {error}"));
 
     // The findings are written above whatever they say. What is accepted is the record of this
-    // request: a run that began after it was asked, that ended current, in the session whose
-    // worker read the file nominated here, as a disclosed probe.
+    // request: a run that began after it was asked and ended current, with a disclosed probe's
+    // read record of that run's session. That the read was of the file nominated here rests on the
+    // request that carried it and on this host being asked by this case alone.
     let problems = problems_with(&found, &file, asked_at);
     assert!(
         problems.is_empty(),
