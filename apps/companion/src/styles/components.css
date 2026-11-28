@@ -1431,12 +1431,19 @@ textarea::placeholder {
   display: none;
 }
 
+/*
+ * The chevron is a square turned by an eighth of a turn. A turned square reaches past its own box by
+ * (sqrt 2 - 1) / 2 of its width, about 0.104em here, and when the fold is open that corner is the chevron's
+ * left tip. The margin before it, a little wider than that, keeps the tip inside the summary and clear of
+ * the focus outline, which stands 2px outside the summary, at every text size.
+ */
 .archive-way-fold > summary::before {
   content: '';
   flex: none;
   box-sizing: border-box;
   inline-size: 0.5em;
   block-size: 0.5em;
+  margin-inline-start: 0.125em;
   border-style: solid;
   border-color: currentcolor;
   border-width: 0 0.125em 0.125em 0;
