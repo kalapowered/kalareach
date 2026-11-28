@@ -1186,6 +1186,8 @@ final class PairingTests: DeviceTestCase {
         pickTheNewestPicture()
         say("PAIRING the phone chose the newest picture of the system's photo picker, the one the leg added last")
         var added = 0, refused = 0
+        // Why the Files pick could not be made, when it could not: the leg does not pass without it.
+        var notRun: String? = nil
         let picture = pickOutcome(added: added, refused: refused, what: "the picture")
         screenshot(picture.sent ? "picture-added" : "picture-refused")
         if picture.sent {
@@ -1201,6 +1203,7 @@ final class PairingTests: DeviceTestCase {
         if let reason = pickTheFile(name) {
             screenshot("files-picker-unreached")
             say("PAIRING-NOT-RUN the Files pick: \(reason)")
+            notRun = reason
             // The picker is the system's: its own Cancel ends it, which is not a pick.
             let cancel = app.buttons.matching(NSPredicate(format: "label == 'Cancel'")).allElementsBoundByIndex.first { $0.isHittable }
             cancel?.tap()
@@ -1218,5 +1221,6 @@ final class PairingTests: DeviceTestCase {
         askAbout("uploaded", "1")
         say("PAIRING the host wrote what its transfer journal holds of the phone's files")
         XCTAssertEqual(refused, 0, "the page did not send a file the phone picked")
+        XCTAssertNil(notRun, "the Files pick did not run, so the leg did not pass: \(notRun ?? "")")
     }
 }
