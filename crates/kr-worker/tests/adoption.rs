@@ -2362,6 +2362,66 @@ fn can_prompt(
     }
 }
 
+/// The variable that marks the run of the case below that is the one in a process of its own.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const OWN_PROCESS: &str = "KR_ADOPTION_OWN_PROCESS";
+
+/// Runs the named case again in a process of its own and returns false, or returns true when this
+/// is that process.
+///
+/// The program that every reading of the platform's login runs in place of the one it is given is
+/// the process's, so a test that sets it runs in a process of its own
+/// (`kr_worker::desktop::platform::set_probe_program`), as the login-manager cases of
+/// `tests/fence.rs` do. The case is started again with only the variable that marks it, and the
+/// outer call checks that the inner one ran and passed. In the outer process this returns false
+/// and the case ends there. The inner process is session A's root shell, as this test process is in
+/// the file's other cases. Only the process this starts is ended, by its own handle, when the
+/// case outlasts its deadline: the case's own bounds, taken one after another, come to 210 seconds,
+/// so on a slow machine one of them fails the case first, with what it was waiting for.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn in_a_process_of_its_own(case: &str) -> bool {
+    if std::env::var_os(OWN_PROCESS).is_some() {
+        return true;
+    }
+    let home = tempfile::tempdir().expect("a directory for the case's output");
+    // Its output goes to files, so that a case that has stopped can be read after it is ended.
+    let stdout = home.path().join("case.stdout");
+    let stderr = home.path().join("case.stderr");
+    let mut inner = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(OWN_PROCESS, "1")
+        .stdout(std::fs::File::create(&stdout).expect("a file for the case's output"))
+        .stderr(std::fs::File::create(&stderr).expect("a file for the case's errors"))
+        .spawn()
+        .expect("starts the case in a process of its own");
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    let ended = loop {
+        match inner.try_wait().expect("the case can be waited for") {
+            Some(status) => break Some(status),
+            None if std::time::Instant::now() >= deadline => break None,
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    if ended.is_none() {
+        let _ = inner.kill();
+        let _ = inner.wait();
+    }
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&std::fs::read(&stdout).unwrap_or_default()),
+        String::from_utf8_lossy(&std::fs::read(&stderr).unwrap_or_default())
+    );
+    assert!(
+        ended.is_some(),
+        "the case, run in a process of its own, did not end within its liveness deadline:\n{said}"
+    );
+    assert!(
+        ended.is_some_and(|status| status.success()) && said.contains("test result: ok. 1 passed"),
+        "the case, run in a process of its own, did not pass:\n{said}"
+    );
+    false
+}
+
 /// What a login manager says when the login it is asked about is gone, as a logout leaves it: the
 /// words of `loginctl` on Linux and of `launchctl` on macOS, in one line.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2369,8 +2429,8 @@ const LOGGED_OUT: &str =
     "#!/bin/sh\necho 'Failed to get session: No such session, could not find domain' >&2\nexit 1\n";
 
 /// A login manager that says there is no login, run in the place of the program every reading of
-/// the platform's login runs, until this goes. The reading is the process's, and no other case of
-/// this file opens a desktop-bound session, so none of them reads it.
+/// the platform's login runs, until this goes. The reading is the process's, so the case that
+/// plants it runs in a process of its own ([`in_a_process_of_its_own`]).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 struct LoggedOut;
 
@@ -2394,27 +2454,41 @@ impl Drop for LoggedOut {
 }
 
 /// KR-REQ-12.24: "no capability silently adopts a shared per-user backend with unrelated sessions
-/// or a different desktop context", at the level of an agent instance. Session A is bound to a
-/// desktop and its root shell is this process; session B is another session, whose root shell is a
-/// shell of its own. (1) A program of A's own terminal that A's root shell started is adopted as
-/// an instance of A's broker, and B's broker holds nothing of it. (2) A program that A's root
-/// shell did not start is not adopted, though A's package recognises it and it is in the group A
-/// reads: it is the child of B's root shell, and B adopts it, so each broker holds its own
-/// instance only. (3) A program that an instance of A already holds is not adopted as a second
-/// instance. (4) When the desktop A is bound to is lost, the session closes for it, A's instance
-/// ends, the capability record it held cannot be used and no new one is taken, nothing more is
-/// adopted, and B's instance and record are as they were.
+/// or a different desktop context", at the level of an agent instance. In steps (1) to (3) a
+/// session is one broker with one adoption set and one root shell: A's root shell is this process
+/// and B's is a shell of its own. B has no `Session`, no terminal and no desktop binding, and the
+/// case writes both foreground records by hand, so it reads no terminal. (1) A program that A's
+/// root shell started, in the group the case gives as A's terminal, is adopted as an instance of
+/// A's broker, and B's broker holds nothing of it. (2) A program that A's root shell did not start
+/// is not adopted, though A's package recognises it and it is in the group A reads: it is the child
+/// of B's root shell, and B adopts it, so each broker holds its own instance only. The root-shell
+/// condition alone keeps it out. (3) A program that an instance of A already holds is not adopted
+/// as a second instance. (4) A's adoption set then goes to a desktop-bound session, whose own
+/// root shell is `exec cat`. When the login that session is bound to is gone, the session closes
+/// for `DesktopLost`: A's instance ends, its binding and capability record go and a new record is
+/// refused, the closed set adopts nothing more, and B's instance, record and binding are as they
+/// were. An adopted instance therefore does not outlive its session's lost desktop.
 ///
 /// The login is lost by a login manager the case plants, which says the login is gone, so the
 /// loss reads the same on a host with a login and on one without. The program is adopted before
-/// the session starts, because a desktop-bound session whose login is gone closes on its first
-/// look; the session's own supervision then finds the loss and closes it. Two sessions bound to
-/// two real desktops are not run: what is shown is that an adoption reaches only the tree of its
-/// own session's root shell, and that an instance ends with the session it belongs to.
+/// the session exists, so adoption reads no desktop and refuses nothing for a desktop reason: the
+/// refusal in step (2) is the root-shell condition. The session finds the loss when it opens
+/// (`Watch::bind`), and the case runs no login that ends while a session runs. No pair of
+/// different desktop contexts is run: B has none, and two sessions bound to two real desktops are
+/// not run either. What is shown is that an adoption reaches only the tree of its own root
+/// shell, and that an adopted instance ends when its session closes for a lost desktop.
+///
+/// The case runs in a process of its own ([`in_a_process_of_its_own`]), since it sets the program
+/// that every reading of the platform's login runs, which is the process's.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_ends_when_that_sessions_desktop_is_lost()
  {
+    if !in_a_process_of_its_own(
+        "kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_ends_when_that_sessions_desktop_is_lost",
+    ) {
+        return;
+    }
     let a = Setup::new();
     let b = Setup::new();
     let a_broker = Arc::clone(&a.broker);
