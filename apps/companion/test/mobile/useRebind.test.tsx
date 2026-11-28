@@ -73,6 +73,8 @@ interface Scripted {
   readonly current: () => Promise<{ instance: string; binding: string }>
   /** The times, in milliseconds, at which observations began: one first read each. */
   readonly starts: (sessionId?: string) => number[]
+  /** From now on a read of a session's agents finds none live, as a session whose agent has ended does. */
+  readonly withoutAgent: () => void
 }
 
 /** A host whose three reads follow `script` and answer from the scripted session otherwise. */
@@ -118,13 +120,18 @@ function scriptedHost(script: (call: Call) => Way = () => 'answer'): Scripted {
   }
 
   const agentsOf = () => base.port.sessionAgents(SESSION_MAIN)
+  let agentless = false
   const port: HostPort = {
     ...base.port,
     sessionRead: (params) =>
       run('sessionRead', (params as { session_id: string }).session_id, () =>
         base.port.sessionRead({ session_id: SESSION_MAIN })
       ),
-    sessionAgents: (sessionId) => run('sessionAgents', sessionId, () => agentsOf()),
+    sessionAgents: (sessionId) =>
+      run('sessionAgents', sessionId, async () => {
+        const read = await agentsOf()
+        return agentless ? { ...read, instances: { ...read.instances, instances: [] } } : read
+      }),
     agentCapabilities: (params, opening) =>
       run('agentCapabilities', params.subject.session_id, async (moved) => {
         const live = liveInstance((await agentsOf()).instances.instances)
@@ -156,7 +163,10 @@ function scriptedHost(script: (call: Call) => Way = () => 'answer'): Scripted {
     starts: (sessionId) =>
       calls
         .filter((call) => call.method === 'sessionRead' && (sessionId ?? call.sessionId) === call.sessionId)
-        .map((call) => call.at)
+        .map((call) => call.at),
+    withoutAgent: () => {
+      agentless = true
+    }
   }
 }
 
@@ -659,3 +669,33 @@ describe.each(['bound', 'conflicted', 'orphaned'] as const)(
     })
   }
 )
+
+describe('a draft that replaced the one a read began for', () => {
+  it('binds under its own target when the answer finds no agent, not under the target of the draft it replaced', async () => {
+    const host = scriptedHost(({ method, nth }) => (method === 'sessionRead' && nth === 0 ? 'hang' : 'answer'))
+    // Another device's draft of the session is in the store, and so in the book's list of kept drafts.
+    host.controls.drafts.arrive({ of: 'a draft of the other device', sessionId: SESSION_MAIN, text: 'the kept draft put here' })
+    const { book } = mount(host, [draftFor(SESSION_MAIN, 'detached', 'the instance it was written for', '4')])
+    await act(async () => {
+      await book.hydrate()
+    })
+    const kept = book.snapshot().kept.find((each) => each.text === 'the kept draft put here')
+    expect(kept).toBeDefined()
+    await atMs(host, 100)
+    expect(host.starts()).toEqual([0])
+    // The person puts it in the composer while the read waits: the draft in the book is then a
+    // detached one that names no conversation of its own, and the read began for the one it replaced.
+    await act(async () => {
+      await book.useHere(kept?.id ?? '', kept?.revision ?? '')
+    })
+    expect(book.snapshot().drafts[0]?.text).toBe('the kept draft put here')
+    host.withoutAgent()
+    settle(host, 'sessionRead', 'answer')
+    await atMs(host, 100)
+
+    const after = book.snapshot().drafts[0]
+    expect(after?.state).toBe('bound')
+    expect(after?.text).toBe('the kept draft put here')
+    expect(after?.target).toEqual({ sessionId: SESSION_MAIN, applicationInstanceId: null, agentBindingRevision: null })
+  })
+})
