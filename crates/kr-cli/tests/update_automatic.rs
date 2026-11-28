@@ -54,8 +54,8 @@ fn said(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// Choosing automatic is a ceremony at a terminal. A command with no terminal is refused, with
-/// nothing written, before it asks anything.
+/// KR-REQ-26.09: choosing automatic is a ceremony at a terminal. A command with no terminal is
+/// refused, with nothing written, before it asks anything.
 #[test]
 fn automatic_is_refused_with_no_terminal_and_writes_nothing() {
     let host = installed();
@@ -79,9 +79,9 @@ fn automatic_is_refused_with_no_terminal_and_writes_nothing() {
     assert_nothing_chosen(&host);
 }
 
-/// The choice is refused before the person is asked for anything when it cannot be written: a
-/// source that is not a channel address, or no source at all, or a source with the other policy.
-/// Each refusal names what is wrong, and nothing is written.
+/// KR-REQ-26.09: the choice is refused before the person is asked for anything when it cannot be
+/// written: a source that is not a channel address, or no source at all, or a source with the other
+/// policy. Each refusal names what is wrong, and nothing is written.
 #[test]
 fn a_choice_that_cannot_be_written_is_refused_before_a_terminal_is_wanted() {
     let host = installed();
@@ -129,9 +129,9 @@ fn a_choice_that_cannot_be_written_is_refused_before_a_terminal_is_wanted() {
     assert_nothing_chosen(&host);
 }
 
-/// The policy is a mode of its own: it does not go with an archive or a check, the source goes with
-/// it alone, and a policy that is neither of the two is refused by the parser, each in the words
-/// of its own kind of refusal. The same command with none of that is taken.
+/// KR-REQ-26.09: the policy is a mode of its own: it does not go with an archive or a check, the
+/// source goes with it alone, and a policy that is neither of the two is refused by the parser,
+/// each in the words of its own kind of refusal. The same command with none of that is taken.
 #[test]
 fn the_policy_does_not_go_with_an_archive_or_a_check() {
     let host = installed();
@@ -319,8 +319,8 @@ impl Window {
     }
 }
 
-/// Choosing automatic inside a session is refused: a session's agent could type the word, so the
-/// choice is made at a terminal outside every one. Nothing is written.
+/// KR-REQ-26.09: choosing automatic inside a session is refused: a session's agent could type the
+/// word, so the choice is made at a terminal outside every one. Nothing is written.
 #[cfg(unix)]
 #[test]
 fn automatic_is_refused_inside_a_session_and_writes_nothing() {
@@ -352,8 +352,8 @@ fn automatic_is_refused_inside_a_session_and_writes_nothing() {
     assert_nothing_chosen(&host);
 }
 
-/// A store a package manager filled is updated by it. Choosing automatic there is refused, naming
-/// the package manager, before the person is asked for the word.
+/// KR-REQ-26.09: a store a package manager filled is updated by it. Choosing automatic there is
+/// refused, naming the package manager, before the person is asked for the word.
 #[cfg(unix)]
 #[test]
 fn automatic_is_refused_where_a_package_manager_installed_the_releases() {
@@ -386,9 +386,9 @@ fn automatic_is_refused_where_a_package_manager_installed_the_releases() {
     assert_nothing_chosen(&host);
 }
 
-/// The person reads what automatic does and types the word. A word that is not it writes nothing;
-/// the word writes the policy and the source, and the choice is reported with the document as its
-/// source. No flag skips the question.
+/// KR-REQ-26.09: the person reads what automatic does and types the word. A word that is not it
+/// writes nothing; the word writes the policy and the source, and the choice is reported with the
+/// document as its source. No flag skips the question.
 #[cfg(unix)]
 #[test]
 fn automatic_is_chosen_only_by_the_typed_word() {
@@ -441,9 +441,9 @@ fn automatic_is_chosen_only_by_the_typed_word() {
     assert_ne!(again.ended().0, 0);
 }
 
-/// Turning the policy to manual is a restriction: it asks for no terminal and no word, takes the
-/// whole section out of the document, and so lets the document's level fall to what its other
-/// sections need. Doing it again changes nothing.
+/// KR-REQ-26.09: turning the policy to manual is a restriction: it asks for no terminal and no
+/// word, takes the whole section out of the document, and so lets the document's level fall to what
+/// its other sections need. Doing it again changes nothing.
 #[cfg(unix)]
 #[test]
 fn manual_takes_the_section_out_with_no_terminal_and_no_word() {
@@ -485,8 +485,8 @@ fn manual_takes_the_section_out_with_no_terminal_and_no_word() {
     );
 }
 
-/// Automatic updates are not offered on Windows, where nothing of this release runs one: the
-/// command says so in plain words, and writes nothing.
+/// KR-REQ-26.09: automatic updates are not offered on Windows, where nothing of this release runs
+/// one: the command says so in plain words, and writes nothing.
 #[cfg(windows)]
 #[test]
 fn automatic_is_refused_on_windows_and_writes_nothing() {
@@ -593,8 +593,8 @@ fn assert_not_admitted(host: &Host, refused: &Assembled) {
     );
 }
 
-/// A release that carries the root that follows the host's is taken by the update a person runs,
-/// and not by an automatic one: a root changes hands only where a person decided it.
+/// KR-REQ-26.09: a release that carries the root that follows the host's is taken by the update a
+/// person runs, and not by an automatic one: a root changes hands only where a person decided it.
 #[test]
 fn an_automatic_update_refuses_a_release_that_carries_another_root() {
     let rotated = channel_root_naming(2, &keys().root, &keys().next_targets, &[&keys().root]);
@@ -634,8 +634,8 @@ fn an_automatic_update_refuses_a_release_that_carries_another_root() {
     assert!(automatic_log(&host).contains(" failed "));
 }
 
-/// A release that no longer lists a public major the current release lists is taken by the update
-/// a person runs, and not by an automatic one.
+/// KR-REQ-26.09: a release that no longer lists a public major the current release lists is taken
+/// by the update a person runs, and not by an automatic one.
 #[test]
 fn an_automatic_update_refuses_a_release_that_drops_a_public_major() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2).listing_public_majors(&[2]);
@@ -657,9 +657,9 @@ fn an_automatic_update_refuses_a_release_that_drops_a_public_major() {
     assert_not_admitted(&host, &two);
 }
 
-/// After a rollback the release the host went back from is not one an automatic update takes, nor
-/// is any release that is not above it; one that is above it is taken. The update a person runs is
-/// as it was.
+/// KR-REQ-26.09: after a rollback the release the host went back from is not one an automatic
+/// update takes, nor is any release that is not above it; one that is above it is taken. The update
+/// a person runs is as it was.
 #[test]
 fn an_automatic_update_takes_only_a_release_above_the_one_the_host_rolled_back_from() {
     let host = installed();
@@ -698,9 +698,9 @@ fn an_automatic_update_takes_only_a_release_above_the_one_the_host_rolled_back_f
     );
 }
 
-/// An update does nothing unless this `kr` is of the release that is current, because a newer
-/// release may be current already. The update a person runs says so and fails; an automatic one
-/// skips, ends with success and says why.
+/// KR-REQ-26.09: an update does nothing unless this `kr` is of the release that is current, because
+/// a newer release may be current already. The update a person runs says so and fails; an automatic
+/// one skips, ends with success and says why.
 #[test]
 fn an_automatic_update_run_by_a_stale_kr_skips_and_succeeds() {
     let host = installed();
@@ -741,9 +741,9 @@ fn an_automatic_update_run_by_a_stale_kr_skips_and_succeeds() {
     );
 }
 
-/// An update that finds another running waits without touching the store: the update a person runs
-/// exits 9 with the words it had. The automatic one says that it is the automatic update that did
-/// nothing, and succeeds: nobody reads an exit 9 when a scheduler runs it.
+/// KR-REQ-26.09: an update that finds another running waits without touching the store: the update
+/// a person runs exits 9 with the words it had. The automatic one says that it is the automatic
+/// update that did nothing, and succeeds: nobody reads an exit 9 when a scheduler runs it.
 #[test]
 fn an_update_that_finds_another_running_waits_and_the_automatic_one_says_so() {
     let host = installed();
@@ -812,8 +812,8 @@ fn assert_staging_is_empty(host: &Host) {
     assert!(left.is_empty(), "the staging area holds {left:?}");
 }
 
-/// The release the channel publishes above the current one is read, checked and installed as the
-/// release of an archive is, and the newest metadata the channel served is kept.
+/// KR-REQ-26.09: the release the channel publishes above the current one is read, checked and
+/// installed as the release of an archive is, and the newest metadata the channel served is kept.
 #[test]
 fn a_newer_release_is_read_from_the_channel_and_installed() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -836,7 +836,8 @@ fn a_newer_release_is_read_from_the_channel_and_installed() {
     assert_staging_is_empty(&host);
 }
 
-/// A channel that offers nothing above the current release costs no release's download.
+/// KR-REQ-26.09: a channel that offers nothing above the current release costs no release's
+/// download.
 #[test]
 fn a_channel_with_nothing_newer_has_no_release_read() {
     let (host, server) = channel_host(&[&first()]);
@@ -847,8 +848,9 @@ fn a_channel_with_nothing_newer_has_no_release_read() {
     assert_staging_is_empty(&host);
 }
 
-/// A release shorter than the length the channel signed for it is refused though its digest is the
-/// file's own: the stream's length is the signed one, whatever the library found of the digest.
+/// KR-REQ-26.09: a release shorter than the length the channel signed for it is refused though its
+/// digest is the file's own: the stream's length is the signed one, whatever the library found of
+/// the digest.
 #[test]
 fn a_release_shorter_than_its_signed_length_is_refused() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -870,8 +872,8 @@ fn a_release_shorter_than_its_signed_length_is_refused() {
     assert_staging_is_empty(&host);
 }
 
-/// A release that is not what the channel signed, by one byte or by more bytes than its length, is
-/// refused, and nothing of it is admitted or left.
+/// KR-REQ-26.09: a release that is not what the channel signed, by one byte or by more bytes than
+/// its length, is refused, and nothing of it is admitted or left.
 #[test]
 fn a_release_that_is_not_what_the_channel_signed_is_refused() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -907,7 +909,7 @@ fn a_release_that_is_not_what_the_channel_signed_is_refused() {
     assert_staging_is_empty(&host);
 }
 
-/// Metadata that has expired is not read for a release.
+/// KR-REQ-26.09: metadata that has expired is not read for a release.
 #[test]
 fn a_channel_whose_metadata_has_expired_gives_no_release() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -926,8 +928,8 @@ fn a_channel_whose_metadata_has_expired_gives_no_release() {
     assert_not_admitted(&host, &two);
 }
 
-/// Metadata older than what the channel served before is refused by a later run: the newest
-/// metadata is kept in the store between runs.
+/// KR-REQ-26.09: metadata older than what the channel served before is refused by a later run: the
+/// newest metadata is kept in the store between runs.
 #[test]
 fn a_channel_that_goes_back_to_older_metadata_is_refused_by_a_later_run() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -948,7 +950,8 @@ fn a_channel_that_goes_back_to_older_metadata_is_refused_by_a_later_run() {
     assert_not_admitted(&host, &two);
 }
 
-/// A channel whose root has moved on is refused before any release is read, whatever it offers.
+/// KR-REQ-26.09: a channel whose root has moved on is refused before any release is read, whatever
+/// it offers.
 #[test]
 fn a_channel_whose_root_has_moved_on_is_refused_before_a_release_is_read() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -969,7 +972,7 @@ fn a_channel_whose_root_has_moved_on_is_refused_before_a_release_is_read() {
     assert_not_admitted(&host, &two);
 }
 
-/// A channel that cannot be reached changes nothing.
+/// KR-REQ-26.09: a channel that cannot be reached changes nothing.
 #[test]
 fn a_channel_that_cannot_be_reached_changes_nothing() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -987,8 +990,8 @@ fn a_channel_that_cannot_be_reached_changes_nothing() {
     assert_staging_is_empty(&host);
 }
 
-/// A channel that ends the connection part way through a release, or goes silent, is given up on,
-/// and nothing of the release is admitted or left.
+/// KR-REQ-26.09: a channel that ends the connection part way through a release, or goes silent, is
+/// given up on, and nothing of the release is admitted or left.
 #[test]
 fn a_channel_that_stops_part_way_through_a_release_is_given_up_on() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1021,7 +1024,8 @@ fn a_channel_that_stops_part_way_through_a_release_is_given_up_on() {
     assert_staging_is_empty(&host);
 }
 
-/// An answer to a request for metadata that is longer than metadata is allowed to be is refused.
+/// KR-REQ-26.09: an answer to a request for metadata that is longer than metadata is allowed to be
+/// is refused.
 #[test]
 fn metadata_longer_than_allowed_is_refused() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1076,8 +1080,8 @@ fn a_signed_targets_document_longer_than_allowed_is_refused_and_nothing_is_kept(
     assert!(automatic_log(&host).contains(" failed "));
 }
 
-/// What a read of the channel that ended without cleaning up left in the staging area is removed by
-/// the next update, which holds the update lock.
+/// KR-REQ-26.09: what a read of the channel that ended without cleaning up left in the staging area
+/// is removed by the next update, which holds the update lock.
 #[test]
 fn what_an_earlier_read_of_the_channel_left_is_removed() {
     let (host, _server) = channel_host(&[&first()]);
@@ -1116,9 +1120,9 @@ fn a_temporary_file_in_the_channels_record_does_not_stop_the_channel_being_read(
     assert_staging_is_empty(&host);
 }
 
-/// A proxy that asks for a login, which an update outside the control daemon cannot give, is said
-/// to be the reason: the request went to the proxy and never to the channel, and nothing is
-/// admitted or left.
+/// KR-REQ-26.09: a proxy that asks for a login, which an update outside the control daemon cannot
+/// give, is said to be the reason: the request went to the proxy and never to the channel, and
+/// nothing is admitted or left.
 #[test]
 fn a_proxy_that_asks_for_a_login_is_named_as_the_reason() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1195,7 +1199,7 @@ fn a_proxy_that_refuses_the_tunnel_to_an_https_channel_is_named_as_the_reason() 
     assert!(automatic_log(&host).contains(" failed "));
 }
 
-/// A release that the disk has no room for is refused before any of it is read.
+/// KR-REQ-26.09: a release that the disk has no room for is refused before any of it is read.
 #[test]
 fn a_release_the_disk_has_no_room_for_is_refused_before_it_is_read() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1215,8 +1219,8 @@ fn a_release_the_disk_has_no_room_for_is_refused_before_it_is_read() {
     assert_staging_is_empty(&host);
 }
 
-/// A release that arrives a little at a time, so that the channel is never silent, is given up on
-/// when it has taken longer than the total a release may take.
+/// KR-REQ-26.09: a release that arrives a little at a time, so that the channel is never silent, is
+/// given up on when it has taken longer than the total a release may take.
 #[test]
 fn a_release_that_takes_longer_than_the_total_allowed_is_given_up_on() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1234,8 +1238,8 @@ fn a_release_that_takes_longer_than_the_total_allowed_is_given_up_on() {
     assert_staging_is_empty(&host);
 }
 
-/// A check over the channel reads the release and checks it, and changes nothing of the host: the
-/// update that follows it installs the release.
+/// KR-REQ-26.09: a check over the channel reads the release and checks it, and changes nothing of
+/// the host: the update that follows it installs the release.
 #[test]
 fn a_check_over_the_channel_reads_the_release_and_installs_nothing() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1264,9 +1268,9 @@ fn a_check_over_the_channel_reads_the_release_and_installs_nothing() {
     );
 }
 
-/// An update an earlier run left part way, before its switch, is settled first, with no network:
-/// the channel is out of reach, the update says so, and the daemon the earlier update stopped is
-/// started again from the release still current all the same.
+/// KR-REQ-26.09: an update an earlier run left part way, before its switch, is settled first, with
+/// no network: the channel is out of reach, the update says so, and the daemon the earlier update
+/// stopped is started again from the release still current all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_left_part_way_is_settled_while_the_channel_is_out_of_reach() {
     let host = Host::bare();
@@ -1315,10 +1319,10 @@ async fn an_update_left_part_way_is_settled_while_the_channel_is_out_of_reach() 
     assert_staging_is_empty(&host);
 }
 
-/// An entry of a channel is a release for this host only when its file's name, the release it
-/// signs, its sequence and its platform agree, and are not the current release's: the entries that
-/// disagree, and the one that names the release this host runs under a higher sequence, are passed
-/// over whatever sequence they carry, and the one that agrees is taken.
+/// KR-REQ-26.09: an entry of a channel is a release for this host only when its file's name, the
+/// release it signs, its sequence and its platform agree, and are not the current release's: the
+/// entries that disagree, and the one that names the release this host runs under a higher
+/// sequence, are passed over whatever sequence they carry, and the one that agrees is taken.
 #[test]
 fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_host() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1501,9 +1505,9 @@ fn write_policy(host: &Host, policy: &str, source: Option<&str>) {
         .expect("a mode");
 }
 
-/// An automatic run does nothing, and succeeds with the reason said, where the document does not
-/// choose automatic updates: no document, and a manual policy that names a channel. It reads no
-/// channel and takes no archive, and it writes its line.
+/// KR-REQ-26.09: an automatic run does nothing, and succeeds with the reason said, where the
+/// document does not choose automatic updates: no document, and a manual policy that names a
+/// channel. It reads no channel and takes no archive, and it writes its line.
 #[test]
 fn an_automatic_run_where_the_policy_is_not_automatic_does_nothing_and_succeeds() {
     let host = installed();
@@ -1537,9 +1541,10 @@ fn an_automatic_run_where_the_policy_is_not_automatic_does_nothing_and_succeeds(
     assert!(log.lines().all(|line| line.contains(" skipped ")), "{log}");
 }
 
-/// A document that chooses `automatic` and names no channel is one the host's own check refuses, so
-/// the automatic run cannot know what the host chose: it does nothing, and exits 1 with the words
-/// of a document that cannot be used, which the next run says again until it is put right.
+/// KR-REQ-26.09: a document that chooses `automatic` and names no channel is one the host's own
+/// check refuses, so the automatic run cannot know what the host chose: it does nothing, and exits
+/// 1 with the words of a document that cannot be used, which the next run says again until it is
+/// put right.
 #[test]
 fn an_automatic_run_over_a_document_that_cannot_be_used_is_refused() {
     let host = installed();
@@ -1562,8 +1567,8 @@ fn an_automatic_run_over_a_document_that_cannot_be_used_is_refused() {
     );
 }
 
-/// An automatic run where the policy is automatic reads the channel and switches to what it offers,
-/// and its line says what it did. The update a person runs writes no line.
+/// KR-REQ-26.09: an automatic run where the policy is automatic reads the channel and switches to
+/// what it offers, and its line says what it did. The update a person runs writes no line.
 #[test]
 fn an_automatic_run_switches_to_what_the_channel_offers_and_logs_it() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1594,8 +1599,8 @@ fn an_automatic_run_switches_to_what_the_channel_offers_and_logs_it() {
     assert_eq!(automatic_log(&host), "", "a person's update writes no line");
 }
 
-/// A channel that cannot be reached, or whose metadata has expired, ends an automatic run with
-/// success and the reason said, and changes nothing; the update a person runs fails.
+/// KR-REQ-26.09: a channel that cannot be reached, or whose metadata has expired, ends an automatic
+/// run with success and the reason said, and changes nothing; the update a person runs fails.
 #[test]
 fn a_channel_out_of_reach_ends_an_automatic_run_with_success() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1630,8 +1635,8 @@ fn a_channel_out_of_reach_ends_an_automatic_run_with_success() {
     assert!(!output.status.success(), "the update a person runs fails");
 }
 
-/// A release that is not what the channel signed ends an automatic run with exit 1, as a release
-/// that a guard refuses does; nothing is admitted, and the line says it failed.
+/// KR-REQ-26.09: a release that is not what the channel signed ends an automatic run with exit 1,
+/// as a release that a guard refuses does; nothing is admitted, and the line says it failed.
 #[test]
 fn a_release_that_is_refused_ends_an_automatic_run_with_exit_1() {
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
@@ -1657,8 +1662,8 @@ fn a_release_that_is_refused_ends_an_automatic_run_with_exit_1() {
     );
 }
 
-/// An automatic run is refused where a package manager installed the releases, whatever the
-/// document says: that manager updates them.
+/// KR-REQ-26.09: an automatic run is refused where a package manager installed the releases,
+/// whatever the document says: that manager updates them.
 #[cfg(unix)]
 #[test]
 fn an_automatic_run_is_refused_where_a_package_manager_installed_the_releases() {
@@ -1699,7 +1704,7 @@ fn a_manual_run_on_a_host_a_package_manager_keeps_says_who_updates_it() {
     assert_not_admitted(&host, &two);
 }
 
-/// The log is emptied before a run writes to it once it is longer than a megabyte.
+/// KR-REQ-26.09: the log is emptied before a run writes to it once it is longer than a megabyte.
 #[test]
 fn the_log_of_automatic_updates_is_emptied_when_it_is_longer_than_a_megabyte() {
     let (host, _server) = channel_host(&[&first()]);
@@ -1742,8 +1747,8 @@ fn the_log_of_automatic_updates_is_not_written_through_a_link_on_windows() {
     );
 }
 
-/// `kr host versions` says what the policy is and where the channel is, and names an update the
-/// record holds unsettled.
+/// KR-REQ-26.09: `kr host versions` says what the policy is and where the channel is, and names an
+/// update the record holds unsettled.
 #[test]
 fn versions_says_the_policy_and_the_unsettled_update() {
     let host = installed();

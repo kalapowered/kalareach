@@ -777,6 +777,8 @@ mod tests {
         )
     }
 
+    /// KR-REQ-26.09: an entry of the channel is a release for this host only when its file's name
+    /// and the words the channel signed for it agree, and it is for this system.
     #[test]
     fn an_entry_is_a_release_for_this_host_only_when_its_name_and_its_signed_words_agree() {
         let this = release::this_target();
@@ -805,6 +807,8 @@ mod tests {
         assert!(offered("not-a-release.tar.gz", &custom("not-a-release", 2, this)).is_none());
     }
 
+    /// KR-REQ-26.09: of the entries that are releases for this host, an update takes the one with
+    /// the highest signed sequence above the release that is current.
     #[test]
     fn the_newest_is_the_highest_sequence_above_the_current_release() {
         let this = release::this_target();
@@ -855,6 +859,7 @@ mod tests {
         );
     }
 
+    /// KR-REQ-26.09: a channel is read over `https`, or over `http` only at a loopback address.
     #[test]
     fn only_an_https_address_or_a_loopback_http_one_is_read() {
         assert!(addresses("https://updates.example/host").is_some());

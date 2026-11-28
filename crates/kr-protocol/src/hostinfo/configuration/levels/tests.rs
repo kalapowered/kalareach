@@ -2243,9 +2243,9 @@ fn with_an_update_policy() -> ConfigurationDocument {
     document
 }
 
-/// The updates section is a section of level 10, and a writer stamps the highest level among the
-/// sections the document holds. A document that chooses neither member is written without the
-/// section and below level 10.
+/// KR-REQ-26.09: the updates section is a section of level 10, and a writer stamps the highest level
+/// among the sections the document holds. A document that chooses neither member is written without
+/// the section and below level 10.
 #[test]
 fn a_document_that_chooses_no_update_policy_is_stamped_below_the_sections_level() {
     let mut push_only = ConfigurationDocument::empty();
@@ -2271,9 +2271,9 @@ fn a_document_that_chooses_no_update_policy_is_stamped_below_the_sections_level(
     );
 }
 
-/// A release that reads level 9 takes the updates section for a section of a newer release: it
-/// applies every member it knows, leaves the section out, counts and names it, does not fail
-/// closed, and does not edit the document. Such a release has no update policy, so it changes
+/// KR-REQ-26.09: a release that reads level 9 takes the updates section for a section of a newer
+/// release: it applies every member it knows, leaves the section out, counts and names it, does not
+/// fail closed, and does not edit the document. Such a release has no update policy, so it changes
 /// release only when a person runs the update command.
 #[test]
 fn a_release_at_level_9_ignores_the_updates_section_and_applies_the_rest() {
@@ -2313,10 +2313,10 @@ fn a_release_at_level_9_ignores_the_updates_section_and_applies_the_rest() {
     ));
 }
 
-/// The positive control of omission, and the round trip of an active value: a document that
-/// chooses no update policy is read and edited by a release at level 9 as it was before the
-/// section existed; once a policy is chosen the next write is at level 10 and keeps every other
-/// member, and the choice survives the file, the typed document and the registry's copy.
+/// KR-REQ-26.09: the positive control of omission, and the round trip of an active value: a
+/// document that chooses no update policy is read and edited by a release at level 9 as it was
+/// before the section existed; once a policy is chosen the next write is at level 10 and keeps every
+/// other member, and the choice survives the file, the typed document and the registry's copy.
 #[test]
 fn an_update_policy_survives_the_file_and_the_registrys_copy() {
     use crate::hostinfo::configuration::UpdatePolicy;
@@ -2384,11 +2384,11 @@ fn an_update_policy_survives_the_file_and_the_registrys_copy() {
     }
 }
 
-/// The updates section holds only what a host can fetch from: an `https` address, or an `http`
-/// address on a loopback host, in the spelling a service address has everywhere else, with no user
-/// information, query or fragment. A policy of automatic names a source. Each refusal names
-/// `updates.source` or `updates.policy`, and a document that holds the section but states a level
-/// below 10 is refused by name as well.
+/// KR-REQ-26.09: the updates section holds only what a host can fetch from: an `https` address, or
+/// an `http` address on a loopback host, in the spelling a service address has everywhere else,
+/// with no user information, query or fragment. A policy of automatic names a source. Each refusal
+/// names `updates.source` or `updates.policy`, and a document that holds the section but states a
+/// level below 10 is refused by name as well.
 #[test]
 fn the_updates_section_is_refused_by_name_when_its_source_is_not_a_channel_address() {
     use crate::hostinfo::configuration::UpdatePolicy;
@@ -2473,10 +2473,11 @@ fn the_updates_section_is_refused_by_name_when_its_source_is_not_a_channel_addre
     }
 }
 
-/// A change of the updates section names the section whole. Choosing automatic writes the policy
-/// and its source, and the document is stamped at level 8; choosing manual takes the section out,
-/// so the document is stamped at the level its other sections need and a release at level 7 can
-/// edit it again. The change is refused by name when it chooses automatic with no source.
+/// KR-REQ-26.09: a change of the updates section names the section whole. Choosing automatic writes
+/// the policy and its source, and the document is stamped at level 8; choosing manual takes the
+/// section out, so the document is stamped at the level its other sections need and a release at
+/// level 7 can edit it again. The change is refused by name when it chooses automatic with no
+/// source.
 #[test]
 fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall() {
     use crate::hostinfo::configuration::{UpdatePolicy, UpdatesSelection, ValueEffect};
@@ -2547,10 +2548,10 @@ fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall
     );
 }
 
-/// The effective-value report names the two settings of the updates section. Each reports what the
-/// document wrote, or the default: a host that chose nothing updates only when a person runs the
-/// update command, so its policy reads as manual. The policy leaves this host as a word of this
-/// build's own and the source as a location.
+/// KR-REQ-26.09: the effective-value report names the two settings of the updates section. Each
+/// reports what the document wrote, or the default: a host that chose nothing updates only when a
+/// person runs the update command, so its policy reads as manual. The policy leaves this host as a
+/// word of this build's own and the source as a location.
 #[test]
 fn the_update_policy_and_source_are_reported_and_exported_as_selections() {
     use crate::hostinfo::EffectiveConfiguration;
