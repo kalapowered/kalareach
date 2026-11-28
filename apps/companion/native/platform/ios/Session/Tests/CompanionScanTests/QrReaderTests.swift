@@ -25,22 +25,29 @@ final class QrReaderTests: XCTestCase {
     return qr.compactMapValues { ($0 as? [String: Any])?["text"] as? String }
   }
 
+  /// KR-REQ-01.16: the phone reads the picture of the host's direct QR invitation back to the
+  /// invitation's text.
   func testTheHostsDirectInvitationReadsBackAsTheFixtureHoldsIt() throws {
     let picture = try Data(contentsOf: Self.fixtures.appendingPathComponent("qr-direct.png"))
     XCTAssertEqual(QrReader.text(in: picture), try texts()["direct"])
   }
 
+  /// KR-REQ-01.16: the phone reads the picture of the host's code invitation back to the
+  /// invitation's text.
   func testTheHostsCodeInvitationReadsBackAsTheFixtureHoldsIt() throws {
     let picture = try Data(contentsOf: Self.fixtures.appendingPathComponent("qr-code.png"))
     XCTAssertEqual(QrReader.text(in: picture), try texts()["code"])
   }
 
-  /// A photograph is brought down before it is read, and the largest code still reads.
+  /// KR-REQ-01.16: a photograph is brought down before it is read, and the host's largest QR
+  /// invitation still reads back to the invitation's text.
   func testTheLargestCodeStillReadsWhenThePictureIsBroughtDown() throws {
     let picture = try Data(contentsOf: Self.fixtures.appendingPathComponent("qr-direct.png"))
     XCTAssertEqual(QrReader.text(in: picture, longestSide: 1024), try texts()["direct"])
   }
 
+  /// KR-REQ-01.16: a picture with no code in it, and bytes that are no picture, give the phone no
+  /// invitation text to act on.
   func testAPictureWithNoCodeAndBytesThatAreNoPictureGiveNothing() throws {
     XCTAssertNil(QrReader.text(in: Data("not a picture".utf8)))
     let context = CGContext(
