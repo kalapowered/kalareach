@@ -186,16 +186,18 @@ fn read_only_metadata_may_carry_an_optional_field_a_receiver_does_not_know() {
 #[test]
 fn an_answer_names_its_worker_program_or_names_none_and_never_states_null() {
     let info = host_info();
-    let member = |value: &CanonicalValue| -> Option<Value> {
-        let read: HostInfoResult = wire::from_value(value).expect("the answer is read");
-        serde_json::to_value(read)
-            .expect("the answer serialises")
+    // The answer's own refusal comes back as a value, so that a decoder that refuses an answer
+    // fails the comparison below and is not taken for a case that could not be set up.
+    let member = |value: &CanonicalValue| -> Result<Option<Value>, String> {
+        let read: HostInfoResult = wire::from_value(value).map_err(|error| error.to_string())?;
+        Ok(serde_json::to_value(read)
+            .map_err(|error| error.to_string())?
             .get("worker_program")
-            .cloned()
+            .cloned())
     };
 
     let silent = kr_cbor::to_canonical_value(&info).expect("a value");
-    assert_eq!(member(&silent), None, "an earlier host names no worker");
+    assert_eq!(member(&silent), Ok(None), "an earlier host names no worker");
 
     let named = with(
         &info,
@@ -206,7 +208,7 @@ fn an_answer_names_its_worker_program_or_names_none_and_never_states_null() {
     );
     assert_eq!(
         member(&named),
-        Some(json!("/opt/kalareach/versions/1/bin/kr-worker")),
+        Ok(Some(json!("/opt/kalareach/versions/1/bin/kr-worker"))),
         "a path the host names is read, not dropped as an unknown member"
     );
 
