@@ -36,6 +36,13 @@ pub use receipt_page::RECEIPT_SCAN_ROWS;
 /// How long de-duplication records are retained, in milliseconds.
 pub const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
+/// How long an outbox row can be held for a consumer that has not passed it, in milliseconds.
+///
+/// It is a prefix threshold and not a maximum age: the prune removes every row below the first
+/// whose time stamp lies within this period, whatever a consumer has read, and a row stamped
+/// older than this can stay behind a younger-stamped row of lower cursor until that row ages out.
+pub const OUTBOX_HOLD_MS: u64 = 3 * RETENTION_MS;
+
 /// The schema version this build reads.
 ///
 /// It is [`crate::persistence::migration::CURRENT`], stated here because this is the store the
@@ -3673,10 +3680,29 @@ impl Journal {
         // One selection, named once: the retained result, the event record and the observations
         // belong to the receipt, so they go when it goes. Leaving any of them behind would keep a
         // duplicate answerable after the receipt that authorises the answer had been forgotten.
+        //
+        // A receipt is also kept while an outbox row that needs it as evidence stands: an
+        // `unknown` row at any cursor while it lives, read or not (the receipt gives it its
+        // method, its channel mark and its occurrence), or a settlement row (`applied`, `refused`)
+        // above the cursor of the `attention` consumer, which the consumer has not read yet and
+        // which the receipt's first event proves. The test is made after the outbox delete, in the
+        // same transaction, so a receipt and its group leave together and only in the prune that
+        // finds no such row left. A journal with no `attention` row reads the head as the cursor
+        // and holds nothing for a settlement row. A row that names no actor or no action holds
+        // nothing: with row values a NULL in the list would otherwise make the test unknown.
         const SELECT: &str = "SELECT r.actor_id, r.action_id FROM receipts AS r
              WHERE r.created_at_ms < ?1
                AND (r.created_boot IS NULL OR ?2 IS NULL OR r.created_boot <> ?2
-                    OR r.created_continuous_ms IS NULL OR r.created_continuous_ms < ?3)";
+                    OR r.created_continuous_ms IS NULL OR r.created_continuous_ms < ?3)
+               AND (r.actor_id, r.action_id) NOT IN (
+                     SELECT actor_id, action_id FROM outbox
+                      WHERE actor_id IS NOT NULL AND action_id IS NOT NULL
+                        AND (detail = 'unknown'
+                             OR (detail IN ('applied', 'refused')
+                                 AND cursor > COALESCE(
+                                     (SELECT cursor FROM outbox_cursors
+                                       WHERE consumer = 'attention'),
+                                     (SELECT COALESCE(MAX(cursor), 0) FROM outbox)))))";
         let transaction = self
             .connection
             .transaction()
@@ -3687,15 +3713,24 @@ impl Journal {
         // never been offered it. So a row goes when it is past the retention period *and* every
         // registered consumer has recorded a cursor past it. A journal with no registered
         // consumer owes nothing, and there the age alone decides.
+        //
+        // The second clause is a prefix and nothing more: it removes every row below the first
+        // whose own time stamp lies within [`OUTBOX_HOLD_MS`], whatever a consumer has read. A row
+        // it takes is below every row that stays, so it leaves no hole above a consumer; a row
+        // stamped older than the period can stay behind a younger-stamped row of lower cursor.
+        let hold_cutoff =
+            i64::try_from(now_ms.get().saturating_sub(OUTBOX_HOLD_MS)).unwrap_or(i64::MAX);
         transaction
             .execute(
                 "DELETE FROM outbox
-                 WHERE recorded_at_ms < ?1
-                   AND cursor <= COALESCE(
-                       (SELECT MIN(cursor) FROM outbox_cursors),
-                       (SELECT COALESCE(MAX(cursor), 0) FROM outbox)
-                   )",
-                params![cutoff],
+                 WHERE (recorded_at_ms < ?1
+                        AND cursor <= COALESCE(
+                            (SELECT MIN(cursor) FROM outbox_cursors),
+                            (SELECT COALESCE(MAX(cursor), 0) FROM outbox)))
+                    OR cursor < COALESCE(
+                        (SELECT MIN(cursor) FROM outbox WHERE recorded_at_ms >= ?2),
+                        (SELECT COALESCE(MAX(cursor), 0) + 1 FROM outbox))",
+                params![cutoff, hold_cutoff],
             )
             .map_err(|error| faulted(&self.health, error))?;
         for table in ["results", "receipt_events", "observations"] {

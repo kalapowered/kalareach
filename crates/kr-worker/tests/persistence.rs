@@ -997,6 +997,320 @@ fn a_run_of_unreadable_rows_longer_than_the_window_reaches_the_reader_in_ranges(
     }
 }
 
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const START_MS: u64 = 1_000_000_000_000;
+
+/// A time of the synthetic calendar the prune cases run on.
+fn day(count: u64) -> TimestampMs {
+    TimestampMs::new(START_MS + count * DAY_MS)
+}
+
+fn count_of(store: &rusqlite::Connection, sql: &str) -> i64 {
+    store.query_row(sql, [], |row| row.get(0)).expect("counts")
+}
+
+/// Makes every receipt collectable whatever boot it was made in, so the case runs on the age rules
+/// and not on the boot guard.
+fn collectable(store: &rusqlite::Connection) {
+    store
+        .execute(
+            "UPDATE receipts SET created_boot = NULL, created_continuous_ms = NULL",
+            [],
+        )
+        .expect("the receipts are collectable");
+}
+
+/// Accepts an action on `accepted_day` and leaves it `unknown` on `unknown_day`.
+fn unknown_on(journal: &mut Journal, number: u8, accepted_day: u64, unknown_day: u64) {
+    journal
+        .accept(&Submission {
+            now_ms: day(accepted_day),
+            ..submission(number, number)
+        })
+        .expect("accepts");
+    journal
+        .mark_dispatching(actor(), action(number), day(accepted_day))
+        .expect("marks");
+    journal
+        .resolve_unfinished_dispatches(day(unknown_day))
+        .expect("resolves");
+}
+
+/// Accepts an action on `accepted_day` and settles it `applied` on `applied_day`.
+fn applied_on(journal: &mut Journal, number: u8, accepted_day: u64, applied_day: u64) {
+    journal
+        .accept(&Submission {
+            now_ms: day(accepted_day),
+            ..submission(number, number)
+        })
+        .expect("accepts");
+    journal
+        .mark_dispatching(actor(), action(number), day(accepted_day))
+        .expect("marks");
+    journal
+        .settle(
+            actor(),
+            action(number),
+            ReceiptState::Applied,
+            Some(b"result"),
+            None,
+            day(applied_day),
+        )
+        .expect("settles");
+}
+
+fn head_of(store: &rusqlite::Connection) -> u64 {
+    u64::try_from(count_of(
+        store,
+        "SELECT seq FROM sqlite_sequence WHERE name = 'outbox'",
+    ))
+    .expect("a head")
+}
+
+#[test]
+fn a_receipt_is_kept_while_an_unknown_row_of_it_stands_and_goes_in_the_prune_that_finds_none() {
+    // KR-REQ-24.20: the row's classification, method and identity live in its receipt, so the
+    // prune keeps the receipt while the row stands, read or not.
+    let path = journal_path("hold-unknown");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    unknown_on(&mut journal, 1, 0, 29);
+    journal
+        .acknowledge_receipts(head_of(&store))
+        .expect("the consumer has read it all");
+    collectable(&store);
+
+    // Day 31: the receipt is past its thirty days, the `unknown` row is two days old.
+    journal.prune(day(31)).expect("prunes");
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM receipts"), 1);
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM receipt_events"), 3);
+    // Day 60: the row is past its thirty days and acknowledged, so it goes, and the receipt goes
+    // with it in the same prune: nothing is left that needs it.
+    journal.prune(day(60)).expect("prunes");
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM outbox"), 0);
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM receipts"), 0);
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM receipt_events"), 0);
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+#[test]
+fn an_unread_settlement_row_keeps_the_group_that_proves_it_until_the_consumer_passes_it() {
+    // KR-REQ-24.20: accepted on day 0, `unknown` on day 29 and read, `applied` on day 58 while the
+    // consumer is away, a prune on day 60. Without the hold the group would go with the `unknown`
+    // row and leave the `applied` row unprovable.
+    let path = journal_path("hold-settlement");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    unknown_on(&mut journal, 1, 0, 29);
+    journal
+        .acknowledge_receipts(head_of(&store))
+        .expect("the consumer has read the `unknown` row");
+    journal
+        .settle(
+            actor(),
+            action(1),
+            ReceiptState::Applied,
+            Some(b"result"),
+            None,
+            day(58),
+        )
+        .expect("settles");
+    collectable(&store);
+
+    journal.prune(day(60)).expect("prunes");
+    assert_eq!(
+        count_of(&store, "SELECT COUNT(*) FROM outbox"),
+        1,
+        "only the unread `applied` row is left"
+    );
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM receipts"), 1);
+    let consumed = head_of(&store) - 1;
+    let page = journal.receipt_page(consumed, 256).expect("reads");
+    assert!(
+        page.missing.0.is_none(),
+        "the row is proved through the group the hold kept"
+    );
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].state, ReceiptState::Applied);
+    assert_eq!(
+        page.records[0].occurrence.get(),
+        1,
+        "the token of the occurrence that the `unknown` row had"
+    );
+
+    // The consumer reads it and acknowledges it: the first prune after releases the group while
+    // the row, younger than thirty days, still stands.
+    journal
+        .acknowledge_receipts(head_of(&store))
+        .expect("the consumer has read the `applied` row");
+    journal.prune(day(61)).expect("prunes");
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM outbox"), 1);
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM receipts"), 0);
+    // A page that reads that row again finds it unreadable: a range in `missing`.
+    let page = journal.receipt_page(consumed, 256).expect("reads");
+    let missing = page.missing.0.expect("the row has lost its group");
+    assert_eq!(missing.from.get(), consumed + 1);
+    assert!(page.records.is_empty());
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+#[test]
+fn the_hold_is_made_of_rows_that_name_a_receipt_and_of_the_consumer_that_owes_them() {
+    // KR-REQ-24.20: an action with no `unknown` row and no unread settlement row goes at thirty
+    // days as before; a row that names no action holds nothing; a journal with no `attention` row
+    // holds nothing for a settlement row.
+    let path = journal_path("hold-edges");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    applied_on(&mut journal, 1, 0, 1);
+    applied_on(&mut journal, 2, 0, 1);
+    applied_on(&mut journal, 3, 0, 1);
+    // Rows of another writer or an import that name no actor or no action.
+    store
+        .execute_batch(
+            "INSERT INTO outbox (event_id, stream, source, actor_id, action_id, subject_revision,
+                                 content, detail, recorded_at_ms)
+             VALUES (randomblob(16), 'receipts', 'receipts', NULL, NULL, 1, 'metadata',
+                     'unknown', 1000),
+                    (randomblob(16), 'receipts', 'receipts', 'local:0', NULL, 1, 'metadata',
+                     'applied', 1000);",
+        )
+        .expect("rows that name no action");
+    collectable(&store);
+    // Consumer has read action 1 and 2's rows and not 3's? The cursor is one position: it has
+    // read through action 2's `applied` row (cursor 6), so action 3's rows (7 to 9) are unread
+    // and its `applied` row holds the group.
+    journal.acknowledge_receipts(6).expect("acknowledges");
+    journal.prune(day(40)).expect("prunes");
+    let held: Vec<i64> = {
+        let mut statement = store
+            .prepare("SELECT action_id FROM receipts ORDER BY created_at_ms, action_id")
+            .expect("prepares");
+        statement
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .expect("reads")
+            .map(|id| i64::from(id.expect("an id")[0]))
+            .collect()
+    };
+    assert_eq!(
+        held,
+        vec![3],
+        "only the action whose settlement row is unread is held"
+    );
+
+    // With no row of the consumer there is nothing to owe, and the head stands for its cursor.
+    store
+        .execute(
+            "DELETE FROM outbox_cursors WHERE consumer = 'attention'",
+            [],
+        )
+        .expect("no consumer");
+    journal.prune(day(41)).expect("prunes");
+    assert_eq!(count_of(&store, "SELECT COUNT(*) FROM receipts"), 0);
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+/// Writes an outbox row that tells of no result, stamped `at_ms`.
+fn stamped_row(store: &rusqlite::Connection, at_ms: i64) {
+    store
+        .execute(
+            "INSERT INTO outbox (event_id, stream, source, actor_id, action_id, subject_revision,
+                                 content, detail, recorded_at_ms)
+             VALUES (randomblob(16), 'receipts', 'receipts', 'local:0', randomblob(16), 1,
+                     'metadata', 'accepted', ?1)",
+            [at_ms],
+        )
+        .expect("writes the row");
+}
+
+fn cursors_held(store: &rusqlite::Connection) -> Vec<i64> {
+    let mut statement = store
+        .prepare("SELECT cursor FROM outbox ORDER BY cursor")
+        .expect("prepares");
+    statement
+        .query_map([], |row| row.get(0))
+        .expect("reads")
+        .map(|cursor| cursor.expect("a cursor"))
+        .collect()
+}
+
+fn ms(count: u64) -> i64 {
+    i64::try_from(START_MS + count * DAY_MS).expect("fits")
+}
+
+#[test]
+fn a_row_goes_by_age_only_as_a_prefix_and_never_leaves_a_hole_above_the_consumer() {
+    // KR-REQ-24.20: thirty days with the consumer behind, ninety days as a prefix whatever the
+    // cursor, and the stated limits of a prefix.
+    let now = day(200);
+    let prune_fresh = |name: &str, stamps: &[i64]| {
+        let path = journal_path(name);
+        let mut journal = Journal::open(&path).expect("opens");
+        let store = rusqlite::Connection::open(&path).expect("the same database");
+        for stamp in stamps {
+            stamped_row(&store, *stamp);
+        }
+        journal.prune(now).expect("prunes");
+        (path, journal, store)
+    };
+    let finish = |path: std::path::PathBuf, journal: Journal, store: rusqlite::Connection| {
+        drop(store);
+        drop(journal);
+        std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+    };
+
+    // A row past ninety days goes whatever the cursor, and the next page states it as missing.
+    let (path, journal, store) = prune_fresh("ninety", &[ms(100), ms(190)]);
+    assert_eq!(cursors_held(&store), vec![2]);
+    let page = journal.receipt_page(0, 256).expect("reads");
+    let missing = page.missing.0.expect("the consumer was owed the first row");
+    assert_eq!((missing.from.get(), missing.to.get()), (1, 2));
+    finish(path, journal, store);
+
+    // Two rows stamped in reverse order across the line: the older row stays behind the younger
+    // row of lower cursor, so no hole is left above the consumer.
+    let (path, journal, store) = prune_fresh("reverse", &[ms(190), ms(100)]);
+    assert_eq!(cursors_held(&store), vec![1, 2]);
+    finish(path, journal, store);
+
+    // A future-stamped row at a low cursor keeps the line for a silent consumer: the stated limit.
+    let (path, journal, store) = prune_fresh("future", &[ms(210), ms(100), ms(100)]);
+    assert_eq!(cursors_held(&store), vec![1, 2, 3]);
+    finish(path, journal, store);
+
+    // Past thirty days and younger than ninety: held while the consumer is behind, gone once it
+    // has passed.
+    let (path, mut journal, store) = prune_fresh("behind", &[ms(150)]);
+    assert_eq!(cursors_held(&store), vec![1]);
+    journal
+        .acknowledge_receipts(1)
+        .expect("the consumer passes it");
+    journal.prune(now).expect("prunes");
+    assert_eq!(cursors_held(&store), Vec::<i64>::new());
+    finish(path, journal, store);
+
+    // A journal that never registered a consumer is collected by age alone.
+    let path = journal_path("unregistered");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    store
+        .execute(
+            "DELETE FROM outbox_cursors WHERE consumer = 'attention'",
+            [],
+        )
+        .expect("no consumer");
+    stamped_row(&store, ms(150));
+    journal.prune(now).expect("prunes");
+    assert_eq!(cursors_held(&store), Vec::<i64>::new());
+    finish(path, journal, store);
+}
+
 #[test]
 fn a_request_above_the_head_reports_where_the_journal_stands_and_writes_nothing() {
     // KR-REQ-24.20: a journal behind the engine, as a replaced copy is, answers with its own head
