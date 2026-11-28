@@ -2678,6 +2678,22 @@ kind = 'plan'
 line = 'cargo test --locked -p kr-conformance --test discovery -- --ignored --exact a_typescript_only_tree_is_mapped_with_the_compiler_the_command_line_names a_typescript_call_is_a_test_only_when_it_names_one every_key_that_steers_the_typescript_reading_changes_the_map_when_it_is_edited a_relative_root_finds_the_compiler_the_plan_names a_run_reads_typescript_with_the_compiler_the_command_line_names_given_absolute_or_relative the_compiler_is_the_package_a_directory_holds_and_no_directory_above_it_is_searched --show-output'
 
 [[ignored_run]]
+package = 'kr-conformance'
+target = '--test js_aggregation'
+cases = ['the_generated_command_selects_the_case_it_names_in_the_installed_vitest']
+[ignored_run.runs]
+kind = 'by_hand'
+why = 'it runs the installed Vitest on a project of its own, so it runs on a host that has run `pnpm install --frozen-lockfile`'
+
+[[ignored_run]]
+package = 'kr-conformance'
+target = '--test document_dump'
+cases = ['the_documents_of_the_typescript_only_tree_are_written_without_their_run']
+[ignored_run.runs]
+kind = 'by_hand'
+why = 'it writes the result documents to the directory KR_CONFORMANCE_DOCUMENT_DIRECTORY names, for a comparison of two commits of the repository, and reads TypeScript with the compiler that `pnpm install --frozen-lockfile` installs'
+
+[[ignored_run]]
 package = 'kr-controller'
 target = '--test network'
 [ignored_run.runs]
