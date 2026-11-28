@@ -1259,3 +1259,80 @@ async fn a_closed_route_is_the_reason_a_request_that_needs_a_service_is_refused(
         said.sign_in
     );
 }
+
+/// What `kr doctor` says of a daemon that starts over `document` on a machine whose proxy
+/// settings are `settings`.
+async fn the_doctor_of_a_host_following(
+    document: &ConfigurationDocument,
+    settings: &std::sync::Arc<ScriptedSettings>,
+) -> Vec<kr_protocol::hostinfo::DoctorCheck> {
+    let machine = TempHost::create();
+    write_document(&machine.environment(), document);
+    let controller = start_following(&machine, settings).await;
+    let (mut client, _serving) = local_client(&controller, &machine).await;
+    let doctor: kr_protocol::hostinfo::HostDoctorResult =
+        net_support::pairing::read(&mut client, Method::HostDoctor, &())
+            .await
+            .expect("the host's diagnostics");
+    doctor.checks
+}
+
+/// KR-REQ-10.02: `kr doctor` says which proxy a host follows and whether its route is closed, as
+/// two checks of their own: a closed route is a warning with its reason in both and the network
+/// check does not blame a document; an open route says what it follows and warns of nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_doctor_says_which_proxy_a_host_follows_and_whether_its_route_is_closed() {
+    use kr_controller::config::{PROXY_CHECK_ID, ROUTE_CHECK_ID};
+
+    let checks = the_doctor_of_a_host_following(&following(), &ScriptedSettings::pac()).await;
+    let route = check_named(&checks, ROUTE_CHECK_ID);
+    assert_eq!(route.status, DoctorStatus::Warning, "{route:?}");
+    assert!(
+        route.detail().contains(PAC_REASON)
+            && route.detail().contains("was closed when it started"),
+        "{route:?}"
+    );
+    let proxy = check_named(&checks, PROXY_CHECK_ID);
+    assert_eq!(proxy.status, DoctorStatus::Warning, "{proxy:?}");
+    assert!(
+        proxy.detail().contains(PAC_REASON)
+            && proxy
+                .detail()
+                .contains("it sends no request to a service until it starts again"),
+        "{proxy:?}"
+    );
+    let network = check_named(&checks, "configuration-network");
+    assert!(
+        network
+            .detail()
+            .contains("this host's route to its services is closed (see the check of the proxy)")
+            && !network.detail().contains("a document it could not use"),
+        "{network:?}"
+    );
+
+    let direct = ScriptedSettings::of(Raw::MacOs(MacOsSettings::default()));
+    let checks = the_doctor_of_a_host_following(&following(), &direct).await;
+    assert_eq!(
+        check_named(&checks, ROUTE_CHECK_ID).status,
+        DoctorStatus::Ok
+    );
+    let proxy = check_named(&checks, PROXY_CHECK_ID);
+    assert_eq!(proxy.status, DoctorStatus::Ok, "{proxy:?}");
+    assert!(
+        proxy
+            .detail()
+            .contains("so this host reaches its services directly"),
+        "{proxy:?}"
+    );
+
+    let through = ScriptedSettings::https_proxy("127.0.0.1", 3128);
+    let checks = the_doctor_of_a_host_following(&following(), &through).await;
+    let proxy = check_named(&checks, PROXY_CHECK_ID);
+    assert_eq!(proxy.status, DoctorStatus::Ok, "{proxy:?}");
+    assert!(
+        proxy.detail().contains(
+            "this host reaches its services through the proxy set in this Mac's network settings"
+        ),
+        "{proxy:?}"
+    );
+}

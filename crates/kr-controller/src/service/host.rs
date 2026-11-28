@@ -1024,9 +1024,16 @@ impl Controller {
                 proxy: self.proxy_reading(),
             },
         );
+        // What the machine's proxy setting says now, against the route this daemon started with.
+        let platform_now = Self::read_the_platform(Arc::clone(&self.platform_settings)).await;
+        let proxy =
+            crate::config::proxy_check(&self.started, accepted.resolver.loaded(), &platform_now);
+        let route = crate::config::route_check(&self.started, accepted.resolver.loaded());
         drop(accepted);
         checks.extend(crate::config::checks(&effective));
         checks.push(network);
+        checks.push(proxy);
+        checks.push(route);
         // What each service is declared as by the document, whatever the route allows: a closed
         // route empties what is served, and it is the declared selection that says a service is
         // unreached rather than not selected.

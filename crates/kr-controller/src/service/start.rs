@@ -542,7 +542,17 @@ impl Controller {
         // The platform's own proxy settings are read here too, and only when the document asks to
         // follow them (the key is true and `network.proxy_url` names none): a document that is
         // not followed makes no read at all.
-        let reading = Self::read_the_platform(startup_configuration.loaded()).await;
+        let platform_settings = net::platform_proxy::settings_of_the_start();
+        let follows_the_platform = startup_configuration
+            .loaded()
+            .document
+            .as_ref()
+            .is_some_and(|document| net::platform_proxy::follows(&document.network));
+        let reading = if follows_the_platform {
+            Self::read_the_platform(Arc::clone(&platform_settings)).await
+        } else {
+            net::platform_proxy::Reading::NotRead
+        };
         let mut started = crate::config::Started::of(startup_configuration.loaded(), &reading);
         drop(startup_configuration);
         let identity = (setup.identity)()?;
@@ -1404,6 +1414,7 @@ impl Controller {
                 }),
             )),
             started,
+            platform_settings,
             proxy_start: std::sync::OnceLock::new(),
             proxy_skipped: std::sync::atomic::AtomicBool::new(false),
             proxy_changed: std::sync::atomic::AtomicU8::new(0),
@@ -2298,22 +2309,15 @@ impl Controller {
         }
     }
 
-    /// What this machine's proxy settings hold, read in a blocking task, when `loaded` follows
-    /// them; and [`net::platform_proxy::Reading::NotRead`], with no read, when it does not. A
-    /// reader that panics reads as a store that could not be read, which closes the route.
-    async fn read_the_platform(
-        loaded: &kr_protocol::hostinfo::configuration::Loaded,
+    /// What this machine's proxy settings hold now, read in a blocking task through `settings`:
+    /// the start reads them once, when its document follows them, and the doctor reads them
+    /// again. A reader that panics reads as a store that could not be read, which closes the
+    /// route.
+    pub(super) async fn read_the_platform(
+        settings: Arc<dyn net::platform_proxy::PlatformSettings>,
     ) -> net::platform_proxy::Reading {
         use net::platform_proxy::{Raw, Reading, Source};
 
-        if !loaded
-            .document
-            .as_ref()
-            .is_some_and(|document| net::platform_proxy::follows(&document.network))
-        {
-            return Reading::NotRead;
-        }
-        let settings = net::platform_proxy::settings_of_the_start();
         tokio::task::spawn_blocking(move || settings.read())
             .await
             .unwrap_or(Reading::Read(Raw::Unreadable(Source::Platform)))
