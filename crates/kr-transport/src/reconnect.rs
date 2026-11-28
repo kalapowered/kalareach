@@ -78,6 +78,26 @@ impl Default for Backoff {
 
 impl Backoff {
     /// Creates a backoff between two delays.
+    ///
+    /// The schedule is supported for bounds that meet these conditions:
+    ///
+    /// - the minimum is above zero and not above the maximum;
+    /// - each bound is a whole number of milliseconds, and a `u64` holds that number;
+    /// - no bound is above half of `Duration::MAX`, since the ceiling doubles.
+    ///
+    /// Other pairs are not supported, and the delays they give are not those of the schedule:
+    ///
+    /// - a minimum above the maximum gives the minimum, which is above the maximum;
+    /// - a minimum of zero keeps every ceiling at zero, so every delay is 0 ms except a spread
+    ///   first delay;
+    /// - a fraction of a millisecond is cut, in the bound that [`Backoff::spreading_first_wait`]
+    ///   takes as in the two bounds, so a delay can be shorter than the minimum, and can be 0 ms
+    ///   when the minimum is below one millisecond;
+    /// - a bound beyond the range of a `u64` count of milliseconds loses its stated value: a
+    ///   minimum above it counts as zero, so a delay can be 0 ms, and a maximum above it is held at
+    ///   that count;
+    /// - [`Backoff::next_delay`] panics when it doubles a ceiling above half of `Duration::MAX`,
+    ///   which a bound above that value leads to.
     #[must_use]
     pub fn new(minimum: Duration, maximum: Duration) -> Self {
         Self {
@@ -116,17 +136,24 @@ impl Backoff {
 
     /// The next delay, from the draw given, and the next ceiling.
     ///
-    /// The arithmetic is in whole milliseconds. It holds for the bounds that every caller passes:
-    /// a minimum above zero and not above the maximum, both a whole number of milliseconds that a
-    /// `u64` holds, and a ceiling whose double a `Duration` holds. They are 250 ms and 30 s (the
-    /// default: the device's reconnect loops and the controller's loops), 1 s and 60 s (the
+    /// The arithmetic is in whole milliseconds. It holds for the bounds that every shipped caller
+    /// passes: a minimum above zero and not above the maximum, both a whole number of milliseconds
+    /// that a `u64` holds, and a ceiling whose double a `Duration` holds. They are 250 ms and 30 s
+    /// (the default: the device's reconnect loops and the controller's loops), 1 s and 60 s (the
     /// organisation lease), 60 s and 300 s (the organisation refresh), 100 ms and 5 s (the
     /// request retry), and 60 s and one hour (backup production). Other pairs are not supported:
     /// a minimum above the maximum gives the minimum, above the maximum; a minimum of zero keeps
     /// every ceiling at zero; a range that spans every `u64` millisecond loses its last
-    /// millisecond to saturation; fractions of a millisecond are cut; and doubling a ceiling
-    /// above half of `Duration::MAX` panics. These faults are older than the failed draw and the
-    /// spread, and no caller reaches them.
+    /// millisecond to saturation; fractions of a millisecond are cut; a duration beyond the range
+    /// of a `u64` count of milliseconds loses its stated bound (a minimum above that count is
+    /// taken as zero, and a maximum above it is held at it); and doubling a ceiling above half of
+    /// `Duration::MAX` panics.
+    ///
+    /// Three kinds of pair can give a wait of 0 ms, against the comment at the draw that a failing
+    /// endpoint is never retried immediately: a minimum of zero, a minimum below one millisecond
+    /// (cut to zero), and a minimum beyond the range of a `u64` count of milliseconds (taken as
+    /// zero). These faults are older than the failed draw and the spread, and no shipped caller
+    /// reaches them.
     fn delay_with(&mut self, draw: impl FnOnce() -> Option<u64>) -> Duration {
         let ceiling = self.ceiling;
         let upper = if self.at_start {
