@@ -4,9 +4,9 @@
 //! and purpose, and forbids signing only parameters or a diagnostic JSON rendering. The functions
 //! below take a domain and the elements it separates, build
 //! `CBOR([domain, element, ...])` through `kr-cbor`, and sign those bytes. The one other shape is
-//! `CBOR({domain: value})`, which the release matrix's publisher signs and
-//! [`SigningTranscript::keyed`] builds. There is no way to sign a bare message with this module,
-//! because there is no correct use for one.
+//! `CBOR({domain: value})`, which the managed service signs for its service description and its
+//! release matrix and [`SigningTranscript::keyed`] builds. There is no way to sign a bare message
+//! with this module, because there is no correct use for one.
 
 use kr_cbor::{CanonicalMap, CanonicalValue, signing_value};
 use kr_protocol::scalars::{AuthorisationKey, Digest256, Signature64};
@@ -70,10 +70,11 @@ impl SigningTranscript {
     /// Builds `CBOR({domain: value})` from one serialisable object: the domain is the map's one
     /// key, not the first element of an array.
     ///
-    /// A signer outside this repository that names its domain this way (the release matrix's
-    /// publisher does) is checked here, in the one module that signs and verifies, so no caller
-    /// builds those bytes by hand. It is still a transcript of a stated domain over an exact
-    /// canonical encoding: there is no way to reach a signature over a bare message through it.
+    /// The managed service names its domain this way when it signs its service description and its
+    /// release matrix. A client checks those signatures here, in the one module that signs and
+    /// verifies, so no caller builds those bytes by hand. It is still a transcript of a stated
+    /// domain over an exact canonical encoding: there is no way to reach a signature over a bare
+    /// message through it.
     ///
     /// # Errors
     ///

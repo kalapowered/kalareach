@@ -20,8 +20,8 @@ Four pieces make it up:
   they are signed.
 - `packages/protocol` is the TypeScript package: the types generated from the schema, a codec that
   produces the same bytes, the JSON representation adapter, and hand-written builders of the exact
-  bytes that the relay, account, service-credential and push objects of a managed service sign or
-  digest.
+  bytes that are signed or digested for the relay, account, service-credential and push objects of
+  a managed service, and for its mailbox, authority-feed and backup records.
 - `fixtures/` holds the vectors both languages are tested against.
 
 Rust is canonical. The JSON Schema comes from the Rust types, and the TypeScript types come from the
@@ -159,10 +159,12 @@ stricter one, and `fixtures/cbor/map-ordering.json` pins the case.
 A domain-separated signing input is `CBOR([domain, element, ...])`, encoded canonically. Every
 signature in the protocol covers this shape except two: the service description and the release
 matrix that a managed service signs cover the map `CBOR({domain: value})`, whose one key is the
-domain. In both forms a signature covers the canonical encoding of the whole value under a stated
-domain, so no signature covers a fragment of a message and none covers a re-serialised diagnostic
-document. A few digests and associated-data strings that are not signatures take the domain as raw
-bytes in front of the value instead, as the table below says.
+domain. In both forms a signature covers the canonical encoding of a stated value under a stated
+domain, never bare bytes and never a diagnostic rendering. The two keyed values are rebuilt member
+by member from a JSON reply; a member outside them, such as the matrix's notes, its `serve` answer
+and the key published beside it, or a description member the host does not know, is not signed and
+is not acted on. A few digests and associated-data strings that are not signatures take the domain
+as raw bytes in front of the value instead, as the table below says.
 
 A collection inside a signed object cannot normalise on the way through, or the transcript would
 cover bytes the peer never sent. Sets on the wire therefore use `CanonicalSet`, which serialises in
@@ -659,11 +661,12 @@ Reading the fields:
 - An empty `required_rights` list is not "no check". It means scoped read authority and nothing
   more: for a paired device, a valid, unexpired, unrevoked grant covering the named environment and
   the named resource. A local IPC caller holds no grant and is authorised by its operating-system
-  identity; `environment.inventory` is reachable over local IPC only. Only ten reads use it: `host.info`, `environment.list`, `environment.capabilities`,
-  `host.doctor`, `environment.inventory`, `plugin.list`, `plugin.capabilities`, `transfer.streams`,
-  `project.read` and `workspace.read`. It is not a universal prerequisite:
-  pairing presents a transcript proof, a service method presents a service credential, and a
-  private-IPC method presents its caller token, none of which involve a grant.
+  identity; `environment.inventory` is reachable over local IPC only. Only ten reads use it:
+  `host.info`, `environment.list`, `environment.capabilities`, `host.doctor`,
+  `environment.inventory`, `plugin.list`, `plugin.capabilities`, `transfer.streams`, `project.read`
+  and `workspace.read`. It is not a universal prerequisite: pairing presents a transcript proof, a
+  service method presents a service credential, and a private-IPC method presents its caller
+  token, none of which involve a grant.
 - The entries of `sync.compare_exchange` and `backup.manifest` list only the service credential. The
   requests of those methods that touch an account's recovery bundle also carry the account token, for
   `backup.write` when the device writes it and `backup.restore` when it only reads it, and a backup
@@ -1193,10 +1196,9 @@ be sent, so the host can record the suppression locally and keep the pending dec
 
 `fixtures/cbor/`, `fixtures/protocol/`, `fixtures/relay/`, `fixtures/accounts/`, `fixtures/service/`,
 `fixtures/push/`, `fixtures/metrics/` and `fixtures/shell-launch/` hold the vectors both languages
-run against. The Rust tests
-read them from `crates/*/tests/`, and the vitest suites read the same files, with the exceptions
-below. The signature vectors are in `fixtures/crypto/`, and the pairing vectors are in
-`fixtures/pairing/` ([the pairing reference](../pairing/README.md)).
+run against. The Rust tests read them from `crates/*/tests/`, and the vitest suites read the same
+files, with the exceptions below. The signature vectors are in `fixtures/crypto/`, and the pairing
+vectors are in `fixtures/pairing/` ([the pairing reference](../pairing/README.md)).
 
 Some files are not shared vectors. `fixtures/accounts/rotated-policy.json` is a record
 captured from the managed service's own signing code across a rotation of an organisation's
@@ -1251,7 +1253,7 @@ ordering cases test what they claim to test.
 | `service/requests.json` | Signed service requests by an installation and by a host, one payload under the two domains, and the accepted origins and freshness window |
 | `push/push.json` | The six fixed alert sentences, the signing input and digests of the push objects, the rate policy and the request methods |
 | `metrics/host.json` | The closed labels of the host's own metrics; the Rust metrics tests hold it |
-| `shell-launch/answers.json` | The seven `shell.launch.surface` answers a worker recorded, one for each state a companion can meet; the worker's fence test fails when it gives another answer, and the companion's test host serves them |
+| `shell-launch/answers.json` | Seven `shell.launch.surface` answers a worker recorded, as examples of the states a companion meets, not every one the worker can return; the worker's fence test fails when it gives another answer for one of them, and the companion's test host serves them |
 | `service/*-answers.json` | Answers recorded from the managed service, as listed above |
 
 An invalid case names its rule with the same string in both languages, for example

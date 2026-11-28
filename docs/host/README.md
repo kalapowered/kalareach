@@ -1465,8 +1465,11 @@ none of them.
 
 The fallback supervisor, which a daemon uses when it found no service manager to use when it
 started (on a Mac, no graphical domain, although launchd is there), has no domains to choose
-between: a worker it starts is in whatever login context this daemon is in, and a headless worker
-there has the desktop's variables stripped rather than a login context of its own.
+between: a worker it starts is in whatever login context this daemon is in, and the session of a
+headless worker there loses the desktop's variables but gets no login context of its own. The host
+removes no access that the daemon's own login context gives, so where that context is a graphical
+login, which a failed or unanswered graphical-domain question does not rule out, the session can
+inherit that login's access; `docs/host/platforms.md` states the limit.
 
 What a logout does to a worker of either profile is the platform's answer, and
 `docs/host/platforms.md` records it per platform along with the explicit setting that changes it on

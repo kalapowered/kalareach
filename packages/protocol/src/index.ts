@@ -2,8 +2,9 @@
  * `@kalareach/protocol`
  *
  * Generated TypeScript types for the KalaReach wire contract, a KR-CBOR-1 codec that produces the
- * same bytes as the Rust implementation, the JSON representation adapter, and the signing inputs of
- * the relay, account, service-credential and push objects a managed service issues and verifies.
+ * same bytes as the Rust implementation, the JSON representation adapter, and hand-written builders
+ * of the exact bytes that are signed or digested for the relay, account, service-credential and
+ * push objects of a managed service, and for its mailbox, authority-feed and backup records.
  *
  * Rust is canonical. The types in `./generated/protocol.js` come from
  * `schema/kalareach-protocol.schema.json`, which the Rust crate generates. Both steps are checked,

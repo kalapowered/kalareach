@@ -55,10 +55,12 @@ application or service that performs it. Once it exists, the action's receipt ca
 `applied`, `refused` or `unknown`, never as `rejected`. See [Receipt
 states](README.md#receipt-states).
 
-**Domain.** The name of a kind of signed statement, such as `kr-connect/1` or `kr-mutation/1`. It
-is the first element of the signing input `CBOR([domain, element, ...])`; the service description
-and the release matrix instead sign the map `CBOR({domain: value})`, whose one key it is. It is what
-stops a signature over one kind of statement being read as a signature over another.
+**Domain.** The name that separates one kind of signed or digested value, derived key or
+associated-data string from another, such as `kr-connect/1` or `kr-mutation/1`. In a signature it
+is the first element of the signing input `CBOR([domain, element, ...])`; the managed service signs
+its service description and its release matrix over the map `CBOR({domain: value})` instead, whose
+one key it is. It is what stops a signature over one kind of statement being read as a signature
+over another.
 
 **Editor fence.** The proof that a session's root editor belongs to one exchange: the root process
 with the kernel's record of when it started, the prompt generation, the reader revision, the input
