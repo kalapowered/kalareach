@@ -225,27 +225,34 @@
 }
 
 /*
- * The bar lies over the end of the page, and an engine that brings a focused control into view does
- * not know that. Setup.tsx measures the bar and the gap above it and sets their height as
- * `--setup-bar-room` on the view. What takes focus in the view keeps that room, and the ring that the
- * page draws round it, below itself, and the ring above itself, so a control is shown whole, ring
- * and all, above the soft edge. The room is on what focus reaches and not on the page as scroll
- * padding: the bar is in the page, and padding that kept the end of the page clear would have focus
- * on Back or Continue scroll the page to bring the bar out from under itself.
+ * Two bars lie over the page, and an engine that brings a focused control into view knows neither.
+ * What takes focus in the view keeps the room of each, and the ring that the page draws round it,
+ * as a scroll margin on the side of that bar, so a control is shown whole, ring and all, between the
+ * top bar's lower edge (the window's top where no top bar lies over the page) and the soft edge
+ * above the bar of Back and Continue. The room is on what focus reaches and not on the page as
+ * scroll padding: the bar of Back and Continue is in the page, and padding that kept the end of the
+ * page clear would have focus on Back or Continue scroll the page to bring the bar out from under
+ * itself.
  *
- * The gap is in the room because the soft edge covers it. Where no edge shows (see the media rule
- * below), the room is the bar's own height, so a control and its ring have the whole window above
- * the bar's line.
+ * Below, the bar of Back and Continue lies over the end of the page. Setup.tsx measures the bar and
+ * the gap above it and sets their height as `--setup-bar-room` on the view. The gap is in the room
+ * because the soft edge covers it. Where no edge shows (see the media rule below), the room is the
+ * bar's own height.
+ *
+ * Above, the shell's top bar is sticky at 720 points and below, where the sidebar is a drawer. App.tsx
+ * measures the bar and sets its height as `--workspace-bar-room` on the workspace, and sets none
+ * where the bar scrolls away with the page, so there the room above is the ring alone.
  *
  * The ring is a 2px line 4px outside the control (`base.css`); a browser case reads its real reach.
  */
 .setup {
   --setup-ring: 6px;
   --setup-focus-room: var(--setup-bar-room, 0px);
+  --setup-top-room: var(--workspace-bar-room, 0px);
 }
 
 .setup * {
-  scroll-margin-block: var(--setup-ring) calc(var(--setup-focus-room) + var(--setup-ring));
+  scroll-margin-block: calc(var(--setup-top-room) + var(--setup-ring)) calc(var(--setup-focus-room) + var(--setup-ring));
 }
 
 /* The bar's own controls stand in the room, and the sheet scrolls inside itself and is over the bar. */

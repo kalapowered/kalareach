@@ -89,6 +89,40 @@ function useClipped(ref: RefObject<HTMLElement | null>, text: string): { clipped
   return state
 }
 
+/**
+ * Tells the workspace how much of the top of the page its top bar lies over, as `--workspace-bar-room`.
+ *
+ * The bar is sticky in the narrow form, so a control that the engine brings to the top of the window
+ * would come to rest under it. The bar's height is the platform's to decide (its type, its text size
+ * and whether the words stand beside the control or under it), so it is measured, as it changes too.
+ * What takes focus in a view keeps that room above itself. In the wide form the bar scrolls away with
+ * the page and lies over nothing, so no room is held there. The property is removed when the form
+ * changes and when the bar goes.
+ */
+function useRoomUnderTopBar(bar: RefObject<HTMLElement | null>, narrow: boolean): void {
+  useLayoutEffect(() => {
+    const element = bar.current
+    const workspace = element?.parentElement ?? null
+    if (!narrow || element === null || workspace === null) return
+    let written: number | null = null
+    const measure = () => {
+      const room = element.getBoundingClientRect().height
+      if (room === written) return
+      written = room
+      workspace.style.setProperty('--workspace-bar-room', `${String(room)}px`)
+    }
+    measure()
+    // Every web view the application runs in has the observer; the unit tests' document has not.
+    const watching = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    // The measure takes the bar's whole box (its padding and its line too), so that is the box that is watched.
+    watching?.observe(element, { box: 'border-box' })
+    return () => {
+      watching?.disconnect()
+      workspace.style.removeProperty('--workspace-bar-room')
+    }
+  }, [bar, narrow])
+}
+
 /** The element that had the focus as the window changed form, and the form that the change led to. */
 interface HeldAtChange {
   readonly control: Element | null
@@ -267,6 +301,8 @@ export function App(): ReactNode {
   const { clipped, more } = useClipped(words, connectionWords)
   const heldAtChange = useRef<HeldAtChange | null>(null)
   const narrow = useNarrow(heldAtChange)
+  const topBar = useRef<HTMLElement | null>(null)
+  useRoomUnderTopBar(topBar, narrow)
   const [wasNarrow, setWasNarrow] = useState(narrow)
   const [navigationOpen, setNavigationOpen] = useState(false)
   // Motion answers a person's own act. The drawer goes out by a transition only once a person has
@@ -449,7 +485,7 @@ export function App(): ReactNode {
       ) : null}
 
       <div className="workspace" ref={workspace}>
-        <header className="topbar">
+        <header className="topbar" ref={topBar}>
           <span className="row">
             {narrow ? (
               <Button
