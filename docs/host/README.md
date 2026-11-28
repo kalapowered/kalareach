@@ -6039,9 +6039,10 @@ archive was ever completed from them. The backup service marks an archive deleta
 person's own deletion of it would be accepted now (below), and not deletable when it would not. The
 ciphertext of a generation whose descriptor was never published is deletable once its production is
 cancelled, by privacy mode or because the host gave up a generation it could never send or publish,
-and not before: while its production is not over, a publication of it may still follow. It is not deletable either when a publication of that generation ever left this host,
-because a descriptor that left may still land and name those objects. The entry's kind says which,
-and a person who wants a copy removed that this host cannot ask for asks the service that holds it.
+and not before: while its production is not over, a publication of it may still follow. It is not
+deletable either when a publication of that generation ever left this host, because a descriptor
+that left may still land and name those objects. The entry's kind says which, and a person who
+wants a copy removed that this host cannot ask for asks the service that holds it.
 A notification the push gateway took, or may have taken, and that this
 host will not present again is listed and is deletable while its device is still paired and still
 holds the registration the notification was sent under, in the one sense the gateway can honour: the
