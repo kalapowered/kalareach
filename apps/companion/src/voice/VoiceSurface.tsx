@@ -488,7 +488,7 @@ function ProviderChoiceScreen({
                 {line.words}
                 {line.startAction !== null && (
                   <StartNoticeControls
-                    startable={startable && !busy}
+                    startable={canStart && !busy}
                     onStartAgain={() => {
                       onStartAfter(line.startAction ?? '')
                     }}
@@ -626,7 +626,7 @@ function ProviderChoiceScreen({
           {notice}
           {noticeStartAgain !== null && (
             <StartNoticeControls
-              startable={startable && !busy}
+              startable={canStart && !busy}
               onStartAgain={() => {
                 onStartAfter(noticeStartAgain)
               }}
