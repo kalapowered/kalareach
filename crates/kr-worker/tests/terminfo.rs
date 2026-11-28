@@ -431,6 +431,74 @@ fn program(name: &str, requirement: &str) -> Option<std::path::PathBuf> {
     found
 }
 
+/// Why `sshd` cannot give a session a terminal on this host, or `None` where it can.
+///
+/// For a session that asks for a terminal, `sshd` gives the new pseudo-terminal to the group `tty`,
+/// and ends the session when the host refuses that change. A host refuses it where the group is
+/// not one this account can give a file, as in a user namespace that maps only the account's own
+/// group: no `ssh -tt` session starts there, whatever a test does. This makes the same change on
+/// a pseudo-terminal of its own and reports what the host answers. It answers `None`, and leaves
+/// the test to find out, where the host has no group `tty`, cannot say, or already gives a new
+/// terminal that group.
+fn sshd_cannot_give_a_terminal() -> Option<String> {
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let listed = std::process::Command::new("getent")
+        .args(["group", "tty"])
+        .output()
+        .ok()
+        .filter(|listed| listed.status.success())?;
+    let group: u32 = String::from_utf8_lossy(&listed.stdout)
+        .trim()
+        .split(':')
+        .nth(2)?
+        .parse()
+        .ok()?;
+    let master =
+        rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY)
+            .ok()?;
+    rustix::pty::grantpt(&master).ok()?;
+    rustix::pty::unlockpt(&master).ok()?;
+    let name = std::path::PathBuf::from(std::ffi::OsString::from_vec(
+        rustix::pty::ptsname(&master, Vec::new()).ok()?.into_bytes(),
+    ));
+    let made = std::fs::metadata(&name).ok()?;
+    if made.gid() == group {
+        return None;
+    }
+    std::os::unix::fs::chown(&name, Some(made.uid()), Some(group))
+        .err()
+        .map(|refused| {
+            let why = if group_is_unmapped(group) {
+                "this user namespace does not map that group"
+            } else {
+                "the host refuses the change"
+            };
+            format!(
+                "sshd cannot give a new pseudo-terminal to the group tty (gid {group}): {why} ({refused})"
+            )
+        })
+}
+
+/// Whether this process's user namespace leaves `group` out of its group map, so that no file can
+/// be given to it from inside. A host that has no map to read, or whose map names the group,
+/// answers `false`.
+fn group_is_unmapped(group: u32) -> bool {
+    let Ok(map) = std::fs::read_to_string("/proc/self/gid_map") else {
+        return false;
+    };
+    let group = u64::from(group);
+    !map.lines().any(|line| {
+        let mut fields = line.split_whitespace().map(|field| field.parse::<u64>());
+        matches!(
+            (fields.next(), fields.next(), fields.next()),
+            (Some(Ok(first)), Some(Ok(_)), Some(Ok(count)))
+                if (first..first.saturating_add(count)).contains(&group)
+        )
+    })
+}
+
 /// The private database a session's environment names, and the database directory its creator
 /// gave, as the worker builds them for a session that starts with `TERM` unset in the snapshot.
 fn private_environment(state: &Scratch) -> (std::path::PathBuf, LaunchEnvironment) {
@@ -760,13 +828,22 @@ impl Drop for Sshd {
 }
 
 impl Sshd {
-    /// Starts one, or says why this host cannot: no `sshd` to run, or no `ssh-keygen` to make keys
-    /// with.
+    /// Starts one, or says why this host cannot: no `sshd` to run, no `ssh-keygen` to make keys
+    /// with, or no terminal that `sshd` can give a session, which the `ssh -tt` of this test asks
+    /// for. A run that sets `KR_REQUIRE_SSHD` fails on each of them instead of standing down.
     async fn start(work: &Scratch) -> Option<Self> {
         use std::os::unix::fs::PermissionsExt as _;
         let sshd = program("sshd", "KR_REQUIRE_SSHD")?;
         let keygen = program("ssh-keygen", "KR_REQUIRE_SSHD")?;
         program("ssh", "KR_REQUIRE_SSHD")?;
+        if let Some(refusal) = sshd_cannot_give_a_terminal() {
+            assert!(
+                std::env::var_os("KR_REQUIRE_SSHD").is_none(),
+                "KR_REQUIRE_SSHD is set and {refusal}"
+            );
+            eprintln!("skipped: {refusal}, and this test reaches it with `ssh -tt`");
+            return None;
+        }
         let make = |name: &str| {
             let path = work.0.join(name);
             let made = std::process::Command::new(&keygen)
