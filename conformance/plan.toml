@@ -2480,6 +2480,13 @@ file = '.github/workflows/release-tree.yml'
 line = 'run: cargo test --locked -p kr-release --test release_tree -- --include-ignored'
 
 [[ignored_run]]
+package = 'kr-release'
+target = '--test macos_signed_tree'
+[ignored_run.runs]
+kind = 'by_hand'
+why = 'it reads a release tree that the Developer ID signed, which only the machine that signs holds or a published archive supplies'
+
+[[ignored_run]]
 package = 'kr-shell-integration'
 target = '--test pwsh_windows'
 [ignored_run.runs]
