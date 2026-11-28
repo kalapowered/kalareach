@@ -8,11 +8,14 @@
 # green build. This holds, one condition at a time, that on the device
 #
 #   * the device is quiet before the application is installed and again before it is started: its
-#     low-memory killer has ended no process for 20 seconds by the device's own clock and log, and
-#     at least 1536 MiB of memory are available to the system (its /proc/meminfo). A device whose
-#     own programs are still starting, after its boot or after an install, fills its memory, and the
-#     killer then ends the application with them. The figures of the last look are printed, and a
-#     device that is not quiet by the deadline fails the run with them;
+#     low-memory killer has ended no process for 20 seconds by the device's own clock and log, the
+#     looks at that log have covered those 20 seconds without a gap (each look's log reaches back
+#     to the time of the look before it, so a kill that left the log between two looks cannot have
+#     gone unseen), and at least 1536 MiB of memory are available to the system (its
+#     /proc/meminfo). A device whose own programs are still starting, after its boot or after an
+#     install, fills its memory, and the killer then ends the application with them. The figures of
+#     the last full look are printed, and a device that is not quiet by the deadline fails the run
+#     with them;
 #   * the application installs and its main activity starts;
 #   * the application's process is running with native code mapped from its package, which is the
 #     Rust library (libcompanion_tauri.so): the package stores it uncompressed and the system maps
@@ -31,8 +34,8 @@
 #
 # and saves a screenshot of the screen to the path given: the very frame that was found to show the
 # page, so it is taken while that condition holds and not after other checks. Each wait ends when its
-# condition holds; the deadline (KR_LAUNCH_DEADLINE, 240 seconds) only ends a step that is hung, and
-# the message names the condition. A call of adb that has not returned by the deadline of the wait it
+# condition holds; the deadline (KR_LAUNCH_DEADLINE, 240 seconds) only ends a step that is hung, or
+# the wait for a device that does not become quiet, and the message names the condition. A call of adb that has not returned by the deadline of the wait it
 # is made in (or by the deadline, outside a wait; four times it for the install, thirty seconds at
 # most for the clean-up) is ended, and counts as a call the device did not answer. A process that ends is not waited out: once the application has a process, every wait
 # stops when that process is found gone and says how it ended, from the device's log (a crash, or a
@@ -55,9 +58,10 @@ package=to.kala.reach
 activity="$package/.MainActivity"
 deadline="${KR_LAUNCH_DEADLINE:-240}"
 # What a device has to be before the application is installed and again before it is started: no
-# process ended by its low-memory killer for this many seconds of its own clock, and this many MiB
-# of memory available to the system. A hosted emulator's own Google programs fill its 4 GB while
-# they start after the boot and after an install, and the killer ends the application with them.
+# process ended by its low-memory killer for this many seconds of its own clock, with its log
+# observed without a gap for as long, and this many MiB of memory available to the system. A hosted
+# emulator's own Google programs fill its 4 GB while they start after the boot and after an
+# install, and the killer ends the application with them.
 quiet_span=20
 quiet_floor_mib=1536
 
@@ -311,25 +315,44 @@ wait_for "the device to finish starting" booted
 say "device: $serial, API $(dev shell getprop ro.build.version.sdk | tr -d '\r'), $(dev shell getprop ro.product.cpu.abilist | tr -d '\r')"
 
 # Whether the device is quiet, decided from one look at it: its clock (`date +%T`), then
-# /proc/meminfo, then its log, on the standard input. The arguments are the span in seconds, the
-# floor of MemAvailable in MiB, and the newest kill an earlier look found (`<second of the day>
-# <process> <MiB>`, or `-`). The device's own clock is used for the age of a kill, since the log is
-# stamped by it. A log of a busy device rolls over in seconds, so a kill that an earlier look found
-# is kept and counts for the span after the log no longer holds it. The first line printed says how
-# the device was found, the second is the newest kill known, to be given to the next look. The
-# status is 0 for a quiet device, 1 when a kill is younger than the span, and 2 when memory is
-# short or the device gave no clock or no memory figures.
+# /proc/meminfo, then its log (`logcat -d -b all`), then the word `oldest` and the oldest line of the
+# main buffer (read last, so that it is never older than the log's own first line: the low-memory
+# killer writes its kills to the main buffer, and the oldest line of `-b all` would be the oldest of
+# the slowest buffer). The arguments are the span in seconds, the floor of MemAvailable in MiB, the
+# newest kill an earlier look found (`<second of the day> <process> <MiB>`, or `-`), and what the
+# looks have covered so far (`<the clock of the last full look> <the second of the day from which the
+# log has been observed without a gap>`, or `-`). The device's own clock is used for the age of a
+# kill, since the log is stamped by it. A kill that an earlier look found is kept and counts for the
+# span after the log no longer holds it. The log of one look says nothing of the time before its
+# oldest line: it covers the time since the last full look only when its oldest line is not younger
+# than that look's clock; otherwise the observation restarts at the oldest line, and a kill that left
+# the log in between cannot have been seen. The first look has nothing before it. The first line
+# printed says how the device was found, the second is the newest kill known and the third is what
+# has been covered, both to be given to the next look (a look that gave no clock or no figures
+# leaves them as they were). The status is 0 for a quiet device, 1 when a kill is younger than the
+# span or the log has been observed for less than the span, and 2 when memory is short or the device
+# gave no clock or no memory figures.
 IFS= read -r -d '' quiet_program << 'PYTHON' || true
 import re
 import sys
 
-span, floor, seen = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3].split()
+span, floor, seen, watched = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3].split(), sys.argv[4].split()
+watched = watched if len(watched) == 2 else []
 lines = sys.stdin.read().splitlines()
 
 
 def age(now, then):
     # Both are seconds of the day; the difference is taken round the clock.
     return (now - then + 43200) % 86400 - 43200
+
+
+def stamp(line):
+    found = re.match(r"\d\d-\d\d (\d\d):(\d\d):(\d\d\.\d+) ", line)
+    return int(found.group(1)) * 3600 + int(found.group(2)) * 60 + float(found.group(3)) if found else None
+
+
+def text(seconds):
+    return "%02d:%02d:%02d" % (seconds // 3600 % 24, seconds // 60 % 60, seconds % 60)
 
 
 clock = re.fullmatch(r"(\d\d):(\d\d):(\d\d)", lines[0].strip()) if lines else None
@@ -340,13 +363,28 @@ def remembered():
     return "%s %s %d" % newest if newest else "-"
 
 
-if not clock:
-    print("the device gave no clock")
+def unchanged(note):
+    # A look that gave no clock or no figures observed nothing: what the looks have covered stays.
+    print(note)
     print(remembered())
+    print(" ".join(watched) if watched else "-")
+
+
+if not clock:
+    unchanged("the device gave no clock")
     sys.exit(2)
 now = int(clock.group(1)) * 3600 + int(clock.group(2)) * 60 + int(clock.group(3))
-total = available = None
+total = available = oldest = None
+section = "log"
 for line in lines[1:]:
+    if line == "oldest":
+        section = "oldest"
+        continue
+    if section == "oldest":
+        # The oldest line of the main buffer, the one the low-memory killer writes to.
+        if oldest is None:
+            oldest = stamp(line)
+        continue
     memory = re.match(r"(MemTotal|MemAvailable):\s+(\d+) kB", line)
     if memory:
         if memory.group(1) == "MemTotal":
@@ -355,41 +393,66 @@ for line in lines[1:]:
             available = int(memory.group(2)) // 1024
     kill = re.match(r"\d\d-\d\d (\d\d):(\d\d):(\d\d\.\d+) .*lowmemorykiller: Kill '([^']*)' \(\d+\).* to free (\d+)kB rss", line)
     if kill:
-        when = int(kill.group(1)) * 3600 + int(kill.group(2)) * 60 + float(kill.group(3))
+        when = stamp(line)
         if newest is None or age(now, when) < age(now, newest[0]):
             newest = (when, kill.group(4), int(kill.group(5)) // 1024)
 if available is None or total is None:
-    print("the device gave no memory figures")
-    print(remembered())
+    unchanged("the device gave no memory figures")
     sys.exit(2)
+# What the looks have covered without a gap: the log reaches back to the time of the look before, or
+# it begins where it begins, and nothing is known of the time before that.
+if watched and oldest is not None and age(float(watched[0]), oldest) >= 0:
+    covered = float(watched[1])
+elif oldest is not None:
+    covered = oldest
+else:
+    covered = float(now)
+state = "%d %.3f" % (now, covered)
 figures = "MemAvailable %d MiB of %d MiB (floor %d MiB)" % (available, total, floor)
 since = int(max(age(now, newest[0]), 0)) if newest else None
+observed = int(max(age(now, covered), 0))
 if newest and age(now, newest[0]) < span:
     print("the last low-memory kill was %d s ago (%s, %d MiB), and the device needs %d s without one; %s" % (since, newest[1], newest[2], span, figures))
     print(remembered())
+    print(state)
+    sys.exit(1)
+if age(now, covered) < span:
+    print("the log of the device has been observed for %d s (from %s), and the device needs %d s of it without a low-memory kill; %s" % (observed, text(int(covered)), span, figures))
+    print(remembered())
+    print(state)
     sys.exit(1)
 if available < floor:
     print("MemAvailable %d MiB of %d MiB is below the floor of %d MiB" % (available, total, floor))
     print(remembered())
+    print(state)
     sys.exit(2)
 last = "the last one %d s ago: %s, %d MiB" % (since, newest[1], newest[2]) if newest else "none in the log"
-print("no low-memory kill in the last %d s (%s), %s" % (span, last, figures))
+print("no low-memory kill in the last %d s (%s), %s; the log has been observed for %d s" % (span, last, figures, observed))
 print(remembered())
+print(state)
 PYTHON
 
 quiet_note=""
 quiet_newest_kill="-"
+quiet_covered="-"
 quiet_looks=0
 # One look at the device, which says what it found when it is not quiet, on the first look and on
-# every tenth after it.
+# every tenth after it. A call of adb that failed or was cut by its bound is not a look: its output
+# is dropped whole, and it neither becomes the note nor moves what the looks have covered.
 device_is_quiet() {
-    local answer status note newest
-    answer="$(dev shell 'date +%T; cat /proc/meminfo; logcat -d -b all' 2> /dev/null | tr -d '\r' | python3 -I -c "$quiet_program" "$quiet_span" "$quiet_floor_mib" "$quiet_newest_kill")"
-    status=$?
-    { IFS= read -r note; IFS= read -r newest; } <<< "$answer"
-    quiet_note="${note:-the device gave no answer}"
-    [ -z "$newest" ] || quiet_newest_kill="$newest"
+    local raw answer status note newest covered
     quiet_looks=$((quiet_looks + 1))
+    if raw="$(dev shell 'date +%T; cat /proc/meminfo; logcat -d -b all; echo oldest; logcat -d -b main -m 1' 2> /dev/null)"; then
+        answer="$(printf '%s\n' "$raw" | tr -d '\r' | python3 -I -c "$quiet_program" "$quiet_span" "$quiet_floor_mib" "$quiet_newest_kill" "$quiet_covered")"
+        status=$?
+        { IFS= read -r note; IFS= read -r newest; IFS= read -r covered; } <<< "$answer"
+        quiet_note="${note:-the device gave no answer}"
+        [ -z "$newest" ] || quiet_newest_kill="$newest"
+        [ -z "$covered" ] || quiet_covered="$covered"
+    else
+        status=1
+        [ -n "$quiet_note" ] || quiet_note="the device gave no answer"
+    fi
     [ "$status" -ne 0 ] || return 0
     [ $(((quiet_looks - 1) % 10)) -ne 0 ] || say "waiting for the device to be quiet: $quiet_note"
     return 1
