@@ -1566,25 +1566,9 @@ fn approval_table() -> kr_protocol::gateway::DeclarativeTable {
     table
 }
 
-/// Opens the gateway this host's approvals arrive on, and offers one interpreted approval.
-///
-/// The host set up by `register` is the rich half. This is the native half: the qualified table,
-/// the authenticated connection, the transport that would carry an answer out, and one request a
-/// decoder has given meaning to.
-fn offer_approval<U: UpstreamDispatch + 'static>(
-    host: &Host,
-    upstream: Arc<U>,
-) -> kr_protocol::ids::PendingResourceId {
-    offer_approval_until(host, upstream, None)
-}
-
-/// The same, for a request whose upstream stops waiting for an answer at `deadline`, where it has
-/// one.
-fn offer_approval_until<U: UpstreamDispatch + 'static>(
-    host: &Host,
-    upstream: Arc<U>,
-    deadline: Option<TimestampMs>,
-) -> kr_protocol::ids::PendingResourceId {
+/// Gives the session's binding the grant and the trust to give meaning to the approvals the
+/// upstream asks, and records the evidence that this installation answers them.
+fn trust_approval_interpreter(host: &Host) {
     let broker = host.service.broker();
     broker
         .bind_descriptor(
@@ -1607,7 +1591,13 @@ fn offer_approval_until<U: UpstreamDispatch + 'static>(
                 ]
                 .into_iter()
                 .collect(),
-                schema_versions: ["kr-approval/1".to_owned()].into_iter().collect(),
+                // What a component proposes, and what the connector's own table gives.
+                schema_versions: [
+                    "kr-approval/1".to_owned(),
+                    kr_worker::broker::connectors::DECISION_SCHEMA.to_owned(),
+                ]
+                .into_iter()
+                .collect(),
                 max_decisions: kr_protocol::scalars::U64::new(4),
                 may_encode_response: true,
                 granted_at: TimestampMs::new(1),
@@ -1621,6 +1611,29 @@ fn offer_approval_until<U: UpstreamDispatch + 'static>(
         CapabilityRevision::new(1),
         kr_protocol::broker::InstanceCapabilityState::QualifiedAvailable,
     );
+}
+
+/// Opens the gateway this host's approvals arrive on, and offers one interpreted approval.
+///
+/// The host set up by `register` is the rich half. This is the native half: the qualified table,
+/// the authenticated connection, the transport that would carry an answer out, and one request a
+/// decoder has given meaning to.
+fn offer_approval<U: UpstreamDispatch + 'static>(
+    host: &Host,
+    upstream: Arc<U>,
+) -> kr_protocol::ids::PendingResourceId {
+    offer_approval_until(host, upstream, None)
+}
+
+/// The same, for a request whose upstream stops waiting for an answer at `deadline`, where it has
+/// one.
+fn offer_approval_until<U: UpstreamDispatch + 'static>(
+    host: &Host,
+    upstream: Arc<U>,
+    deadline: Option<TimestampMs>,
+) -> kr_protocol::ids::PendingResourceId {
+    trust_approval_interpreter(host);
+    let broker = host.service.broker();
     broker
         .pin_table(
             instance(),
@@ -2968,15 +2981,29 @@ async fn real_transport_with(
     host: &Host,
     rich: kr_protocol::gateway::RichMethodTable,
 ) -> RealTransport {
+    let reading = kr_worker::broker::reading::Reading::spelling(&rich);
+    real_transport_over(host, upstream_table(), rich, reading).await
+}
+
+/// Opens the connection and binds its transport to the session's instance, as the program's own
+/// gateway socket does: the connection carries the answers to its own requests, and the instance's
+/// operations. The tables are the ones pinned, and `reading` is what the core reads out of the
+/// stream and how it answers.
+async fn real_transport_over(
+    host: &Host,
+    table: kr_protocol::gateway::DeclarativeTable,
+    rich: kr_protocol::gateway::RichMethodTable,
+    reading: kr_worker::broker::reading::Reading,
+) -> RealTransport {
     let broker = host.service.broker();
     broker
-        .pin_table(instance(), installed(), upstream_table(), rich.clone())
+        .pin_table(instance(), installed(), table, rich)
         .expect("the installed tables are pinned");
     broker
         .pin_reading(
             instance(),
             &PluginId::new("kalareach.codex").expect("valid"),
-            kr_worker::broker::reading::Reading::spelling(&rich),
+            reading,
         )
         .expect("what the connector spells is pinned");
     broker
@@ -3000,8 +3027,13 @@ async fn real_transport_with(
         "agent-user",
     );
     let driving = tokio::spawn(writes);
+    let carrying = owner.dispatch().expect("it carries operations");
+    broker.bind_connection_dispatch(
+        kr_protocol::ids::GatewayConnectionId::new(1),
+        Arc::clone(&carrying) as Arc<dyn UpstreamDispatch>,
+    );
     broker
-        .bind_dispatch(instance(), owner.dispatch().expect("it carries operations"))
+        .bind_dispatch(instance(), carrying)
         .expect("the transport is bound");
 
     // An upstream that reads everything and answers nothing.
@@ -3381,6 +3413,177 @@ async fn kr_req_09_05_a_reply_after_the_workers_own_deadline_still_settles_the_r
         .await
         .expect("the reply is carried");
     until_receipt(&mut client, unknown.action_id, ReceiptState::Applied).await;
+}
+
+/// KR-REQ-12.09: a prompt the upstream answers over the program's own gateway connection ends with
+/// a typed result. The word is the transport's, taken from the answer the real connection carried:
+/// it is in the result the caller is given, and in the result the applied receipt keeps and a retry
+/// is answered with. It is no channel mark, so the journal stores none: that column is a channel's
+/// alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_12_09_a_prompt_the_upstream_answers_ends_with_a_typed_result() {
+    let host = host().await;
+    register(&host, None);
+    let transport = real_transport(&host).await;
+    // Neither wait ends before the reply the case sends, whatever the machine's load.
+    transport
+        .owner
+        .set_acknowledgement_deadline(std::time::Duration::from_secs(3_600));
+    host.service
+        .set_upstream_deadline_for_tests(LIVENESS_DEADLINE);
+    let mut client = cli(&host).await;
+    let mutation = prompt_mutation(&client, &host, 31);
+    let action_id = mutation.action_id;
+    let mut retry = prompt_mutation(&client, &host, 32);
+    retry.action_id = action_id;
+
+    write_mutation(&mut client, mutation).await;
+    let id = transport.identifier_of(1).await;
+    transport
+        .says(&format!(r#"{{"id":{id},"result":{{}}}}"#))
+        .await
+        .expect("the reply is carried");
+    let Outcome::Ok(answered) = outcome_of(&mut client).await else {
+        panic!("a prompt the upstream answered in time is applied");
+    };
+    let result: kr_protocol::agent::AgentMutationResult = answered
+        .to_typed()
+        .expect("the result is the one a mutation has");
+    assert_eq!(
+        result.provenance,
+        kr_protocol::broker::ActionProvenance::UpstreamTypedRpc,
+        "a result of the typed connection says it came by a typed request"
+    );
+    assert_eq!(
+        result.upstream_request_id.as_ref().map(ToString::to_string),
+        Some(id),
+        "and it names the identifier the prompt was sent under"
+    );
+    assert_eq!(
+        receipt(&mut client, action_id).await.state,
+        ReceiptState::Applied
+    );
+
+    // The receipt keeps the result, so a retry is answered with the same word.
+    let Outcome::Ok(kept) = send(&mut client, retry).await else {
+        panic!("a retry of an applied prompt is answered with its result");
+    };
+    let kept: kr_protocol::agent::AgentMutationResult =
+        kept.to_typed().expect("the kept result is a mutation's");
+    assert_eq!(
+        kept.provenance,
+        kr_protocol::broker::ActionProvenance::UpstreamTypedRpc,
+        "the receipt keeps the word the result had"
+    );
+    assert_eq!(
+        stored_provenance(&host, action_id),
+        None,
+        "a typed result is no channel's mark, and the journal stores none"
+    );
+}
+
+/// KR-REQ-12.09: an approval the upstream asks over the program's own gateway connection, and a
+/// person answers, is answered over the same connection and ends with a typed result. The request
+/// arrives through the connection's owner and is given its meaning by the connector's table; the
+/// answer is the frame the upstream reads, and the word is in the result the caller is given and in
+/// the one the applied receipt keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_12_09_an_approval_answered_over_the_connection_ends_with_a_typed_result() {
+    let host = host().await;
+    register(&host, None);
+    trust_approval_interpreter(&host);
+    let method =
+        kr_protocol::ids::UpstreamMethod::new("session/request_permission").expect("valid");
+    let reading = kr_worker::broker::reading::Reading {
+        answers: Some(kr_worker::broker::reading::AnswerShape {
+            methods: [method].into_iter().collect(),
+            result_member: "option_id".to_owned(),
+            values: [("allow".to_owned(), "allow".to_owned())]
+                .into_iter()
+                .collect(),
+            offered: vec![kr_protocol::broker::OfferedDecision {
+                option_id: "allow".to_owned(),
+                label: "Allow".to_owned(),
+            }],
+        }),
+        ..Default::default()
+    };
+    let transport = real_transport_over(&host, approval_table(), upstream_rich(), reading).await;
+
+    // The upstream asks, and the connection's own table gives the request its meaning.
+    let carried = transport
+        .says(r#"{"id":21,"method":"session/request_permission"}"#)
+        .await
+        .expect("the request is carried");
+    let kr_worker::broker::Carried::UpstreamRequest {
+        resource_id: Some(resource_id),
+        ..
+    } = carried
+    else {
+        panic!("the request is recorded as one that expects an answer: {carried:?}");
+    };
+    host.service
+        .set_upstream_deadline_for_tests(LIVENESS_DEADLINE);
+    let mut client = cli(&host).await;
+    let mutation = approval_mutation(&client, &host, 51, resource_id);
+    let action_id = mutation.action_id;
+    let mut retry = approval_mutation(&client, &host, 52, resource_id);
+    retry.action_id = action_id;
+
+    let outcome = send(&mut client, mutation).await;
+    let Outcome::Ok(answered) = outcome else {
+        panic!("an answer the connection carried is applied: {outcome:?}");
+    };
+    let result: kr_protocol::agent::AgentApprovalRespondResult = answered
+        .to_typed()
+        .expect("the result is the one an approval has");
+    assert_eq!(
+        result.mutation.provenance,
+        kr_protocol::broker::ActionProvenance::UpstreamTypedRpc,
+        "an answer the connection carried is a typed result"
+    );
+    assert_eq!(
+        result.state,
+        kr_protocol::gateway::PendingState::Resolved,
+        "the request is resolved by the answer"
+    );
+
+    // The upstream read the answer, under the identifier it asked with.
+    let id = transport.identifier_of(1).await;
+    assert_eq!(id, "21", "the answer carries the identifier of the request");
+    let line = transport
+        .read
+        .lock()
+        .expect("the record is not poisoned")
+        .lines()
+        .next()
+        .map(str::to_owned)
+        .expect("the upstream read a frame");
+    let frame: serde_json::Value = serde_json::from_str(&line).expect("a frame");
+    assert_eq!(
+        frame["result"]["option_id"], "allow",
+        "the answer names the decision: {line}"
+    );
+    assert!(
+        frame.get("method").is_none(),
+        "an answer is not a request: {line}"
+    );
+    assert_eq!(
+        receipt(&mut client, action_id).await.state,
+        ReceiptState::Applied
+    );
+
+    // The receipt keeps the result, so a retry is answered with the same word.
+    let Outcome::Ok(kept) = send(&mut client, retry).await else {
+        panic!("a retry of an applied answer is answered with its result");
+    };
+    let kept: kr_protocol::agent::AgentApprovalRespondResult =
+        kept.to_typed().expect("the kept result is an approval's");
+    assert_eq!(
+        kept.mutation.provenance,
+        kr_protocol::broker::ActionProvenance::UpstreamTypedRpc,
+        "the receipt keeps the word the result had"
+    );
 }
 
 /// KR-REQ-09.05: the reply that comes after the deadline to an action of a package settles its
