@@ -149,6 +149,18 @@ impl Controller {
                 .unwrap_or_default()
                 .to_owned(),
         );
+        // A broker the document names and the closed route leaves unreached says why, in place of
+        // saying that no voice service is configured.
+        let module =
+            match self.route_closed_for(self.started.declared.voice.broker_origin().is_some()) {
+                Some(closed) => module.with_closed_because(format!(
+                    "this host's voice service is not reached, {}, so it starts no call until it \
+                     starts again with a setting it can use. The agent already running in the \
+                     session still works.",
+                    closed.tail()
+                )),
+                None => module,
+            };
         let clocked = Arc::downgrade(self);
         let module = Arc::new(module.with_clock(crate::voice::Clock::new(move || {
             clocked
