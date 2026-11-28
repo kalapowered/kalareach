@@ -194,7 +194,7 @@ impl Call {
             },
             approval: None,
             turn_id: None,
-            destination: None,
+            prompt: None,
         }
     }
 

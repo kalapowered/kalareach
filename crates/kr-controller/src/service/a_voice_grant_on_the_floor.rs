@@ -914,7 +914,7 @@ async fn an_effect_is_checked_against_the_grant_on_the_floor() {
         },
         approval: None,
         turn_id: None,
-        destination: None,
+        prompt: None,
     };
     controller
         .voice_authority_now(&proposal, session_id)

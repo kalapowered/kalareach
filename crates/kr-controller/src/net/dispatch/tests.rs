@@ -373,7 +373,7 @@ async fn no_frame_a_worker_receives_carries_a_voice_right() {
             },
             approval: None,
             turn_id: None,
-            destination: None,
+            prompt: None,
         };
         let performed = controller
             .voice_perform(method, &proposal, &unbounded())
@@ -616,7 +616,7 @@ async fn receipt_of_a_voice_read<Prepared: std::future::Future<Output = ()>>(
         },
         approval: None,
         turn_id: None,
-        destination: None,
+        prompt: None,
     };
     let receipt = controller
         .voice_perform(Method::SessionRead, &proposal, &unbounded())
