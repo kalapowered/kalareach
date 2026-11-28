@@ -491,4 +491,91 @@ mod tests {
         };
         assert!(second_turn(here, THREAD, first, &page(reviews(), vec![untrusted], 2)).is_err());
     }
+
+    /// Each of the first end's checks refuses a page that every other check accepts.
+    #[test]
+    fn a_first_end_that_breaks_one_check_alone_fails_the_check_of_part_14_35a() {
+        let here = session(1);
+        let items = || vec![item(here, 3)];
+        let reviews = [
+            // not outstanding, though nobody acknowledged it
+            ReviewState {
+                outstanding: false,
+                ..review(here, THREAD, 7, None)
+            },
+            // outstanding at version 0
+            review(here, THREAD, 0, None),
+            // outstanding, though a version was acknowledged
+            ReviewState {
+                outstanding: true,
+                ..review(here, THREAD, 7, Some(7))
+            },
+        ];
+        for one in reviews {
+            assert!(first_turn(here, THREAD, &page(vec![one], items(), 1)).is_err());
+        }
+        let open = vec![review(here, THREAD, 7, None)];
+        let done = vec![acknowledged_item(here, 3)];
+        assert!(first_turn(here, THREAD, &page(open, done, 1)).is_err());
+    }
+
+    /// Each of the acknowledgement's checks on the review refuses a page that every other check
+    /// accepts.
+    #[test]
+    fn an_acknowledgement_that_breaks_one_check_alone_fails_the_check_of_part_14_35a() {
+        let here = session(1);
+        let first = Seen {
+            version: 7,
+            revision: 3,
+        };
+        let items = || vec![acknowledged_item(here, 3)];
+        let reviews = [
+            // still outstanding
+            ReviewState {
+                outstanding: true,
+                ..review(here, THREAD, 7, Some(7))
+            },
+            // another version was acknowledged
+            ReviewState {
+                outstanding: false,
+                ..review(here, THREAD, 7, Some(6))
+            },
+            // the review moved to another version
+            ReviewState {
+                outstanding: false,
+                ..review(here, THREAD, 8, Some(7))
+            },
+        ];
+        for one in reviews {
+            assert!(acknowledged(here, THREAD, first, &page(vec![one], items(), 1)).is_err());
+        }
+    }
+
+    /// Each of the second end's checks on the review refuses a page that every other check accepts.
+    #[test]
+    fn a_second_end_that_breaks_one_check_alone_fails_the_check_of_part_14_35a() {
+        let here = session(1);
+        let first = Seen {
+            version: 7,
+            revision: 3,
+        };
+        let items = || vec![item(here, 5)];
+        let reviews = [
+            // outstanding at the first version, not later
+            ReviewState {
+                outstanding: true,
+                ..review(here, THREAD, 7, Some(7))
+            },
+            // later, but not outstanding
+            ReviewState {
+                outstanding: false,
+                ..review(here, THREAD, 9, Some(7))
+            },
+            // later and outstanding, but another version was acknowledged
+            review(here, THREAD, 9, Some(8)),
+        ];
+        for one in reviews {
+            assert!(second_turn(here, THREAD, first, &page(vec![one], items(), 2)).is_err());
+        }
+    }
 }
