@@ -30,7 +30,8 @@ The device's state is a directory, named by the environment variable KR_FAKE_DEV
              `unanswered-after-the-log` counts the queries that failed
   device-time
              the device's clock when the case's own clock (`clock`) reads its first value, as
-             HH:MM:SS (12:00:00 when absent); the device's clock moves with that clock
+             HH:MM:SS on 11-28, or as MM-DD HH:MM:SS (12:00:00 on 11-28 when absent); the device's
+             clock moves with that clock, through midnight and the end of the year
   meminfo    what `/proc/meminfo` holds (a device with 2.3 GiB to spare when absent)
   kills-at-install
              when present, the system logs a low-memory kill at the moment the package is installed
@@ -44,6 +45,12 @@ The device's state is a directory, named by the environment variable KR_FAKE_DEV
   hangs-after-the-first-look
              when present, every look at the device after the first prints the device's clock and
              then never returns (for five minutes, which no run waits for)
+  log-fails-after-the-first-look
+             when present, the read of the whole log (`logcat -d -b all`) fails in every look after
+             the first: it prints nothing and ends with status 1
+  rolling-log
+             a number: the log holds one line, stamped that many seconds before the device's clock
+             at each look, and no kill (a log of a busy device that rolls over as it is written)
   installed-at, started-at
              written by the device: its clock, in seconds since midnight, when the package was
              installed and when the main activity was started
@@ -55,9 +62,11 @@ look at the screen does not keep the frame it checked.
 """
 
 import base64
+import datetime
 import hashlib
 import json
 import os
+import re
 import socketserver
 import struct
 import sys
@@ -104,16 +113,27 @@ def count(name):
     return int(read(name, "0").strip() or 0)
 
 
-def device_seconds():
-    """The device's clock in seconds since midnight: the time the case gave it, moved on by the
-    seconds the case's own clock has moved since its first reading."""
-    hours, minutes, seconds = (int(part) for part in read("device-time", "12:00:00").strip().split(":"))
+def device_moment():
+    """The device's date and time: the one the case gave it, moved on by the seconds the case's own
+    clock has moved since its first reading. The year is a leap year; neither the device's `date`
+    nor a line of its log shows one."""
+    given = read("device-time", "12:00:00").strip()
+    if " " not in given:
+        given = "11-28 " + given
+    start = datetime.datetime.strptime("2024-" + given, "%Y-%m-%d %H:%M:%S")
     moved = int(read("clock", "1000000").strip() or 1000000) - 1000000
-    return (hours * 3600 + minutes * 60 + seconds + moved) % 86400
+    return start + datetime.timedelta(seconds=moved)
 
 
-def clock_text(seconds):
-    return "%02d:%02d:%02d" % (seconds // 3600, seconds % 3600 // 60, seconds % 60)
+def device_seconds():
+    """The device's clock in seconds since midnight."""
+    moment = device_moment()
+    return moment.hour * 3600 + moment.minute * 60 + moment.second
+
+
+def clock_text(moment):
+    """What the device's `date '+%m-%d %T'` prints, and the stamp of a line of its log."""
+    return moment.strftime("%m-%d %H:%M:%S")
 
 
 def note_time(name):
@@ -125,30 +145,47 @@ def log_a_kill():
     """The system's low-memory killer ended a process of Google Play just now."""
     with open(state_file("log"), "a") as log:
         log.write(
-            "11-28 %s.500   200   200 I lowmemorykiller: Kill 'com.google.android.gms' (5460), uid 10147, "
+            "%s.500   200   200 I lowmemorykiller: Kill 'com.google.android.gms' (5460), uid 10147, "
             "oom_score_adj 100 to free 344228kB rss, 0kB swap; reason: min watermark is breached even after kill\n"
-            % clock_text(device_seconds())
+            % clock_text(device_moment())
         )
 
 
 def look(words, out):
-    """One look at the device: the commands of the line the script sends, answered in order. The
-    log is the one the device holds at this look; the oldest line of the main buffer is the first
-    line of that log."""
+    """One look at the device: the line the script sends, run as the shell on the device runs it. Its
+    commands are answered in order, `&&` goes on only after a command that ended with status 0 and
+    `;` always, and the status is the last command's that ran. The log is the one the device holds at
+    this look; the oldest line of the main buffer is the first line of that log."""
     looks = nth_call("look")
+    moment = device_moment()
     log = read("log")
     if os.path.exists(state_file("rolled-log")) and looks > 1:
         log = read("rolled-log")
-    for command in (part.strip() for part in words.split(";")):
-        if command == "date +%T":
-            out.write((clock_text(device_seconds()) + "\n").encode())
+    if os.path.exists(state_file("rolling-log")):
+        stamp = clock_text(moment - datetime.timedelta(seconds=count("rolling-log")))
+        log = "%s.000  1373  1412 W HWUI    : Image decoding logging dropped!\n" % stamp
+    status = 0
+    joint = ";"
+    for command in re.split(r"\s*(&&|;)\s*", words):
+        if command in ("&&", ";"):
+            joint = command
+            continue
+        if joint == "&&" and status != 0:
+            continue
+        status = 0
+        if command in ("date +%T", "date '+%m-%d %T'"):
+            shown = clock_text(moment) if "%m-%d" in command else moment.strftime("%H:%M:%S")
+            out.write((shown + "\n").encode())
             if os.path.exists(state_file("hangs-after-the-first-look")) and looks > 1:
                 out.flush()
                 time.sleep(300)
         elif command == "cat /proc/meminfo":
             out.write(read("meminfo", MEMINFO).encode())
         elif command == "logcat -d -b all":
-            out.write(log.encode())
+            if os.path.exists(state_file("log-fails-after-the-first-look")) and looks > 1:
+                status = 1
+            else:
+                out.write(log.encode())
         elif command == "logcat -d -b main -m 1":
             out.write(b"--------- beginning of main\n")
             lines = log.splitlines()
@@ -158,6 +195,7 @@ def look(words, out):
             out.write((command[len("echo ") :] + "\n").encode())
         else:
             sys.exit(f"adb stand-in: no answer for {command}")
+    return status
 
 
 def ends_at(stage):
@@ -244,8 +282,10 @@ def adb(arguments):
         elif words.startswith("am start"):
             note_time("started-at")
             out.write(b"Status: ok\nActivity: to.kala.reach/.MainActivity\n")
-        elif words.startswith("date +%T"):
-            look(words, out)
+        elif words.startswith("date "):
+            status = look(words, out)
+            out.flush()
+            sys.exit(status)
         elif words.startswith("pidof"):
             if os.path.exists(state_file("log-read")) and os.path.exists(state_file("silent-after-the-log")):
                 after = nth_call("pidof-after-the-log")

@@ -671,7 +671,7 @@ fn a_look_cut_short_by_the_deadline_does_not_replace_the_last_full_look_in_the_n
             ),
             ("hangs-after-the-first-look", ""),
         ],
-        3,
+        10,
         false,
     );
     assert_eq!(run.status, Some(1), "{}", run.output);
@@ -689,4 +689,172 @@ fn a_look_cut_short_by_the_deadline_does_not_replace_the_last_full_look_in_the_n
         "{}",
         run.output
     );
+}
+
+/// A kill of the low-memory killer is written as the log of the device holds it: its own line, with
+/// the process it ended and what that freed.
+const KILL_AT_15_49_55: &str = "11-28 15:49:55.100   200   200 I lowmemorykiller: Kill 'com.google.android.gms' (5460), uid 10147, oom_score_adj 100 to free 344228kB rss, 0kB swap; reason: min watermark is breached even after kill\n";
+
+/// Every command of a look keeps its own failure: a read of the whole log that fails is not a look
+/// even when the read of the oldest line after it works. The first look finds a kill five seconds
+/// old; in every look after it the read of the whole log fails and the oldest line is read. Nothing
+/// then says whether the killer ended a process since, so the wait goes on to the deadline with the
+/// first look's note, and the application is not installed.
+#[test]
+fn a_failed_read_of_the_whole_log_is_not_a_look_even_when_the_oldest_line_is_read() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("log", KILL_AT_15_49_55),
+            ("log-fails-after-the-first-look", ""),
+            ("device-time", "15:50:00"),
+        ],
+        120,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(1),
+        "the script went on after a look whose read of the whole log failed (installed at {} seconds)\n{}",
+        run.count("installed-at"),
+        run.output
+    );
+    assert!(
+        run.output.contains(
+            "gave up waiting for the device to be quiet before the application is installed"
+        ),
+        "{}",
+        run.output
+    );
+    assert!(
+        run.output.contains(
+            "the last look at the device: the last low-memory kill was 4 s ago (com.google.android.gms, 336 MiB)"
+        ),
+        "{}",
+        run.output
+    );
+    assert_eq!(run.count("installed-at"), 0, "{}", run.output);
+}
+
+/// The age of a line of the log is read with its date, and not round a clock of twelve hours: a
+/// device up since the morning, whose log still begins with a line of 06:00:00, is looked at at
+/// 18:00:01. Its log has been observed for twelve hours without a kill, so it is quiet at the first
+/// look.
+#[test]
+fn a_log_that_begins_twelve_hours_back_is_quiet_at_the_first_look() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("device-time", "18:00:01")],
+        120,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the device with a log of twelve hours was not quiet\n{}",
+        run.output
+    );
+    let looked = seconds_at(18, 0, 1);
+    assert_eq!(run.count("installed-at"), looked, "{}", run.output);
+    assert_eq!(run.count("started-at"), looked, "{}", run.output);
+    assert!(
+        run.output.contains("the device is quiet: no low-memory kill in the last 20 s (none in the log), MemAvailable 2343 MiB of 3920 MiB (floor 1536 MiB); the log has been observed for 43201 s"),
+        "{}",
+        run.output
+    );
+}
+
+/// The wait runs through midnight, and through the end of the year: the log's lines carry a month
+/// and a day and no year. The first look, at 23:59:50 on 12-31, finds a kill five seconds old; the
+/// device is quiet when twenty seconds have passed since it, in the new year.
+#[test]
+fn a_wait_that_runs_through_midnight_and_the_new_year_counts_the_span_across_it() {
+    let kill = KILL_AT_15_49_55.replace("11-28 15:49:55.100", "12-31 23:59:45.500");
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("log", kill.as_str()), ("device-time", "12-31 23:59:50")],
+        120,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the wait through midnight did not end\n{}",
+        run.output
+    );
+    let installed = run.count("installed-at");
+    let since_the_kill = (installed + 86400 - seconds_at(23, 59, 45)) % 86400;
+    assert!(
+        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
+        "the application was installed at {installed} seconds after midnight, {since_the_kill} seconds after the kill at 23:59:45.5 on 12-31\n{}",
+        run.output
+    );
+}
+
+/// The looks of a busy device each see a log that began a few seconds before the look: the log of
+/// one look overlaps the log of the look before, so together they cover the time between them. The
+/// log's first line is stamped five seconds before each look and shows no kill; the device is quiet
+/// when the looks have covered the span, fifteen seconds after the first look, and not before.
+#[test]
+fn looks_whose_logs_overlap_cover_the_span_between_them() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("rolling-log", "5"), ("device-time", "15:50:00")],
+        120,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the device whose log rolls over was never quiet\n{}",
+        run.output
+    );
+    assert_eq!(
+        run.count("installed-at"),
+        seconds_at(15, 50, 15),
+        "the first look covers 5 seconds from 15:49:55 and the span is {QUIET_SPAN}\n{}",
+        run.output
+    );
+    assert!(
+        run.output.contains("the log has been observed for 20 s"),
+        "{}",
+        run.output
+    );
+}
+
+/// A look whose main buffer holds no stamped line says nothing of the time before it, and nothing
+/// before it covers it: a device whose log is empty at every look is not quiet at the deadline.
+#[test]
+fn a_log_with_no_line_in_it_is_never_observed_for_the_span() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("log", ""), ("device-time", "15:50:00")],
+        30,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(1),
+        "the application was installed on a device whose log held no line (at {} seconds)\n{}",
+        run.count("installed-at"),
+        run.output
+    );
+    assert!(
+        run.output.contains(
+            "the last look at the device: the log of the device has been observed for 0 s (from "
+        ),
+        "{}",
+        run.output
+    );
+    assert_eq!(run.count("installed-at"), 0, "{}", run.output);
 }
