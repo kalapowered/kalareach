@@ -914,7 +914,13 @@ fn a_channel_whose_metadata_has_expired_gives_no_release() {
     let (host, server) = channel_host(&[&two]);
     publish_channel(&host.scratch("channel"), &[&two], 1, "2020-01-01T00:00:00Z");
     let (output, _) = from_channel(&host, &[]);
-    assert!(words(&output).contains("has expired"), "{}", words(&output));
+    assert!(
+        words(&output).contains("has expired")
+            && words(&output).contains("clock")
+            && words(&output).contains("--archive"),
+        "{}",
+        words(&output)
+    );
     assert!(!output.status.success());
     assert!(!server.asked_for_a_release());
     assert_not_admitted(&host, &two);
@@ -1543,8 +1549,9 @@ fn an_automatic_run_over_a_document_that_cannot_be_used_is_refused() {
     let (output, _) = automatic_run(&host, &host.store.stable(Program::Kr), &archive);
     assert_eq!(output.status.code(), Some(1), "{}", words(&output));
     assert!(
-        words(&output).contains("configuration document cannot be used"),
-        "{}",
+        words(&output).contains("configuration document cannot be used")
+            && words(&output).contains("kr doctor"),
+        "the refusal names the command that shows what is wrong: {}",
         words(&output)
     );
     assert_not_admitted(&host, &two);
@@ -1661,11 +1668,34 @@ fn an_automatic_run_is_refused_where_a_package_manager_installed_the_releases() 
     let (output, _) = from_channel(&host, &["--automatic"]);
     assert_eq!(output.status.code(), Some(1), "{}", words(&output));
     assert!(
-        words(&output).contains("package manager"),
+        words(&output).contains("update kr with that package manager")
+            && words(&output).contains("--policy manual"),
         "{}",
         words(&output)
     );
     assert!(server.requests().is_empty(), "the channel was not read");
+    assert_not_admitted(&host, &two);
+}
+
+/// KR-REQ-26.09: a manual policy is read before the kind of host is, so a run on a host a package
+/// manager keeps does nothing and succeeds there too, and its words name the package manager as
+/// the one that updates the releases, not a command that chooses automatic updates.
+#[cfg(unix)]
+#[test]
+fn a_manual_run_on_a_host_a_package_manager_keeps_says_who_updates_it() {
+    let host = installed();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let archive = packed(&host, &two);
+    std::fs::write(host.store.root().join("installer"), "apt\n").expect("names an installer");
+    let (output, said) = automatic_run(&host, &host.store.stable(Program::Kr), &archive);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    let why = said["skipped"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("update policy is manual")
+            && why.contains("package manager")
+            && !why.contains("--policy automatic"),
+        "{said}"
+    );
     assert_not_admitted(&host, &two);
 }
 
@@ -1683,6 +1713,33 @@ fn the_log_of_automatic_updates_is_emptied_when_it_is_longer_than_a_megabyte() {
     assert_eq!(kept.lines().count(), 1, "only this run's line is left");
     assert!(!kept.contains("earlier"), "nothing of the old log is left");
     assert!(kept.contains(" current "), "{kept}");
+}
+
+/// KR-REQ-26.09: on Windows a link at the log's place is not written through: the file the link
+/// names is left as it was, though the automatic run that the gate refuses there writes its line.
+/// This case is compiled by the Windows lint and has not run, and it ends early where the account
+/// holds no privilege to make a link.
+#[cfg(windows)]
+#[test]
+fn the_log_of_automatic_updates_is_not_written_through_a_link_on_windows() {
+    let host = installed();
+    write_policy(&host, "automatic", Some(SOURCE));
+    let elsewhere = host.scratch("elsewhere.txt");
+    std::fs::write(&elsewhere, "kept\n").expect("a file");
+    let log = host.store.root().join(AUTOMATIC_LOG);
+    if std::os::windows::fs::symlink_file(&elsewhere, &log).is_err() {
+        return;
+    }
+    let output = host.run(
+        &host.store.stable(Program::Kr),
+        &["host", "update", "--automatic"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", words(&output));
+    assert_eq!(
+        std::fs::read_to_string(&elsewhere).expect("the file"),
+        "kept\n",
+        "the file the link names was not written"
+    );
 }
 
 /// `kr host versions` says what the policy is and where the channel is, and names an update the
@@ -1711,6 +1768,19 @@ fn versions_says_the_policy_and_the_unsettled_update() {
         "{}",
         words(&said)
     );
+
+    // A host a package manager keeps refuses an automatic run whatever the document chose, and
+    // says so where the policy is told.
+    let installer = host.store.root().join("installer");
+    std::fs::write(&installer, "apt\n").expect("names an installer");
+    let said = host.run(&host.store.stable(Program::Kr), &["host", "versions"]);
+    assert!(
+        words(&said).contains("updates.policy is automatic")
+            && words(&said).contains("runs no automatic update"),
+        "{}",
+        words(&said)
+    );
+    std::fs::remove_file(&installer).expect("the file goes");
 
     let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
     host.put(&two);

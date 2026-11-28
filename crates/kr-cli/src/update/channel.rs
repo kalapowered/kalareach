@@ -135,7 +135,8 @@ pub fn named(paths: &HostPaths) -> Result<Named> {
     if loaded.fails_closed() {
         return Err(CliError::Other(Shown::said(
             "this host's configuration document cannot be used, so the update channel it names is \
-             not known; kr host update --archive <file> updates this host",
+             not known; kr doctor shows what is wrong with it, and the document is put right by \
+             hand; kr host update --archive <file> updates this host",
         )));
     }
     let Some(source) = loaded
@@ -408,12 +409,14 @@ fn failure(error: &tough::error::Error, proxy_asked: bool) -> Failure {
             ))
         }
         E::ExpiredMetadata { .. } => Failure::Unreachable(Shown::said(
-            "the update channel's metadata has expired, so nothing it lists can be trusted to \
-             be current",
+            "the update channel's metadata has expired, or this host's clock is ahead, so nothing \
+             it lists can be trusted to be current; set this host's clock right, or kr host \
+             update --archive <file> updates this host",
         )),
         E::SystemTimeSteppedBackward { .. } => Failure::Unreachable(Shown::said(
             "this host's clock is behind the last time the update channel was read, so the \
-             channel's expiry cannot be checked",
+             channel's expiry cannot be checked; set this host's clock right, or kr host update \
+             --archive <file> updates this host",
         )),
         E::HashMismatch { .. } => Failure::Refused(Shown::said(
             "the release the update channel served is not the one it signed: its digest differs",

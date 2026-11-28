@@ -535,6 +535,8 @@ pub struct Versions {
     pub releases: Vec<Kept>,
     /// What the host's document chooses for updates, where it can be read.
     pub choice: Option<automatic::Choice>,
+    /// Where this host is one that no automatic update runs on, which the lines say.
+    pub unsupported: Option<automatic::Unsupported>,
     /// The release an update that stopped part way began from, and the one it was to switch to,
     /// where the record still holds one: the next update settles it first.
     pub unsettled: Option<(ReleaseName, ReleaseName)>,
@@ -583,7 +585,10 @@ impl Versions {
             .iter()
             .map(|release| stdout_line!("{}", release.said()))
             .collect();
-        lines.extend(automatic::choice_lines(self.choice.as_ref()));
+        lines.extend(automatic::choice_lines(
+            self.choice.as_ref(),
+            self.unsupported,
+        ));
         if let Some((source, target)) = &self.unsettled {
             lines.push(stdout_line!(
                 "An earlier update from {} to {} is not settled, because it stopped part way. \
@@ -948,7 +953,9 @@ impl Updated {
     #[must_use]
     pub fn lines(&self) -> Vec<Shown> {
         if let Some(why) = &self.skipped {
-            return vec![shown!("the automatic update did nothing: {}", why.clone())];
+            let mut lines = vec![shown!("the automatic update did nothing: {}", why.clone())];
+            lines.extend(self.not_removed.iter().map(NotRemoved::said));
+            return lines;
         }
         if self.checked_only {
             let mut lines = vec![shown!(
@@ -1296,6 +1303,7 @@ pub fn versions(paths: &kr_ipc::paths::HostPaths) -> Result<Versions> {
         releases: kept,
         // A document that cannot be used says nothing of the policy: the lines say so.
         choice: automatic::choice(paths).ok(),
+        unsupported: automatic::unsupported(store).ok().flatten(),
         unsettled: record.update.map(|update| (update.source, update.target)),
     })
 }
@@ -3482,6 +3490,30 @@ mod tests {
             paths: host.environment(environment_id),
             host,
         }
+    }
+
+    /// KR-REQ-26.09: an automatic run that does nothing still says what it could not remove: the
+    /// lines a person reads hold the cleanup failure after the reason, as the document does.
+    #[test]
+    fn a_skipped_run_says_what_it_could_not_remove() {
+        let current = ReleaseName::new("0.1.0+aaaaaaaaaaaa").expect("a release");
+        let updated = Updated {
+            not_removed: vec![NotRemoved {
+                what: Remains::Staging,
+                reason: Shown::said("a file is held"),
+            }],
+            ..Updated::skipped(current, Shown::said("the channel did not answer"))
+        };
+        let lines: Vec<String> = updated.lines().iter().map(ToString::to_string).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].contains("the automatic update did nothing"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("could not be removed") && lines[1].contains("a file is held"),
+            "{lines:?}"
+        );
     }
 
     /// An environment whose daemon started after the first look is held and classed with the

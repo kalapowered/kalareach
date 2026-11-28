@@ -58,7 +58,9 @@ pub fn choice(paths: &HostPaths) -> Result<Choice> {
     if loaded.fails_closed() {
         return Err(CliError::Other(Shown::said(
             "this host's configuration document cannot be used, so whether this host updates \
-             itself is not known; kr host update --archive <file> updates this host",
+             itself is not known; kr doctor shows what is wrong with it, and the document is put \
+             right by hand: no update command mends it; kr host update --archive <file> updates \
+             this host",
         )));
     }
     let updates = loaded.document.as_ref().map(|document| &document.updates);
@@ -72,13 +74,71 @@ pub fn choice(paths: &HostPaths) -> Result<Choice> {
     })
 }
 
-/// What `kr host versions` says of the choice: the words of the policy that is in force.
+/// A kind of host that no automatic update runs on, whatever its document chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// A Windows host: nothing of this release runs an automatic update there.
+    Windows,
+    /// A host whose releases a package manager installed and updates.
+    PackageManager,
+}
+
+/// Says which kind of host this is, where it is one that no automatic update runs on.
+///
+/// # Errors
+///
+/// Returns the reason the record of a package manager could not be read.
+pub fn unsupported(store: &Store) -> Result<Option<Unsupported>> {
+    if cfg!(windows) {
+        return Ok(Some(Unsupported::Windows));
+    }
+    Ok(super::installer(store)?.map(|_| Unsupported::PackageManager))
+}
+
+impl Unsupported {
+    /// What an automatic run on such a host is refused with.
+    fn refusal(self, store: &Store) -> Shown {
+        match self {
+            Self::Windows => Shown::said(
+                "automatic updates are not available on Windows in this release; kr host update \
+                 --archive <file> updates this host",
+            ),
+            Self::PackageManager => shown!(
+                "a package manager installed this host's releases, as {} records, and it updates \
+                 them, so an automatic update of kr would work against it; update kr with that \
+                 package manager, and kr host update --policy manual ends this refusal",
+                Shown::root(&store.root().join("installer"))
+            ),
+        }
+    }
+}
+
+/// What `kr host versions` says of the choice: the words of the policy that is in force, and where
+/// this host is one that no automatic update runs on, that no run happens.
 #[must_use]
-pub fn choice_lines(choice: Option<&Choice>) -> Vec<Line> {
+pub fn choice_lines(choice: Option<&Choice>, unsupported: Option<Unsupported>) -> Vec<Line> {
     match choice {
         None => vec![stdout_line!(
-            "updates.policy is not known: this host's configuration document cannot be used."
+            "updates.policy is not known: this host's configuration document cannot be used; kr \
+             doctor shows why."
         )],
+        Some(Choice {
+            policy: UpdatePolicy::Automatic,
+            source: Some(source),
+        }) if unsupported.is_some() => vec![match unsupported {
+            Some(Unsupported::Windows) => stdout_line!(
+                "updates.policy is automatic and names {}, but this host runs no automatic \
+                 update, because automatic updates are not available on Windows in this release; \
+                 kr host update --policy manual takes the choice back.",
+                Asked::text(Request::Updates, source)
+            ),
+            _ => stdout_line!(
+                "updates.policy is automatic and names {}, but this host runs no automatic \
+                 update, because a package manager installed its releases and updates them; kr \
+                 host update --policy manual takes the choice back.",
+                Asked::text(Request::Updates, source)
+            ),
+        }],
         Some(Choice {
             policy: UpdatePolicy::Automatic,
             source: Some(source),
@@ -104,6 +164,9 @@ pub fn choice_lines(choice: Option<&Choice>) -> Vec<Line> {
 /// Reads this host's policy, before an automatic run does anything else. A policy of `automatic`
 /// with no source is a document that cannot be used, so it is a refusal and not a closed gate.
 ///
+/// A manual policy is read before the kind of host is: it ends the run with exit 0 on every host,
+/// and only the words that say what to do instead depend on the kind.
+///
 /// # Errors
 ///
 /// Returns a refusal when the document cannot be used, so that the policy is not known, and where
@@ -111,23 +174,27 @@ pub fn choice_lines(choice: Option<&Choice>) -> Vec<Line> {
 /// keeps: neither is updated by itself.
 pub fn gate(paths: &HostPaths, store: &Store) -> Result<Gate> {
     let choice = choice(paths)?;
+    let here = unsupported(store);
     if choice.policy != UpdatePolicy::Automatic {
-        return Ok(Gate::Closed(Shown::said(
-            "this host's update policy is manual, so this automatic update did nothing; kr host \
-             update --policy automatic --source <address> chooses automatic updates",
-        )));
+        return Ok(Gate::Closed(Shown::said(match here {
+            Ok(Some(Unsupported::Windows)) => {
+                "this host's update policy is manual, so this automatic update did nothing; \
+                 automatic updates are not available on Windows in this release, and kr host \
+                 update --archive <file> updates this host"
+            }
+            Ok(Some(Unsupported::PackageManager)) => {
+                "this host's update policy is manual, so this automatic update did nothing; a \
+                 package manager installed this host's releases and updates them, so update kr \
+                 with that package manager"
+            }
+            _ => {
+                "this host's update policy is manual, so this automatic update did nothing; kr \
+                 host update --policy automatic --source <address> chooses automatic updates"
+            }
+        })));
     }
-    if cfg!(windows) {
-        return Err(CliError::Other(Shown::said(
-            "automatic updates are not available on Windows in this release; kr host update \
-             --archive <file> updates this host",
-        )));
-    }
-    if super::installer(store)?.is_some() {
-        return Err(CliError::Other(Shown::said(
-            "a package manager installed this host's releases and updates them, so an automatic \
-             update of kr would work against it",
-        )));
+    if let Some(kind) = here? {
+        return Err(CliError::Other(kind.refusal(store)));
     }
     Ok(Gate::Open)
 }
@@ -194,6 +261,13 @@ fn append(store: &Store, line: &str) -> std::io::Result<()> {
         options
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened as itself and never as what it names, and
+        // the check below that the file is a file then refuses it.
+        options.custom_flags(0x0020_0000);
     }
     let mut file = options.open(store.root().join(LOG_FILE))?;
     let about = file.metadata()?;
