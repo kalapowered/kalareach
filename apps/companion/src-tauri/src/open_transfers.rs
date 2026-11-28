@@ -460,7 +460,8 @@ struct Live {
     placing: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     /// A forget or a replaced pairing took the upload: set under the gate before the sender is
     /// stopped, never cleared, kept in memory only. The send's own end then removes neither the
-    /// entry nor the copy, which the barrier's work settles.
+    /// entry nor the copy, which the barrier's work settles; and when that work did not end the
+    /// upload, the barrier's resolution ends it and starts no sender for it.
     kept: AtomicBool,
     phase: Mutex<Phase>,
     /// The reservation was kept as asked for: whatever the answer, a new plan may not ask again.
@@ -2869,10 +2870,13 @@ impl Desk {
     ///
     /// An upload that carries `copy_gone` (its send failed before any start, so no start takes it)
     /// and whose cancel is not owed is ended, neither started nor paused; the mark does not say that
-    /// no content remains. So is an upload that a barrier resolves and whose copy is not there
-    /// ([`Self::lacks_its_copy`]): a cleanup that kept the pair made the send's own end remove
-    /// nothing and set no mark, and the folder is what says the copy never came. One whose cancel is
-    /// owed takes the path below.
+    /// no content remains. So is an upload that a forget or a replaced pairing kept (`kept`) when
+    /// its barrier resolves it, which it does only when the barrier's work did not end it: the
+    /// cleanup took the upload for good, and no sender is started for it on the connection of the
+    /// host that was forgotten or replaced, whatever the upload keeps its content in. The send's own
+    /// end sets no mark under `kept`, so the mark of the cleanup is what says so. So is an upload
+    /// that a barrier resolves and that keeps a copy that is not there ([`Self::lacks_its_copy`]):
+    /// the folder says it. One whose cancel is owed takes the path below.
     ///
     /// An upload that nothing owes is started on the newest connection of its account when that is
     /// newer than every connection `used` names. An upload whose cancel is owed, or one that a reach
@@ -2909,12 +2913,13 @@ impl Desk {
         let seen = live.reached.load(Ordering::Acquire);
         let owed =
             registry.cancelled.contains(&live.key) || live.cancel_asked.load(Ordering::Acquire);
-        // An upload that carries `copy_gone`, or that a barrier resolves and whose copy is not
-        // there, is never started, because its send failed before any start: with no cancel owed
-        // it ends here, and is neither paused for a later start nor started. With a cancel owed it
-        // takes the path below.
+        // An upload that carries `copy_gone`, that a forget or a replaced pairing kept, or that a
+        // barrier resolves and whose copy is not there, is never started: its send failed before
+        // any start, or its cleanup took it for good. With no cancel owed it ends here, and is
+        // neither paused for a later start nor started. With a cancel owed it takes the path below.
         if (live.copy_gone.load(Ordering::Acquire)
-            || (generation.is_none() && self.lacks_its_copy(live)))
+            || (generation.is_none()
+                && (live.kept.load(Ordering::Acquire) || self.lacks_its_copy(live))))
             && !owed
         {
             Self::end_under(&mut registry, live, Outcome::Cancelled);
@@ -2947,17 +2952,17 @@ impl Desk {
         }
     }
 
-    /// Whether `live` keeps its content in a copy that is not there. It is read from the folder, under
-    /// the gate, as the sender's own end reads and removes files there (`end_removing_as`,
-    /// `Registry::drop_admitted`), and not from `copy_gone`, which a send that a cleanup kept the pair
-    /// of does not set. The caller is a barrier that holds the key's turn, and the task that places
-    /// the copy is over: a copy that was not placed by now does not come.
+    /// Whether `live` keeps its content in a copy, and the copy or its entry is not in the folder. It
+    /// is read from the folder, under the gate, as the sender's own end reads and removes files there
+    /// (`end_removing_as`, `Registry::drop_admitted`). The caller is a barrier that holds the key's
+    /// turn, and the task that places the copy is over: a copy that was not placed by now does not
+    /// come, and `copy_pending` needs no answer of its own, because a send whose copy was not placed
+    /// ended through `drop_admitted`, which removed what it wrote and set `copy_gone` or, under a
+    /// forget or a replaced pairing, left the upload to its `kept` mark. What this answers beyond
+    /// those is an upload whose files a person or another program removed while it was held.
     fn lacks_its_copy(&self, live: &Arc<Live>) -> bool {
         if live.file().source != Source::Copy {
             return false;
-        }
-        if live.copy_pending.load(Ordering::Acquire) {
-            return true;
         }
         let Ok(store) = self.store() else {
             return false;
