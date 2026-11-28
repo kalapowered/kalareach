@@ -439,7 +439,7 @@ for record in document.get("records", []):
         print(",".join(record.get("invalidation", [])))
         break
 ' "$run_root/evidence/checks.json" desktop.screen_capture)"
-    require "$invalidation" "binary_identity,os_permission,desktop_generation,worker_profile" \
+    require "$invalidation" "binary_identity,desktop_generation,worker_profile" \
       "the record says what re-runs it, and a timer is not among them"
     require "$(read_capability "$run_root/evidence/checks.json" desktop.input_injection state \
       "$checks_path")" "not_tested" \
