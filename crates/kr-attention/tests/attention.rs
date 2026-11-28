@@ -2199,23 +2199,38 @@ fn a_turn_that_ends_twice_shows_two_numbers_that_carry_no_distance_and_only_two_
             .get()
     };
 
+    // The versions the turn ends at are chosen from the host's own secret, which every store
+    // draws for itself: the first is the one whose number is the lowest of a hundred, and the
+    // second the first later one whose number is higher. Whatever the secret is, the first number
+    // is then lower than the second, so that an ordered compare would take it once the turn has
+    // ended again.
+    let first = (1..=100_u64)
+        .min_by_key(|version| token(&attention, *version))
+        .expect("a hundred versions");
+    let second = (first + 1..first + 1_000)
+        .find(|version| token(&attention, *version) > token(&attention, first))
+        .expect("a version whose number is higher than the lowest of a hundred");
+    let third = second + 9;
+
     attention
-        .apply(&turn_ended(1, 200, 12), reading(0))
+        .apply(&turn_ended(1, 200, first), reading(0))
         .expect("the store records the decision");
-    assert_eq!(shown_current(&attention), token(&attention, 12));
-    assert_ne!(shown_current(&attention), 12);
+    assert_eq!(shown_current(&attention), token(&attention, first));
+    assert_ne!(shown_current(&attention), first);
     attention
-        .apply(&turn_ended(2, 300, 31), reading(0))
+        .apply(&turn_ended(2, 300, second), reading(0))
         .expect("the store records the decision");
-    let current = token(&attention, 31);
+    let current = token(&attention, second);
     assert_eq!(shown_current(&attention), current);
 
-    let older: Vec<u64> = (1..31).map(|version| token(&attention, version)).collect();
+    let older: Vec<u64> = (1..second)
+        .map(|version| token(&attention, version))
+        .collect();
     assert!(
-        older.iter().any(|stale| *stale < current),
+        token(&attention, first) < current && older.contains(&token(&attention, first)),
         "the stale numbers include one that an ordered compare would take"
     );
-    for stale in older.into_iter().chain([12, 31, current + 1]) {
+    for stale in older.into_iter().chain([first, second, current + 1]) {
         let refused = attention
             .acknowledge_review(&phone, &device, &subject, stale, reading(1_000))
             .expect_err("a number that is not the current one is refused");
@@ -2236,10 +2251,10 @@ fn a_turn_that_ends_twice_shows_two_numbers_that_carry_no_distance_and_only_two_
         .acknowledge_review(&phone, &device, &subject, current, reading(1_000))
         .expect("the current number");
     attention
-        .apply(&turn_ended(3, 400, 40), reading(0))
+        .apply(&turn_ended(3, 400, third), reading(0))
         .expect("the store records the decision");
-    let acknowledged = token(&attention, 31);
-    let newest = token(&attention, 40);
+    let acknowledged = token(&attention, second);
+    let newest = token(&attention, third);
     assert_eq!(shown_current(&attention), newest);
     attention
         .acknowledge_review(&phone, &device, &subject, acknowledged, reading(2_000))
@@ -2253,7 +2268,7 @@ fn a_turn_that_ends_twice_shows_two_numbers_that_carry_no_distance_and_only_two_
         Nullable::some(U64::new(acknowledged))
     );
     assert!(state.outstanding, "the newest version is still unread");
-    let before_two_back = token(&attention, 12);
+    let before_two_back = token(&attention, first);
     let refused = attention
         .acknowledge_review(&phone, &device, &subject, before_two_back, reading(3_000))
         .expect_err("the first number is neither the current one nor the acknowledged one");
