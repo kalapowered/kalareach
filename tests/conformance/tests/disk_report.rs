@@ -537,6 +537,10 @@ fn a_refused_evidence_directory_is_said_once_in_end_mode_and_the_log_is_kept_in_
         1,
         "{printed}"
     );
+    assert!(
+        !printed.contains("is not set"),
+        "the closing report says that the variable is not set, where the run named it: {printed}"
+    );
     assert_eq!(
         kept_by_the_reader(&state.path().join("tmp")).len(),
         1,
