@@ -3354,6 +3354,8 @@ export interface KalaReachProtocol {
   session_description_setup?: DescriptionSetup
   session_detach_params?: SessionDetachParams
   session_detach_result?: SessionDetachResult
+  session_external_start_params?: SessionExternalStartParams
+  session_external_start_result?: SessionExternalStartResult
   session_list_params?: SessionListParams
   session_list_result?: SessionListResult
   session_open_params?: SessionOpenParams
@@ -9036,7 +9038,7 @@ export interface ClosureRecord {
    */
   session_id: string
   /**
-   * Resources known to survive, such as an explicitly brokered desktop resource.
+   * Resources known to survive, such as a program its owner started outside the session's job.
    */
   surviving: SurvivingResource[]
   /**
@@ -9047,11 +9049,11 @@ export interface ClosureRecord {
 /**
  * A resource the session did not take with it.
  *
- * Most entries are resources that outlive a session by design, such as a brokered desktop
- * resource. An entry is also how a host says it *could not establish* that something ended: a
- * closure written without a confirmed death names the session's own worker here rather than
- * among the processes it terminated, because the host did not terminate it and cannot say it
- * stopped.
+ * Most entries are resources that outlive a session by design, such as a program its owner
+ * started outside the session's job. An entry is also how a host says it *could not establish*
+ * that something ended: a closure written without a confirmed death names the session's own
+ * worker here rather than among the processes it terminated, because the host did not terminate
+ * it and cannot say it stopped.
  */
 export interface SurvivingResource {
   /**
@@ -19945,6 +19947,7 @@ export interface MethodEntry {
     | 'session.create'
     | 'session.read'
     | 'session.processes'
+    | 'session.external.start'
     | 'session.open'
     | 'session.close'
     | 'session.describe'
@@ -29158,6 +29161,7 @@ export interface ServiceRequestPayload {
     | 'session.create'
     | 'session.read'
     | 'session.processes'
+    | 'session.external.start'
     | 'session.open'
     | 'session.close'
     | 'session.describe'
@@ -29956,6 +29960,63 @@ export interface GeometryState5 {
   owner: AttachmentId | null
 }
 /**
+ * Parameters of `session.external.start`.
+ */
+export interface SessionExternalStartParams {
+  /**
+   * Its arguments, at most [`MAX_EXTERNAL_ARGUMENTS`], each at most
+   * [`MAX_EXTERNAL_ARGUMENT_BYTES`] bytes. They are not recorded.
+   */
+  arguments: string[]
+  /**
+   * The absolute path of the program, at most [`MAX_EXTERNAL_PROGRAM_BYTES`] bytes.
+   */
+  program: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * The result of `session.external.start`.
+ */
+export interface SessionExternalStartResult {
+  /**
+   * The base name of its executable, at most [`MAX_EXTERNAL_NAME_BYTES`] bytes.
+   */
+  name: string
+  process: ProcessStartIdentity8
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * A process and the kernel's record of when it started.
+ *
+ * Every ownership check compares both fields. A process identifier alone can be reused by an
+ * unrelated program within milliseconds of the original exiting, so the host never terminates,
+ * adopts or trusts a process on its identifier alone.
+ */
+export interface ProcessStartIdentity8 {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  pid: string
+  /**
+   * Where the start value came from.
+   */
+  source:
+    | 'linux_proc_stat'
+    | 'macos_proc_bsd_info'
+    | 'windows_process_creation_time'
+    | 'windows_process_start_seconds'
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  start_value: string
+}
+/**
  * Parameters of `session.list`.
  */
 export interface SessionListParams {
@@ -30007,7 +30068,7 @@ export interface SessionProcess {
    * gives. Null for every other row.
    */
   parent: ProcessStartIdentity4 | null
-  process: ProcessStartIdentity8
+  process: ProcessStartIdentity9
   /**
    * What it is to the session.
    */
@@ -30024,7 +30085,7 @@ export interface SessionProcess {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity8 {
+export interface ProcessStartIdentity9 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -33473,7 +33534,7 @@ export interface WorkerDescriptor {
    * One installed OS, distribution or container environment and OS user.
    */
   environment_id: string
-  process_start_identity: ProcessStartIdentity9
+  process_start_identity: ProcessStartIdentity10
   protocol_version: ProtocolVersion8
   /**
    * A UTC timestamp in milliseconds, as a decimal string in JSON.
@@ -33520,7 +33581,7 @@ export interface BootIdentity9 {
  * unrelated program within milliseconds of the original exiting, so the host never terminates,
  * adopts or trusts a process on its identifier alone.
  */
-export interface ProcessStartIdentity9 {
+export interface ProcessStartIdentity10 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */

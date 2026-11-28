@@ -8990,7 +8990,7 @@
           "description": "The session that closed."
         },
         "surviving": {
-          "description": "Resources known to survive, such as an explicitly brokered desktop resource.",
+          "description": "Resources known to survive, such as a program its owner started outside the session's job.",
           "items": {
             "$ref": "#/$defs/SurvivingResource"
           },
@@ -23611,6 +23611,11 @@
         {
           "const": "session.processes",
           "description": "Read the processes one session's worker had recorded, each checked against the operating system now: the process and its start, its role in the session, whether it is running, ended or unknown, and for a running one its parent as an identity and the base name of its executable. The list is labelled recorded: it is what the worker last wrote, not a live enumeration, and a process that started and ended between two of the worker's observations is not in it. The answer is the local owner's and holds no argument, environment, working directory or executable path.",
+          "type": "string"
+        },
+        {
+          "const": "session.external.start",
+          "description": "Start a program outside the session's job, for the local owner at this machine, outside every session. The session's worker creates it in no job of its own, with the null device for its standard streams and none of the worker's own `KR_` variables, and records it as an external resource: closing the session does not end it, and the closure lists it as a surviving resource of the kind `external` while it runs. The answer names the process and its start. A worker that is not bound to the desktop, or that runs where no job holds the session, refuses it as unsupported; a caller inside the session is refused, whatever it says it is.",
           "type": "string"
         },
         {
@@ -38343,6 +38348,57 @@
         }
       ]
     },
+    "SessionExternalStartParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `session.external.start`.",
+      "properties": {
+        "arguments": {
+          "description": "Its arguments, at most [`MAX_EXTERNAL_ARGUMENTS`], each at most\n[`MAX_EXTERNAL_ARGUMENT_BYTES`] bytes. They are not recorded.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "program": {
+          "description": "The absolute path of the program, at most [`MAX_EXTERNAL_PROGRAM_BYTES`] bytes.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session whose worker starts the program."
+        }
+      },
+      "required": [
+        "session_id",
+        "program",
+        "arguments"
+      ],
+      "type": "object"
+    },
+    "SessionExternalStartResult": {
+      "additionalProperties": false,
+      "description": "The result of `session.external.start`.",
+      "properties": {
+        "name": {
+          "description": "The base name of its executable, at most [`MAX_EXTERNAL_NAME_BYTES`] bytes.",
+          "type": "string"
+        },
+        "process": {
+          "$ref": "#/$defs/ProcessStartIdentity",
+          "description": "The process that was started and the start the kernel recorded for it. It is the only way\nthe person is told which process to end, since the closure's detail is shown withheld."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session_id",
+        "process",
+        "name"
+      ],
+      "type": "object"
+    },
     "SessionId": {
       "description": "One KalaReach terminal session.",
       "format": "uuid",
@@ -40123,7 +40179,7 @@
     },
     "SurvivingResource": {
       "additionalProperties": false,
-      "description": "A resource the session did not take with it.\n\nMost entries are resources that outlive a session by design, such as a brokered desktop\nresource. An entry is also how a host says it *could not establish* that something ended: a\nclosure written without a confirmed death names the session's own worker here rather than\namong the processes it terminated, because the host did not terminate it and cannot say it\nstopped.",
+      "description": "A resource the session did not take with it.\n\nMost entries are resources that outlive a session by design, such as a program its owner\nstarted outside the session's job. An entry is also how a host says it *could not establish*\nthat something ended: a closure written without a confirmed death names the session's own\nworker here rather than among the processes it terminated, because the host did not terminate\nit and cannot say it stopped.",
       "properties": {
         "detail": {
           "description": "A description for the user.",
@@ -46948,6 +47004,12 @@
     },
     "session_detach_result": {
       "$ref": "#/$defs/SessionDetachResult"
+    },
+    "session_external_start_params": {
+      "$ref": "#/$defs/SessionExternalStartParams"
+    },
+    "session_external_start_result": {
+      "$ref": "#/$defs/SessionExternalStartResult"
     },
     "session_list_params": {
       "$ref": "#/$defs/SessionListParams"

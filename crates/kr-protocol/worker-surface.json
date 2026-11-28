@@ -211,6 +211,11 @@
       "result": "SessionDetachResult"
     },
     {
+      "name": "session.external.start",
+      "params": "SessionExternalStartParams",
+      "result": "SessionExternalStartResult"
+    },
+    {
       "name": "session.read",
       "params": "SessionReadParams",
       "result": "SessionReadResult"
@@ -313,6 +318,8 @@
     "SessionCloseResult",
     "SessionDetachParams",
     "SessionDetachResult",
+    "SessionExternalStartParams",
+    "SessionExternalStartResult",
     "SessionReadParams",
     "SessionReadResult",
     "SessionScreenPreviewParams",
