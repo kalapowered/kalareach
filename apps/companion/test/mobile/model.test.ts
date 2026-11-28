@@ -35,8 +35,8 @@ import {
   rowKey
 } from '../../src/mobile/model/accessory'
 import {
-  HANDED_FILE_LIMIT,
   HOST_FILE_LIMIT,
+  handedLimit,
   admit,
   attributesFor,
   cameraOffer,
@@ -431,35 +431,44 @@ describe('camera, library and file input (KR-REQ-13.17)', () => {
     expect(attributesFor('files').accept).toBe('*/*')
   })
 
-  it('admits a picked file up to the hand-over bound, whatever its size within it', () => {
-    for (const byteLen of [0, 1, 22 * 1024 * 1024, HANDED_FILE_LIMIT]) {
+  it.each(['ios', 'android'] as const)('admits a picked file up to the hand-over bound of %s, whatever its size within it', (surface) => {
+    for (const byteLen of [0, 1, 22 * 1024 * 1024, handedLimit(surface)]) {
       expect(
-        admit({ name: 'photo.jpg', mediaType: 'image/jpeg', byteLen, source: 'camera' }),
+        admit({ name: 'photo.jpg', mediaType: 'image/jpeg', byteLen, source: 'camera' }, surface),
         `${byteLen} bytes`
       ).toEqual({ admitted: true })
     }
   })
 
-  it('states the bounds as 64 MiB for the phone and 2 GiB for the host', () => {
-    expect(HANDED_FILE_LIMIT).toBe(64 * 1024 * 1024)
+  it('states the bounds: 64 MiB for an iPhone, less for an Android phone, 2 GiB for the host', () => {
+    expect(handedLimit('ios')).toBe(64 * 1024 * 1024)
+    expect(handedLimit('desktop')).toBe(64 * 1024 * 1024)
+    expect(handedLimit('android')).toBeLessThan(64 * 1024 * 1024)
     expect(HOST_FILE_LIMIT).toBe(2 * 1024 * 1024 * 1024)
   })
 
-  it('refuses a larger file by name and size, in the approved words, rather than failing on the wire', () => {
-    for (const byteLen of [HANDED_FILE_LIMIT + 1, 22 * 1024 * 1024 * 10, HOST_FILE_LIMIT + 1]) {
-      const admission = admit({
-        name: 'clip.mov',
-        mediaType: 'video/quicktime',
-        byteLen,
-        source: 'library'
-      })
+  it.each(['ios', 'android'] as const)('refuses a larger file by its name, its size and the bound of %s, with what to do', (surface) => {
+    const limit = describeBytes(handedLimit(surface)).replace('.0 ', ' ')
+    for (const byteLen of [handedLimit(surface) + 1, 22 * 1024 * 1024 * 10, HOST_FILE_LIMIT + 1]) {
+      const admission = admit({ name: 'clip.mov', mediaType: 'video/quicktime', byteLen, source: 'library' }, surface)
       expect(admission.admitted, `${byteLen} bytes`).toBe(false)
       if (admission.admitted) return
-      expect(admission).toEqual({
-        admitted: false,
-        reason: `clip.mov is ${describeBytes(byteLen)}. This phone sends a picked file of at most 64 MB (a host takes up to 2 GB). Choose a smaller file.`
-      })
+      expect(admission.reason).toContain('clip.mov')
+      expect(admission.reason).toContain(`at most ${limit}`)
+      expect(admission.reason).toContain('Choose a smaller file.')
+      // The host's own limit is no help to a person who holds the file on a phone.
+      expect(admission.reason).not.toMatch(/host/)
     }
+  })
+
+  it('says a file one byte over the bound is larger than it, whatever the size rounds to', () => {
+    const over = handedLimit('android') + 1
+    const admission = admit({ name: 'a.mov', mediaType: 'video/quicktime', byteLen: over, source: 'files' }, 'android')
+    expect(admission.admitted).toBe(false)
+    if (admission.admitted) return
+    const shown = /is ([0-9.]+) MB/.exec(admission.reason)?.[1]
+    const limit = /at most ([0-9]+) MB/.exec(admission.reason)?.[1]
+    expect(Number(shown)).toBeGreaterThan(Number(limit))
   })
 
   it('describes a size the way a person reads one', () => {

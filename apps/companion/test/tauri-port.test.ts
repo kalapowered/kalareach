@@ -222,6 +222,29 @@ describe('the desktop port and the published methods', () => {
     ])
   })
 
+  it('hands a file over as its base64 text where the file is text, with the same headers', async () => {
+    await tauriPort().attachmentUploadBytes(
+      { name: 'pic.png', base64: 'AQID', byteLen: 3 },
+      { sessionId: SESSION },
+      'key-1',
+      'mark-1'
+    )
+    expect(shell.invoked).toEqual([
+      {
+        command: 'attachment_upload_bytes',
+        args: 'AQID',
+        options: {
+          headers: {
+            'kr-file-name': 'pic.png',
+            'kr-subject': JSON.stringify({ sessionId: SESSION }),
+            'kr-transfer-key': 'key-1',
+            'kr-mark': 'mark-1'
+          }
+        }
+      }
+    ])
+  })
+
   it('reads the inbox and the numbers under the key native code answered with, and fails a superseded read with the page’s own code and no data', async () => {
     const port = tauriPort()
     const key = { host: { kind: 'paired', reference: 'studio' }, epoch: 3, link: 2 }

@@ -92,6 +92,18 @@ export const NO_ROOM =
 /** The file changed while it was being sent. */
 export const FILE_CHANGED = 'This file changed while it was being sent: choose it again to send it.'
 
+/**
+ * A file the page handed over is larger than native code takes, written in `transfers.rs`: a phone
+ * says the bound, and the desktop adds that a larger file can be dropped on the window.
+ */
+const HANDED_TOO_LARGE = /^a pasted or picked file is at most (\d+) MiB(; drop a larger one on the window)?$/
+
+/**
+ * A file that arrived in a form native code does not read as a file: its text is not base64, or the
+ * body is not text or bytes. Written in `commands.rs`.
+ */
+export const HANDED_NOT_READ = 'the picked file did not arrive whole: choose it again'
+
 /** The sentence a person reads: the application's words with their first letter capital, and no other change. */
 export function sentence(words: string): string {
   const first = words.charAt(0)
@@ -107,6 +119,7 @@ export type RefusalKind =
   | 'no-right'
   | 'no-room'
   | 'file-changed'
+  | 'too-large'
   | 'other'
 
 /** A refusal, with the words a person reads for it. */
@@ -123,6 +136,7 @@ const APPLICATION_WORDS: readonly (readonly [string, RefusalKind])[] = [
   [NO_DRAFT, 'gone'],
   // The application refuses these as it refuses a missing right, so its code cannot tell them apart:
   // each is shown in its own words and not as a right the device lacks.
+  [HANDED_NOT_READ, 'other'],
   [CANNOT_RESUME, 'other'],
   [KEY_IN_USE, 'other'],
   [NEWER_DRAFT, 'other'],
@@ -153,6 +167,18 @@ export function refusalOf(failure: unknown): Refusal {
   const words = failureWords(failure)
   for (const [known, kind] of APPLICATION_WORDS) {
     if (words === known) return { kind, words: sentence(known) }
+  }
+  // Native code's bound on a handed file is a size, not a full host: waiting cannot make the file smaller.
+  const bound = HANDED_TOO_LARGE.exec(words)
+  if (bound !== null) {
+    const megabytes = `${bound[1] ?? ''} MB`
+    return {
+      kind: 'too-large',
+      words:
+        bound[2] === undefined
+          ? `This phone sends a picked file of at most ${megabytes}. Choose a smaller file.`
+          : `A pasted file is at most ${megabytes}. Drop a larger file on the window.`
+    }
   }
   const code = isHostError(failure) ? failureCode(failure) : null
   switch (code) {

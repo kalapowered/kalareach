@@ -15,7 +15,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
-import { HANDED_FILE_LIMIT } from '../../src/mobile/model/media'
+import { handedLimit } from '../../src/mobile/model/media'
 import type { AccountView } from '../../src/model/account'
 import * as words from '../../src/model/transfer-words'
 import { technicalWordText } from '../technical-word-text'
@@ -53,12 +53,15 @@ if (typeof File.prototype.arrayBuffer !== 'function') {
   }
 }
 
-async function open(rights: readonly ActionRight[] = RIGHTS): Promise<{ controls: FakeHostControls; person: ReturnType<typeof userEvent.setup>; port: ReturnType<typeof fakeHost>['port'] }> {
+async function open(
+  rights: readonly ActionRight[] = RIGHTS,
+  surface: 'ios' | 'android' = 'ios'
+): Promise<{ controls: FakeHostControls; person: ReturnType<typeof userEvent.setup>; port: ReturnType<typeof fakeHost>['port'] }> {
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights })
   render(
     <AppProvider port={port} uploadPollMs={10}>
-      <MobileApp surface="ios" storage={null} />
+      <MobileApp surface={surface} storage={null} />
     </AppProvider>
   )
   const person = userEvent.setup({ applyAccept: false })
@@ -251,14 +254,62 @@ describe('a file picked on a phone paired with a host', () => {
   it('refuses a file over the hand-over bound by its name and size, and starts nothing', async () => {
     const { controls, person } = await open()
     const big = new File([new Uint8Array(1)], 'film.mov', { type: 'video/quicktime' })
-    Object.defineProperty(big, 'size', { value: HANDED_FILE_LIMIT + 1 })
+    Object.defineProperty(big, 'size', { value: handedLimit('ios') + 1 })
     await person.upload(filesInput(), big)
     expect(
       await screen.findByText(
-        'film.mov is 64.0 MB. This phone sends a picked file of at most 64 MB (a host takes up to 2 GB). Choose a smaller file.'
+        'film.mov is 64.1 MB. This phone sends a picked file of at most 64 MB. Choose a smaller file.'
       )
     ).toBeInTheDocument()
     expect(controls.pairedUploads.started).toHaveLength(0)
+  })
+
+  it('refuses a file over an Android phone’s bound by its words, and sends the others as base64 text', async () => {
+    const { controls, person, port } = await open(RIGHTS, 'android')
+    const sent = vi.spyOn(port, 'attachmentUploadBytes')
+    const big = new File([new Uint8Array(1)], 'film.mov', { type: 'video/quicktime' })
+    Object.defineProperty(big, 'size', { value: handedLimit('android') + 1 })
+    await person.upload(filesInput(), big)
+    expect(await screen.findByText(/^film\.mov is [0-9.]+ MB\. This phone sends a picked file of at most [0-9]+ MB\./)).toBeInTheDocument()
+    expect(controls.pairedUploads.started).toHaveLength(0)
+    await pick(person, 'small.txt', 5)
+    await started(controls)
+    expect(sent.mock.calls[0]?.[0]).toMatchObject({ name: 'small.txt', byteLen: 5 })
+    expect(sent.mock.calls[0]?.[0]).toHaveProperty('base64')
+  })
+
+  it('hands native code one file at a time: the next says it waits, and is read when its turn comes', async () => {
+    const { controls, person } = await open()
+    await person.upload(filesInput(), [
+      new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
+      new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
+    ])
+    const first = await started(controls)
+    expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+    expect(controls.pairedUploads.started).toHaveLength(1)
+    act(() => {
+      controls.pairedUploads.finish(first)
+    })
+    await started(controls, 2)
+    expect(controls.pairedUploads.started[1]).toMatchObject({ name: 'two.pdf' })
+  })
+
+  it('does not read a file the person cancelled while it waited for the one before it', async () => {
+    const { controls, person } = await open()
+    await person.upload(filesInput(), [
+      new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
+      new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
+    ])
+    const first = await started(controls)
+    await person.click(screen.getByRole('button', { name: 'Cancel sending two.pdf' }))
+    await waitFor(() => {
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Cancelled.')
+    })
+    act(() => {
+      controls.pairedUploads.finish(first)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(controls.pairedUploads.started).toHaveLength(1)
   })
 
   it('keeps the finished upload when the draft refuses it, and adds it again on request', async () => {

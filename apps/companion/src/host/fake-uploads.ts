@@ -18,6 +18,7 @@ import type {
   Settled,
   UploadCancelled
 } from './port'
+import { handedLength } from './port'
 
 /** What a failure carries across the boundary: data, not an `Error`. */
 export interface ScriptedFailure {
@@ -95,14 +96,14 @@ export class FakeUploads {
       this.#refuseNext = null
       this.#throw(failure)
     }
-    this.started.push({ key, name: file.name, byteLen: file.bytes.length, sessionId })
+    this.started.push({ key, name: file.name, byteLen: handedLength(file), sessionId })
     const handle = this.#make(file)
     this.#handles.set(handle.transfer_id, handle)
     return new Promise((resolve, reject) => {
       this.#live.set(key, {
         key,
         name: file.name,
-        byteLen: file.bytes.length,
+        byteLen: handedLength(file),
         sessionId,
         handle,
         state: 'sending',

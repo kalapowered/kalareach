@@ -325,6 +325,49 @@ async fn kr_req_13_12_a_handed_file_over_one_chunk_reaches_a_handle_on_a_paired_
     adopted.stop().await;
 }
 
+/// KR-REQ-13.17: an Android phone hands a file over as base64 text, since its web view gives a
+/// scheme handler no raw body. The text reaches the handle the raw bytes of the same file reach,
+/// and the handle is bound to the draft with the bind the page composes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_13_17_a_file_handed_as_base64_text_reaches_the_same_handle_and_is_bound() {
+    use base64::Engine as _;
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let companion = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    let bytes = pattern(1_000);
+    let text = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let key = kr_ipc::new_uuid().to_string();
+    let other = kr_ipc::new_uuid().to_string();
+
+    let from_text = companion
+        .call_text(
+            "attachment_upload_bytes",
+            &text,
+            &[("kr-file-name", "text.bin"), ("kr-transfer-key", &key)],
+        )
+        .expect("the text reaches a handle");
+    let from_bytes = companion
+        .call_bytes(
+            "attachment_upload_bytes",
+            bytes.clone(),
+            &[("kr-file-name", "bytes.bin"), ("kr-transfer-key", &other)],
+        )
+        .expect("the bytes reach a handle");
+    assert_eq!(
+        from_text["byte_len"],
+        bytes.len().to_string(),
+        "{from_text}"
+    );
+    assert_eq!(
+        from_text["content_digest"], from_bytes["content_digest"],
+        "the same bytes, whole"
+    );
+    let bound = bind(companion, session, &from_text).expect("the page's bind is accepted");
+    assert_eq!(bound["value"]["revision"], "2", "{bound}");
+    adopted.stop().await;
+}
+
 /// KR-REQ-13.12: a file dropped on the window goes the same way, from its path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_dropped_file_reaches_a_handle_on_a_paired_host() {

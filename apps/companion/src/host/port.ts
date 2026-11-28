@@ -1960,10 +1960,27 @@ export interface KeptRef {
 /** The largest file the page may hand native code as bytes, as native code bounds it. */
 export const MAX_HANDED_BYTES = 64 * 1024 * 1024
 
-/** A file the platform gave the page: the name it came with, and its bytes. */
-export interface HandedFile {
-  readonly name: string
-  readonly bytes: Uint8Array
+/**
+ * The largest file the page may hand native code on Android, as native code bounds it there: a call
+ * on Android carries its body as text in the web view's own string and the bridge's copies of it, so
+ * the bound is half of the largest file an Android emulator carried whole, 96 MiB (a file of 128 MiB
+ * ended the application), so that a phone with less memory keeps a margin (`MAX_HANDED_BYTES` in
+ * `transfers.rs`).
+ */
+export const MAX_HANDED_BYTES_ANDROID = 48 * 1024 * 1024
+
+/**
+ * A file the platform gave the page: the name it came with, its size, and its content, as bytes or,
+ * on Android, as base64 text. The framework's Android bridge cannot carry a raw body: it would send
+ * the bytes as a JSON array of numbers, which native code does not take.
+ */
+export type HandedFile =
+  | { readonly name: string; readonly bytes: Uint8Array }
+  | { readonly name: string; readonly base64: string; readonly byteLen: number }
+
+/** The size of a handed file in bytes, whichever form its content is in. */
+export function handedLength(file: HandedFile): number {
+  return 'bytes' in file ? file.bytes.length : file.byteLen
 }
 
 /**

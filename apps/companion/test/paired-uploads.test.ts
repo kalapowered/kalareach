@@ -10,11 +10,15 @@ import { fakeHost } from '../src/host/fake'
 import type { OpenUpload, UploadCancelled } from '../src/host/port'
 import { PairedUploads, boundIdsOf, canCancel, lineOf, type Phase } from '../src/model/paired-uploads'
 import * as words from '../src/model/transfer-words'
+import { MAX_HANDED_BYTES, MAX_HANDED_BYTES_ANDROID } from '../src/host/port'
+import commands from '../src-tauri/src/commands.rs?raw'
+import transfers from '../src-tauri/src/transfers.rs?raw'
 import openTransfers from '../src-tauri/src/open_transfers.rs?raw'
 import pairedDrafts from '../src-tauri/src/paired_drafts.rs?raw'
 import organisation from '../../../crates/kr-client/src/organisation.rs?raw'
 
 const RUST: Readonly<Record<string, string>> = {
+  'commands.rs': commands,
   'open_transfers.rs': openTransfers,
   'paired_drafts.rs': pairedDrafts
 }
@@ -51,9 +55,17 @@ describe("the application's sentences are the ones the page recognises and shows
     ['paired_drafts.rs', 'NEWER_DRAFT', words.NEWER_DRAFT],
     ['paired_drafts.rs', 'CREATE_PENDING', words.CREATE_PENDING],
     ['paired_drafts.rs', 'DISCARD_PENDING', words.DISCARD_PENDING],
-    ['paired_drafts.rs', 'UPDATE_THE_HOST', words.UPDATE_THE_HOST_TO_END_A_DRAFT]
+    ['paired_drafts.rs', 'UPDATE_THE_HOST', words.UPDATE_THE_HOST_TO_END_A_DRAFT],
+    ['commands.rs', 'HANDED_NOT_READ', words.HANDED_NOT_READ]
   ])('%s %s', (file, name, constant) => {
     expect(constant).toBe(rustConstant(file, name))
+  })
+
+  it('holds the page’s bounds on a handed file to the application’s, on Android and elsewhere', () => {
+    const bound = (name: string) =>
+      Number(new RegExp(`pub const ${name}: usize = (\\d+) \\* 1024 \\* 1024;`).exec(transfers)?.[1] ?? 'none') * 1024 * 1024
+    expect(MAX_HANDED_BYTES).toBe(bound('MAX_HANDED_BYTES_DEFAULT'))
+    expect(MAX_HANDED_BYTES_ANDROID).toBe(bound('MAX_HANDED_BYTES_ANDROID'))
   })
 
   it('holds the sign-in sentence to the words kr-client says for a stopped lease', () => {
@@ -93,7 +105,19 @@ describe('what each refusal means to the person, and the words it is shown in', 
     [host('STORAGE_UNAVAILABLE', 'the store is full'), 'no-room', words.NO_ROOM],
     [host('ATTACHMENT_INTEGRITY', 'the file changed or could not be read while it was being sent'), 'file-changed', words.FILE_CHANGED],
     [host('SOURCE_CHANGED', 'the source changed'), 'file-changed', words.FILE_CHANGED],
-    [host('RATE_LIMITED', 'slow down'), 'other', 'Slow down']
+    [host('RATE_LIMITED', 'slow down'), 'other', 'Slow down'],
+    // A file over native code's bound is a size: the host's room does not change it.
+    [
+      host('QUOTA_EXCEEDED', 'a pasted or picked file is at most 48 MiB'),
+      'too-large',
+      'This phone sends a picked file of at most 48 MB. Choose a smaller file.'
+    ],
+    [
+      host('QUOTA_EXCEEDED', 'a pasted or picked file is at most 64 MiB; drop a larger one on the window'),
+      'too-large',
+      'A pasted file is at most 64 MB. Drop a larger file on the window.'
+    ],
+    [host('INVALID_ARGUMENT', words.HANDED_NOT_READ), 'other', words.sentence(words.HANDED_NOT_READ)]
   ])('%j is %s', (failure, kind, shown) => {
     expect(words.refusalOf(failure)).toEqual({ kind, words: shown })
   })

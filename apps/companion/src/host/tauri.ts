@@ -24,6 +24,7 @@ import type {
 import type {
   ApprovedLink,
   AttachmentHandle,
+  HandedFile,
   CameraAccess,
   ChosenFile,
   HeldFile,
@@ -218,6 +219,14 @@ function rejected(raw: unknown): unknown {
   return typeof native === 'object' && native !== null && typeof native.code === 'string' && typeof native.message === 'string'
     ? receivedFailure(raw as NativeFailure)
     : raw
+}
+
+/**
+ * What a handed file is as the call's body: its bytes, or its base64 text. The framework's argument
+ * type does not name a text body; it is what native code reads as `InvokeBody::Json(String)`.
+ */
+function handedBody(file: HandedFile): InvokeArgs {
+  return 'base64' in file ? (file.base64 as unknown as InvokeArgs) : file.bytes
 }
 
 /** One `invoke` of one named command, with its rejection turned into the page's failure. */
@@ -481,9 +490,11 @@ export function tauriPort(): HostPort {
         sessionId: subject.sessionId ?? null,
         mark
       }),
-    // The bytes are the call's raw body; the name and the subject travel as its two headers.
+    // The bytes are the call's raw body; the name and the subject travel as its two headers. On
+    // Android the web view gives a scheme handler no request body, so the framework sends the call
+    // as JSON text and the page hands the file over as base64 text, which is the whole body.
     attachmentUploadBytes: (file, subject, transferKey, mark) =>
-      invoking<AttachmentHandle>('attachment_upload_bytes', file.bytes, {
+      invoking<AttachmentHandle>('attachment_upload_bytes', handedBody(file), {
         headers: {
           'kr-file-name': encodeURIComponent(file.name),
           'kr-subject': JSON.stringify(subject),

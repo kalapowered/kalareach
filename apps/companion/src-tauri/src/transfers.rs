@@ -36,12 +36,26 @@ use crate::open_transfers::{Desk, Keeping, Paired, Request};
 /// open and hash before it has asked the host for anything at all.
 pub const MAX_DROPPED_BYTES: u64 = 512 * 1024 * 1024;
 
-/// The largest file the page may hand over as bytes, pasted onto the window or picked on a phone.
+/// The largest file the page may hand over as bytes, pasted onto the window or picked on an iPhone.
 ///
 /// The bytes cross the page's own channel to this process in one piece, so they are held here in
 /// full before the first chunk goes; a dropped file, which this process reads from its path in
 /// chunks, may be larger.
-pub const MAX_HANDED_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_HANDED_BYTES_DEFAULT: usize = 64 * 1024 * 1024;
+
+/// The largest file the page may hand over on an Android phone, whose web view carries the file as
+/// base64 text: the text is held in the web view, in the bridge and here, beside the decoded bytes
+/// and the copies this process makes of them. The bound is half of the largest file an Android
+/// emulator carried whole, 96 MiB (a file of 128 MiB ended the application), so that a phone with
+/// less memory keeps a margin.
+pub const MAX_HANDED_BYTES_ANDROID: usize = 48 * 1024 * 1024;
+
+/// The largest file the page may hand over on this system.
+pub const MAX_HANDED_BYTES: usize = if cfg!(target_os = "android") {
+    MAX_HANDED_BYTES_ANDROID
+} else {
+    MAX_HANDED_BYTES_DEFAULT
+};
 
 /// The most bytes of a handed file's name that are kept.
 const MAX_NAME_BYTES: usize = 255;

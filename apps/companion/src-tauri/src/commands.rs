@@ -3456,23 +3456,80 @@ pub const HANDED_MARK_HEADER: &str = "kr-mark";
 /// The header the subject of a handed file's upload comes in, as the JSON a subject takes.
 pub const HANDED_SUBJECT_HEADER: &str = "kr-subject";
 
+/// What a file that did not arrive whole is refused with: the body is neither bytes nor text, or
+/// the text is not base64. The page recognises it by these words.
+pub const HANDED_NOT_READ: &str = "the picked file did not arrive whole: choose it again";
+
+/// The body of a handed file, its size told and bounded and its content not yet read.
+///
+/// The framework's Android bridge carries a call's body as JSON text, because the web view gives a
+/// scheme handler no request body, so a phone there hands a file over as base64 text, and every
+/// other surface hands it over as the call's raw bytes. The size is bounded before anything is
+/// decoded or copied, since text and its decode are two copies of the file on top of the web
+/// view's own.
+enum Handed<'a> {
+    Raw(&'a [u8]),
+    Text(&'a str),
+}
+
+impl<'a> Handed<'a> {
+    /// Reads what the body is, and refuses it past `bound` bytes of file.
+    fn of(body: &'a tauri::ipc::InvokeBody, bound: usize) -> Result<Self> {
+        let too_large =
+            || CommandError::too_large(crate::transfers::too_large_to_hand(cfg!(mobile)));
+        match body {
+            tauri::ipc::InvokeBody::Raw(bytes) if bytes.len() <= bound => Ok(Self::Raw(bytes)),
+            tauri::ipc::InvokeBody::Raw(_) => Err(too_large()),
+            tauri::ipc::InvokeBody::Json(Value::String(text)) => {
+                // The longest text a file within the bound encodes to, and then the size the text
+                // says it decodes to: a file one byte over a bound has the length of one at it.
+                if text.len() > bound.div_ceil(3) * 4 {
+                    return Err(too_large());
+                }
+                if text.len() % 4 != 0 {
+                    return Err(CommandError::invalid(HANDED_NOT_READ));
+                }
+                let padding = text
+                    .bytes()
+                    .rev()
+                    .take(2)
+                    .take_while(|byte| *byte == b'=')
+                    .count();
+                if text.len() / 4 * 3 - padding > bound {
+                    return Err(too_large());
+                }
+                Ok(Self::Text(text))
+            }
+            tauri::ipc::InvokeBody::Json(_) => Err(CommandError::invalid(HANDED_NOT_READ)),
+        }
+    }
+
+    /// The file's bytes: the raw body as it is, or the text decoded.
+    fn bytes(self) -> Result<std::borrow::Cow<'a, [u8]>> {
+        use base64::Engine as _;
+        match self {
+            Self::Raw(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
+            Self::Text(text) => base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map(std::borrow::Cow::Owned)
+                .map_err(|_| CommandError::invalid(HANDED_NOT_READ)),
+        }
+    }
+}
+
 /// Sends one file the page handed over as bytes, pasted onto the window or picked on a phone, and
 /// answers with the verified attachment handle.
 ///
 /// The platform gave the file to the page rather than a path to this process, so the page hands
-/// over the bytes, raw, as the call's body; the file's name and what the upload is about come in
-/// two headers. The bytes go through the same upload a dropped file does, bounded by
-/// [`crate::transfers::MAX_HANDED_BYTES`].
+/// over the bytes, raw, as the call's body, or on Android as base64 text (see [`Handed`]); the
+/// file's name and what the upload is about come in two headers. The bytes go through the same
+/// upload a dropped file does, bounded by [`crate::transfers::MAX_HANDED_BYTES`].
 #[tauri::command]
 pub async fn attachment_upload_bytes(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Value> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err(CommandError::invalid(
-            "a pasted or picked file is handed over as raw bytes",
-        ));
-    };
+    let handed = Handed::of(request.body(), crate::transfers::MAX_HANDED_BYTES)?;
     let name = match request.headers().get(HANDED_NAME_HEADER) {
         None => String::new(),
         Some(value) => percent_decoded(
@@ -3521,7 +3578,9 @@ pub async fn attachment_upload_bytes(
     } else {
         (None, None)
     };
-    let file = crate::transfers::HandedFile::new(bytes.clone(), &name)?;
+    // Only now is a text body decoded: the entry's checks above cost no copy of the file.
+    let bytes = handed.bytes()?;
+    let file = crate::transfers::HandedFile::new(bytes.to_vec(), &name)?;
     let session_id = match subject.session_id.as_deref() {
         None => None,
         Some(value) => Some(
@@ -3539,7 +3598,7 @@ pub async fn attachment_upload_bytes(
             target,
             session_id,
             file,
-            bytes.clone(),
+            bytes.into_owned(),
         )
         .await?;
         return encode(&handle);
@@ -5513,6 +5572,120 @@ mod tests {
                 "{command} answers a shape its method does not take"
             );
         }
+    }
+
+    /// The bytes a body hands over within `bound`, as the command reads them.
+    fn handed_bytes(
+        body: &tauri::ipc::InvokeBody,
+        bound: usize,
+    ) -> Result<std::borrow::Cow<'_, [u8]>> {
+        Handed::of(body, bound)?.bytes()
+    }
+
+    /// KR-REQ-13.17: a file handed over as base64 text, which is how an Android phone hands one over,
+    /// is bounded by the text's length before it is decoded and by the length it decodes to before
+    /// a copy is made. A body that is neither bytes nor text, and text that is not base64, are
+    /// refused as a file that did not arrive whole.
+    #[test]
+    fn a_file_handed_as_text_is_bounded_before_it_is_decoded_and_read_only_as_base64() {
+        use tauri::ipc::InvokeBody;
+        let text = |value: &str| InvokeBody::Json(serde_json::Value::String(value.to_owned()));
+        let code = |body: &InvokeBody, bound: usize| {
+            handed_bytes(body, bound).err().map(|error| error.code)
+        };
+        // Five bytes are "AQIDBAU=" and six bytes are "AQIDBAUG": one length, two sizes.
+        assert_eq!(
+            handed_bytes(&text("AQIDBAU="), 5)
+                .expect("five bytes")
+                .to_vec(),
+            [1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            handed_bytes(&text("AQIDBA=="), 4)
+                .expect("four bytes")
+                .to_vec(),
+            [1, 2, 3, 4],
+            "two padding characters take two bytes off"
+        );
+        assert_eq!(
+            code(&text("AQIDBAUG"), 5),
+            Some(kr_protocol::error::ErrorCode::QuotaExceeded),
+            "one byte over the bound has the length of one at it"
+        );
+        assert_eq!(
+            handed_bytes(&text(""), 5).expect("an empty file").len(),
+            0,
+            "an empty file is no failure"
+        );
+        // Text longer than any file within the bound encodes to is refused unread.
+        for length in [100, 101] {
+            assert_eq!(
+                code(&text(&"!".repeat(length)), 5),
+                Some(kr_protocol::error::ErrorCode::QuotaExceeded),
+                "its size is told before its characters are looked at, at {length} characters"
+            );
+        }
+        for refused in [
+            text("AQIDBAU"),
+            text("AQ$DBAU="),
+            text("AQIDB==="),
+            InvokeBody::Json(serde_json::json!([1, 2, 3])),
+            InvokeBody::Json(serde_json::json!({ "bytes": "AQID" })),
+            InvokeBody::Json(serde_json::Value::Null),
+        ] {
+            assert_eq!(
+                code(&refused, 5),
+                Some(kr_protocol::error::ErrorCode::InvalidArgument),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(
+            handed_bytes(&InvokeBody::Raw(vec![0; 6]), 5)
+                .err()
+                .map(|error| error.code),
+            Some(kr_protocol::error::ErrorCode::QuotaExceeded),
+            "raw bytes are bounded as well"
+        );
+        assert_eq!(
+            handed_bytes(&InvokeBody::Raw(vec![9; 5]), 5)
+                .expect("five bytes")
+                .to_vec(),
+            [9; 5]
+        );
+    }
+
+    /// KR-REQ-13.17: the text body reaches the upload as the raw one does, with its headers read.
+    #[test]
+    fn a_file_handed_as_text_reaches_the_upload_with_its_headers() {
+        let (_app, window) = page_with(tauri::generate_handler![attachment_upload_bytes]);
+        let call = |body: tauri::ipc::InvokeBody| {
+            let mut map = tauri::http::HeaderMap::new();
+            map.insert(
+                HANDED_SUBJECT_HEADER,
+                "{\"sessionId\":\"44444444-4444-4444-8444-444444444444\"}"
+                    .parse()
+                    .expect("header text"),
+            );
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "attachment_upload_bytes".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: BUNDLE.parse().expect("the bundle's address"),
+                    body,
+                    headers: map,
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .err()
+            .map(|error| error["code"].as_str().unwrap_or_default().to_owned())
+        };
+        let text = tauri::ipc::InvokeBody::Json(serde_json::Value::String("AQID".to_owned()));
+        // Everything read, the next step needs a host this test does not run.
+        assert_eq!(call(text).as_deref(), Some("HOST_NOT_CONFIGURED"));
+        let bad = tauri::ipc::InvokeBody::Json(serde_json::Value::String("not base64!".to_owned()));
+        assert_eq!(call(bad).as_deref(), Some("INVALID_ARGUMENT"));
     }
 
     /// KR-REQ-13.16: a file the page hands over as bytes is read from the call's raw body with its

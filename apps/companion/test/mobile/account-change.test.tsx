@@ -158,6 +158,7 @@ describe('a card the device kept for an earlier sign-in', () => {
       () =>
         usePairedFiles({
           active: true,
+          surface: 'ios',
           sessionId: SESSION,
           draft,
           nameSession: () => Promise.resolve({ sessionId: SESSION, sessionEpoch: '1' }),
@@ -190,6 +191,7 @@ describe('a card the device kept for an earlier sign-in', () => {
       () =>
         usePairedFiles({
           active: true,
+          surface: 'ios',
           sessionId: SESSION,
           draft,
           nameSession: () => Promise.resolve({ sessionId: SESSION, sessionEpoch: '1' }),
@@ -431,6 +433,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
         app.uploads = useApp().uploads
         return usePairedFiles({
           active: true,
+          surface: 'ios',
           sessionId: SESSION,
           draft,
           nameSession: () => Promise.resolve({ sessionId: SESSION, sessionEpoch: '1' }),

@@ -1085,6 +1085,30 @@ impl Companion {
         bytes: Vec<u8>,
         headers: &[(&str, &str)],
     ) -> Result<serde_json::Value, serde_json::Value> {
+        self.call_with_body(command, tauri::ipc::InvokeBody::Raw(bytes), headers)
+    }
+
+    /// Calls `command` with `text` as its whole body, a JSON string, and `headers` beside it, as an
+    /// Android phone hands a file over: its web view gives no raw body.
+    pub fn call_text(
+        &self,
+        command: &str,
+        text: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<serde_json::Value, serde_json::Value> {
+        self.call_with_body(
+            command,
+            tauri::ipc::InvokeBody::Json(serde_json::Value::String(text.to_owned())),
+            headers,
+        )
+    }
+
+    fn call_with_body(
+        &self,
+        command: &str,
+        body: tauri::ipc::InvokeBody,
+        headers: &[(&str, &str)],
+    ) -> Result<serde_json::Value, serde_json::Value> {
         let mut map = tauri::http::HeaderMap::new();
         for (name, value) in headers {
             map.insert(
@@ -1100,7 +1124,7 @@ impl Companion {
                     callback: tauri::ipc::CallbackFn(0),
                     error: tauri::ipc::CallbackFn(1),
                     url: BUNDLE.parse().expect("the bundle's address"),
-                    body: tauri::ipc::InvokeBody::Raw(bytes),
+                    body,
                     headers: map,
                     invoke_key: tauri::test::INVOKE_KEY.to_owned(),
                 },

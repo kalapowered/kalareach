@@ -19,7 +19,9 @@ import type { UploadRow } from '../model/paired-uploads'
 import { boundIdsOf, isReset, keptHandlesOf, lineOf } from '../model/paired-uploads'
 import { refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
+import { readHanded } from './model/handover'
 import type { Picked } from './model/media'
+import type { Surface } from './platform'
 
 /** A key for an upload: a UUID, which is what the application names an upload by. */
 function newKey(): string {
@@ -67,10 +69,13 @@ export function usePairedFiles({
   draft,
   nameSession,
   changeFiles,
-  removed
+  removed,
+  surface
 }: {
   /** Whether the host is one this device is paired with and in contact. */
   readonly active: boolean
+  /** The phone this runs on: it decides how a picked file is read for the hand-over. */
+  readonly surface: Surface
   readonly sessionId: string
   readonly draft: Draft
   readonly nameSession: () => Promise<SessionSubject>
@@ -217,6 +222,12 @@ export function usePairedFiles({
     [nameSession, port, sessionId, uploads, draft.text]
   )
 
+  // The phone hands native code one file at a time, from its read to the application's answer: the
+  // read copies the file into memory, and two files at once would hold both. A file picked while
+  // another is going says so, and is not read until its turn.
+  const turn = useRef<Promise<void>>(Promise.resolve())
+  const waiting = useRef(0)
+
   const send = useCallback(
     (picked: Picked, file: File) => {
       const key = newKey()
@@ -240,15 +251,20 @@ export function usePairedFiles({
       // A reset while the file is read or the session is named sends nothing: the file is the earlier
       // sign-in's, and its card is already off the composer.
       const still = uploads.guard()
-      ask(() => file.arrayBuffer())
-        .then(async (buffer) => {
+      if (waiting.current > 0) uploads.queue({ key, sessionId, name: picked.name, byteLen: picked.byteLen })
+      waiting.current += 1
+      const work = (): Promise<void> => {
+        // The person cancelled it while it waited: it is never read.
+        if (uploads.takeEarlyCancel(key)) {
+          settle({ upload: 'failed' })
+          return Promise.resolve()
+        }
+        return ask(() => readHanded(file, picked.name, surface))
+        .then(async (handed) => {
           still()
           const subject = await nameSession()
           still()
-          return await uploads.send(
-            { key, sessionId, subject, file: { name: picked.name, bytes: new Uint8Array(buffer) } },
-            bind
-          )
+          return await uploads.send({ key, sessionId, subject, file: handed }, bind)
         })
         .then((handle) => {
           settle({
@@ -274,8 +290,12 @@ export function usePairedFiles({
           if (refusal.kind === 'cancelled') return
           say(`${picked.name} was not sent: ${refusal.words || failureWords(failure)}`, 'danger')
         })
+      }
+      turn.current = turn.current.then(work).finally(() => {
+        waiting.current -= 1
+      })
     },
-    [bind, changeFiles, nameSession, removed, say, sessionId, uploads]
+    [bind, changeFiles, nameSession, removed, say, sessionId, surface, uploads]
   )
 
   const cancel = useCallback(

@@ -15,6 +15,7 @@
  */
 
 import type { AttachmentHandle, HandedFile, HostPort, OpenUpload, SessionSubject } from '../host/port'
+import { handedLength } from '../host/port'
 import { describeBytes } from '../mobile/model/media'
 import {
   CANCELLED_BEFORE_SENT,
@@ -29,6 +30,8 @@ import {
 
 /** Where one file stands. */
 export type Phase =
+  /** The file waits for the one before it: the phone hands native code one file at a time. */
+  | { readonly kind: 'queued' }
   /** The file is being read, or the host is being asked to take it. */
   | { readonly kind: 'checking' }
   | { readonly kind: 'sending'; readonly done: number; readonly of: number }
@@ -101,7 +104,7 @@ const DRIVEN: ReadonlySet<PhaseKind> = new Set([
 
 /** The phases in which the person may cancel: a cancel asked is cancelled already. */
 const CANCELLABLE: ReadonlySet<PhaseKind> = new Set<PhaseKind>(
-  [...DRIVEN, 'stuck' as const].filter((kind) => kind !== 'cancelAsked')
+  [...DRIVEN, 'stuck' as const, 'queued' as const].filter((kind) => kind !== 'cancelAsked')
 )
 
 /** Whether a person may cancel a file in `phase`. */
@@ -124,6 +127,8 @@ function share(done: number, of: number): number {
 /** The words for a phase, and how far it is. */
 export function lineOf(phase: Phase): Line {
   switch (phase.kind) {
+    case 'queued':
+      return { text: 'Waiting for the file before it', progress: null, tone: 'plain' }
     case 'checking':
       return { text: 'Checking with the host', progress: null, tone: 'plain' }
     case 'sending':
@@ -351,7 +356,7 @@ export class PairedUploads {
       key,
       sessionId,
       name: file.name,
-      byteLen: file.bytes.length,
+      byteLen: handedLength(file),
       phase: { kind: 'checking' },
       handle: null,
       note: null,
@@ -605,6 +610,16 @@ export class PairedUploads {
     return false
   }
 
+  /** Makes the row of a file that waits for the one before it to be handed to native code. */
+  queue(input: { readonly key: string; readonly sessionId: string; readonly name: string; readonly byteLen: number }): void {
+    this.#put({ ...input, phase: { kind: 'queued' }, handle: null, note: null, awaited: false })
+  }
+
+  /** Whether the person cancelled the file before its turn came: it is then never read, and this forgets the cancel. */
+  takeEarlyCancel(key: string): boolean {
+    return this.#cancelledEarly.delete(key)
+  }
+
   /**
    * Cancels a file that has not been sent in full. The row says it is being cancelled until the host
    * answers, and says what was released only from that answer. A file the host already holds in full
@@ -619,6 +634,12 @@ export class PairedUploads {
       return
     }
     if (!canCancel(row.phase)) return
+    if (row.phase.kind === 'queued') {
+      // Nothing was handed over: the file leaves the queue, and is not read when its turn comes.
+      this.#cancelledEarly.add(key)
+      this.#patch(key, { phase: { kind: 'cancelled', released: null } })
+      return
+    }
     const before = row.phase
     const cycle = this.#cycle
     const cancelling: Phase = { kind: 'cancelling' }

@@ -62,7 +62,12 @@ export function UploadRowView({
   const cancels = !stored && (canCancel(row.phase) || cancelling)
   const adds = phase === 'kept'
   const settled =
-    phase === 'cancelled' || phase === 'refused' || phase === 'bound' || phase === 'adding' || adds || stored
+    phase === 'cancelled' ||
+    phase === 'refused' ||
+    phase === 'bound' ||
+    phase === 'adding' ||
+    adds ||
+    stored
   const sizing = { minBlockSize: target, minInlineSize: target }
   return (
     <div className="m-upload" data-testid="m-upload" data-phase={phase} data-tone={line.tone}>

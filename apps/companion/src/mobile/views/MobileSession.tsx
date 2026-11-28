@@ -147,6 +147,7 @@ import { afterKey, held as holds, NO_LATCH, pressModifier, rowKey, type Latch } 
 import { ask } from '../model/call'
 import { describeMode } from '../model/gestures'
 import { putBack, restOn, type Position } from '../model/keyboard'
+import { readHanded } from '../model/handover'
 import { admit, describeBytes, type Picked } from '../model/media'
 import { useChannelMessages } from '../../app/channel-messages'
 import { useBook } from '../../app/drafts'
@@ -506,13 +507,10 @@ export function MobileSession({
           files.map((each) => (each.localId === localId ? { ...each, ...change } : each))
         )
       }
-      ask(() => file.arrayBuffer())
-        .then(async (buffer) => {
+      ask(() => readHanded(file, picked.name, surface))
+        .then(async (handed) => {
           const naming = await nameSession()
-          const handle = await port.attachmentUploadBytes(
-            { name: picked.name, bytes: new Uint8Array(buffer) },
-            naming
-          )
+          const handle = await port.attachmentUploadBytes(handed, naming)
           return { handle, naming }
         })
         .then(({ handle, naming }) => {
@@ -535,7 +533,7 @@ export function MobileSession({
           say(`${picked.name} was not uploaded: ${failureMessage(failure)}`, 'danger')
         })
     },
-    [changeFiles, nameSession, paths, port, say, sessionId]
+    [changeFiles, nameSession, paths, port, say, sessionId, surface]
   )
 
   // Over a host this phone is paired with the application owns each upload, and the composer shows
@@ -546,7 +544,8 @@ export function MobileSession({
     draft,
     nameSession,
     changeFiles,
-    removed: removedFiles
+    removed: removedFiles,
+    surface
   })
 
   // Files bound to the draft the device keeps on a paired host go with the prompt that names it.
@@ -1915,7 +1914,7 @@ export function MobileSession({
                 disabled={!fileOffer.offered}
                 onPicked={(files) => {
                   for (const { picked, file } of files) {
-                    const admission = admit(picked)
+                    const admission = admit(picked, surface)
                     if (!admission.admitted) {
                       say(admission.reason, 'danger')
                       continue

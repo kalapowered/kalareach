@@ -68,6 +68,7 @@ import type {
   HostInbox,
   HostLabel,
   HostError,
+  HandedFile,
   HostPort,
   Keyed,
   ReadKey,
@@ -134,6 +135,8 @@ import type {
 import { createConnectionFeed } from './connection-feed'
 import {
   MAX_HANDED_BYTES,
+  MAX_HANDED_BYTES_ANDROID,
+  handedLength,
   receivedConnection,
   supersededRead,
   viewMoveArguments,
@@ -298,6 +301,17 @@ const ONE_PIXEL_PREVIEW: AttachmentHandle['preview'] = {
 }
 
 let transferCounter = 0
+
+/** The most native code takes of a handed file: less on Android, where the file arrives as text. */
+function handedBound(file: HandedFile): number {
+  return 'base64' in file ? MAX_HANDED_BYTES_ANDROID : MAX_HANDED_BYTES
+}
+
+/** What native code says of a handed file over its bound, as `transfers.rs` writes it. */
+function handedBoundWords(file: HandedFile): string {
+  const mebibytes = handedBound(file) / (1024 * 1024)
+  return `a pasted or picked file is at most ${String(mebibytes)} MiB${'base64' in file ? '' : '; drop a larger one on the window'}`
+}
 
 function nextTransferId(): string {
   transferCounter += 1
@@ -1840,7 +1854,7 @@ export function fakeHost(
       return {
         transfer_id: nextTransferId(),
         environment_id: ENVIRONMENT,
-        byte_len: String(file.bytes.length),
+        byte_len: String(handedLength(file)),
         content_digest: 'b'.repeat(64),
         declared_media_type: /\.png$/i.test(name) ? 'image/png' : 'application/octet-stream',
         original_file_name: name,
@@ -2661,23 +2675,19 @@ export function fakeHost(
       requireConnection()
       requireWholeSubject(subject)
       if (pairedDevice) {
-        if (file.bytes.length > MAX_HANDED_BYTES) {
-          refuse('QUOTA_EXCEEDED', 'a pasted or picked file is at most 64 MiB; drop a larger one on the window')
-        }
+        if (handedLength(file) > handedBound(file)) refuse('QUOTA_EXCEEDED', handedBoundWords(file))
         uploaded.push(file.name)
         return pairedUploads.send(file, subject.sessionId ?? null, transferKey ?? nextTransferId())
       }
       const unpublished = { session_id: null, preview: null, published_at_ms: '1', expires_at_ms: '2', submitted: false }
-      if (file.bytes.length > MAX_HANDED_BYTES) {
-        refuse('QUOTA_EXCEEDED', 'a pasted or picked file is at most 64 MiB; drop a larger one on the window')
-      }
+      if (handedLength(file) > handedBound(file)) refuse('QUOTA_EXCEEDED', handedBoundWords(file))
       // Native code keeps the last component of the name, as metadata.
       const name = file.name.split(/[\\/]/).pop()?.trim() || 'attachment'
       uploaded.push(name)
       const handle: AttachmentHandle = {
         transfer_id: nextTransferId(),
         environment_id: ENVIRONMENT,
-        byte_len: String(file.bytes.length),
+        byte_len: String(handedLength(file)),
         content_digest: 'b'.repeat(64),
         declared_media_type: /\.png$/i.test(name) ? 'image/png' : 'application/octet-stream',
         original_file_name: name,

@@ -7,18 +7,21 @@
  * platform's permission prompt, rather than a second one built here.
  *
  * What is picked then has to reach the host, and that is where the size rule is. The platform gives
- * the page the file, so the page hands its bytes to native code in one piece, and native code takes
- * at most 64 MiB that way (`MAX_HANDED_BYTES` in the application's `transfers.rs`). Past that the
- * file is refused here by name and size, rather than failing at the boundary. A host takes a file of
- * up to 2 GiB, so the phone's hand-over is the smaller bound and the one a person meets. Nothing here
- * limits what a connection carries: the file goes to the host in chunks, over the connection's own
- * transfer lane, and a connection that ends does not end the upload.
+ * the page the file, so the page hands its content to native code in one piece, and native code takes
+ * at most 64 MiB that way on an iPhone, and fewer on an Android phone, whose web view carries the
+ * content as text (`MAX_HANDED_BYTES` in the application's `transfers.rs`). Past that the file is
+ * refused here by name and size, before any byte is read, rather than failing at the boundary.
+ * Nothing here limits what a connection carries: the file goes to the host in chunks, over the
+ * connection's own transfer lane, and a connection that ends does not end the upload.
  */
 
-import { MAX_HANDED_BYTES, type CameraAccess } from '../../host/port'
+import { MAX_HANDED_BYTES, MAX_HANDED_BYTES_ANDROID, type CameraAccess } from '../../host/port'
+import type { Surface } from '../platform'
 
-/** The largest file the page hands to native code: 64 MiB, the application's own bound. */
-export const HANDED_FILE_LIMIT = MAX_HANDED_BYTES
+/** The largest file the page hands to native code on `surface`, as the application bounds it there. */
+export function handedLimit(surface: Surface): number {
+  return surface === 'android' ? MAX_HANDED_BYTES_ANDROID : MAX_HANDED_BYTES
+}
 
 /** The largest file a host takes: 2 GiB. */
 export const HOST_FILE_LIMIT = 2 * 1024 * 1024 * 1024
@@ -61,17 +64,27 @@ export type Admission =
   | { readonly admitted: false; readonly reason: string }
 
 /**
- * Decides whether one picked file can go.
+ * Decides whether one picked file can go from a phone of `surface`.
  *
  * The refusal names the file, its size and the bound, because "it did not work" leaves a person
- * guessing and "this phone sends a file of at most 64 MB" tells them what to choose instead.
+ * guessing and "this phone sends a file of at most 32 MB" tells them what to choose instead. The
+ * size is rounded up, so that a file one byte over the bound never reads as the bound itself.
  */
-export function admit(picked: Picked): Admission {
-  if (picked.byteLen <= HANDED_FILE_LIMIT) return { admitted: true }
+export function admit(picked: Picked, surface: Surface): Admission {
+  const limit = handedLimit(surface)
+  if (picked.byteLen <= limit) return { admitted: true }
   return {
     admitted: false,
-    reason: `${picked.name} is ${describeBytes(picked.byteLen)}. This phone sends a picked file of at most ${describeBytes(HANDED_FILE_LIMIT).replace('.0 ', ' ')} (a host takes up to ${describeBytes(HOST_FILE_LIMIT).replace('.0 ', ' ')}). Choose a smaller file.`
+    reason: `${picked.name} is ${describeBytesUp(picked.byteLen)}. This phone sends a picked file of at most ${describeBytes(limit).replace('.0 ', ' ')}. Choose a smaller file.`
   }
+}
+
+/** A size a person reads, rounded up to what the unit shows, for a size that is over a bound. */
+function describeBytesUp(bytes: number): string {
+  if (bytes < 1024 * 1024) return describeBytes(bytes)
+  const mebibytes = bytes / (1024 * 1024)
+  if (bytes < 1024 * 1024 * 1024) return `${(Math.ceil(mebibytes * 10) / 10).toFixed(1)} MB`
+  return `${(Math.ceil((mebibytes / 1024) * 10) / 10).toFixed(1)} GB`
 }
 
 /** A size a person reads, rather than a number of bytes. */
