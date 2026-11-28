@@ -312,7 +312,7 @@ if [ "$platform" = android ]; then
         "the scanner is kept out of screenshots"
         "the scanner closes on Cancel"
         "the scanner fits the largest text size"
-        "the attachment picker offers no file on a paired phone, and says nothing of the camera"
+        "the attachment picker on a paired phone offers the photo library and Files, and says why it offers no camera"
         "a phone with no screen lock offers no way to confirm, and still lists the request"
         "the host's request is cancelled at the prompt"
         "the host's request is confirmed with the screen lock"

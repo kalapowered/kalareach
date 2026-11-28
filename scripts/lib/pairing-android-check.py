@@ -257,5 +257,33 @@ class FilesLegGuards(unittest.TestCase):
             self.assertTrue(all(call[:2] == ("shell", "getprop") for call in emulator.calls), emulator.calls)
 
 
+class PairedPicker(unittest.TestCase):
+    """The attachment picker of a phone paired with a host that takes a file, with the camera refused for good."""
+
+    @staticmethod
+    def screen(**changes):
+        nodes = {
+            "Photo library": node("Photo library"),
+            "Files": node("Files"),
+            "notice": node("KalaReach cannot use the camera. Allow it in Settings, if this phone lets you, to take a photo."),
+        }
+        nodes.update(changes)
+        return [each for each in nodes.values() if each is not None]
+
+    def test_the_picker_offers_the_photo_library_and_files_and_says_why_it_offers_no_camera(self):
+        self.assertIsNone(pairing.paired_picker_fault(self.screen()))
+
+    def test_a_picker_that_offers_no_file_or_the_refused_camera_or_says_nothing_is_a_fault(self):
+        disabled = node("Files")
+        disabled["enabled"] = False
+        # The old design: nothing is offered.
+        self.assertIn("Files", pairing.paired_picker_fault(self.screen(Files=disabled)) or "")
+        self.assertIn("Photo library", pairing.paired_picker_fault(self.screen(**{"Photo library": None})) or "")
+        # The camera is not offered once the system will no more ask for it.
+        self.assertIn("Take a photo", pairing.paired_picker_fault(self.screen(camera=node("Take a photo"))) or "")
+        # Nothing says why there is no camera.
+        self.assertIsNotNone(pairing.paired_picker_fault(self.screen(notice=None)))
+
+
 if __name__ == "__main__":
     unittest.main()

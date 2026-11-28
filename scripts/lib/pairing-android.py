@@ -1014,18 +1014,39 @@ def a_host_that_refuses(phone: Phone, directory: Path, port: str) -> None:
         raise SystemExit(f"the second host did not answer as expected: {result}")
 
 
+CAMERA_REFUSED_WORDS = "KalaReach cannot use the camera"
+
+
+def paired_picker_fault(nodes: list[dict]) -> str | None:
+    """What is wrong with the attachment picker of a phone paired with a host, whose camera is refused for good,
+    or None when it is as the page draws it.
+
+    The host takes a file from the phone, so the picker offers the photo library and Files, enabled. The
+    camera is the one source the system will no more ask for: the picker does not offer it, and says why."""
+    def named(wanted):
+        return next((each for each in nodes if wanted(each["label"])), None)
+
+    for name in ("Photo library", "Files"):
+        source = named(lambda each, name=name: each == name)
+        if source is None or not source["enabled"]:
+            return f"the picker does not offer {name} on a phone paired with a host"
+    if named(lambda each: each == "Take a photo") is not None:
+        return "the picker offers Take a photo although the camera is refused for good"
+    if named(lambda each: each.startswith(CAMERA_REFUSED_WORDS)) is None:
+        return "the picker does not say why it offers no camera"
+    return None
+
+
 def picker_on_a_paired_phone(phone: Phone) -> None:
     """The attachment picker on a phone paired with a host, with the camera refused for good.
 
-    A host this phone is paired with takes no file from it, so the picker is drawn and offers
-    nothing: every source is disabled, and the screen says nothing about the camera, which nothing
-    can use. The camera's permission is taken away the way "Don't allow" with "Don't ask again"
-    leaves it, and the application is started again (the system ends a process that loses a
-    permission), so the session screen reads the permission through the platform plugin and decides
-    from it. The decision from the permission to what the picker offers and says is the page's own
-    case, over every state of it, with the picker offering files; this shows what the real phone does
-    with the same permission and a host that takes none.
-    """
+    The host takes a file from the phone, so the picker offers the photo library and Files. The camera's
+    permission is taken away the way "Don't allow" with "Don't ask again" leaves it, and the application is
+    started again (the system ends a process that loses a permission), so the session screen reads the
+    permission through the platform plugin and decides from it: the camera is not offered, and the screen
+    says why. The decision from the permission to what the picker offers and says is the page's own case,
+    over every state of it; this shows what the real phone does with the same permission and a host that
+    takes a file (`paired_picker_fault` reads the screen)."""
     camera = "android.permission.CAMERA"
     phone.run("shell", "pm", "revoke", APP, camera)
     phone.run("shell", "pm", "set-permission-flags", APP, camera, "user-fixed", "user-set")
@@ -1040,14 +1061,13 @@ def picker_on_a_paired_phone(phone: Phone) -> None:
     )
     phone.tap(row)
     phone.wait(lambda each: each == "Photo library", "the attachment picker", 60)
-    for name in ("Take a photo", "Photo library", "Files"):
-        source = phone.find(lambda each, name=name: each == name)
-        if source is None or source["enabled"]:
-            phone.give_up(f"the picker offers {name} on a phone paired with a host")
-    if phone.find(lambda each: each.startswith("KalaReach cannot use the camera")) is not None:
-        phone.give_up("the picker tells the camera's refusal where it offers no file")
+    # The permission is read after the picker is drawn: the camera is offered until it has been.
+    phone.wait(lambda each: each.startswith(CAMERA_REFUSED_WORDS), "the picker's words about the refused camera", 60)
+    fault = paired_picker_fault(phone.screen())
+    if fault is not None:
+        phone.give_up(fault)
     phone.shot("picker-paired")
-    say("the attachment picker offers no file on a paired phone, and says nothing of the camera")
+    say("the attachment picker on a paired phone offers the photo library and Files, and says why it offers no camera")
 
 
 def drive(adb: str, serial: str, directory: Path, shots: Path, port: str) -> None:
