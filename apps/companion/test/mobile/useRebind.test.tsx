@@ -699,3 +699,22 @@ describe('a draft that replaced the one a read began for', () => {
     expect(after?.target).toEqual({ sessionId: SESSION_MAIN, applicationInstanceId: null, agentBindingRevision: null })
   })
 })
+
+describe('a page brought to the front during a retry’s pause', () => {
+  it('asks at once, though the observation the old run started as the page was shown has not ended', async () => {
+    const host = scriptedHost(({ method, nth }) => (method === 'sessionRead' && nth === 0 ? 'fail' : 'answer'))
+    const { book, resume } = mount(host, [draftFor(SESSION_MAIN)])
+
+    await atMs(host, 500)
+    expect(host.starts()).toEqual([0])
+    expect(stateOf(book, SESSION_MAIN)).toBe('detached')
+
+    // The old run's listener starts a round as the page is shown, and the render that ends that run
+    // comes after: that observation still holds one of the session's places when the new run asks.
+    showing('visible')
+    resume()
+    await atMs(host, 500)
+    expect(host.starts()).toEqual(seconds(0, 0.5, 0.5))
+    expect(stateOf(book, SESSION_MAIN)).toBe('bound')
+  })
+})
