@@ -90,19 +90,19 @@ reason = '''every test of this package is a leg against a live deployment; the l
 group = 'phones'
 files = 'apps/companion/native/android/src/test/**'
 reason = '''the Android application's unit tests run in the Linux report, with Gradle'''
-reads = 'junit'
+step = 'phones-the-android-application-s-unit-tests'
 
 [[lane]]
 group = 'phones'
 files = 'apps/companion/native/ios/Tests/**'
 reason = '''the iOS application's unit tests run in the macOS report, with Xcode'''
-reads = 'xcode'
+step = 'phones-the-ios-application-s-unit-tests'
 
 [[lane]]
 group = 'phones'
 files = 'apps/companion/native/platform/ios/Session/Tests/**'
 reason = '''the iOS session package's unit tests run in the macOS report, with Xcode on the Mac itself'''
-reads = 'xcode'
+step = 'phones-the-ios-session-package-s-unit-tests'
 
 [[lane]]
 group = 'phones'

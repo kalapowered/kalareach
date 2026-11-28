@@ -1457,7 +1457,7 @@ fn every_phone_test_file_of_the_repository_that_names_a_row_declares_the_class_o
             core_plan()
                 .lanes
                 .iter()
-                .any(|lane| lane.reads.is_some() && plan::matches(&lane.files, file))
+                .any(|lane| lane.step.is_some() && plan::matches(&lane.files, file))
         })
         .collect();
     assert!(!keyed.is_empty());

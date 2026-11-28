@@ -1487,7 +1487,7 @@ fn lane_files(map: &mut Map, root: &Path, lanes: &[Lane], directories: &[String]
                 continue;
             };
             let lane = lanes.iter().find(|lane| matches(&lane.files, &file));
-            let reads = lane.is_some_and(|lane| lane.reads.is_some());
+            let reads = lane.is_some_and(|lane| lane.step.is_some());
             // The comments that name rows, with the identifiers each names.
             let named: Vec<_> = crate::clike::comments(&text)
                 .into_iter()

@@ -299,8 +299,7 @@ pub enum Runs {
 }
 
 /// A set of files whose tests another toolchain builds. The report reads their keys. It runs and
-/// reads the tests of a lane that names how its tool reports them; the others it shows as not
-/// built.
+/// reads the tests of a lane that names the step that runs them; the others it shows as not built.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lane {
@@ -312,9 +311,11 @@ pub struct Lane {
     pub files: String,
     /// Why this run does not show their results: where they run instead.
     pub reason: String,
-    /// How the lane's tool reports the tests it ran, for a lane a step reads.
+    /// The `id` of the step that runs the lane's tests and reads their results, for a lane a step
+    /// reads. The step's own `lane` says how its tool reports them. Two lanes of one tool name the
+    /// steps of their own, so that each reads the results of its own run.
     #[serde(default)]
-    pub reads: Option<Tests>,
+    pub step: Option<String>,
 }
 
 /// Section 27's terminal conformance matrix, as the report records it.
@@ -1406,6 +1407,23 @@ impl Plan {
                     "the lane `{}` names the group `{group}`, which the plan's groups do not hold",
                     lane.files
                 ));
+            }
+            if let Some(step) = &lane.step {
+                match self.steps.iter().find(|definition| definition.id == *step) {
+                    None => {
+                        return refuse(format!(
+                            "the lane `{}` names the step `{step}`, which the plan does not hold",
+                            lane.files
+                        ));
+                    }
+                    Some(definition) if definition.reading != ReadingKind::Lane => {
+                        return refuse(format!(
+                            "the lane `{}` names the step `{step}`, which does not read a lane",
+                            lane.files
+                        ));
+                    }
+                    Some(_) => {}
+                }
             }
         }
         for excluded in &self.excluded_packages {

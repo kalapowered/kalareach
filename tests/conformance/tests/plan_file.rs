@@ -337,6 +337,22 @@ fn faults() -> Vec<(&'static str, String, &'static str)> {
             "the lane `a/**` names the group `phones`, which the plan's groups do not hold",
         ),
         (
+            "a lane that names a step the plan does not hold",
+            format!(
+                "{}{STEP}[[lane]]\nfiles = 'a/**'\nreason = 'r'\nstep = 'nowhere'\n",
+                with("")
+            ),
+            "the lane `a/**` names the step `nowhere`, which the plan does not hold",
+        ),
+        (
+            "a lane that names a step that reads no lane",
+            format!(
+                "{}{STEP}[[lane]]\nfiles = 'a/**'\nreason = 'r'\nstep = 'one'\n",
+                with("")
+            ),
+            "the lane `a/**` names the step `one`, which does not read a lane",
+        ),
+        (
             "an absent group outside the plan's",
             with("[[group_absent]]\ngroup = 'phones'\nplatform = 'windows'\nreason = 'r'\n"),
             "a `[[group_absent]]` names the group `phones`, which the plan's groups do not hold",

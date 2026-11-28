@@ -1049,7 +1049,8 @@ pub fn assemble(
 }
 
 /// The classes a lane's tool reported that cannot be given to exactly one file of the lane, each
-/// with why: no file declares it, or more than one does.
+/// with why: no file declares it, or more than one does. The lane is the lanes that name the step
+/// whose results these are: a class of another step's lane that has the same name is not its class.
 ///
 /// The files' classes come from reading their sources, which can go wrong in ways no reading can
 /// rule out. A case whose class cannot be given to one file fails every file of its lane (see
@@ -1059,18 +1060,17 @@ pub fn assemble(
 /// agree; the case then counts for the other file's rows, and a failure of it still fails the run
 /// (it fails those rows, or is listed among the failures outside any row).
 fn unattributed_classes(map: &Map, options: &Options, step: &Executed) -> Vec<String> {
-    let (Some(cases), plan::Reading::Lane(tests)) = (&step.lane, &step.step.reading) else {
+    let (Some(cases), plan::Reading::Lane(_)) = (&step.lane, &step.step.reading) else {
         return Vec::new();
     };
     let files: Vec<&Vec<String>> = map
         .lane_classes
         .iter()
         .filter(|(file, _)| {
-            options
-                .plan
-                .lanes
-                .iter()
-                .any(|lane| lane.reads == Some(*tests) && plan::matches(&lane.files, file))
+            options.plan.lanes.iter().any(|lane| {
+                lane.step.as_deref() == Some(step.step.id.as_str())
+                    && plan::matches(&lane.files, file)
+            })
         })
         .map(|(_, classes)| classes)
         .collect();
@@ -1229,17 +1229,22 @@ impl<'a> Resolver<'a> {
             known_differences: Vec::new(),
             flaky: false,
         };
-        let reads = self
+        let named_step = self
             .options
             .plan
             .lanes
             .iter()
             .find(|lane| plan::matches(&lane.files, file))
-            .and_then(|lane| lane.reads);
-        let step = reads.and_then(|reads| {
-            self.executed.iter().enumerate().find(
-                |(_, step)| matches!(step.step.reading, plan::Reading::Lane(tests) if tests == reads),
-            )
+            .and_then(|lane| lane.step.as_deref());
+        let step = named_step.and_then(|id| {
+            self.executed
+                .iter()
+                .enumerate()
+                .find(|(_, step)| step.step.id == id)
+        });
+        let reads = step.and_then(|(_, step)| match step.step.reading {
+            plan::Reading::Lane(tests) => Some(tests),
+            _ => None,
         });
         let Some((index, step)) = step else {
             return vec![record(
@@ -2030,16 +2035,13 @@ impl<'a> Resolver<'a> {
                     }
                 }
             }
-            // A lane's case is compared with the keyed files of the step's own lane only: a class
-            // of another lane that has the same name is not its class.
-            let own_lane = |file: &str| match &step.step.reading {
-                plan::Reading::Lane(tests) => self
-                    .options
-                    .plan
-                    .lanes
-                    .iter()
-                    .any(|lane| lane.reads == Some(*tests) && plan::matches(&lane.files, file)),
-                _ => false,
+            // A lane's case is compared with the keyed files of the lanes that name the step only: a
+            // class of another step's lane that has the same name is not its class.
+            let own_lane = |file: &str| {
+                self.options.plan.lanes.iter().any(|lane| {
+                    lane.step.as_deref() == Some(step.step.id.as_str())
+                        && plan::matches(&lane.files, file)
+                })
             };
             for case in step.lane.iter().flatten() {
                 let keyed_class = map.keys.values().flat_map(|places| places.keys()).any(|place| {
