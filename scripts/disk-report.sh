@@ -23,8 +23,9 @@
 #
 # On a hosted macOS runner `end` also reads the kernel's log for the lines that say a write to the
 # data volume failed, from the first sample to now, and keeps them in `disk-faults.txt` in the
-# test evidence directory. The volume has returned I/O errors in bursts while a build ran, and a
-# program the linker wrote in a burst cannot be started: these lines are what says so.
+# test evidence directory, or in a directory that the reader makes for the run where it names
+# none. The volume has returned I/O errors in bursts while a build ran, and a program the linker
+# wrote in a burst cannot be started: these lines are what says so.
 #
 # This reads and reports. It removes nothing and signals no process, and it exits 0 whatever it
 # could not read, including a disk with no room left to write the samples to.
@@ -80,6 +81,19 @@ pnpm_store() {
     echo "$HOME/.local/share/pnpm/store"
 }
 
+# The evidence directory as the run names it, read once: the reader says on the error stream why
+# it refuses a value, and a second read in one run (`end` reports, then reads the kernel's log)
+# would say it twice. It stays empty where the run names none or the reader refuses the value.
+evidence_dir=""
+evidence_done=0
+read_evidence() {
+    [ "$evidence_done" -eq 0 ] || return 0
+    evidence_done=1
+    # shellcheck source=scripts/lib/artifacts-dir.sh
+    . "$(dirname "${BASH_SOURCE[0]}")/lib/artifacts-dir.sh"
+    evidence_dir="$(kr_artifacts_dir_if_set && printf '%s' "$kr_artifacts")" || evidence_dir=""
+}
+
 report() {
     echo "== disk: $label ($(date -u +%H:%M:%SZ))"
     df -h / 2> /dev/null
@@ -101,11 +115,9 @@ report() {
     size_of "/private/tmp" /private/tmp
     # The evidence directory is measured where the run names one. A value the reader refuses is
     # said on the error stream and left out, since this report exits 0 whatever it could not read.
-    # shellcheck source=scripts/lib/artifacts-dir.sh
-    . "$(dirname "${BASH_SOURCE[0]}")/lib/artifacts-dir.sh"
-    evidence="$(kr_artifacts_dir_if_set && printf '%s' "$kr_artifacts")" || evidence=""
-    if [ -n "$evidence" ]; then
-        size_of "the test evidence" "$evidence"
+    read_evidence
+    if [ -n "$evidence_dir" ]; then
+        size_of "the test evidence" "$evidence_dir"
     fi
     if [ "$mode" = begin ]; then
         echo "  the preinstalled software that takes the most room:"
@@ -289,12 +301,16 @@ kernel_storage_errors() {
     [ -n "${first:-}" ] || return 0
     minutes=$((($(date +%s) - first) / 60 + 2))
     # The log is kept in the evidence directory where the run names one. Where it names none, or one
-    # the reader refuses (said on the error stream), it is kept in /tmp/kr-test-artifacts.
-    # shellcheck source=scripts/lib/artifacts-dir.sh
-    . "$(dirname "${BASH_SOURCE[0]}")/lib/artifacts-dir.sh"
-    evidence="$(kr_artifacts_dir_if_set && printf '%s' "$kr_artifacts")" || evidence=""
-    out="${evidence:-/tmp/kr-test-artifacts}/disk-faults.txt"
-    mkdir -p "$(dirname "$out")" 2> /dev/null
+    # the reader refuses (said once, on the error stream), it is kept in a directory that the reader
+    # makes for this run, as it does where the variable is not set, and where it can make none, in
+    # this report's own state folder.
+    read_evidence
+    kept_in="$evidence_dir"
+    if [ -z "$kept_in" ]; then
+        kept_in="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || kept_in="$state"
+    fi
+    out="$kept_in/disk-faults.txt"
+    mkdir -p "$kept_in" 2> /dev/null
     predicate='(process == "kernel" AND (eventMessage CONTAINS "I/O error" OR eventMessage CONTAINS "cluster_pageout" OR eventMessage CONTAINS "cluster_push() failed" OR eventMessage CONTAINS "trim_list failed" OR eventMessage CONTAINS "pagein" OR eventMessage CONTAINS "page-in")) OR (eventMessage CONTAINS "SIGBUS" AND NOT process == "sudo")'
     reader="${KR_DISK_REPORT_LOG:-/usr/bin/log}"
     privilege="${KR_DISK_REPORT_PRIVILEGE:-sudo}"

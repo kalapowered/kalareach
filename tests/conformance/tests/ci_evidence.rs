@@ -3961,6 +3961,14 @@ const LIST: &[Listed] = &[
             1,
         )],
     ),
+    // The variable is unset for the one read that makes a directory of the reader's own.
+    lines(
+        "scripts/disk-report.sh",
+        &[(
+            r#"kept_in="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || kept_in="$state""#,
+            1,
+        )],
+    ),
     // Starts a program with the variable set to the reader's own directory.
     lines(
         "scripts/e2e-fence.sh",
@@ -4103,10 +4111,18 @@ const LIST: &[Listed] = &[
     // a reader it writes stands in for the system's log.
     lines(
         "tests/conformance/tests/disk_report.rs",
-        &[(
-            r#"export RUNNER_ENVIRONMENT=github-hosted KR_TEST_ARTIFACTS_DIR='{evidence}' \"#,
-            1,
-        )],
+        &[
+            (
+                r#"export RUNNER_ENVIRONMENT=github-hosted KR_TEST_ARTIFACTS_DIR='{evidence}' \"#,
+                1,
+            ),
+            (r#"command.env("KR_TEST_ARTIFACTS_DIR", value);"#, 1),
+            (
+                r#"Some(value) => format!("mkdir -p '{value}'\nexport KR_TEST_ARTIFACTS_DIR='{value}'\n"),"#,
+                1,
+            ),
+            (r#"None => "unset KR_TEST_ARTIFACTS_DIR\n".to_owned(),"#, 1),
+        ],
     ),
     // The case sets the variable for the program it starts, under its own temporary folder.
     lines(
