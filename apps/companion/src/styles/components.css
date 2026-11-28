@@ -1203,10 +1203,15 @@ textarea::placeholder {
   gap: var(--gap-3);
 }
 
-/* The panel's cards hold text and controls directly, so they carry their own inset. */
+/*
+ * The panel's cards hold text and controls directly, so they carry their own inset. It is measured in
+ * the bars' unit: it grows with the text up to one and a half times the base size and holds there,
+ * as the phone's spacing does. Space is not what a larger text size is for, and an inset that grew
+ * without a bound would take a third of a narrow window from the words at the largest size.
+ */
 .account-panel > .card,
 .account-panel-body > .card {
-  padding: var(--gap-4);
+  padding: var(--chrome-unit);
 }
 
 .account-state {
