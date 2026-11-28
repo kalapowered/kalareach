@@ -3210,7 +3210,7 @@ async fn a_start_names_an_earlier_start_only_when_this_device_keeps_it() {
     let sent = scene.link.sent(HostMethod::VoiceStart);
 
     let mut unkept = scene.start_request(&prepared);
-    unkept["afterActionId"] = json!("00000000-0000-4000-8000-000000000000");
+    unkept["params"]["after_action_id"] = json!("00000000-0000-4000-8000-000000000000");
     let missing = scene
         .call("voice_start", unkept)
         .expect_err("a start cannot name a start this device does not keep");
@@ -3229,7 +3229,7 @@ async fn a_start_names_an_earlier_start_only_when_this_device_keeps_it() {
 
     scene.link.lose_the_answer_to(None);
     let mut named = scene.start_request(&prepared);
-    named["afterActionId"] = json!(earlier);
+    named["params"]["after_action_id"] = json!(earlier);
     let answered = scene
         .call("voice_start", named)
         .expect("a start that names a kept start is sent");
@@ -3293,7 +3293,7 @@ async fn the_reply_to_a_mute_shows_no_start_that_is_only_kept() {
     scene.link.lose_the_answer_to(None);
     let prepared = scene.prepared().await;
     let mut named = scene.start_request(&prepared);
-    named["afterActionId"] = json!(earlier);
+    named["params"]["after_action_id"] = json!(earlier);
     scene
         .call("voice_start", named)
         .expect("a start that names a kept start is sent");
@@ -5428,7 +5428,7 @@ async fn a_refusal_that_names_the_kept_start_offers_start_again_and_a_pass_close
     // "Start again" names the kept start, passes the hold, and closes its notice.
     scene.stand_in.lose_creation_answers(false);
     let mut again = scene.start_request(&prepared);
-    again["afterActionId"] = json!(earlier);
+    again["params"]["after_action_id"] = json!(earlier);
     let answered = scene
         .call("voice_start", again)
         .expect("a start that names the kept start passes the hold");
@@ -5466,7 +5466,7 @@ async fn an_earlier_kept_start_survives_a_later_one_declined_before_the_hold() {
     // before its hold is looked at, and the earlier start is not proved to have passed it.
     let prepared = scene.prepared().await;
     let mut declined = scene.start_request(&prepared);
-    declined["prepared"] =
+    declined["params"]["prepared"] =
         serde_json::to_value(kr_protocol::scalars::Digest256::from_bytes([9; 32]))
             .expect("a digest");
     let answer = scene
