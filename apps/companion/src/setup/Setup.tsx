@@ -61,7 +61,6 @@ import {
   isLastRead,
   PAUSE_WORDS,
   statusOf,
-  STATUS_LABEL,
   statusWords,
   useDescriptionSetup,
   type DescriptionSetupState
@@ -1713,6 +1712,7 @@ function ReadyStep({
   const counted = tally(records, { grantWasOffered: false })
   const chosen = INSTALLABLES.filter((item) => install[item.id] === true)
   const described = descriptions.setup === null ? null : statusOf(descriptions.setup)
+  const lastRead = isLastRead(descriptions)
   // Descriptions count as chosen once the host is fetching the model or has them switched on.
   const describing = described === 'downloading' || described === 'on' || described === 'paused'
   return (
@@ -1765,8 +1765,8 @@ function ReadyStep({
             ))}
             <li data-testid="setup-chosen-descriptions">
               <span>Session descriptions</span>
-              <Badge tone={describing ? 'success' : 'neutral'}>
-                {described === null ? 'Not read' : STATUS_LABEL[described]}
+              <Badge tone={lastRead ? 'warning' : describing ? 'success' : 'neutral'}>
+                {described === null ? 'Not read' : statusWords(described, lastRead)}
               </Badge>
             </li>
           </ul>
@@ -1803,8 +1803,9 @@ function ReadyStep({
               ) : null}
               {describing ? (
                 <p className="faint small" data-testid="setup-descriptions-asked">
-                  Session descriptions are the host&rsquo;s to do, and you asked it to: it is
-                  fetching the model or has it switched on.
+                  {lastRead
+                    ? 'Session descriptions are the host’s to do, and you asked it to: it was fetching the model when it last answered, and the fetch may still run.'
+                    : 'Session descriptions are the host’s to do, and you asked it to: it is fetching the model or has it switched on.'}
                 </p>
               ) : null}
             </div>

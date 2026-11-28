@@ -773,6 +773,34 @@ describe('what a restart is asked for, and what a record is about', () => {
     expect(screen.getByTestId('setup-chosen-descriptions').textContent).toMatch(/Downloading/)
     expect(screen.getByTestId('setup-descriptions-asked').textContent).toMatch(/you asked it to/)
   })
+
+  // The host was fetching when it stopped answering, so the fetch may still run: the summary says
+  // so, in the card's words, and counts it as asked for.
+  it('shows a fetch that may still run on the ready step while the host does not answer', async () => {
+    const { controls } = start()
+    await screen.findByTestId('setup-identity')
+    await goTo('host')
+    await userEvent.click(await screen.findByTestId('setup-model-download'))
+    await screen.findByTestId('setup-model-progress')
+    act(() => {
+      controls.setConnected(false)
+    })
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId('setup-model-lost')).not.toBeNull()
+      },
+      { timeout: 3000 }
+    )
+    await goTo('ready')
+    expect(screen.queryByTestId('setup-nothing-chosen')).toBeNull()
+    expect(screen.getByTestId('setup-chosen-descriptions').textContent).toMatch(
+      /Downloading, not confirmed/
+    )
+    expect(screen.getByTestId('setup-descriptions-asked').textContent).toMatch(/you asked it to/)
+    expect(screen.getByTestId('setup-descriptions-asked').textContent).toMatch(
+      /the fetch may still run/
+    )
+  })
 })
 
 describe('what the page says of the file the read check reads, while the application is asked', () => {
