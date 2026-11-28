@@ -3972,6 +3972,10 @@ const LIST: &[Listed] = &[
                 1,
             ),
             (r#"None => "unset KR_TEST_ARTIFACTS_DIR\n".to_owned(),"#, 2),
+            (
+                r#""unset KR_TEST_ARTIFACTS_DIR\nexport TMPDIR='{}'\nread_evidence 2> /dev/null\n\"#,
+                1,
+            ),
         ],
     ),
     // The case sets the variable for the program it starts, under its own temporary folder.
