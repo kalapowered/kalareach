@@ -145,7 +145,7 @@ test.describe('the first-start assistant', () => {
     await expect(page.getByTestId('setup-state-desktop.screen_capture')).toHaveText(
       'Permission required'
     )
-    await expect(page.getByTestId('setup-state-desktop.application_launch')).toHaveText('Ready')
+    await expect(page.getByTestId('setup-state-desktop.application_launch')).toHaveText('Passed')
     await expect(page.getByTestId('setup-state-desktop.input_injection')).toHaveText('Not checked')
     await page.getByTestId('setup-evidence-toggle-desktop.screen_capture').click()
     const evidence = page
@@ -181,7 +181,7 @@ test.describe('the first-start assistant', () => {
     })
     await step(page, 'capabilities')
     await page.getByTestId('setup-recheck').click()
-    await expect(page.getByTestId('setup-state-desktop.screen_capture')).toHaveText('Ready')
+    await expect(page.getByTestId('setup-state-desktop.screen_capture')).toHaveText('Passed')
     await expect(page.getByTestId('setup-state-desktop.accessibility')).toHaveText(
       'Permission required'
     )

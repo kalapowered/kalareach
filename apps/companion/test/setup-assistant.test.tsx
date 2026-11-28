@@ -157,7 +157,8 @@ describe('the permission categories', () => {
     })
   })
 
-  it('reports ready once the operation itself works', async () => {
+  // KR-REQ-11.17: a check that performed the operation passed at a time, and the page says when.
+  it('reports passed, with its time, once the operation itself works', async () => {
     const { controls } = start()
     await screen.findByTestId('setup-identity')
     await goTo('capabilities')
@@ -167,8 +168,11 @@ describe('the permission categories', () => {
     controls.grantPermission('desktop.screen_capture')
     await userEvent.click(screen.getByTestId('setup-recheck'))
     await waitFor(() => {
-      expect(screen.getByTestId('setup-state-desktop.screen_capture').textContent).toBe('Ready')
+      expect(screen.getByTestId('setup-state-desktop.screen_capture').textContent).toBe('Passed')
     })
+    expect(
+      screen.getByTestId('setup-capability-desktop.screen_capture').textContent
+    ).toMatch(/did the thing and it worked at (\d{1,2} \w{3} )?\d\d:\d\d\./)
   })
 })
 
@@ -180,7 +184,7 @@ describe('what the machine can do, and how that is known', () => {
     controls.grantPermission('desktop.accessibility')
     await userEvent.click(screen.getByTestId('setup-recheck'))
     await waitFor(() => {
-      expect(screen.getByTestId('setup-state-desktop.accessibility').textContent).toBe('Ready')
+      expect(screen.getByTestId('setup-state-desktop.accessibility').textContent).toBe('Passed')
     })
     expect(screen.getByTestId('setup-state-desktop.screen_capture').textContent).toBe(
       'Permission required'
@@ -623,10 +627,15 @@ describe('the checks, asked for from the sheet that lists them', () => {
     await userEvent.click(screen.getByTestId('setup-recheck'))
     const failed = await screen.findByText('The checks did not run')
     expect(failed.parentElement?.textContent).toMatch(/start a session and run them again/)
-    controls.setChecks({ state: 'stale', failure: null })
+    controls.setChecks({ state: 'stale', failure: null, finished_at_ms: '1700000060000' })
     await userEvent.click(screen.getByTestId('setup-recheck'))
     const stale = await screen.findByText('The checks need running again')
     expect(stale.parentElement?.textContent).toMatch(/a login, a session, an update or a tool/)
+    // KR-REQ-11.17: the banner says when the checks last ran, so the answers below are not read
+    // as current.
+    expect(stale.parentElement?.textContent).toMatch(
+      /They last ran at (\d{1,2} \w{3} )?\d\d:\d\d\. Something they ran against changed/
+    )
   })
 })
 

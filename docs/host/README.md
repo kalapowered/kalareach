@@ -1962,8 +1962,10 @@ image of your screen for no reason. Nothing runs again on its own.
 
 ### What each answer means
 
-`ready` is an operation that was performed and worked. `permission_required` is one the operating
-system refused, and the record names the grant when the platform places the refusal in one; a
+`passed` is an operation that was performed and worked, and it is shown with the time it did.
+`ready` is what the operating system says when asked, which nothing performed. `permission_required`
+is one the operating system refused, and the record names the grant when the platform places the
+refusal in one; a
 refusal by a file's own permissions, or by a protection that no grant is known for, says so
 instead. `desktop_unavailable` is a desktop that is not
 there to act on, and a check that ran on a desktop that is there and did not get far enough says

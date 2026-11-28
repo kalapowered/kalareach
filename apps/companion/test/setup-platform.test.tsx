@@ -579,7 +579,7 @@ describe('the route each check has on this desktop', () => {
       within(card)
         .getAllByTestId('setup-disclosed-state-desktop.screen_capture')
         .map((badge) => badge.textContent)
-    ).toEqual(['Not checked', 'Ready'])
+    ).toEqual(['Not checked', 'Passed'])
     expect(
       within(card)
         .getAllByTestId('setup-disclosed-reason-desktop.screen_capture')
@@ -626,8 +626,9 @@ describe('a file the operating system refused to open', () => {
         'Permission required'
       )
     })
+    // A refusal a check found is dated, as every result of one is.
     expect(card.textContent).toMatch(
-      /The file's own access settings refused it\. Changing them is yours to do\./
+      /The file's own access settings refused it at (\d{1,2} \w{3} )?\d\d:\d\d\. Changing them is yours to do\./
     )
     expect(card.textContent).not.toMatch(/macOS|grant is yours to give/)
     expect(screen.queryByRole('button', { name: /System Settings/ })).toBeNull()
@@ -640,20 +641,37 @@ describe('a file the operating system refused to open', () => {
   })
 
   it('keeps macOS’s own sentence on macOS', () => {
-    expect(stateMeaning('permission_required', 'disclosed_probe', 'macos', 'desktop.screen_capture')).toBe(
-      'macOS refused it. The grant is yours to give.'
-    )
     expect(
-      stateMeaning('permission_required', 'platform_query', 'macos', 'desktop.authorised_file_read')
+      stateMeaning('permission_required', 'disclosed_probe', 'macos', 'desktop.screen_capture', '14:02')
+    ).toBe('macOS refused it at 14:02. The grant is yours to give.')
+    expect(
+      stateMeaning(
+        'permission_required',
+        'platform_query',
+        'macos',
+        'desktop.authorised_file_read',
+        '14:02'
+      )
     ).toBe('This needs a grant macOS has not given. The grant is yours to give.')
   })
 
   it('gives the file’s own sentence to the file read and to no other capability', () => {
     for (const platform of ['linux', 'windows', 'other', null] as const) {
       for (const evidence of ['disclosed_probe', 'platform_query'] as const) {
+        // Only a refusal a check found has a time: a platform's answer has none to give.
         expect(
-          stateMeaning('permission_required', evidence, platform, 'desktop.authorised_file_read')
-        ).toBe("The file's own access settings refused it. Changing them is yours to do.")
+          stateMeaning(
+            'permission_required',
+            evidence,
+            platform,
+            'desktop.authorised_file_read',
+            '14:02'
+          )
+        ).toBe(
+          evidence === 'disclosed_probe'
+            ? "The file's own access settings refused it at 14:02. Changing them is yours to do."
+            : "The file's own access settings refused it. Changing them is yours to do."
+        )
         for (const capability of [
           'desktop.screen_capture',
           'desktop.accessibility',
@@ -662,7 +680,7 @@ describe('a file the operating system refused to open', () => {
           'desktop.display_server'
         ]) {
           expect(
-            stateMeaning('permission_required', evidence, platform, capability),
+            stateMeaning('permission_required', evidence, platform, capability, '14:02'),
             `${capability} on ${platform}`
           ).toBeNull()
         }
@@ -713,10 +731,10 @@ describe('a file the operating system refused to open', () => {
     // The one paragraph of the card's body that is not the host's reason is the "about" line, and
     // this record has none: the reason is the only sentence the card has.
     expect(card.querySelectorAll('.card-body > p')).toHaveLength(1)
-    // The file read, refused on the same page, keeps its own sentence.
+    // The file read, refused on the same page, keeps its own sentence, dated as a check's result is.
     expect(
       within(screen.getByTestId('setup-capability-desktop.authorised_file_read')).getByText(
-        "The file's own access settings refused it. Changing them is yours to do."
+        /^The file's own access settings refused it at (\d{1,2} \w{3} )?\d\d:\d\d\. Changing them is yours to do\.$/
       )
     ).toBeInTheDocument()
   })

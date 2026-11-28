@@ -85,6 +85,7 @@ import {
   displayState,
   EVIDENCE_LABEL,
   INVALIDATION_LABEL,
+  momentOf,
   STATE_LABEL,
   stateMeaning,
   STATE_TONE,
@@ -1153,6 +1154,10 @@ function CapabilitiesStep({
     )
   }
   const { desktop } = capabilities.desktop
+  // When the latest run ended, or began where the host does not say it ended: the time its
+  // findings are about, which the banner names so the answers below are never read as current.
+  const ranAt = capabilities.checks.finished_at_ms ?? capabilities.checks.started_at_ms
+  const lastRun = ranAt === null ? null : momentOf(ranAt)
   return (
     <>
       <Card data-testid="setup-desktop">
@@ -1210,7 +1215,9 @@ function CapabilitiesStep({
         <Banner
           tone="warning"
           title="The checks need running again"
-          detail="Something they were run against has changed: a login, a session, an update or a tool. The answers below are the ones the system gives, not what the checks found."
+          detail={`${
+            lastRun === null ? '' : `They last ran at ${lastRun}. `
+          }Something they ran against changed: a login, a session, an update or a tool. The answers below are the ones the system gives, not what the checks found.`}
         />
       ) : null}
       {capabilities.checks.state === 'failed' && capabilities.checks.failure ? (
@@ -1258,7 +1265,7 @@ function ChecksLine({
       line = runningLine(platform)
       break
     case 'current':
-      line = `The checks ran at ${timeOf(checks.finished_at_ms)}.`
+      line = `The checks ran at ${momentOf(checks.finished_at_ms)}.`
       break
     case 'stale':
       line = 'The checks were run before something changed.'
@@ -1279,13 +1286,6 @@ function ChecksLine({
   )
 }
 
-/** A moment the host gave in milliseconds, as the person's own clock writes it. */
-function timeOf(milliseconds: string | null): string {
-  if (milliseconds === null) return 'a moment ago'
-  const at = new Date(Number(milliseconds))
-  return Number.isNaN(at.getTime()) ? 'a moment ago' : at.toLocaleTimeString()
-}
-
 function CapabilityCard({
   record,
   platform,
@@ -1299,7 +1299,13 @@ function CapabilityCard({
   const state = displayState(record, { grantWasOffered: offered })
   const about = aboutLine(record)
   const establishedFor = establishedAbout(record)
-  const meaning = stateMeaning(state, record.evidence_source, platform, record.capability)
+  const meaning = stateMeaning(
+    state,
+    record.evidence_source,
+    platform,
+    record.capability,
+    momentOf(record.observed_at_ms)
+  )
   return (
     <Card data-testid={`setup-capability-${record.capability}`}>
       <header className="card-header">

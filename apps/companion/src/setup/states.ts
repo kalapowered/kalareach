@@ -24,12 +24,20 @@ import { guidesPermissions } from './platform'
 /** The capability whose refusal is the file's own access settings, on a platform with no panes. */
 const FILE_READ = 'desktop.authorised_file_read'
 
-/** What one capability is shown as. */
+/**
+ * What one capability is shown as.
+ *
+ * `passed` is the result of a check that performed the operation and it worked, which is dated.
+ * `ready` is only what the operating system says when asked, which nothing performed and so has no
+ * date. `incompatible` is a check that ran and found the installed tool cannot do it.
+ */
 export type DisplayState =
   | 'ready'
+  | 'passed'
   | 'permission_required'
   | 'restart_required'
   | 'desktop_unavailable'
+  | 'incompatible'
   | 'not_established'
   | 'not_installed'
   | 'not_checked'
@@ -57,7 +65,9 @@ export interface SinceRead {
 export function displayState(record: CapabilityRecord, since: SinceRead): DisplayState {
   switch (record.state) {
     case 'qualified_available':
-      return 'ready'
+      // A check that performed the operation passed at a time. A question put to the platform
+      // is no pass: nothing performed anything.
+      return record.evidence_source === 'disclosed_probe' ? 'passed' : 'ready'
     case 'permission_required':
       return since.grantWasOffered ? 'restart_required' : 'permission_required'
     case 'temporarily_unavailable':
@@ -67,7 +77,9 @@ export function displayState(record: CapabilityRecord, since: SinceRead): Displa
         ? 'not_established'
         : 'desktop_unavailable'
     case 'incompatible':
-      return 'desktop_unavailable'
+      // A tool that ran and proved it cannot do this is its own result, with its own time. Saying
+      // there is no desktop would send somebody looking for one they are sitting at.
+      return record.evidence_source === 'disclosed_probe' ? 'incompatible' : 'desktop_unavailable'
     case 'missing_installation':
       return 'not_installed'
     case 'not_tested':
@@ -78,9 +90,11 @@ export function displayState(record: CapabilityRecord, since: SinceRead): Displa
 /** What each state is called on screen. */
 export const STATE_LABEL: Readonly<Record<DisplayState, string>> = {
   ready: 'Ready',
+  passed: 'Passed',
   permission_required: 'Permission required',
   restart_required: 'Restart required',
   desktop_unavailable: 'Desktop unavailable',
+  incompatible: 'Tool cannot do it',
   not_established: 'Not established',
   not_installed: 'Tool not installed',
   not_checked: 'Not checked'
@@ -91,9 +105,11 @@ export const STATE_TONE: Readonly<
   Record<DisplayState, 'success' | 'warning' | 'danger' | 'neutral' | 'accent'>
 > = {
   ready: 'success',
+  passed: 'success',
   permission_required: 'warning',
   restart_required: 'accent',
   desktop_unavailable: 'neutral',
+  incompatible: 'neutral',
   not_established: 'neutral',
   not_installed: 'neutral',
   not_checked: 'neutral'
@@ -105,23 +121,24 @@ export const STATE_TONE: Readonly<
  * The host says what it found. This says what it means for the person in front of the machine,
  * which is a different sentence and belongs to the interface.
  *
- * Two of them depend on what produced the answer, because the same state means different things
- * from a check that performed the operation and from a question put to the platform. Saying "this
- * machine did the thing" about an answer nothing performed would be the kind of small untruth this
- * whole screen exists to avoid.
+ * A result a check produced says when it was found, as `at`: a person who reads it an hour later
+ * reads that it was true then, and is never told that it holds now. An answer nothing performed has
+ * no time and says so. Saying "this machine did the thing" about an answer nothing performed would
+ * be the kind of small untruth this whole screen exists to avoid.
  */
 export function stateMeaning(
   state: DisplayState,
   evidence: CapabilityRecord['evidence_source'],
   platform: SetupPlatform | null,
-  capability: string
+  capability: string,
+  at: string
 ): string | null {
   const probed = evidence === 'disclosed_probe'
   switch (state) {
     case 'ready':
-      return probed
-        ? 'This machine did the thing and it worked.'
-        : 'The operating system says nothing stands in the way. Nothing has done it yet.'
+      return 'The operating system says nothing stands in the way. Nothing has done it yet.'
+    case 'passed':
+      return `This machine did the thing and it worked at ${at}.`
     case 'permission_required':
       // Off macOS no grant is filed under an application, so the macOS sentence would send
       // somebody to a switch that is not there. The one refusal a person can undo there is the
@@ -129,27 +146,75 @@ export function stateMeaning(
       // the host's reason, which says what refused it, and gains no sentence of ours.
       if (!guidesPermissions(platform)) {
         return capability === FILE_READ
-          ? "The file's own access settings refused it. Changing them is yours to do."
+          ? `The file's own access settings refused it${probed ? ` at ${at}` : ''}. Changing them is yours to do.`
           : null
       }
       return probed
-        ? 'macOS refused it. The grant is yours to give.'
+        ? `macOS refused it at ${at}. The grant is yours to give.`
         : 'This needs a grant macOS has not given. The grant is yours to give.'
     case 'restart_required':
       return (
         'You have been to every settings pane behind this and the answer has not moved. macOS ' +
-        "gives a new grant to a process when it starts, and the checks run in a session's own " +
-        'worker, so start a new session and run the checks again.'
+        'may give a new grant to a process only when it starts, and the checks run in a ' +
+        "session's own worker, so start a new session and run the checks again."
       )
     case 'desktop_unavailable':
       return 'There is no desktop to do it on right now.'
+    case 'incompatible':
+      // What was tried and what could not do it, by name: the host's own reason is shown below.
+      return `This machine tried to ${asAction(capability)} at ${at} and the installed tool cannot do it. The reason is below.`
     case 'not_established':
-      return 'This did not get far enough to establish anything. The reason is below.'
+      return `This did not get far enough at ${at} to establish anything. The reason is below.`
     case 'not_installed':
       return 'The tool this uses is not on this machine, so there is nothing to grant.'
     case 'not_checked':
-      return 'Nothing has done this yet, so nothing is known about it either way.'
+      return 'This host holds no result of a check for it, so nothing is known about it either way.'
   }
+}
+
+/** What one capability is, said as something to do: its label with a lower-case first letter. */
+function asAction(capability: string): string {
+  const label = capabilityLabel(capability)
+  return label.charAt(0).toLowerCase() + label.slice(1)
+}
+
+/**
+ * A moment the host gave in milliseconds, as the person's own clock writes it: `14:02`, and
+ * `26 Nov 14:02` when the day is not today's.
+ *
+ * `now` and `zone` are the reader's own and are given only by a case, which needs a clock that does
+ * not move. A host that gave no time, or one that is not a number, is "a moment ago", which is
+ * what the page said before it had a time to say.
+ */
+export function momentOf(
+  milliseconds: string | null,
+  now: number = Date.now(),
+  zone?: string
+): string {
+  if (milliseconds === null) return 'a moment ago'
+  const found = new Date(Number(milliseconds))
+  if (Number.isNaN(found.getTime())) return 'a moment ago'
+  const time = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: zone
+  }).format(found)
+  const dayOf = (moment: Date): string =>
+    new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      timeZone: zone
+    }).format(moment)
+  if (dayOf(found) === dayOf(new Date(now))) return time
+  const parts = new Intl.DateTimeFormat('en-US', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: zone
+  }).formatToParts(found)
+  const part = (type: string): string => parts.find((each) => each.type === type)?.value ?? ''
+  return `${part('day')} ${part('month')} ${time}`
 }
 
 /** What produced an answer, in words. */
@@ -203,7 +268,8 @@ export interface Tally {
  * Progress is counted from established answers and from nothing else. A capability nobody has
  * performed the operation for counts as unchecked, never as done, because a first-run flow that
  * showed four of four complete on a machine where nothing had been established would be lying to
- * somebody who is about to rely on it.
+ * somebody who is about to rely on it. A passed result counts as done, as a ready answer does,
+ * and a tool that ran and cannot do the thing does not.
  */
 export function tally(records: readonly CapabilityRecord[], since: SinceRead): Tally {
   let ready = 0
@@ -211,7 +277,7 @@ export function tally(records: readonly CapabilityRecord[], since: SinceRead): T
   let unchecked = 0
   for (const record of records) {
     const state = displayState(record, since)
-    if (state === 'ready') ready += 1
+    if (state === 'ready' || state === 'passed') ready += 1
     else if (state === 'permission_required' || state === 'restart_required') waiting += 1
     else unchecked += 1
   }

@@ -13,6 +13,7 @@ import type { CapabilityRecord } from '@kalareach/protocol'
 import {
   capabilityLabel,
   displayState,
+  momentOf,
   STATE_LABEL,
   stateMeaning,
   tally,
@@ -54,13 +55,19 @@ function record(
 
 const NOT_OFFERED = { grantWasOffered: false } as const
 
+/** The moment a result is dated with in the cases that read its sentence. */
+const AT = '14:02'
+
 describe('the state one capability is shown as', () => {
-  it('calls a performed operation ready and nothing else', () => {
+  // KR-REQ-11.17: a result a check produced is shown as that result, with its time, and a
+  // question put to the platform is shown as what the platform says.
+  it('calls a performed operation passed and a platform answer ready', () => {
     const states: Record<CapabilityRecord['state'], DisplayState> = {
-      qualified_available: 'ready',
+      qualified_available: 'passed',
       permission_required: 'permission_required',
       missing_installation: 'not_installed',
-      incompatible: 'desktop_unavailable',
+      // A tool that ran and cannot do it is that result, not a desktop that is missing.
+      incompatible: 'incompatible',
       // A check that performed the operation and got nowhere is not a desktop that is missing.
       temporarily_unavailable: 'not_established',
       not_tested: 'not_checked'
@@ -70,6 +77,16 @@ describe('the state one capability is shown as', () => {
         displayState(record('desktop.screen_capture', reported as CapabilityRecord['state']), NOT_OFFERED)
       ).toBe(shown)
     }
+    // The same states from a question put to the platform are not the result of any check.
+    expect(
+      displayState(
+        record('desktop.application_launch', 'qualified_available', 'platform_query'),
+        NOT_OFFERED
+      )
+    ).toBe('ready')
+    expect(
+      displayState(record('desktop.screen_capture', 'incompatible', 'platform_query'), NOT_OFFERED)
+    ).toBe('desktop_unavailable')
     // The same state from a question put to the platform is the desktop being unavailable.
     expect(
       displayState(
@@ -81,7 +98,9 @@ describe('the state one capability is shown as', () => {
 
   it('never upgrades an answer the host did not establish', () => {
     for (const reported of ['not_tested', 'temporarily_unavailable', 'permission_required'] as const) {
-      expect(displayState(record('desktop.screen_capture', reported), NOT_OFFERED)).not.toBe('ready')
+      const shown = displayState(record('desktop.screen_capture', reported), NOT_OFFERED)
+      expect(shown).not.toBe('ready')
+      expect(shown).not.toBe('passed')
     }
   })
 
@@ -91,23 +110,50 @@ describe('the state one capability is shown as', () => {
   it('asks for a restart once the grant was given and the answer did not change', () => {
     const waiting = record('desktop.screen_capture', 'permission_required')
     expect(displayState(waiting, { grantWasOffered: true })).toBe('restart_required')
-    expect(stateMeaning('restart_required', 'disclosed_probe', 'macos', 'desktop.screen_capture')).toMatch(
-      /start a new session and run the checks again/i
-    )
+    const meaning = stateMeaning('restart_required', 'disclosed_probe', 'macos', 'desktop.screen_capture', AT)
+    expect(meaning).toMatch(/start a new session and run the checks again/i)
+    // A new grant may reach a running process only when it starts: the sentence does not say it
+    // always does, because the system does not document that it does.
+    expect(meaning).toMatch(/may give a new grant/)
   })
 
-  it('says what an answer means differently when nothing performed the operation', () => {
-    expect(stateMeaning('ready', 'disclosed_probe', 'macos', 'desktop.screen_capture')).toMatch(/did the thing and it worked/)
-    expect(stateMeaning('ready', 'platform_query', 'macos', 'desktop.screen_capture')).toMatch(/Nothing has done it yet/)
-    expect(stateMeaning('desktop_unavailable', 'platform_query', 'macos', 'desktop.screen_capture')).toMatch(/no desktop/)
-    expect(stateMeaning('not_established', 'disclosed_probe', 'macos', 'desktop.screen_capture')).toMatch(
-      /did not get far enough/i
+  // KR-REQ-11.17: every result a check produced is dated, so a person who reads it an hour later
+  // reads when it was found and never that it holds now.
+  it('dates each result a check produced, and no answer nothing produced', () => {
+    const at = (state: DisplayState) =>
+      stateMeaning(state, 'disclosed_probe', 'macos', 'desktop.screen_capture', AT)
+    expect(at('passed')).toMatch(/did the thing and it worked at 14:02\./)
+    expect(at('permission_required')).toMatch(/macOS refused it at 14:02\. The grant is yours to give\./)
+    expect(at('not_established')).toMatch(/did not get far enough at 14:02 to establish anything/)
+    // It names what was tried and what could not do it, and the label says the same in few words.
+    expect(at('incompatible')).toMatch(
+      /tried to take a screen image at 14:02 and the installed tool cannot do it/
     )
+    expect(STATE_LABEL.incompatible).toBe('Tool cannot do it')
+    expect(
+      stateMeaning('permission_required', 'disclosed_probe', 'linux', 'desktop.authorised_file_read', AT)
+    ).toMatch(/refused it at 14:02/)
+    // An answer from the platform has no time, and says nothing has done it.
+    const platform = stateMeaning('ready', 'platform_query', 'macos', 'desktop.application_launch', AT)
+    expect(platform).toMatch(/Nothing has done it yet/)
+    expect(platform).not.toMatch(/14:02/)
+    expect(
+      stateMeaning('desktop_unavailable', 'platform_query', 'macos', 'desktop.screen_capture', AT)
+    ).toMatch(/no desktop/)
+  })
+
+  it('says a check that has not run is a host holding no result, not that nothing was ever done', () => {
+    // After a withdrawal the platform's answer stands in for a result the host no longer holds,
+    // so "nothing has done this yet" would be untrue.
+    const meaning = stateMeaning('not_checked', 'not_probed', 'macos', 'desktop.screen_capture', AT)
+    expect(meaning).toMatch(/holds no result of a check for it/)
+    expect(meaning).toMatch(/nothing is known about it either way/)
+    expect(meaning).not.toMatch(/Nothing has done this yet/)
   })
 
   it('does not ask for a restart once the operation works', () => {
     const working = record('desktop.screen_capture', 'qualified_available')
-    expect(displayState(working, { grantWasOffered: true })).toBe('ready')
+    expect(displayState(working, { grantWasOffered: true })).toBe('passed')
   })
 
   it('shows a capability by what it lets a person do', () => {
@@ -120,25 +166,57 @@ describe('the state one capability is shown as', () => {
   it('has a label for every state it can produce', () => {
     for (const state of Object.keys(STATE_LABEL) as DisplayState[]) {
       expect(STATE_LABEL[state]).toBeTruthy()
-      expect(stateMeaning(state, 'disclosed_probe', 'macos', 'desktop.screen_capture')).toBeTruthy()
-      expect(stateMeaning(state, 'platform_query', 'macos', 'desktop.screen_capture')).toBeTruthy()
+      expect(stateMeaning(state, 'disclosed_probe', 'macos', 'desktop.screen_capture', AT)).toBeTruthy()
+      expect(stateMeaning(state, 'platform_query', 'macos', 'desktop.screen_capture', AT)).toBeTruthy()
     }
+  })
+})
+
+// KR-REQ-11.17: the time is the reader's own clock, and the date comes first only when the day is
+// not today's.
+describe('the moment a result is dated with', () => {
+  // 14:02 UTC on 26 November 2026, read in UTC.
+  const found = String(Date.UTC(2026, 10, 26, 14, 2, 30))
+  const sameDay = Date.UTC(2026, 10, 26, 20, 0, 0)
+  const nextDay = Date.UTC(2026, 10, 27, 9, 0, 0)
+
+  it('is the time alone on the day it was found', () => {
+    expect(momentOf(found, sameDay, 'UTC')).toBe('14:02')
+  })
+
+  it('has the date first on any other day', () => {
+    expect(momentOf(found, nextDay, 'UTC')).toBe('26 Nov 14:02')
+  })
+
+  it('goes by the reader’s own day, not by the host’s', () => {
+    // 23:30 UTC is already the next day, 01:30, where the clock is two hours ahead.
+    const late = String(Date.UTC(2026, 10, 26, 23, 30, 0))
+    expect(momentOf(late, Date.UTC(2026, 10, 26, 23, 45, 0), 'Europe/Berlin')).toBe('00:30')
+    expect(momentOf(late, Date.UTC(2026, 10, 26, 21, 0, 0), 'Europe/Berlin')).toBe('27 Nov 00:30')
+  })
+
+  it('says it was a moment ago only where the host gave no time', () => {
+    expect(momentOf(null, sameDay, 'UTC')).toBe('a moment ago')
+    expect(momentOf('not a number', sameDay, 'UTC')).toBe('a moment ago')
   })
 })
 
 describe('what the progress line counts', () => {
   it('counts an established answer and never an unchecked one', () => {
+    // A passed result counts as done as a ready answer does: the new state moves nothing in the
+    // count, and a tool that ran and cannot do it is not counted as done.
     const counted = tally(
       [
         record('desktop.application_launch', 'qualified_available'),
         record('desktop.screen_capture', 'permission_required'),
         record('desktop.input_injection', 'not_tested', 'not_probed'),
-        record('desktop.display_server', 'qualified_available')
+        record('desktop.display_server', 'qualified_available', 'platform_query'),
+        record('desktop.accessibility', 'incompatible')
       ],
       NOT_OFFERED
     )
-    expect(counted).toEqual({ ready: 2, waiting: 1, unchecked: 1, total: 4 })
-    expect(tallyLine(counted)).toBe('2 of 4 established · 1 waiting on you · 1 not checked')
+    expect(counted).toEqual({ ready: 2, waiting: 1, unchecked: 2, total: 5 })
+    expect(tallyLine(counted)).toBe('2 of 5 established · 1 waiting on you · 2 not checked')
   })
 
   it('never reports everything done on a machine where nothing was established', () => {
