@@ -3756,8 +3756,7 @@ pub fn pairing_start_read(state: State<'_, AppState>) -> Result<()> {
 /// Ends the attempt on this computer, or drops a pasted invitation, and returns to the start.
 #[tauri::command]
 pub async fn pairing_stop(state: State<'_, AppState>) -> Result<()> {
-    state.device()?.stop().await;
-    Ok(())
+    state.device()?.stop().await
 }
 
 /// Takes a host this computer is paired with as the one its commands go to, and says where that

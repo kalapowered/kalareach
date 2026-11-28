@@ -860,7 +860,7 @@ impl Device {
     /// A start, and a change of the service, are refused from the first step of a stop to its end,
     /// as they are while the attempt runs: until then the attempt has not ended, and one admitted
     /// in that time would lose to the stop's last steps what it stored and its state.
-    pub async fn stop(&self) {
+    pub async fn stop(self: &Arc<Self>) -> Result<()> {
         // An intake still waiting must hold nothing once this has ended what is held.
         self.void_intakes();
         // What is held now is what the stop is ending. An invitation that a newer intake holds
@@ -877,6 +877,7 @@ impl Device {
         self.progress.send_replace(AttemptState::Idle);
         drop(stopping);
         (self.changed)();
+        Ok(())
     }
 
     fn attempt_running(&self) -> bool {

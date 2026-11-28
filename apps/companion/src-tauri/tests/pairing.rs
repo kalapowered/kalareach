@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use companion_platform::scan::Scan;
 use companion_tauri::device::{Device, Parts};
+use companion_tauri::error::CommandError;
 use companion_tauri::owner::Owner;
 use companion_tauri::pairing::Source;
 use kr_client::pairing::BoxFuture;
@@ -1198,7 +1199,7 @@ async fn an_intake_that_was_overtaken_holds_nothing() {
     intake.will_read(&text);
     let (view, ()) = tokio::join!(take_in(&*intake, &device, Source::Camera), async {
         asked(&intake).await;
-        device.stop().await;
+        device.stop().await.expect("the stop ends");
         answer.send(true).expect("the intake waits");
     });
     assert!(view.cancelled && view.invitation.is_none());
@@ -1235,7 +1236,7 @@ async fn an_intake_that_was_overtaken_holds_nothing() {
         Some("reach.kala.to".to_owned()),
         "the newer intake's invitation is the one held"
     );
-    device.stop().await;
+    device.stop().await.expect("the stop ends");
 
     // After an attempt began.
     intake.asked.lock().expect("the record").clear();
@@ -1248,7 +1249,7 @@ async fn an_intake_that_was_overtaken_holds_nothing() {
     });
     assert!(view.cancelled && view.invitation.is_none());
     assert!(device.view().invitation.is_none(), "nothing was restored");
-    device.stop().await;
+    device.stop().await.expect("the stop ends");
 
     // A reader that answers after it was overtaken says nothing, whatever it answered: no word of
     // failure on the page, and no alert for a code that names another service.
@@ -1277,7 +1278,7 @@ async fn an_intake_that_was_overtaken_holds_nothing() {
         let reading = intake.hold_the_read();
         let (view, ()) = tokio::join!(take_in(&*intake, &device, Source::Camera), async {
             asked_of_reader(&intake, before).await;
-            device.stop().await;
+            device.stop().await.expect("the stop ends");
             reading.send(late).expect("the intake waits");
         });
         assert!(
@@ -1364,7 +1365,7 @@ async fn what_was_read_is_let_go_of_when_the_application_stops_being_in_front() 
         view.invitation.is_some(),
         "the question the system asked did not end the scan"
     );
-    device.stop().await;
+    device.stop().await.expect("the stop ends");
 }
 
 /// The page is told which sources this device reads a code from: a phone the camera and the picker.
@@ -1557,7 +1558,7 @@ async fn this_computer_counts_its_tries_in_its_own_budget() {
         };
         assert_eq!(failure.kind, FailureKind::ServiceUnreachable, "{attempt}");
         assert_eq!(failure.tries_left, Some(5 - attempt), "{attempt}");
-        first.stop().await;
+        first.stop().await.expect("the stop ends");
     }
     assert_eq!(room.opened(), 5);
 
@@ -1568,7 +1569,7 @@ async fn this_computer_counts_its_tries_in_its_own_budget() {
             let AttemptState::Ended { failure, .. } = reached(&device, |_| false).await else {
                 panic!("the attempt ends");
             };
-            device.stop().await;
+            device.stop().await.expect("the stop ends");
             failure.kind
         }
     };
@@ -1609,7 +1610,7 @@ async fn this_computer_counts_its_tries_in_its_own_budget() {
         .map(|(origin, _)| origin.as_str().to_owned())
         .collect();
     assert_eq!(origins.len(), 2);
-    second.stop().await;
+    second.stop().await.expect("the stop ends");
 
     // Another code, typed once and then read from its invitation's text: one budget.
     const ANOTHER: &str = "Zx9k-Ab3-Cd4";
@@ -1627,7 +1628,7 @@ async fn this_computer_counts_its_tries_in_its_own_budget() {
         panic!("the attempt ends");
     };
     assert_eq!(failure.tries_left, Some(4));
-    third.stop().await;
+    third.stop().await.expect("the stop ends");
     let text = QrPayload::Code(CodeQrPayload {
         rendezvous_origin: RendezvousOrigin::new("https://reach.kala.to").expect("an origin"),
         code: ShortCode::new(ANOTHER).expect("a code"),
@@ -1648,7 +1649,7 @@ async fn this_computer_counts_its_tries_in_its_own_budget() {
         Some(3),
         "the text's attempt was charged to the typed code's budget"
     );
-    third.stop().await;
+    third.stop().await.expect("the stop ends");
     assert_eq!(room.opened(), 8);
 
     // After a restart into another boot, the code tried in the last one is spent.
@@ -1780,6 +1781,32 @@ impl Drop for LetGo {
     }
 }
 
+/// A device on `room` whose change notice is `notice`. Its page watcher is not started, so only
+/// what a case runs calls the notice.
+fn noticed_device(
+    data: &std::path::Path,
+    room: Arc<dyn CandidateRoom>,
+    notice: &Arc<HeldNotice>,
+) -> Arc<Device> {
+    Device::with(
+        data,
+        Parts {
+            secrets: Arc::new(MemoryStore::new()),
+            room,
+            bind: Some(loopback()),
+            clock: Arc::new(DeviceClock::current().expect("a clock")),
+            link: None,
+            managed: None,
+            leases: None,
+        },
+        {
+            let notice = Arc::clone(notice);
+            move || notice.notice()
+        },
+    )
+    .expect("the device opens")
+}
+
 /// A device whose first attempt has ended, and whose task is still running because it waits in
 /// the change notice that it makes last; with that notice and the guard that lets it go. Every
 /// room that the device opens later goes to `inner`. The device's page watcher is not started, so
@@ -1794,23 +1821,7 @@ async fn held_attempt(
         inner,
         refusing: AtomicBool::new(true),
     });
-    let device = Device::with(
-        data,
-        Parts {
-            secrets: Arc::new(MemoryStore::new()),
-            room: room.clone(),
-            bind: Some(loopback()),
-            clock: Arc::new(DeviceClock::current().expect("a clock")),
-            link: None,
-            managed: None,
-            leases: None,
-        },
-        {
-            let notice = Arc::clone(&notice);
-            move || notice.notice()
-        },
-    )
-    .expect("the device opens");
+    let device = noticed_device(data, room.clone(), &notice);
     device.start_code(HELD_CODE).expect("started");
     tokio::time::timeout(WATCHDOG, async {
         while notice.waiting() == 0 {
@@ -1843,29 +1854,232 @@ async fn becomes_awaiting(device: &Device) -> AttemptState {
     waited.unwrap_or_else(|_| panic!("the attempt waits for its owner; it was left in {last:?}"))
 }
 
-/// A stop that a case drives by hand.
-type Stop<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
+/// What a stop answers.
+type Answer = std::result::Result<(), CommandError>;
 
-/// A stop that has run up to its wait for the task it aborted: the first poll runs everything
-/// before the first wait, and the task of a held device is still running, so the stop waits. The
-/// waker is the one that wakes nothing; the case drives the stop on to its end with a real one.
-fn stop_waiting(device: &Device) -> Stop<'_> {
-    let mut stop: Stop<'_> = Box::pin(device.stop());
-    assert!(
-        matches!(
-            stop.as_mut().poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Pending
-        ),
-        "the stop waits for the task it aborted"
-    );
-    stop
+/// A stop that a case has set going on the test runtime.
+type Stop = tokio::task::JoinHandle<Answer>;
+
+/// The words of a refusal that says the attempt a stop is ending has not ended yet.
+const NOT_ENDED: &str = "has not ended yet";
+
+/// A code for a start that a case expects to be refused or to find no host for.
+const ANOTHER_CODE: &str = "Zx9k-Ab3-Cd4";
+
+/// How long a case waits for a stop that has nothing left to wait for. A stop that has not
+/// answered by then has not done its work.
+const STOP_CASE: Duration = Duration::from_secs(30);
+
+/// A pause that gives a stop that does wrong time to act. A case never asserts on how long
+/// something took: after the pause it asserts what the stop has not done yet, while the thing it
+/// waits for is still held.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// How long a case waits for its turn at the product's workers. The cases ahead of it each end at
+/// bounds of their own, so this is a limit for a hang, never a measure of a case.
+const HOLDING_WAIT: Duration = Duration::from_secs(10 * WATCHDOG.as_secs());
+
+/// Taken first by every case that holds one of the product's workers, so that two such cases do
+/// not take the workers of the product's one runtime from each other.
+static HOLDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn holding() -> tokio::sync::MutexGuard<'static, ()> {
+    tokio::time::timeout(HOLDING_WAIT, HOLDING.lock())
+        .await
+        .expect("the cases that hold the product's workers end in turn")
 }
 
-/// Drives a stop to its end, within the watchdog.
-async fn ended(stop: &mut Stop<'_>) {
+/// Checks that the product's runtime has a worker left for the device when a case holds one.
+fn workers() {
+    let workers = tauri::async_runtime::handle()
+        .inner()
+        .metrics()
+        .num_workers();
+    assert!(
+        workers >= 2,
+        "the product's runtime has {workers} worker; a case that holds one needs a second"
+    );
+}
+
+/// A stop of `device`, set going on the test runtime. Its first poll has run when this returns, so
+/// the stop has done whatever its first step does; a case then asserts, in its own body, whether it
+/// has answered. A future that is dropped before its first poll does nothing, so a case that aborts
+/// a stop aborts one that has run.
+fn waiting(device: &Arc<Device>) -> Stop {
+    let device = Arc::clone(device);
+    let mut stop: Pin<Box<dyn Future<Output = Answer> + Send>> =
+        Box::pin(async move { device.stop().await });
+    match stop.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(answer) => tokio::spawn(async move { answer }),
+        Poll::Pending => tokio::spawn(stop),
+    }
+}
+
+/// Drives a stop to its answer, within the watchdog.
+async fn ended(stop: &mut Stop) -> Answer {
     tokio::time::timeout(WATCHDOG, stop)
         .await
-        .expect("the stop ends once the held task is let go");
+        .expect("the stop answers once what it waits for is let go")
+        .expect("the stop's task ran to its end")
+}
+
+/// The answer of a stop that has nothing left to wait for, within the case's bound.
+async fn stopped(device: &Arc<Device>) -> Answer {
+    tokio::time::timeout(STOP_CASE, device.stop())
+        .await
+        .expect("the stop answers within the case's bound")
+}
+
+/// The answer of a stop, or `None` when it had not answered within the case's bound. The case
+/// asserts which.
+async fn answered(device: &Arc<Device>) -> Option<Answer> {
+    tokio::time::timeout(STOP_CASE, device.stop()).await.ok()
+}
+
+/// Waits until a start no longer finds an owner ending an attempt: the refusal of a held
+/// invitation's start no longer says that the attempt has not ended yet. No invitation is held, so
+/// the start admits nothing.
+async fn released(device: &Arc<Device>) {
+    tokio::time::timeout(WATCHDOG, async {
+        loop {
+            let refusal = device
+                .start_held()
+                .expect_err("no invitation is held, so nothing starts");
+            if !refusal.message.contains(NOT_ENDED) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the mark of the stop is released");
+}
+
+/// Waits until a start with `code` is admitted: after a stop has answered, a start is not refused
+/// for long. It never stops the device again.
+async fn settled(device: &Arc<Device>, code: &str) {
+    tokio::time::timeout(WATCHDOG, async {
+        while device.start_code(code).is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a start is admitted once the attempt has ended");
+}
+
+/// The words with which a start with `code`, the start of a held invitation and a change of the
+/// service are refused, in that order, and "admitted" for one that is not refused.
+fn start_words(device: &Arc<Device>, code: &str) -> [String; 3] {
+    let words = |result: std::result::Result<(), CommandError>| {
+        result
+            .err()
+            .map_or_else(|| "admitted".to_owned(), |refusal| refusal.message)
+    };
+    [
+        words(device.start_code(code)),
+        words(device.start_held()),
+        words(device.set_origin("https://pair.example.org").map(|_| ())),
+    ]
+}
+
+/// A device whose attempt waits for its owner with its file stored, against a host in this
+/// process.
+struct Real {
+    device: Arc<Device>,
+    code: String,
+    invited: PairInviteResult,
+    environment: EnvironmentId,
+    client: kr_ipc::client::LocalClient,
+    keys: DeviceKeys,
+    _host: Host,
+}
+
+async fn real_attempt(data: &std::path::Path) -> Real {
+    let keys = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&keys).await;
+    let mut client = host.client().await;
+    let invited = invite_code(
+        host.environment_id,
+        &mut client,
+        &Signer::OwnerDevice(&keys),
+    )
+    .await;
+    let InviteEntry::Code { code, .. } = &invited.entry else {
+        panic!("a code invitation");
+    };
+    let code = code.as_str().to_owned();
+    let device = device(
+        data,
+        Arc::new(MemoryStore::new()),
+        Arc::new(host.room.clone()),
+        &Arc::new(Capture::default()),
+    );
+    device.start_code(&code).expect("started");
+    let state = reached(&device, awaiting).await;
+    assert!(
+        matches!(
+            state,
+            AttemptState::AwaitingApproval {
+                expires_at_ms: Some(_),
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+    assert!(
+        matches!(
+            device.pairing().hosts.waiting_attempt(),
+            Ok(Some(each)) if each.invitation_id == invited.invitation_id
+        ),
+        "the attempt waits for its owner with its file stored"
+    );
+    Real {
+        device,
+        code,
+        invited,
+        environment: host.environment_id,
+        client,
+        keys,
+        _host: host,
+    }
+}
+
+/// A device whose attempt waits for its owner with its file stored, and whose task, once the owner
+/// has confirmed the candidate, stands in a write of that file before it takes the records' writer
+/// lock. The task holds one worker of the product's runtime in a call that an abort cannot end.
+async fn stored_attempt(data: &std::path::Path) -> (Real, kr_client::pairing::paired::Held) {
+    let mut real = real_attempt(data).await;
+    let held = real.device.pairing().hosts.hold_before_attempt_write();
+    calls::confirm_candidate(
+        real.environment,
+        &mut real.client,
+        real.invited.invitation_id,
+        &Signer::OwnerDevice(&real.keys),
+    )
+    .await
+    .expect("the owner confirms the candidate");
+    assert!(
+        tokio::task::block_in_place(|| held.wait_reached(WATCHDOG)),
+        "the attempt's task reaches its write of the stored file"
+    );
+    (real, held)
+}
+
+/// What a thread of the test runtime's pool does with the records' writer lock held: no worker of
+/// the product's runtime is held.
+type Locker = tokio::task::JoinHandle<Option<std::io::Result<()>>>;
+
+/// Holds the records' writer lock from a thread of the test runtime's pool until the hold is
+/// released.
+async fn records_locked(device: &Arc<Device>) -> (kr_client::pairing::paired::Held, Locker) {
+    let pairing = Arc::clone(device.pairing());
+    let held = pairing.hosts.hold_act_if();
+    let locker = tokio::task::spawn_blocking(move || pairing.hosts.act_if(|_| true, || Ok(())));
+    assert!(
+        tokio::task::block_in_place(|| held.wait_reached(WATCHDOG)),
+        "the lock holder reaches its hold"
+    );
+    (held, locker)
 }
 
 /// A stop waits for the task that it aborted, and an attempt started in that time is the new
@@ -1874,6 +2088,8 @@ async fn ended(stop: &mut Stop<'_>) {
 /// it stored; a start that is refused is made again once the stop has ended and must keep it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_attempt_started_while_a_stop_waits_keeps_its_file_and_state() {
+    let _holding = holding().await;
+    workers();
     let owner_keys = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner_keys).await;
     let mut client = host.client().await;
@@ -1886,7 +2102,7 @@ async fn an_attempt_started_while_a_stop_waits_keeps_its_file_and_state() {
     let data = tempfile::tempdir().expect("a directory");
     let (device, notice, _let_go) = held_attempt(data.path(), Arc::new(host.room.clone())).await;
 
-    let mut stop = stop_waiting(&device);
+    let mut stop = waiting(&device);
     let in_the_window = device.start_code(&code);
     if in_the_window.is_ok() {
         // The new attempt stores its file while the stop still waits.
@@ -1894,7 +2110,7 @@ async fn an_attempt_started_while_a_stop_waits_keeps_its_file_and_state() {
         assert!(awaiting(&state), "{state:?}");
     }
     notice.let_go();
-    ended(&mut stop).await;
+    assert_eq!(ended(&mut stop).await, Ok(()));
     if in_the_window.is_err() {
         assert!(
             device.start_code(&code).is_ok(),
@@ -1912,117 +2128,256 @@ async fn an_attempt_started_while_a_stop_waits_keeps_its_file_and_state() {
         file_whole && awaiting(&state),
         "after the stop ended, the new attempt's file is whole: {file_whole}; its state: {state:?}"
     );
-    device.stop().await;
+    stopped(&device)
+        .await
+        .expect("the stop that follows ends the new attempt");
 }
 
-/// A start pressed while a stop waits for the aborted attempt is refused in the words of a running
-/// attempt, as the change of the service and the start of a held invitation are, and nothing of
-/// it runs. Once the stop has ended, a start is admitted.
+/// A stop does not answer while the attempt's task is still in a write that an abort cannot end,
+/// and leaves to its owner everything that follows: the stored file stands, the screen keeps the
+/// attempt, and a start or a change of the service is refused in the stop's own words. When the
+/// write ends, the owner clears the file, resets the state and releases the mark, and the stop
+/// answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_start_pressed_while_a_stop_waits_is_refused_as_an_attempt_that_runs() {
+async fn a_stop_waits_for_the_attempts_end_and_leaves_the_attempt_to_its_owner() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (real, held) = stored_attempt(data.path()).await;
+    let device = &real.device;
+
+    let mut stop = waiting(device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        !stop.is_finished(),
+        "the stop waits for the task it aborted"
+    );
+    assert!(
+        matches!(
+            device.pairing().hosts.waiting_attempt(),
+            Ok(Some(each)) if each.invitation_id == real.invited.invitation_id
+        ),
+        "the file stands while the task is in its write"
+    );
+    assert!(
+        !matches!(device.view().state, AttemptState::Idle),
+        "the screen keeps the attempt while it has not ended"
+    );
+    for words in start_words(device, &real.code) {
+        assert!(words.contains(NOT_ENDED), "{words}");
+        assert!(!words.contains("already running"), "{words}");
+    }
+
+    held.release();
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the owner cleared the stored attempt"
+    );
+    assert!(
+        matches!(device.view().state, AttemptState::Idle),
+        "the owner reset the state"
+    );
+    settled(device, &real.code).await;
+    stopped(device)
+        .await
+        .expect("the stop that follows ends the new attempt");
+}
+
+/// A stop whose caller gives up its wait changes nothing: the owner still waits for the aborted
+/// task, a start stays refused, and when the task ends the owner clears the file, resets the
+/// state and releases the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_dropped_in_the_middle_of_its_wait_still_ends_the_attempt_and_cleans_up() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (real, held) = stored_attempt(data.path()).await;
+    let device = &real.device;
+
+    let stop = waiting(device);
+    stop.abort();
+    let _ = stop.await;
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        matches!(
+            device.pairing().hosts.waiting_attempt(),
+            Ok(Some(each)) if each.invitation_id == real.invited.invitation_id
+        ),
+        "the file stands after the caller gave up its wait"
+    );
+    assert!(
+        !matches!(device.view().state, AttemptState::Idle),
+        "the screen keeps the attempt while it has not ended"
+    );
+    for words in start_words(device, &real.code) {
+        assert!(words.contains(NOT_ENDED), "{words}");
+    }
+
+    held.release();
+    released(device).await;
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the owner cleared the stored attempt"
+    );
+    assert!(
+        matches!(device.view().state, AttemptState::Idle),
+        "the owner reset the state"
+    );
+    settled(device, &real.code).await;
+    stopped(device)
+        .await
+        .expect("the stop that follows ends the new attempt");
+}
+
+/// A second stop joins the owner of the first: it does not answer before the attempt has ended,
+/// and both answer with the owner's outcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_stop_joins_the_owner_and_answers_with_it() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (real, held) = stored_attempt(data.path()).await;
+    let device = &real.device;
+
+    let mut first = waiting(device);
+    let mut second = waiting(device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(!first.is_finished(), "the first stop waits");
+    assert!(
+        !second.is_finished(),
+        "the second stop waits for the owner too"
+    );
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(Some(_))),
+        "the file stands while neither has answered"
+    );
+
+    held.release();
+    assert_eq!(ended(&mut first).await, Ok(()));
+    assert_eq!(ended(&mut second).await, Ok(()));
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the owner cleared the stored attempt"
+    );
+    assert!(
+        matches!(device.view().state, AttemptState::Idle),
+        "the owner reset the state"
+    );
+    settled(device, &real.code).await;
+    stopped(device)
+        .await
+        .expect("the stop that follows ends the new attempt");
+}
+
+/// A start pressed while a stop waits for the aborted attempt is refused in the stop's own words,
+/// as the start of a held invitation and the change of the service are, and nothing of it runs.
+/// Once the stop has ended, a start is admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_pressed_while_a_stop_waits_is_refused_with_the_stops_words() {
+    let _holding = holding().await;
+    workers();
     let data = tempfile::tempdir().expect("a directory");
     let (device, notice, _let_go) =
         held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
-    let mut stop = stop_waiting(&device);
+    let mut stop = waiting(&device);
 
-    let refusal = device.start_code("Zx9k-Ab3-Cd4");
-    assert!(refusal.is_err(), "a start during a stop is refused");
-    let refusal = refusal.unwrap_err();
+    let refusal = device
+        .start_code(ANOTHER_CODE)
+        .expect_err("a start during a stop is refused");
     assert_eq!(refusal.code, ErrorCode::PermissionDenied);
-    assert!(
-        refusal.message.contains("already running"),
-        "{}",
-        refusal.message
-    );
-    let refusal = device.start_held();
-    assert!(
-        refusal.is_err(),
-        "a held invitation is not started during a stop"
-    );
-    let refusal = refusal.unwrap_err();
-    assert!(
-        refusal.message.contains("already running"),
-        "{}",
-        refusal.message
-    );
-    let refusal = device.set_origin("https://pair.example.org");
-    assert!(
-        refusal.is_err(),
-        "the service does not change during a stop"
-    );
-    let refusal = refusal.unwrap_err();
-    assert!(
-        refusal.message.contains("an attempt is running"),
-        "{}",
-        refusal.message
-    );
+    assert!(refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    let refusal = device
+        .start_held()
+        .expect_err("a held invitation is not started during a stop");
+    assert!(refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    let refusal = device
+        .set_origin("https://pair.example.org")
+        .expect_err("the service does not change during a stop");
+    assert!(refusal.message.contains(NOT_ENDED), "{}", refusal.message);
 
     notice.let_go();
-    ended(&mut stop).await;
+    assert_eq!(ended(&mut stop).await, Ok(()));
     assert!(
         device.set_origin("https://pair.example.org").is_ok(),
         "the service changes once the stop has ended"
     );
     assert!(
-        device.start_code("Zx9k-Ab3-Cd4").is_ok(),
+        device.start_code(ANOTHER_CODE).is_ok(),
         "a start after the stop is admitted"
     );
-    device.stop().await;
-}
-
-/// A second stop, pressed while the first waits, has nothing to wait for and ends; the start stays
-/// refused until the first has ended too, since it still holds what it will clear.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_start_stays_refused_until_every_stop_in_flight_has_ended() {
-    let data = tempfile::tempdir().expect("a directory");
-    let (device, notice, _let_go) =
-        held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
-    let mut first = stop_waiting(&device);
-    let mut second: Stop<'_> = Box::pin(device.stop());
-    ended(&mut second).await;
-
-    assert!(
-        device.start_code("Zx9k-Ab3-Cd4").is_err(),
-        "the first stop still waits, so a start is refused"
-    );
-    notice.let_go();
-    ended(&mut first).await;
-    assert!(
-        device.start_code("Zx9k-Ab3-Cd4").is_ok(),
-        "a start after both stops have ended"
-    );
-    device.stop().await;
-}
-
-/// A stop that is dropped while it waits leaves the aborted task where a later start still finds
-/// it, and keeps no start refused once that task has ended.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_dropped_while_it_waits_neither_frees_the_task_nor_keeps_a_start_refused() {
-    let data = tempfile::tempdir().expect("a directory");
-    let (device, notice, _let_go) =
-        held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
-    drop(stop_waiting(&device));
-
-    assert!(
-        device.start_code("Zx9k-Ab3-Cd4").is_err(),
-        "the aborted attempt has not ended, so a start is refused"
-    );
-    notice.let_go();
-    // A stop that comes later finds the aborted task and waits for it, as the first one would.
-    tokio::time::timeout(WATCHDOG, device.stop())
+    stopped(&device)
         .await
-        .expect("a second stop ends once the held task is let go");
+        .expect("the stop that follows ends the new attempt");
+}
+
+/// The owner's clear waits for the records' writer lock, which another holder has taken: the stop
+/// does not answer, and a start stays refused until the clear has returned. Here the device has
+/// no attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clear_that_waits_on_the_records_lock_keeps_starts_refused() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (device, _room) = quiet_device(data.path());
+    let (held, locker) = records_locked(&device).await;
+
+    let mut stop = waiting(&device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(!stop.is_finished(), "the stop waits for the owner's clear");
+    let refusal = device
+        .start_code(ANOTHER_CODE)
+        .expect_err("a start is refused while the clear waits");
+    assert!(refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+
+    held.release();
+    locker.await.expect("the lock holder ended");
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    settled(&device, ANOTHER_CODE).await;
+    stopped(&device)
+        .await
+        .expect("the stop that follows ends the new attempt");
+}
+
+/// The same after an attempt that has ended: its task is gone, its file stands, and the clear that
+/// removes it waits for the writer lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clear_that_waits_on_the_records_lock_keeps_starts_refused_after_an_attempt_ended() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+    let (held, locker) = records_locked(device).await;
+
+    let mut stop = waiting(device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(!stop.is_finished(), "the stop waits for the owner's clear");
     assert!(
-        device.start_code("Zx9k-Ab3-Cd4").is_ok(),
-        "a start is admitted once the aborted attempt has ended and no stop is in flight"
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(Some(_))),
+        "the file stands until the clear has returned"
     );
-    device.stop().await;
+    let refusal = device
+        .start_code(&real.code)
+        .expect_err("a start is refused while the clear waits");
+    assert!(refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+
+    held.release();
+    locker.await.expect("the lock holder ended");
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    settled(device, &real.code).await;
+    stopped(device)
+        .await
+        .expect("the stop that follows ends the new attempt");
 }
 
 /// KR-REQ-10.17: an invitation that a new intake holds while a stop waits is that intake's own,
-/// and the stop does not drop it. The stop drops what was held before it began.
+/// and the stop does not drop it. The stop drops what was held before it began, and a start of the
+/// held invitation is refused without taking it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_invitation_held_while_a_stop_waits_is_kept() {
+    let _holding = holding().await;
+    workers();
     let data = tempfile::tempdir().expect("a directory");
     let (device, notice, _let_go) =
         held_attempt(data.path(), Arc::new(CountingRoom::default())).await;
@@ -2032,7 +2387,7 @@ async fn an_invitation_held_while_a_stop_waits_is_kept() {
     let _ = device.hold_for(device.begin_intake(), before);
     assert!(device.view().invitation.is_some(), "an invitation is held");
 
-    let mut stop = stop_waiting(&device);
+    let mut stop = waiting(&device);
     assert!(
         device.view().invitation.is_none(),
         "the stop dropped what was held before it began"
@@ -2043,47 +2398,76 @@ async fn an_invitation_held_while_a_stop_waits_is_kept() {
     device
         .hold_for(device.begin_intake(), during)
         .expect("the intake is the one under way");
+    let refusal = device
+        .start_held()
+        .expect_err("a held invitation is not started during a stop");
+    assert!(refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    assert!(
+        device.view().invitation.is_some(),
+        "the refused start left the invitation held"
+    );
     notice.let_go();
-    ended(&mut stop).await;
+    assert_eq!(ended(&mut stop).await, Ok(()));
     assert!(
         device.view().invitation.is_some(),
         "the invitation held while the stop waited is still held"
     );
-    device.stop().await;
+    stopped(&device).await.expect("the stop that follows ends");
+}
+
+/// A start while a plain attempt runs and no stop is ending anything keeps the words of a running
+/// attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_while_a_plain_attempt_runs_keeps_its_own_words() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+
+    let refusal = device
+        .start_code(&real.code)
+        .expect_err("a start while an attempt runs is refused");
+    assert!(
+        refusal.message.contains("already running"),
+        "{}",
+        refusal.message
+    );
+    assert!(!refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    let refusal = device
+        .start_held()
+        .expect_err("a held invitation is not started while an attempt runs");
+    assert!(
+        refusal.message.contains("already running"),
+        "{}",
+        refusal.message
+    );
+    assert!(!refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    let refusal = device
+        .set_origin("https://pair.example.org")
+        .expect_err("the service does not change while an attempt runs");
+    assert!(
+        refusal.message.contains("an attempt is running"),
+        "{}",
+        refusal.message
+    );
+    assert!(!refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    stopped(device).await.expect("the stop ends the attempt");
 }
 
 /// A stop of a waiting attempt, with nothing else going on, ends the attempt and clears what it
-/// stored, the invitation held beside it and the state.
+/// stored, the invitation held beside it and the state. It answers at once, within the case's
+/// bound; a stop that does not abort the attempt waits for it for as long as the attempt waits for
+/// its host, and does not answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_clears_the_waiting_attempt_the_held_invitation_and_the_state() {
-    let owner_keys = DeviceKeys::generate().expect("keys");
-    let host = Host::start(&owner_keys).await;
-    let mut client = host.client().await;
-    let owner = Signer::OwnerDevice(&owner_keys);
-    let invited = invite_code(host.environment_id, &mut client, &owner).await;
-    let InviteEntry::Code { code, .. } = &invited.entry else {
-        panic!("a code invitation");
-    };
     let data = tempfile::tempdir().expect("a directory");
-    let device = device(
-        data.path(),
-        Arc::new(MemoryStore::new()),
-        Arc::new(host.room.clone()),
-        &Arc::new(Capture::default()),
-    );
-    device.start_code(code.as_str()).expect("started");
-    let state = reached(&device, awaiting).await;
-    assert!(awaiting(&state), "{state:?}");
-    assert!(
-        matches!(device.pairing().hosts.waiting_attempt(), Ok(Some(_))),
-        "the attempt waits for its owner with its file stored"
-    );
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
     let beside = device
         .read(&another_services_code())
         .expect("an invitation");
     let _ = device.hold_for(device.begin_intake(), beside);
 
-    device.stop().await;
+    assert_eq!(answered(device).await, Some(Ok(())));
     assert!(
         matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
         "the stop cleared the stored attempt"
@@ -2095,4 +2479,68 @@ async fn a_stop_clears_the_waiting_attempt_the_held_invitation_and_the_state() {
         "the screen is back at its start: {:?}",
         view.state
     );
+}
+
+/// The owner releases the mark before it gives the page its notice: a start is admitted while the
+/// notice is held. The notice here holds for up to 30 seconds (`HOLD_LIMIT`) and the wait for the
+/// stop's answer after it is let go is the watchdog's 60 seconds, longer than the hold. The device
+/// starts no page watcher, so the owner is the notice's only caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_is_admitted_while_the_owners_last_notice_is_held() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let notice = HeldNotice::armed();
+    let _let_go = LetGo(Arc::clone(&notice));
+    let device = noticed_device(data.path(), Arc::new(CountingRoom::default()), &notice);
+
+    let mut stop = waiting(&device);
+    tokio::time::timeout(WATCHDOG, async {
+        while notice.waiting() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the owner reaches its last notice");
+    assert!(
+        device.start_code(ANOTHER_CODE).is_ok(),
+        "a start is admitted while the owner's last notice is held"
+    );
+    notice.disarm();
+    notice.let_go();
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    stopped(&device)
+        .await
+        .expect("the stop that follows ends the new attempt");
+}
+
+/// A stop whose owner could not clear the stored file answers with the store's own words and not
+/// with the words of a stop that has not ended: the attempt's task has ended, the screen is back
+/// at its start, and a start is admitted once the mark is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_clear_is_refused_answers_with_the_stores_words() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+
+    let fault = device.pairing().hosts.fail_attempt_removal();
+    let refusal = stopped(device)
+        .await
+        .expect_err("a stop that could not clear the file says so");
+    assert!(
+        refusal.message.contains("a test made this removal fail"),
+        "{}",
+        refusal.message
+    );
+    assert!(!refusal.message.contains(NOT_ENDED), "{}", refusal.message);
+    assert!(
+        matches!(device.view().state, AttemptState::Idle),
+        "the screen is back at its start"
+    );
+    drop(fault);
+    released(device).await;
+    settled(device, &real.code).await;
+    stopped(device)
+        .await
+        .expect("the stop that follows ends the new attempt");
 }
