@@ -527,7 +527,148 @@ c_leg_run_marked() {
     check "nothing was made in the run folder" test ! -e "$RUN/r"
 }
 
-CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_scan"
+c_private_dir_form() {
+    begin || return
+    me=$(id -u)
+    mkdir -p "$C/good"
+    chmod 700 "$C/good"
+    : >"$C/afile"; chmod 700 "$C/afile"
+    ln -s "$C/good" "$C/link"
+    out=$(guard_private_dirs "$me" "$C/good"); rc=$?
+    check "a folder of mine with mode 0700 is accepted" test "$rc" = 0
+    out=$(guard_private_dirs "$me" "$C/afile"); rc=$?
+    check "a file with mode 0700 is refused" test "$rc" = 1
+    check "the file is named" has "$C/afile" "$out"
+    out=$(guard_private_dirs "$me" "$C/link"); rc=$?
+    check "a link to a good folder is refused" test "$rc" = 1
+    check "the link is named" has "$C/link" "$out"
+    out=$(guard_private_dirs "$me" "$C/absent"); rc=$?
+    check "a folder that is not there is refused" test "$rc" = 1
+    check "the missing folder is named" has "$C/absent is not there" "$out"
+}
+
+c_private_dir_owner() {
+    begin || return
+    me=$(id -u)
+    mkdir -p "$C/mine"
+    chmod 700 "$C/mine"
+    out=$(guard_private_dirs "$me" "$C/mine"); rc=$?
+    check "a folder of the user asked about is accepted" test "$rc" = 0
+    out=$(guard_private_dirs "$((me + 1))" "$C/mine"); rc=$?
+    check "a folder of another owner is refused" test "$rc" = 1
+    check "in the product's words" has "$C/mine must be owned by user $((me + 1)) with mode 0700, found owner $me and mode 0700" "$out"
+}
+
+c_private_dir_mode() {
+    begin || return
+    me=$(id -u)
+    mkdir -p "$C/wide" "$C/group" "$C/narrow"
+    chmod 755 "$C/wide"; chmod 770 "$C/group"; chmod 700 "$C/narrow"
+    out=$(guard_private_dirs "$me" "$C/wide"); rc=$?
+    check "mode 0755 is refused" test "$rc" = 1
+    check "in the product's words" has "$C/wide must be owned by user $me with mode 0700, found owner $me and mode 0755" "$out"
+    out=$(guard_private_dirs "$me" "$C/group"); rc=$?
+    check "mode 0770 is refused" test "$rc" = 1
+    check "the mode found is named" has "found owner $me and mode 0770" "$out"
+    out=$(guard_private_dirs "$me" "$C/narrow" "$C/wide"); rc=$?
+    check "a refused folder among good ones is refused" test "$rc" = 1
+    check "the good folder is not named" lacks "$C/narrow" "$out"
+    check "the refused folder is named" has "$C/wide" "$out"
+}
+
+# The leg's fixture: a run folder and a folder of programs, a daemon stub that waits for a file, and
+# a command line stub that cannot make a session (and answers a doctor request with the file
+# doctor-fails, when the case wrote one).
+leg_fixture() { # leg_fixture <name>: sets RUN and BIN
+    RUN=$C/run-$1; BIN=$C/bin-$1
+    mkdir -p "$RUN" "$BIN"
+    : >"$BIN/kr-controller"; : >"$BIN/kr-worker"; : >"$BIN/kr"
+    cat >"$DP_STUBS/daemon" <<'DAEMON_STUB'
+#!/bin/sh
+echo $$ >"$DP_STUB_DIR/daemon-pid"
+printf 'daemon %s\n' "$*" >>"$DP_STUB_LOG"
+n=0
+while [ ! -e "$DP_STUB_DIR/stop" ] && [ "$n" -lt 60 ]; do sleep 1; n=$((n + 1)); done
+DAEMON_STUB
+    cat >"$DP_STUBS/kr" <<'KR_STUB'
+#!/bin/sh
+printf 'kr %s\n' "$*" >>"$DP_STUB_LOG"
+case "$1" in
+    new) echo "no desktop to bind" >&2; exit 1 ;;
+    doctor) if [ -f "$DP_STUB_DIR/doctor-fails" ]; then cat "$DP_STUB_DIR/doctor-fails"; exit 3; fi ;;
+esac
+exit 0
+KR_STUB
+    chmod +x "$DP_STUBS/daemon" "$DP_STUBS/kr"
+    answer ps "$DP_STUBS/daemon --runtime-dir $RUN/r --state-dir $RUN/s"
+}
+
+c_leg_run_modes() {
+    begin || return
+    leg_fixture modes
+    out=$( umask 022; DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1 ); rc=$?
+    : >"$DP_STUB_DIR/stop"
+    check "the leg got as far as the session" has "STOP session not created" "$out"
+    me=$(id -un)
+    for d in r s home home/tmp; do
+        listing=$(ls -ld "$RUN/$d")
+        check "$d has mode 0700 under the runner's default umask" test "$(echo "$listing" | awk '{print substr($1, 1, 10)}')" = "drwx------"
+        check "$d belongs to the user that runs the leg" test "$(echo "$listing" | awk '{print $3}')" = "$me"
+    done
+}
+
+c_leg_run_not_private() {
+    begin || return
+    leg_fixture wide
+    mkdir -p "$C/wrap"
+    # A make-a-folder that ignores the mode it is given, as the leg's own earlier make did.
+    cat >"$C/wrap/mkdir" <<'WRAP'
+#!/bin/sh
+if [ "$1" = -m ]; then shift 2; fi
+exec /bin/mkdir "$@"
+WRAP
+    chmod +x "$C/wrap/mkdir"
+    out=$( umask 022; PATH="$C/wrap:$PATH" DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1 ); rc=$?
+    : >"$DP_STUB_DIR/stop"
+    me=$(id -u)
+    check "folders that are not private end the leg with status 4" test "$rc" = 4
+    check "the stop is named" has "STOP a folder of the product is not private" "$out"
+    check "the state folder is refused in the product's words" has "$RUN/s must be owned by user $me with mode 0700, found owner $me and mode 0755" "$out"
+    check "the stop is in the evidence" has "must be owned by user $me with mode 0700" "$(cat "$RUN/evidence/stop.txt" 2>/dev/null)"
+    check "the daemon was not started" lacks "daemon --runtime-dir" "$(calls)"
+    check "no session was asked for" lacks "kr new" "$(calls)"
+}
+
+c_leg_run_daemon_words() {
+    begin || return
+    leg_fixture refused
+    cat >"$DP_STUBS/daemon" <<'DAEMON_STUB'
+#!/bin/sh
+echo $$ >"$DP_STUB_DIR/daemon-pid"
+printf 'daemon %s\n' "$*" >>"$DP_STUB_LOG"
+echo "kr-controller: /x/s must be owned by user 501 with mode 0700, found owner 501 and mode 0755; make it yours alone" >&2
+exit 3
+DAEMON_STUB
+    chmod +x "$DP_STUBS/daemon"
+    answer ps ""
+    printf '%s\n' '{"code": "HOST_NOT_CONFIGURED", "message": "the doctor says: not configured"}' >"$DP_STUB_DIR/doctor-fails"
+    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_START_WAIT=2 DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
+    check "a daemon that refuses ends the leg with status 3" test "$rc" = 3
+    check "the stop is named" has "STOP the daemon did not answer" "$out"
+    check "the daemon had ended by itself" has "has ended already" "$out"
+    check "the daemon's own refusal is in the stop" has "must be owned by user 501 with mode 0700, found owner 501 and mode 0755" "$out"
+    check "the same words are in the evidence" has "found owner 501 and mode 0755" "$(cat "$RUN/evidence/stop.txt" 2>/dev/null)"
+    check "no session was asked for" lacks "kr new" "$(calls)"
+    # A daemon that stays silent: the command line's own message is the words.
+    leg_fixture silent
+    printf '%s\n' '{"code": "NO_DAEMON", "message": "the daemon is not listening"}' >"$DP_STUB_DIR/doctor-fails"
+    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_START_WAIT=2 DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
+    : >"$DP_STUB_DIR/stop"
+    check "a daemon that does not answer ends the leg with status 3" test "$rc" = 3
+    check "the command line's message is in the stop" has "the daemon is not listening" "$out"
+}
+
+CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_scan"
 
 # guard tag = the case that must notice its removal
 ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png"

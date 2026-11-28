@@ -53,6 +53,13 @@ guard_peekaboo() {
     return "$rc"
 }
 
+# Every folder named from the second argument on is a real folder that the user $1 (a number) owns
+# with mode 0700, as the product requires of its state and runtime folders. The helper decides and
+# prints each refusal in the product's own words.
+guard_private_dirs() {
+    "$PY" -I "$DP_DIR/private-dirs.py" "$@"
+}
+
 # The session $1 is listed once, is desktop_bound and holds a desktop session identifier.
 guard_receipt() {
     dp_kr list --json 2>/dev/null | "$PY" -I "$DP_DIR/receipt.py" "$1"
