@@ -324,6 +324,9 @@ new_case wrap
 wrap -s emulator-5586 install -r a b
 refused_ok "W2 install -r with two paths"
 new_case wrap
+wrap -s emulator-5586 install -g /tmp/a.apk
+refused_ok "W2 install -g and a path"
+new_case wrap
 wrap -s emulator-5586 install -r -g
 refused_ok "W2 install -r with an option for the path"
 new_case wrap
@@ -357,6 +360,9 @@ for verb in forward reverse; do
     new_case wrap
     wrap -s emulator-5586 "$verb" tcp:5600 tcp:5600
     refused_ok "W2 $verb without --no-rebind"
+    new_case wrap
+    wrap -s emulator-5586 "$verb" --remove tcp:5600 tcp:5600
+    refused_ok "W2 $verb --remove with two specs"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind localabstract:x tcp:5600
     refused_ok "W2 $verb with a local abstract source"
@@ -588,6 +594,7 @@ same "L3 descriptor 8 is closed on the harness line and the emulator line, and n
 same "L3 the emulator's line holds -adb-path, once" "$(grep -c -F -e '-adb-path "$real"' "$call_script")" "1"
 same "L3 the guest's texts hold no nc, toybox, 5037 or host: in the three scripts" "$(cat "$call_script" "$here/scripts/lib/voice-call-capture-silenced.sh" "$here/scripts/lib/voice-call-lock-screen.sh" | grep -c -E '\bnc\b|toybox|5037|host:')" "0"
 same "L3 10.0.2.2 stands in the invitation and one comment, and in no other script" "$(grep -c -F '10.0.2.2' "$call_script"):$(grep -F '10.0.2.2' "$call_script" | grep -v '^[[:space:]]*#' | grep -c -F 'start_harness 10.0.2.2'):$(cat "$here/scripts/lib/voice-call-capture-silenced.sh" "$here/scripts/lib/voice-call-lock-screen.sh" | grep -c -F '10.0.2.2')" "2:1:0"
+same "L3 every logcat call of the script goes through adbd with a bound" "$(grep -c 'logcat -' "$call_script"):$(grep -c 'adbd [0-9][0-9]* logcat -' "$call_script")" "3:3"
 same "L3 the other modes' start function holds nothing of the own server" "$(cut_function "$call_script" android_plain_start | grep -c -E 'kr_guarded|leg_dir|hold_pid|-adb-path')" "0"
 
 # L4: the real android_run, the client and a stand-in real adb that answers every verb. Every call of the
