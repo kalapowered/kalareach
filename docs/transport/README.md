@@ -768,17 +768,17 @@ through.
   travels as its own relay frame, so iroh's 256-item queue of sends to a relay holds 256
   datagrams, where batches would let it hold up to 2,560. On macOS and iOS iroh sends one
   datagram per send in any case, so the setting costs nothing there.
-* Reconnect: jittered exponential backoff from 250 ms to 30 seconds. Each wait is drawn between
-  250 ms and a ceiling that doubles up to 30 seconds. The first wait of a device's own reconnect
-  loop is drawn between 250 ms and one second, so a fleet of devices that lost the same relay does
-  not return in step, not even at its first retry. The first wait of every other user of the
-  schedule is exactly its own minimum (250 ms with the default bounds, 100 ms for the request
-  retry, 1 s for the organisation lease, 60 s for the organisation refresh and for backup
-  production), so a fleet of those users does not return in step after its first retry. A draw
-  that fails waits the longest wait of its step: at a spread first wait the bound of that wait
-  (one second), at every other wait the ceiling. The ladder resets after a connection that lasted
-  at least the inactivity threshold, and the first wait is spread again then; a connection that
-  died immediately does not reset it.
+* Reconnect: jittered exponential backoff from 250 ms to 30 seconds. With the default bounds,
+  each wait after the first of a run is drawn between 250 ms and a ceiling that doubles up to 30
+  seconds. The first wait of a device's own reconnect loop is drawn between 250 ms and one second,
+  so a fleet of devices that lost the same relay does not return in step, not even at its first
+  retry. The first wait of every other user of the schedule is exactly its own minimum (250 ms
+  with the default bounds, 100 ms for the request retry, 1 s for the organisation lease, 60 s for
+  the organisation refresh and for backup production), so a fleet of those users does not return
+  in step after its first retry. A draw that fails waits the longest wait of its step: at a
+  spread first wait the bound of that wait (one second), at every other wait the ceiling. The
+  ladder resets after a connection that lasted at least the inactivity threshold, and the first
+  wait is spread again then; a connection that died immediately does not reset it.
 
 A reconnect creates a new connection identity and a new input stream. Raw input is never replayed:
 an input sequence belongs to one connection, acknowledgement positions are retained only for that
