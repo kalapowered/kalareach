@@ -8,7 +8,7 @@
 //!
 //! | Row | What proves it |
 //! | --- | --- |
-//! | KR-REQ-12.07 | a backend with a table the gateway reads is accepted and round-trips; a table it cannot read (its transport named as the table writes it, ordered correlation without ending the rest of the check), a missing `messages`, colliding member names, an empty table, a wire name it cannot hold, a declaration with no table, and a table with more methods than the gateway interprets are each named; every stored package that is not an invalid fixture reads and writes back as it was, and declares no backend unless it is the released Codex package 0.3.0 |
+//! | KR-REQ-12.07 | a backend with a table the gateway reads is accepted and round-trips; a table it cannot read (its transport named as the table writes it, ordered correlation without ending the rest of the check), a missing `messages`, colliding member names, an empty table, a wire name it cannot hold, a declaration with no table, and a table with more methods than the gateway interprets are each named; every stored package that is not an invalid fixture reads and writes back as it was, and declares no backend unless it is the released Codex package 0.3.0 or the bundled Codex package 0.4.0 |
 
 use std::path::Path;
 

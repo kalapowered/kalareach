@@ -276,8 +276,8 @@ fn foreground(typed: &Typed, program: &Path, bypass: CommandBypassReason) -> For
 /// adapters that declare a command integration do not apply it.
 ///
 /// The packages are the shipped ones, admitted with the ceiling the seed gives them. Claude Code,
-/// Codex, Gemini CLI and Qoder CLI each declare an integration for their command, and it applies only
-/// under the capability `command_integration.launch`, which the ceiling does not include: no
+/// Codex, Gemini CLI and Qoder CLI each declare an integration for their command, and it applies
+/// only under the capability `command_integration.launch`, which the ceiling does not include: no
 /// connector the worker installed stands for any of the six names, so the entries a session is
 /// given are none. The integration's own decision (`resolve`), given the line `<name> --exact
 /// the_stand_in_program --test-threads 1` and those entries, bypasses the invocation as not

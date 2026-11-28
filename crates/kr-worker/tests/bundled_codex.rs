@@ -261,18 +261,26 @@ fn bundle() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bundled-plugins")
 }
 
-/// KR-REQ-11.30, KR-REQ-11.33 and KR-REQ-12.12: the Codex package the host ships serves the gateway
-/// for the one build its shipped index lists, and for no other executable.
+/// KR-REQ-11.30, KR-REQ-11.33 and KR-REQ-12.12: the table of the Codex package the host ships
+/// compiles for the one build its shipped index lists, and for no other digest or version tried
+/// here.
 ///
 /// Everything is read from `bundled-plugins/`: the index that lists the build, the package it lists
 /// the build for, and the table that package declares. The index lists one Codex build, for macOS on
-/// arm64 and for no other system or architecture. The package declares the application server the
-/// gateway serves the terminal through, and its table's qualified range admits that build's version.
-/// The table compiler then takes the build's digest, and refuses a digest that no listed build has,
-/// the digest of an interpreter's script (the launcher npm puts on the path, which the worker never
-/// reads an identity for), and the listed digest under a version the range does not admit.
+/// arm64 and for none of the five other systems and architectures tried. The package declares the
+/// application server the gateway serves the terminal through, and its table's qualified range
+/// admits that build's version. The table compiler then takes the build's digest and compiles the
+/// table, and it refuses a digest that no listed build has, a second digest that no listed build
+/// has (the bytes of an interpreter's script, which stands for the launcher npm puts on the path),
+/// and the listed digest under a version the range does not admit.
+///
+/// What it does not show: it starts no gateway and runs no launch, it reads no executable (the
+/// connector source is built here, by hand, from the builds the index lists for macOS on arm64),
+/// and it does not reach the doctor's `Gateway` answer. That a script is refused before it is
+/// hashed belongs to the executable readers, shown by
+/// `a_script_is_not_an_executable_this_host_holds` in the worker's `image` module.
 #[test]
-fn the_shipped_codex_package_serves_the_gateway_for_the_build_its_index_lists_and_no_other() {
+fn the_shipped_codex_table_compiles_for_the_listed_build_and_refuses_other_digests_and_versions() {
     let bundle = bundle();
     let index: CatalogueIndex = serde_json::from_slice(
         &std::fs::read(bundle.join("targets/index.json")).expect("the shipped index"),
@@ -286,8 +294,8 @@ fn the_shipped_codex_package_serves_the_gateway_for_the_build_its_index_lists_an
     assert_eq!(entries.len(), 1, "one release of the Codex package ships");
     let entry = entries[0];
 
-    // One build is listed, and it is the one this system and architecture finds: no other system
-    // or architecture has a build to be served.
+    // One build is listed, and it is the one macOS on arm64 finds: none of the five other systems
+    // and architectures tried has a build.
     assert_eq!(entry.builds.len(), 1, "builds listed: {:?}", entry.builds);
     for (os, architecture) in [
         (OperatingSystem::Linux, Architecture::X86_64),
@@ -329,8 +337,10 @@ fn the_shipped_codex_package_serves_the_gateway_for_the_build_its_index_lists_an
         checked.report.findings
     );
 
-    // What an installation hands the worker for it: every capability it asks for, and the builds
-    // the signed index lists for this system and architecture.
+    // A source built here by hand, in the shape an installation hands the worker (the catalogue
+    // crate's `an_admitted_package_carries_the_builds_named_for_this_hosts_platform` shows that
+    // hand-off): every capability the entry asks for, and the builds the index lists for macOS on
+    // arm64.
     let source = |qualified: Vec<QualifiedExecutable>| ConnectorSource {
         package_digest,
         package_dir: directory.clone(),
@@ -372,7 +382,7 @@ fn the_shipped_codex_package_serves_the_gateway_for_the_build_its_index_lists_an
     );
     assert_eq!(connector.qualified_version(&digest), Some(version.as_str()));
 
-    // The listed digest is served.
+    // The listed digest gets a compiled table.
     let tables = match connector.native_tables(&digest) {
         Ok(tables) => tables,
         Err(refusal) => panic!(
@@ -386,7 +396,7 @@ fn the_shipped_codex_package_serves_the_gateway_for_the_build_its_index_lists_an
         tables.table.entries.len()
     );
 
-    // A digest that no listed build has runs as typed.
+    // A digest that no listed build has gets no table.
     let other = Digest256::from_bytes([3; 32]);
     assert_ne!(other, digest);
     let refused = match connector.native_tables(&other) {
@@ -401,7 +411,10 @@ fn the_shipped_codex_package_serves_the_gateway_for_the_build_its_index_lists_an
         refused.detail
     );
 
-    // So does the launcher npm puts on the path: a script, whose own bytes no listed build names.
+    // The digest of a launcher script, such as the one npm puts on the path, is one more digest no
+    // listed build has. This shows no more than that: both readers refuse a script before they
+    // hash it (`the_doctor_says_why_a_script_runs_as_typed` in the controller and
+    // `a_script_is_not_an_executable_this_host_holds` in the worker).
     let scratch = tempfile::tempdir().expect("a folder");
     let launcher = scratch.path().join("codex");
     std::fs::write(
