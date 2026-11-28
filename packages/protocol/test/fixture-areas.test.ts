@@ -5,9 +5,13 @@
  * each folder it does not carry, why not. A folder that stands on neither side fails here, so a
  * new area of vectors is either released with the package or named as one that stays out, and is
  * never left out by being forgotten. The pack step takes its list from that file: the cases that
- * read `scripts/prepack.mjs` parse it as a program and hold the one declaration of the list, its
- * three uses and the body of the copy loop. They do not run the pack, so they show nothing about
- * what an archive holds, and they do not follow the dirty-tree paths into the `git` call.
+ * read `scripts/prepack.mjs` parse it as a program and hold the one declaration of the list and its
+ * three uses, with the one statement of the copy loop held whole. They do not run the pack, so they
+ * show nothing about what an archive holds. They read only the statements that name the list, not
+ * the other statements or their order; they hold each use where it stands, not where its value goes
+ * (the `git` call that takes the dirty-tree paths, the file that the provenance member is written
+ * to); they compare names as text, not by what `readFileSync`, `join` or `packageDirectory` mean;
+ * and they do not read the parse diagnostics, which a pack would show as a failure.
  */
 
 import { readdirSync, readFileSync } from 'node:fs'
@@ -23,13 +27,18 @@ const packScript = join(packageScripts, 'prepack.mjs')
 const LIST_STATEMENT =
   "JSON.parse(readFileSync(join(packageDirectory, 'scripts', 'fixture-areas.json'), 'utf8')).released"
 const DIRTY_TREE_USE = '...FIXTURES.map((area) => `fixtures/${area}`)'
+// The printer keeps the line breaks of the options object, so the copy statement is compared with
+// its white space squeezed to single spaces.
+const COPY_STATEMENT =
+  "cpSync(join(repositoryRoot, 'fixtures', area), join(packageDirectory, 'fixtures', area), { recursive: true });"
+const squeeze = (text: string): string => text.replace(/\s+/g, ' ')
 
 /**
  * What is wrong with the way a pack script sets and uses `FIXTURES`, or an empty list when nothing
  * is. The name has to be declared once, as the `released` member of `fixture-areas.json` and
- * nothing else, and may appear only in the dirty-tree paths, in a copy loop that holds one
- * `cpSync` and so skips no area, and in the provenance file: any other use (a `splice`, a `push`,
- * an assignment) is a problem.
+ * nothing else, and may appear only in the dirty-tree paths, in a copy loop whose one statement is
+ * the `cpSync` of the area's folder with the option `recursive` and no other, and in the
+ * provenance file: any other use (a `splice`, a `push`, an assignment) is a problem.
  */
 function problemsWithPackList(source: string): string[] {
   const file = ts.createSourceFile('prepack.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
@@ -49,7 +58,7 @@ function problemsWithPackList(source: string): string[] {
     }
     if (ts.isForOfStatement(parent) && parent.expression === name) {
       const body = ts.isBlock(parent.statement) ? parent.statement.statements : []
-      return { site: 'copy loop', holds: body.length === 1 && print(body[0]).startsWith('cpSync(') }
+      return { site: 'copy loop', holds: body.length === 1 && squeeze(print(body[0])) === COPY_STATEMENT }
     }
     if (ts.isPropertyAssignment(parent) && parent.initializer === name && parent.name.getText(file) === 'fixtures') {
       return { site: 'provenance', holds: true }
@@ -140,7 +149,25 @@ describe('the fixture areas the protocol package carries', () => {
       'a skip in the copy loop': change(
         'for (const area of FIXTURES) {\n',
         "for (const area of FIXTURES) {\n  if (area === 'relay') continue\n"
-      )
+      ),
+      'a filter option in the copy': change(
+        "join(packageDirectory, 'fixtures', area), {\n    recursive: true\n",
+        "join(packageDirectory, 'fixtures', area), {\n    recursive: true,\n    filter: (path) => !path.endsWith('relay')\n"
+      ),
+      'a source path that replaces an area in the copy': change(
+        "cpSync(join(repositoryRoot, 'fixtures', area),",
+        "cpSync(join(repositoryRoot, 'fixtures', area === 'relay' ? 'cbor' : area),"
+      ),
+      'a removal of an area chained to the copy': change(
+        'recursive: true\n  })\n}',
+        "recursive: true\n  }), rmSync(join(packageDirectory, 'fixtures', 'relay'), { recursive: true, force: true })\n}"
+      ),
+      'a removal of an area after the copy in the loop': change(
+        'recursive: true\n  })\n}',
+        "recursive: true\n  })\n  rmSync(join(packageDirectory, 'fixtures', 'relay'), { recursive: true, force: true })\n}"
+      ),
+      'a provenance list that is another list': change('fixtures: FIXTURES\n', "fixtures: ['accounts']\n"),
+      'a copy loop over another list': change('for (const area of FIXTURES) {\n', "for (const area of ['accounts']) {\n")
     }
 
     const accepted = Object.entries(changed)
