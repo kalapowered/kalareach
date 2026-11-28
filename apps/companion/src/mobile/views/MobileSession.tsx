@@ -1161,7 +1161,7 @@ export function MobileSession({
       ? ['Nothing more can be sent to this session from here.']
       : waiting.length > 0
         ? [unconfirmedWords(waiting.length)]
-        : [submitOffer.offered ? null : submitOffer.reason, asLine && emptyDraft ? null : notSubmittableBecause(draft, carriesFiles, connected === true)].filter(
+        : [submitOffer.offered ? null : submitOffer.reason, asLine && emptyDraft ? null : notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
             (each): each is string => each !== null
           )
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))

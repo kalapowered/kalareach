@@ -399,6 +399,31 @@ describe('a draft that came back is bound again when the host has said where it 
     expect(field()).toHaveValue('kept through a failed read')
   })
 
+  it('keeps the draft waiting for a check, and does not say contact is lost, while no answer has said where contact stands', async () => {
+    const person = userEvent.setup()
+    const storage = fakeStorage()
+    const device = new FakeDraftStore()
+    const first = fakeHost({ drafts: device })
+    const run = render(shell(first.port, storage))
+    await person.type(await openMainSession(person), 'half a thought')
+    run.unmount()
+
+    // The next run is a new process whose connection read has not answered: the draft was kept and
+    // is detached, the header says it is still checking, and nothing has shown contact to be lost.
+    const second = fakeHost({ drafts: device })
+    const unanswered: HostPort = { ...second.port, watchConnection: () => () => undefined }
+    render(shell(unanswered, storage))
+    expect(await openMainSession(person)).toHaveValue('half a thought')
+    await waitFor(() => {
+      expect(screen.queryByText(/checked the session again/)).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Checking the connection…')).toBeInTheDocument()
+    expect(screen.queryByText(/Not in contact/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.getByLabelText('Message this session')).toHaveValue('half a thought')
+    expect(second.controls.actions).toEqual([])
+  })
+
   it('binds a draft once contact is back after a suspension that came while the host was out of reach', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
