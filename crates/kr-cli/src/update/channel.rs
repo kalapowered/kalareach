@@ -175,7 +175,37 @@ pub enum Offer {
     Release {
         /// Where the archive is.
         archive: PathBuf,
+        /// What the channel's entry says the archive holds.
+        listed: Listed,
     },
+}
+
+/// The release and the sequence a channel's entry signs for the archive it names. The archive's own
+/// manifest must say the same: an entry is a claim about the archive, and only the manifest, which
+/// the held root signed, is what the archive is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    release: ReleaseName,
+    sequence: u64,
+}
+
+impl Listed {
+    /// Checks the manifest of the archive that was read against the entry that named it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal when the manifest names another release or another sequence than the
+    /// entry did.
+    pub fn agrees_with(&self, manifest: &ReleaseManifest) -> Result<()> {
+        if manifest.release == self.release && manifest.sequence.get() == self.sequence {
+            return Ok(());
+        }
+        Err(CliError::Other(Shown::said(
+            "the release the update channel served is not the one it listed: the signed manifest \
+             in the archive names another release or sequence than the channel's entry did; kr \
+             host update --archive <file> updates this host",
+        )))
+    }
 }
 
 /// Why reading the channel gave no release.
@@ -457,10 +487,13 @@ pub async fn read(
     };
     let name = TargetName::new(entry.as_str())
         .map_err(|_| refused("the update channel names a release this host cannot read"))?;
-    let length = repository
+    let signed = repository
         .all_targets()
         .find(|(listed, _)| listed.raw() == entry)
-        .map(|(_, target)| target.length)
+        .map(|(_, target)| target)
+        .ok_or_else(|| refused("the update channel lists a release it does not serve"))?;
+    let length = signed.length;
+    let (release, sequence) = offered(&entry, &signed.custom)
         .ok_or_else(|| refused("the update channel lists a release it does not serve"))?;
     if length > LARGEST_ARCHIVE {
         return Err(refused(
@@ -484,7 +517,10 @@ pub async fn read(
     )
     .await
     {
-        Ok(Ok(())) => Ok(Offer::Release { archive }),
+        Ok(Ok(())) => Ok(Offer::Release {
+            archive,
+            listed: Listed { release, sequence },
+        }),
         Ok(Err(failed)) => Err(failed),
         Err(_) => Err(Failure::Unreachable(Shown::said(
             "the release did not arrive in time",

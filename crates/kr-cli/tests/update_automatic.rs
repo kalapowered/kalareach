@@ -1295,6 +1295,64 @@ fn an_entry_whose_name_sequence_or_platform_disagrees_is_not_a_release_for_this_
     );
 }
 
+/// A host on the first release whose channel publishes `entries` as they are given.
+fn channel_host_of(entries: &[Signed<'_>]) -> (Host, ChannelServer) {
+    let host = installed();
+    let files = host.scratch("channel");
+    publish_entries(&files, entries, 1, FAR);
+    let server = ChannelServer::start(&files);
+    choose_channel(&host, &server.address());
+    (host, server)
+}
+
+/// KR-REQ-26.09: an entry that agrees with itself is still checked against the archive it names. A
+/// signed archive of one release that stands under another release's entry, or another sequence,
+/// is refused with exit 1 and nothing is admitted, though the entry's own name, release, sequence
+/// and platform say the same and another release is offered as well.
+#[test]
+fn an_archive_that_is_not_the_release_its_entry_lists_is_refused() {
+    let platform = kr_cli::update::release::this_target();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let three = Assembled::at_this_level("0.3.0+cccccccccccc", 3);
+    let listing = |release: &str, sequence: u64| Signed {
+        file: format!("kalareach-{platform}-{release}.tar.gz"),
+        release: release.to_owned(),
+        sequence,
+        platform: platform.to_owned(),
+        archive: &two,
+        claims_more: 0,
+    };
+    let cases = [
+        (
+            "a release and a sequence the archive does not carry, with a third release offered",
+            vec![listing("0.4.0+dddddddddddd", 100), Signed::honest(&three)],
+        ),
+        (
+            "another release under the archive's own sequence",
+            vec![listing("0.4.0+dddddddddddd", 2)],
+        ),
+        (
+            "the archive's own release under another sequence",
+            vec![listing("0.2.0+bbbbbbbbbbbb", 100)],
+        ),
+    ];
+    for (what, entries) in cases {
+        for more in [&["--automatic"][..], &[][..]] {
+            let (host, _server) = channel_host_of(&entries);
+            let (output, _) = from_channel(&host, more);
+            assert_eq!(output.status.code(), Some(1), "{what}: {}", words(&output));
+            assert!(
+                words(&output).contains("is not the one it listed"),
+                "{what}: {}",
+                words(&output)
+            );
+            assert_not_admitted(&host, &two);
+            assert_not_admitted(&host, &three);
+            assert_staging_is_empty(&host);
+        }
+    }
+}
+
 /* -------------------------------------------------------------------------------------------- */
 /* The automatic gate, the exit each end has, and the log                                         */
 /* -------------------------------------------------------------------------------------------- */

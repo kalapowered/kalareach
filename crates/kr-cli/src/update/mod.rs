@@ -1410,7 +1410,7 @@ async fn run(
                 &current_manifest,
                 archive,
                 &staging,
-                (check, held_to.as_ref()),
+                (check, held_to.as_ref(), None),
             ),
             None => unreachable!("an update without an archive has a channel"),
         }
@@ -1942,7 +1942,8 @@ fn rolled_back_from(
 }
 
 /// Stages the release in `archive` and checks it against the current release; with `check`, the
-/// staged copy goes with the staging directory and nothing is admitted.
+/// staged copy goes with the staging directory and nothing is admitted. An archive that a channel's
+/// entry named is also checked against what that entry listed, before anything else of it is used.
 fn stage_archive(
     store: &Store,
     update_lock: &kr_ipc::install::StoreLock,
@@ -1950,12 +1951,15 @@ fn stage_archive(
     current: &kr_protocol::update::ReleaseManifest,
     archive: &std::path::Path,
     staging: &std::path::Path,
-    (check, automatic): (bool, Option<&AutomaticHold>),
+    (check, automatic, listed): (bool, Option<&AutomaticHold>, Option<&channel::Listed>),
 ) -> Result<kr_protocol::update::ReleaseManifest> {
     kr_ipc::paths::create_private_tree(store.root(), staging)?;
     let (staged, written) = release::unpack(archive, staging)?;
     let document = release::manifest_document(&staged)?;
     let manifest = trusted.verify(&document)?;
+    if let Some(listed) = listed {
+        listed.agrees_with(&manifest)?;
+    }
     release::check_files(&manifest, &written)?;
     // The release's own root, now that its digest is known to be the listed one: it is this
     // host's root or the one that follows it, which later updates are then checked against.
@@ -2018,14 +2022,14 @@ async fn stage_from_channel(
     kr_ipc::paths::create_private_tree(store.root(), cycle)?;
     match channel::read(store, channel, trusted, current, cycle).await {
         Ok(channel::Offer::UpToDate) => Ok(Staged::Release(Box::new(current.clone()))),
-        Ok(channel::Offer::Release { archive }) => stage_archive(
+        Ok(channel::Offer::Release { archive, listed }) => stage_archive(
             store,
             update_lock,
             trusted,
             current,
             &archive,
             staging,
-            held,
+            (held.0, held.1, Some(&listed)),
         )
         .map(|target| Staged::Release(Box::new(target))),
         // An automatic run is the one that holds a release to the hold.
