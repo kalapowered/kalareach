@@ -585,3 +585,65 @@ describe('a draft another device wrote (KR-REQ-20.13)', () => {
     expect(await screen.findByTestId('composer-input')).toHaveValue('')
   })
 })
+
+describe('the line that says why Send is off describes the composer (KR-ACC-012)', () => {
+  it('names it as the description of the field and of Send, with no live region, and says what the page knows', async () => {
+    const device = new FakeDraftStore()
+    leave(device, SESSION_MAIN, 'written yesterday')
+    // The window has not heard whether the host is in contact, so nothing asks about the draft and
+    // it stays detached; the session view has read the session, so its own flag, the composer's,
+    // says that the host is in contact.
+    const { port, controls } = fakeHost({ drafts: device })
+    controls.hold('connectionState')
+    render(
+      <AppProvider port={port} initialPlace={IN_MAIN}>
+        <App />
+      </AppProvider>
+    )
+    await screen.findByTestId('composer-input')
+    await waitFor(() => {
+      expect(screen.getByTestId('composer')).toHaveAttribute('data-draft-state', 'detached')
+    })
+    const input = (): HTMLElement => screen.getByTestId('composer-input')
+    const send = (): HTMLElement => screen.getByTestId('composer-send')
+
+    // The host is in contact and the draft waits for a check: each control names the line that says so.
+    expect(input()).toHaveValue('written yesterday')
+    expect(send()).toBeDisabled()
+    expect(screen.getByTestId('composer-reason')).toHaveTextContent(/checked the session again/)
+    expect(screen.getByTestId('composer-reason')).not.toHaveTextContent(/Not in contact/)
+    for (const control of [input(), send()]) {
+      const named = (control.getAttribute('aria-describedby') ?? '').split(' ').filter((token) => token !== '')
+      expect(named.length).toBeGreaterThan(0)
+      for (const id of named) {
+        expect(document.getElementById(id)).not.toBeNull()
+        expect(document.getElementById(id)?.closest('[role="status"], [aria-live]')).toBeNull()
+      }
+      expect(control).toHaveAccessibleDescription(/checked the session again/)
+    }
+
+    // Out of contact, the old sentence stands, and each control is still described by it.
+    act(() => {
+      controls.setConnected(false)
+    })
+    expect((await screen.findAllByText('Not in contact with this host')).length).toBeGreaterThan(0)
+    expect(screen.getByTestId('composer-reason')).toHaveTextContent(/Not in contact with this host\. The draft is kept here\./)
+    expect(screen.getByTestId('composer-reason')).not.toHaveTextContent(/checked the session again/)
+    expect(send()).toBeDisabled()
+    expect(send()).toHaveAccessibleDescription(/The draft is kept here\./)
+    expect(input()).toHaveAccessibleDescription(/The draft is kept here\./)
+    expect(input()).toHaveValue('written yesterday')
+  })
+
+  it('gives the field and Send no description while the line is only the hint to press Command-Enter', async () => {
+    const person = userEvent.setup()
+    startOver(new FakeDraftStore())
+    await person.type(await screen.findByTestId('composer-input'), 'ready to go')
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-send')).toBeEnabled()
+    })
+    expect(screen.getByTestId('composer-reason')).toHaveTextContent('Command-Enter sends it.')
+    expect(screen.getByTestId('composer-input')).not.toHaveAttribute('aria-describedby')
+    expect(screen.getByTestId('composer-send')).not.toHaveAttribute('aria-describedby')
+  })
+})

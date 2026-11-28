@@ -332,7 +332,7 @@ describe('drafts', () => {
       'att-2'
     )
     expect(submittable(conflicted)).toBe(false)
-    expect(notSubmittableBecause(conflicted)).toMatch(/Choose whether it goes to the new one/)
+    expect(notSubmittableBecause(conflicted, false, true)).toMatch(/Choose whether it goes to the new one/)
 
     const retargeted = retarget(conflicted, { ...target, agentBindingRevision: '9' }, 'att-2')
     expect(retargeted.state).toBe('bound')
@@ -374,7 +374,7 @@ describe('drafts', () => {
     }
     const withFile = { ...edit(startDraft('d1', target, 0), 'look at this', 1), attachments: [file] }
     expect(submittable(withFile)).toBe(false)
-    expect(notSubmittableBecause(withFile)).toMatch(/Remove them to send the text on its own/)
+    expect(notSubmittableBecause(withFile, false, true)).toMatch(/Remove them to send the text on its own/)
     expect(submittable({ ...withFile, attachments: [] })).toBe(true)
     // One the agent took into its own composer does not hold the prompt back; one still uploading,
     // or one whose upload failed, does.

@@ -216,8 +216,15 @@ export function submittable(draft: Draft, carriesFiles = false): boolean {
   )
 }
 
-/** Why the draft cannot be submitted, for the composer to say. */
-export function notSubmittableBecause(draft: Draft, carriesFiles = false): string | null {
+/**
+ * Why the draft cannot be submitted, for the composer to say.
+ *
+ * `inContact` is whether the host is in contact now. A detached draft waits for the page to read the
+ * session again: while the host is in contact that read is on its way, so the line says what the page
+ * knows and no more, and does not say that contact is lost. Where contact is lost, or not yet known
+ * to be there, it says so.
+ */
+export function notSubmittableBecause(draft: Draft, carriesFiles: boolean, inContact: boolean): string | null {
   switch (draft.state) {
     case 'bound':
       if (!carriesFiles && holdsUnsentFiles(draft)) {
@@ -227,7 +234,9 @@ export function notSubmittableBecause(draft: Draft, carriesFiles = false): strin
         ? 'Write something to send.'
         : null
     case 'detached':
-      return 'Not in contact with this host. The draft is kept here.'
+      return inContact
+        ? 'The draft is kept here. Send stays off until this device has checked the session again.'
+        : 'Not in contact with this host. The draft is kept here.'
     case 'conflicted':
       return 'The conversation changed since this was written. Choose whether it goes to the new one.'
     case 'orphaned':

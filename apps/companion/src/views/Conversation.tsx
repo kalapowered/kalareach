@@ -1590,7 +1590,7 @@ function Composer({
   const offered = slashCommandsFor(commands, draft.text)
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included.
   // The draft's own reason follows it: a detached, conflicted or empty draft says so.
-  const reasons = [offers.submit.offered ? null : offers.submit.reason, notSubmittableBecause(draft)].filter(
+  const reasons = [offers.submit.offered ? null : offers.submit.reason, notSubmittableBecause(draft, false, connected)].filter(
     (each): each is string => each !== null
   )
   const reason = held ?? (reasons.length > 0 ? reasons.join(' ') : null)
@@ -1668,6 +1668,7 @@ function Composer({
         <textarea
           value={draft.text}
           data-testid="composer-input"
+          aria-describedby={reason === null ? undefined : reasonId}
           placeholder={
             commands.length > 0 ? 'Ask for something, or press / for a command' : 'Ask for something'
           }
@@ -1767,6 +1768,7 @@ function Composer({
           <Button
             tone="primary"
             data-testid="composer-send"
+            aria-describedby={reason === null ? undefined : reasonId}
             disabled={!canSubmit}
             onClick={() => {
               onAction('submit')

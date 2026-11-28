@@ -155,7 +155,7 @@ describe('a draft that came back is bound again when the host has said where it 
       expect(screen.getByText(/1 draft kept/)).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    expect(screen.getByText(/Not in contact with this host/)).toBeInTheDocument()
+    expect(screen.queryByText(/checked the session again/)).toBeInTheDocument()
 
     // The host is reached and the application comes back to the front, and the draft binds.
     reach()
@@ -318,6 +318,85 @@ describe('a draft that came back is bound again when the host has said where it 
     await advance(60_000)
     expect(asked).toHaveLength(3)
     expect(controls.actions).toEqual([])
+  })
+
+  it('says the draft is kept and waits for the next check while contact holds, and does not say contact is lost', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const { port } = fakeHost()
+    const { port: flaky, asked } = unreachableAtFirst(port, 2)
+    window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
+    render(shell(flaky, fakeStorage()))
+    await advance(0)
+    fireEvent.change(screen.getByLabelText('Message this session'), {
+      target: { value: 'kept through two failed reads' }
+    })
+
+    // The first read failed. The header says the host is in contact, so the line over Send does not
+    // say that it is not: it says what the page knows, which is that the draft waits for a check.
+    comeBack()
+    await advance(0)
+    expect(asked).toHaveLength(1)
+    expect(screen.queryByText('In contact with this host')).toBeInTheDocument()
+    expect(screen.queryByText(/checked the session again/)).toBeInTheDocument()
+    expect(screen.queryByText(/Not in contact/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.getByLabelText('Message this session')).toHaveValue('kept through two failed reads')
+
+    // The second read failed too: the same line, the same Send, the same text.
+    await advance(1_000)
+    expect(asked).toHaveLength(2)
+    expect(screen.queryByText(/checked the session again/)).toBeInTheDocument()
+    expect(screen.queryByText(/Not in contact/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    // The third read answered: the draft is bound, the line is gone and Send is on.
+    await advance(2_000)
+    expect(asked).toHaveLength(3)
+    expect(screen.queryByText(/checked the session again/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    expect(screen.getByLabelText('Message this session')).toHaveValue('kept through two failed reads')
+  })
+
+  it('gives the field and Send the line that says why Send is off as their description, and puts it in no live region', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const { port, controls } = fakeHost()
+    const { port: flaky } = unreachableAtFirst(port, 100)
+    window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
+    render(shell(flaky, fakeStorage()))
+    await advance(0)
+    const field = (): HTMLElement => screen.getByLabelText('Message this session')
+    const send = (): HTMLElement => screen.getByRole('button', { name: 'Send' })
+
+    // A bound draft that has text gives no reason, so a description would point at nothing: there is none.
+    fireEvent.change(field(), { target: { value: 'kept through a failed read' } })
+    expect(field()).not.toHaveAttribute('aria-describedby')
+    expect(send()).not.toHaveAttribute('aria-describedby')
+    expect(send()).toBeEnabled()
+
+    // The draft waits for a check and the host is in contact: each control names the line that says so.
+    comeBack()
+    await advance(0)
+    expect(send()).toBeDisabled()
+    for (const control of [field(), send()]) {
+      const named = (control.getAttribute('aria-describedby') ?? '').split(' ').filter((token) => token !== '')
+      expect(named.length).toBeGreaterThan(0)
+      for (const id of named) {
+        expect(document.getElementById(id)).not.toBeNull()
+        expect(document.getElementById(id)?.closest('[role="status"], [aria-live]')).toBeNull()
+      }
+      expect(control).toHaveAccessibleDescription(/checked the session again/)
+    }
+
+    // Out of contact, the old sentence stands, and it is still what each control is described by.
+    act(() => {
+      controls.setConnected(false)
+    })
+    await advance(0)
+    expect(screen.queryByText('Not in contact with this host. The draft is kept here.')).toBeInTheDocument()
+    expect(screen.queryByText(/checked the session again/)).toBeNull()
+    expect(send()).toBeDisabled()
+    expect(send()).toHaveAccessibleDescription(/Not in contact with this host\. The draft is kept here\./)
+    expect(field()).toHaveValue('kept through a failed read')
   })
 
   it('binds a draft once contact is back after a suspension that came while the host was out of reach', async () => {

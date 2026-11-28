@@ -1161,7 +1161,7 @@ export function MobileSession({
       ? ['Nothing more can be sent to this session from here.']
       : waiting.length > 0
         ? [unconfirmedWords(waiting.length)]
-        : [submitOffer.offered ? null : submitOffer.reason, asLine && emptyDraft ? null : notSubmittableBecause(draft, carriesFiles)].filter(
+        : [submitOffer.offered ? null : submitOffer.reason, asLine && emptyDraft ? null : notSubmittableBecause(draft, carriesFiles, connected === true)].filter(
             (each): each is string => each !== null
           )
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))
@@ -1275,6 +1275,7 @@ export function MobileSession({
     <Button
       id={sendId}
       tone="primary"
+      aria-describedby={describedBy}
       disabled={!submittable(draft, carriesFiles) || !submitOffer.offered || busy || waiting.length > 0 || heldForFiles}
       style={{ minBlockSize: target }}
       onClick={() => {
