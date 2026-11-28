@@ -749,6 +749,43 @@ describe('recovery', () => {
     })
   })
 
+  it('folds the way beneath an archive under a summary that names it, and holds none where no host is the reason', async () => {
+    const { person, controls, sheet } = await openSheet()
+    act(() => {
+      controls.recovery.set({ state: 'on', kept_at: 'reach.kala.to' })
+      controls.account.set(SIGNED_IN)
+      controls.recovery.setArchives([
+        withheldArchive('f1', {
+          withheld: 'held_back',
+          held_generation: '3',
+          checkpoint_generation: '9',
+          host: { mark: MARK, name: 'kitchen-pc', listed: true }
+        }),
+        withheldArchive('f2', {
+          withheld: 'held_back',
+          held_generation: '3',
+          checkpoint_generation: '9'
+        })
+      ])
+    })
+    const recovery = await within(sheet).findByTestId('recovery')
+    await person.click(within(recovery).getByTestId('recovery-export-offline'))
+    const copies = await within(recovery).findByTestId('recovery-copies')
+
+    // The way is inside a fold that is closed on arrival, and the fold's summary says what the way is for.
+    const fold = within(recovery)
+      .getByTestId('recovery-way-0a1b2c3d-0000-4000-8000-0000000000f1')
+      .closest('details')
+    expect(fold).not.toBeNull()
+    expect(fold).not.toHaveAttribute('open')
+    expect(fold?.querySelector('summary')).toHaveTextContent('Restore on a host computer')
+    // The archive that no host holds back has no way and so no fold.
+    expect(copies.querySelectorAll('details')).toHaveLength(1)
+    expect(
+      within(recovery).queryByTestId('recovery-way-0a1b2c3d-0000-4000-8000-0000000000f2')
+    ).toBeNull()
+  })
+
   it('shows a host name as the text it is, keeps its mark in groups, and states a generation above 2^53 exactly', async () => {
     const { person, controls, sheet } = await openSheet()
     const hostile = '<b>kitchen</b> & "pc" ‮</li>'

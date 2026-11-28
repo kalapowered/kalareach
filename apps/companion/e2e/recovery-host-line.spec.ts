@@ -254,6 +254,149 @@ for (const width of [390, 1280]) {
   }
 }
 
+/** The archive whose host has the long name: the longest row of the list. */
+const LONGEST = 'recovery-copy-1a2b3c4d-0000-4000-8000-000000000001'
+
+/** The least width the list keeps at 390 points: the card holds back 24px at most on each side. */
+const LEAST_LIST_WIDTH = 256
+
+/** The most a row of the list may stand tall at 390 points, for the longest row and for every other. */
+const ROW_CEILING = {
+  default: { longest: 750, others: 380 },
+  largest: { longest: 6500, others: 3200 }
+} as const
+
+interface Box {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+  readonly width: number
+}
+
+interface Row {
+  /** The test id of the row's button. */
+  readonly id: string
+  readonly height: number
+  readonly words: Box | null
+  readonly button: Box | null
+}
+
+/** The boxes of each row of the list, as the page draws them. */
+async function rowsOf(copies: Locator): Promise<{ readonly width: number; readonly rows: Row[] }> {
+  return copies.evaluate((list) => {
+    const boxOf = (element: Element | null): Box | null => {
+      if (element === null) return null
+      const { left, right, top, bottom, width } = element.getBoundingClientRect()
+      return { left, right, top, bottom, width }
+    }
+    return {
+      width: list.getBoundingClientRect().width,
+      rows: [...list.children].map((row) => {
+        const button = row.querySelector('button')
+        return {
+          id: button?.getAttribute('data-testid') ?? '',
+          height: row.getBoundingClientRect().height,
+          words: boxOf(row.querySelector('.device-words')),
+          button: boxOf(button)
+        }
+      })
+    }
+  })
+}
+
+/** A row that holds words and a button: every row of the list but the one that closes it. */
+function hasWords(row: Row): row is Row & { readonly words: Box; readonly button: Box } {
+  return row.words !== null && row.button !== null
+}
+
+for (const largest of [false, true]) {
+  for (const scheme of ['light', 'dark'] as const) {
+    const size = largest ? 'largest' : 'default'
+    test(`gives the words of each copy the width of the list at 390px, ${size} text, ${scheme}`, async ({
+      page
+    }) => {
+      const { copies } = await atTheCopies(page, 390, largest, scheme)
+      const { width, rows } = await rowsOf(copies)
+
+      // The card's inset stops growing with the text, so the list keeps its width at the largest size.
+      expect(width, 'the width of the list').toBeGreaterThanOrEqual(LEAST_LIST_WIDTH)
+
+      // The words take the list's width and the button stands under them, at both sizes.
+      const holding = rows.filter(hasWords)
+      expect(holding).toHaveLength(6)
+      for (const row of holding) {
+        expect(row.words.width / width, `the share of the list that the words of ${row.id} take`).toBeGreaterThanOrEqual(0.9)
+        expect(row.button.top, `the button of ${row.id} stands under its words`).toBeGreaterThanOrEqual(row.words.bottom - 1)
+      }
+    })
+
+    test(`keeps each row of the copies list within its height at 390px, ${size} text, ${scheme}`, async ({
+      page
+    }) => {
+      const { copies } = await atTheCopies(page, 390, largest, scheme)
+      const { rows } = await rowsOf(copies)
+      expect(rows).toHaveLength(7)
+      for (const row of rows) {
+        const ceiling = ROW_CEILING[size][row.id === LONGEST ? 'longest' : 'others']
+        expect(row.height, `the height of the row of ${row.id}`).toBeLessThanOrEqual(ceiling)
+      }
+    })
+  }
+}
+
+for (const width of [390, 1280]) {
+  for (const largest of [false, true]) {
+    const size = largest ? 'largest' : 'default'
+    test(`folds the way beneath an archive under a summary at ${width}px, ${size} text`, async ({
+      page
+    }) => {
+      const { copies } = await atTheCopies(page, width, largest, 'light')
+      const target = await page.evaluate(() =>
+        parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--target'))
+      )
+      const folds = copies.locator('details')
+      await expect(folds).toHaveCount(3)
+
+      for (let index = 0; index < 3; index += 1) {
+        const fold = folds.nth(index)
+        const summary = fold.locator('summary')
+        const way = fold.locator('.archive-way')
+
+        // Closed on arrival, with a label that names what it does and a control that is no smaller than a finger.
+        await expect(fold).toHaveJSProperty('open', false)
+        await expect(summary).toHaveText('Restore on a host computer')
+        const bar = await summary.boundingBox()
+        expect(bar?.height ?? 0, 'the height of the summary').toBeGreaterThanOrEqual(target)
+
+        // The summary opens it, and the way then lies inside the list.
+        await summary.click()
+        await expect(fold).toHaveJSProperty('open', true)
+        await expect(way).toBeVisible()
+        const list = await copies.boundingBox()
+        const lines = await way.boundingBox()
+        expect(list).not.toBeNull()
+        expect(lines).not.toBeNull()
+        if (list !== null && lines !== null) {
+          expect(lines.x).toBeGreaterThanOrEqual(list.x - 1)
+          expect(lines.x + lines.width).toBeLessThanOrEqual(list.x + list.width + 1)
+        }
+      }
+    })
+  }
+}
+
+test('keeps the button beside the words of each copy at 1280px, default text', async ({ page }) => {
+  const { copies } = await atTheCopies(page, 1280, false, 'light')
+  const { rows } = await rowsOf(copies)
+  const holding = rows.filter(hasWords)
+  expect(holding).toHaveLength(6)
+  for (const row of holding) {
+    expect(row.button.left, `the button of ${row.id} stands beside its words`).toBeGreaterThanOrEqual(row.words.right - 1)
+    expect(row.button.top, `the button of ${row.id} stands on the first line of its words`).toBeLessThan(row.words.bottom)
+  }
+})
+
 for (const largest of [false, true]) {
   for (const scheme of ['light', 'dark'] as const) {
     const size = largest ? 'largest' : 'default'
