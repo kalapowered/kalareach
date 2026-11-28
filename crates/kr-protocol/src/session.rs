@@ -443,11 +443,11 @@ pub struct TerminatedProcess {
 
 /// A resource the session did not take with it.
 ///
-/// Most entries are resources that outlive a session by design, such as a brokered desktop
-/// resource. An entry is also how a host says it *could not establish* that something ended: a
-/// closure written without a confirmed death names the session's own worker here rather than
-/// among the processes it terminated, because the host did not terminate it and cannot say it
-/// stopped.
+/// Most entries are resources that outlive a session by design, such as a program its owner
+/// started outside the session's job. An entry is also how a host says it *could not establish*
+/// that something ended: a closure written without a confirmed death names the session's own
+/// worker here rather than among the processes it terminated, because the host did not terminate
+/// it and cannot say it stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SurvivingResource {
@@ -474,7 +474,7 @@ pub struct ClosureRecord {
     pub root_signal: Nullable<String>,
     /// The owned processes the closure terminated, with their start identities.
     pub terminated: Vec<TerminatedProcess>,
-    /// Resources known to survive, such as an explicitly brokered desktop resource.
+    /// Resources known to survive, such as a program its owner started outside the session's job.
     pub surviving: Vec<SurvivingResource>,
     /// Whether every owned process was accounted for.
     pub ownership_coverage: OwnershipCoverage,
