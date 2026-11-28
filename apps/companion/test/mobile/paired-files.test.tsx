@@ -89,9 +89,13 @@ const line = () => screen.getByTestId('upload-line').textContent
 const lineOfFile = (name: string) =>
   within(screen.getAllByTestId('m-upload').find((row) => within(row).queryByText(technicalWordText(name)) !== null) as HTMLElement)
 
+/** The names of the files that the page has read so far, in the order it read them: `reading` spies on the read of a picked file. */
+const readNames = (reading: { mock: { contexts: unknown[] } }) => reading.mock.contexts.map((file) => (file as File).name)
+
+/** Waits until `count` files have started, and answers the key of the last of them. What had started is for the case to assert. */
 async function started(controls: FakeHostControls, count = 1) {
   await waitFor(() => {
-    expect(controls.pairedUploads.started).toHaveLength(count)
+    expect(controls.pairedUploads.started.length).toBeGreaterThanOrEqual(count)
   })
   return controls.pairedUploads.started[count - 1]?.key ?? ''
 }
@@ -280,37 +284,50 @@ describe('a file picked on a phone paired with a host', () => {
   })
 
   it('hands native code one file at a time: the next says it waits, and is read when its turn comes', async () => {
-    const { controls, person } = await open()
-    await person.upload(filesInput(), [
-      new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
-      new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
-    ])
-    const first = await started(controls)
-    expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
-    expect(controls.pairedUploads.started).toHaveLength(1)
-    act(() => {
-      controls.pairedUploads.finish(first)
-    })
-    await started(controls, 2)
-    expect(controls.pairedUploads.started[1]).toMatchObject({ name: 'two.pdf' })
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer')
+    try {
+      const { controls, person } = await open()
+      await person.upload(filesInput(), [
+        new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
+        new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
+      ])
+      const first = await started(controls)
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+      expect(controls.pairedUploads.started).toHaveLength(1)
+      expect(readNames(reading)).toEqual(['one.pdf'])
+      act(() => {
+        controls.pairedUploads.finish(first)
+      })
+      await started(controls, 2)
+      expect(controls.pairedUploads.started[1]).toMatchObject({ name: 'two.pdf' })
+      expect(readNames(reading)).toEqual(['one.pdf', 'two.pdf'])
+    } finally {
+      reading.mockRestore()
+    }
   })
 
   it('does not read a file the person cancelled while it waited for the one before it', async () => {
-    const { controls, person } = await open()
-    await person.upload(filesInput(), [
-      new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
-      new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
-    ])
-    const first = await started(controls)
-    await person.click(screen.getByRole('button', { name: 'Cancel sending two.pdf' }))
-    await waitFor(() => {
-      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Cancelled.')
-    })
-    act(() => {
-      controls.pairedUploads.finish(first)
-    })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(controls.pairedUploads.started).toHaveLength(1)
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer')
+    try {
+      const { controls, person } = await open()
+      await person.upload(filesInput(), [
+        new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
+        new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
+      ])
+      const first = await started(controls)
+      await person.click(screen.getByRole('button', { name: 'Cancel sending two.pdf' }))
+      await waitFor(() => {
+        expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Cancelled.')
+      })
+      act(() => {
+        controls.pairedUploads.finish(first)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(controls.pairedUploads.started).toHaveLength(1)
+      expect(readNames(reading)).toEqual(['one.pdf'])
+    } finally {
+      reading.mockRestore()
+    }
   })
 
   it('says a photo the web view cannot read could not be read, and does not call it cancelled', async () => {

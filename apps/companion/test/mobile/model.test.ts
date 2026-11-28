@@ -431,12 +431,12 @@ describe('camera, library and file input (KR-REQ-13.17)', () => {
     expect(attributesFor('files').accept).toBe('*/*')
   })
 
-  it.each(['ios', 'android'] as const)('admits a picked file up to the hand-over bound of %s, whatever its size within it', (surface) => {
-    for (const byteLen of [0, 1, 22 * 1024 * 1024, handedLimit(surface)]) {
-      expect(
-        admit({ name: 'photo.jpg', mediaType: 'image/jpeg', byteLen, source: 'camera' }, surface),
-        `${byteLen} bytes`
-      ).toEqual({ admitted: true })
+  it('admits a picked file up to the hand-over bound of its surface, whatever its size within it', () => {
+    for (const surface of ['ios', 'android'] as const) {
+      for (const byteLen of [0, 1, 22 * 1024 * 1024, handedLimit(surface)]) {
+        const admitted = admit({ name: 'photo.jpg', mediaType: 'image/jpeg', byteLen, source: 'camera' }, surface)
+        expect(admitted, `${surface}, ${byteLen} bytes`).toEqual({ admitted: true })
+      }
     }
   })
 

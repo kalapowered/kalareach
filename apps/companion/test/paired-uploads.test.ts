@@ -106,20 +106,26 @@ describe('what each refusal means to the person, and the words it is shown in', 
     [host('ATTACHMENT_INTEGRITY', 'the file changed or could not be read while it was being sent'), 'file-changed', words.FILE_CHANGED],
     [host('SOURCE_CHANGED', 'the source changed'), 'file-changed', words.FILE_CHANGED],
     [host('RATE_LIMITED', 'slow down'), 'other', 'Slow down'],
-    // A file over native code's bound is a size: the host's room does not change it.
-    [
-      host('QUOTA_EXCEEDED', 'a pasted or picked file is at most 48 MiB'),
-      'too-large',
-      'This phone sends a picked file of at most 48 MB. Choose a smaller file.'
-    ],
-    [
-      host('QUOTA_EXCEEDED', 'a pasted or picked file is at most 64 MiB; drop a larger one on the window'),
-      'too-large',
-      'A pasted file is at most 64 MB. Drop a larger file on the window.'
-    ],
     [host('INVALID_ARGUMENT', words.HANDED_NOT_READ), 'other', words.sentence(words.HANDED_NOT_READ)]
   ])('%j is %s', (failure, kind, shown) => {
     expect(words.refusalOf(failure)).toEqual({ kind, words: shown })
+  })
+
+  // A file over native code's bound is a size: the host's room does not change it. The words name the
+  // surface that sent the file, and say what a person can do.
+  it('reads the bound of a handed file as too-large, in the words of the phone or of the desktop', () => {
+    const phone = words.refusalOf(host('QUOTA_EXCEEDED', 'a pasted or picked file is at most 48 MiB'))
+    expect(phone).toEqual({
+      kind: 'too-large',
+      words: 'This phone sends a picked file of at most 48 MB. Choose a smaller file.'
+    })
+    const desktop = words.refusalOf(
+      host('QUOTA_EXCEEDED', 'a pasted or picked file is at most 64 MiB; drop a larger one on the window')
+    )
+    expect(desktop).toEqual({
+      kind: 'too-large',
+      words: 'A pasted file is at most 64 MB. Drop a larger file on the window.'
+    })
   })
 
   it('never puts a total of the host in the words of a full staging area', () => {

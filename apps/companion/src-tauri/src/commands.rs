@@ -5593,18 +5593,20 @@ mod tests {
         let code = |body: &InvokeBody, bound: usize| {
             handed_bytes(body, bound).err().map(|error| error.code)
         };
+        let decoded = |body: &InvokeBody, bound: usize| {
+            handed_bytes(body, bound)
+                .map(|bytes| bytes.to_vec())
+                .map_err(|error| error.code)
+        };
         // Five bytes are "AQIDBAU=" and six bytes are "AQIDBAUG": one length, two sizes.
         assert_eq!(
-            handed_bytes(&text("AQIDBAU="), 5)
-                .expect("five bytes")
-                .to_vec(),
-            [1, 2, 3, 4, 5]
+            decoded(&text("AQIDBAU="), 5),
+            Ok(vec![1, 2, 3, 4, 5]),
+            "five bytes, at a bound of five"
         );
         assert_eq!(
-            handed_bytes(&text("AQIDBA=="), 4)
-                .expect("four bytes")
-                .to_vec(),
-            [1, 2, 3, 4],
+            decoded(&text("AQIDBA=="), 4),
+            Ok(vec![1, 2, 3, 4]),
             "two padding characters take two bytes off"
         );
         assert_eq!(
@@ -5613,8 +5615,8 @@ mod tests {
             "one byte over the bound has the length of one at it"
         );
         assert_eq!(
-            handed_bytes(&text(""), 5).expect("an empty file").len(),
-            0,
+            decoded(&text(""), 5),
+            Ok(vec![]),
             "an empty file is no failure"
         );
         // Text longer than any file within the bound encodes to is refused unread.
@@ -5647,10 +5649,9 @@ mod tests {
             "raw bytes are bounded as well"
         );
         assert_eq!(
-            handed_bytes(&InvokeBody::Raw(vec![9; 5]), 5)
-                .expect("five bytes")
-                .to_vec(),
-            [9; 5]
+            decoded(&InvokeBody::Raw(vec![9; 5]), 5),
+            Ok(vec![9; 5]),
+            "raw bytes at the bound are taken"
         );
     }
 
