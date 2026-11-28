@@ -2028,6 +2028,10 @@ mod a_read_that_meets_a_worker_on_its_way_out;
 #[cfg(test)]
 mod a_floor_owed_its_record;
 
+/// What `host.info` names of the program the host starts as a worker.
+#[cfg(test)]
+mod a_host_that_names_its_worker;
+
 #[cfg(test)]
 mod a_feed_request_written_down_before_it_takes_effect;
 
