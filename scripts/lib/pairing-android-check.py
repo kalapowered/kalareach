@@ -158,6 +158,27 @@ class PickLeg(unittest.TestCase):
             ("leg-test-picture.png", [540, 300, 1080, 600]),
         ])
 
+    def test_a_card_whose_file_ended_without_being_added_is_told_from_one_in_progress(self):
+        remove = "android.widget.Button"
+        text = "android.widget.TextView"
+        nodes = [
+            # A card the page ended: the file's name and size, its words, and the plain Remove.
+            node("29.png", cls=text, box=(89, 1164, 196, 1209)),
+            node("27 KB", cls=text, box=(215, 1164, 307, 1209)),
+            node("Cancelled.", cls=text, box=(89, 1233, 994, 1285)),
+            node("Remove 29.png", cls=remove, box=(89, 1304, 273, 1432)),
+            # A card still sending.
+            node("note.txt", cls=text, box=(89, 1500, 250, 1545)),
+            node("2 KB", cls=text, box=(260, 1500, 330, 1545)),
+            node("Sending, 40%", cls=text, box=(89, 1570, 994, 1620)),
+            node("Remove note.txt", cls=remove, box=(89, 1640, 273, 1700)),
+            # A card added to the draft: its Remove names the draft, and it is not an ended card.
+            node("done.txt", cls=text, box=(89, 1800, 250, 1845)),
+            node("Added to this draft", cls=text, box=(89, 1870, 994, 1920)),
+            node("Remove done.txt from this draft", cls=remove, box=(89, 1940, 273, 2000)),
+        ]
+        self.assertEqual(pairing.ended_cards(nodes), [("29.png", "Cancelled.")])
+
     def test_the_focused_window_is_read_from_the_systems_own_line(self):
         line = "  mCurrentFocus=Window{a1b2c3 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}"
         self.assertEqual(pairing.focus_of(line), "com.google.android.documentsui/com.android.documentsui.picker.PickActivity")

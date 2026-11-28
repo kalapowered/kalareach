@@ -1767,25 +1767,69 @@ def put_the_legs_files_on(phone: Phone, pick: Path, shots: Path) -> None:
     say(f"the library holds the leg's own picture and file and no other row that a picker lists ({len(listed)} rows: {', '.join(each['name'] for each in listed)})")
 
 
-# The words the page shows on a file's card when the native call that takes the file's bytes refuses them: the call
-# wants the bytes as a raw body, which Android's web view cannot send (see the files leg's failed checks).
-RAW_BYTES_REFUSED = "handed over as raw bytes"
+# The lines of the page's own upload card (`lineOf` in the page's `paired-uploads.ts`) that say a file is still
+# on its way; any other line of a card that has its plain Remove says the file ended without being added.
+IN_PROGRESS = (
+    "Checking with the host",
+    "Sending, ",
+    "Resuming at chunk",
+    "Waiting for the host",
+    "Finishing with the host",
+    "Sent in full. Adding it to this draft",
+    "Cancelling",
+    "Paused:",
+)
 
 
-def pick_outcome(phone: Phone, added_before: int, refused_before: int) -> tuple[bool, str]:
+def ended_cards(nodes: list[dict]) -> list[tuple[str, str]]:
+    """The cards of the composer whose file ended without being added to the draft: the file's name and the card's
+    words, in order from the top. A card is told by its Remove control, whose label names the file (a file that
+    was added has one that names the draft). Its words are the texts between the file's name and that control,
+    bar the size; a card whose line is one of those in progress has not ended."""
+    cards = []
+    for each in sorted(nodes, key=lambda each: each["box"][1]):
+        found = re.fullmatch(r"Remove (.+)", each["label"])
+        if found is None or each["class"] != "android.widget.Button" or "draft" in each["label"]:
+            continue
+        name = found.group(1)
+        named = [other for other in nodes if other["label"] == name and other["box"][3] <= each["box"][1]]
+        if not named:
+            continue
+        above = max(named, key=lambda other: other["box"][3])
+        between = [
+            other["label"]
+            for other in sorted(nodes, key=lambda other: (other["box"][1], other["box"][0]))
+            if other["label"]
+            and above["box"][3] <= other["box"][1]
+            and other["box"][3] <= each["box"][1]
+            and not re.fullmatch(r"[\d.,]+ ?[KMG]?B", other["label"])
+        ]
+        if between and not any(line.startswith(IN_PROGRESS) for line in between):
+            cards.append((name, " | ".join(between)))
+    return cards
+
+
+def pick_outcome(phone: Phone, added_before: int, ended_before: int) -> tuple[bool, str]:
     """Waits until the page shows one more file as added to the draft (True, and the names on the Remove controls,
-    which name each file the draft holds), or one more card that carries the words of a refused file (False, and
-    those words). A page that shows neither within 90 seconds ends the run."""
+    which name each file the draft holds), or one more card that ended without the file being added (False, and the
+    card's words, once they have stood still for five seconds: the page's tree arrives in pieces). A page that shows
+    neither within 90 seconds ends the run."""
     end = time.monotonic() + 90
+    standing_since = None
     while time.monotonic() < end:
         nodes = phone.screen()
         if sum(1 for each in nodes if each["label"] == "Added to this draft") > added_before:
             return True, "; ".join(each["label"] for each in nodes if each["label"].startswith("Remove ") and "draft" in each["label"])
-        refused = [each["label"] for each in nodes if RAW_BYTES_REFUSED in each["label"]]
-        if len(refused) > refused_before:
-            return False, refused[-1]
+        ended = ended_cards(nodes)
+        if len(ended) > ended_before:
+            standing_since = standing_since or time.monotonic()
+            if time.monotonic() - standing_since >= 5:
+                name, words = ended[-1]
+                return False, f"{name}: {words}"
+        else:
+            standing_since = None
         time.sleep(0.4)
-    phone.give_up("timed out waiting for the page to show the file as added to this draft or as refused")
+    phone.give_up("timed out waiting for the page to show the file as added to this draft, or as ended without it")
     return False, ""
 
 
@@ -1845,14 +1889,14 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     phone.shot("photo-picker-selected")
     phone.tap(done[-1])
     wait_focus(phone, lambda now: now.startswith(APP), "the application after the choice was confirmed", 30)
-    added = refused = 0
-    sent, words = pick_outcome(phone, added, refused)
+    added = ended = 0
+    sent, words = pick_outcome(phone, added, ended)
     phone.shot("picture-added" if sent else "picture-refused")
     if sent:
         added += 1
         say(f"the page shows the picture as added to this draft ({words})")
     else:
-        refused += 1
+        ended += 1
         print(f"PAIRING-FAILED the page shows the picture as added to this draft: the page says {words!r}", flush=True)
 
     # Files: the picker lists the leg's picture and file and no other, and choosing the file returns to the page.
@@ -1868,7 +1912,7 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
     say("the system's file picker listed the leg's own picture and file and no other")
     phone.tap(next(row for each, row in listed if each == name))
     wait_focus(phone, lambda now: now.startswith(APP), "the application after the file was chosen", 30)
-    sent, words = pick_outcome(phone, added, refused)
+    sent, words = pick_outcome(phone, added, ended)
     phone.shot("file-added" if sent else "file-refused")
     if sent:
         say(f"the page shows the file as added to this draft ({words})")
@@ -1877,8 +1921,8 @@ def files(adb: str, serial: str, directory: Path, shots: Path, port: str) -> Non
 
     ask_about(directory, "uploaded", "1")
     say("the host wrote what its transfer journal holds of the phone's two files")
-    if refused or not sent:
-        raise SystemExit("the page refused a file the phone picked")
+    if ended or not sent:
+        raise SystemExit("the page did not add a file the phone picked to the draft")
 
 
 # ---- The release build's verified TLS ----------------------------------------------------------
