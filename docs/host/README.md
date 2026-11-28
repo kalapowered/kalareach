@@ -1153,21 +1153,21 @@ absent, or that this build cannot read, decides nothing about the budgets: the o
 accepted stay in force, as the session number does, and the report says so. The daemon takes the
 budgets from the same reading the report describes.
 
-The `limits` members are the owner's own choice too, written in the document: there is no command
-that sets them. Each is a number, and each may be left out or written as `null` for the compiled
-maximum. `control_frame_bytes` is from 262144 to 1048576, `input_frame_bytes` from 1024 to 65536,
+The owner chooses the `limits` members too, in the document: no command sets them. Each is a number,
+and each may be left out or written as `null`, which gives the compiled maximum.
+`control_frame_bytes` is from 262144 to 1048576, `input_frame_bytes` from 1024 to 65536,
 `outstanding_mutations` from 1 to 8 and `send_queue_bytes` from 2101248 to 8388608. An edit that
-changes a limit to a number outside its range is refused with the range in its words, and a limit
-the document already holds and the edit leaves alone does not stop the owner's other edits. A
+changes a limit to a number outside its range is refused, and the refusal states the range. A limit
+that the document already holds and the edit leaves alone does not stop the owner's other edits. A
 document that holds such a number leaves that limit at the number this host last accepted, and the
-report prints the refusal on the limit's row. The copy of the document that the environment's
-registry keeps as the one accepted holds that number in the refused number's place, so a restart
-does not widen the limit. `attachments_per_host` is refused whatever its value, because this
-release limits attachments for each session and does not count them for the whole host. The members
-raised the document's version to 5. A release that lacks them refuses a document that holds them
-whole, so nothing set in the file takes effect, and its daemon does not start over an accepted copy
-that holds them. So a switch to such a release, by an update or a rollback, is refused while the
-configuration file, or the copy of it that the environment's registry keeps as the one accepted,
+report prints the refusal on the limit's row. The environment's registry keeps a copy of the
+document as the accepted one, and that copy holds the number this host last accepted in the refused
+number's place, so a restart does not widen the limit. `attachments_per_host` is refused whatever
+its value, because this release limits attachments for each session and does not count them for the
+whole host. The members raised the document's version to 5. A release that lacks them refuses the
+whole of a document that holds them, so nothing set in the file takes effect, and its daemon does
+not start over an accepted copy that holds them. So a switch to such a release, by an update or a
+rollback, is refused while the configuration file or the accepted copy in the environment's registry
 holds a `limits` member in any form, `null` and empty included. Restoring a backup never sets or
 clears them. A document that is absent, or that this build cannot read, decides nothing about the
 limits: the ones this host last accepted stay in force.
@@ -1177,15 +1177,15 @@ sessions started under an earlier release or have not yet confirmed the value, t
 is still enforcing, and what connections that are already open keep. A limit that has been lower
 since the daemon started keeps the words about open connections when it is raised again, until the
 daemon restarts. A restart ends the daemon's own connections. It need not end those that a session's
-worker holds, because a worker keeps its endpoint across a restart; a worker that holds a lease
+worker holds, because a worker keeps its endpoint across a restart. A worker that holds a lease
 withdraws only the local connections that hold an attachment or a subscription, when it meets the
 newer daemon. So while a session that an earlier run of the daemon started is still open, each of
 the four rows keeps those words even at its maximum, whether or not the daemon held a lower number.
-They go once this daemon has held no lower number for that row since it started and no such session
-is open. The host does not know its connections' history, so these words can stand although no
+The words go once this daemon has held no lower number for that row since it started and no such
+session is open. The host does not know its connections' history, so the words can stand although no
 client connected under a lower value. When the registry cannot be read, the row says that the number
-of running sessions could not be read, keeps the words for every session found when the daemon
-started, and `kr doctor` can be run again.
+of running sessions could not be read and keeps the words for every session found when the daemon
+started; `kr doctor` can be run again.
 
 A secret is never in the document. `secrets` holds named references: what this configuration calls
 it, which secure store it lives in and its name inside that store. There is no field a value would
