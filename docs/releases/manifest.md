@@ -97,9 +97,10 @@ for its own target with the capabilities of the entry that names them. A named b
 capability its release declares. The schema hash is the manifest's optional member `schema_hash`:
 no input fills it today. An index entry for a build (`QualifiedBuild`) has no schema member, and
 `kr-release` always leaves the hash out, even for the connectors whose qualification notes pin a
-vendor schema, so a build named in the index would reach the manifest without one. The index names
-no build yet, so `agents` is empty, and the plugins repository's build list, `fixtures/agents/builds.json`,
-covers only the `macos-aarch64` target, so
+vendor schema, so a build named in the index reaches the manifest without one. The bundled index names
+one build, Codex 0.155.1 for macOS on arm64, so the manifest of an `aarch64-apple-darwin` release
+lists it in `agents` and the manifest of every other target leaves `agents` empty. The plugins
+repository's build list, `fixtures/agents/builds.json`, covers only the `macos-aarch64` target, so
 no other target can list an agent. `kr-release` reads the index only when it is the one the bundled
 metadata pins, by `bundled-plugins.lock` and by the digest in the targets metadata; it checks no
 signature of its own on the index, and the bundled generation is the development one.
@@ -175,10 +176,11 @@ and a capability entry names its plugin, version and application but not the bui
 whose plugin cites no result stops the record for the build's platform. The check covers the
 capabilities of listed agent builds only. The shell packages, the model profiles and the voice and
 reasoning providers are cited as pins, by digest, and not by evidence. A record cited in `records.json` that is missing, or is not the one cited, stops the
-record; for another repository that holds only when the repository is at hand. The index names no
-build yet, and the pipeline of the plugins repository does not yet write the results into an index
-entry, so the first build it names would stop the release record of that build's platform until it
-does.
+record; for another repository that holds only when the repository is at hand. The bundled index
+names one build, Codex 0.155.1 for macOS on arm64, and the entry of its plugin cites seven results,
+each `version_qualified` and from a `signed_record`, so the release record of an
+`aarch64-apple-darwin` release is made and cites those results for each of the build's seven
+capabilities. The release record of any other target lists no build and needs no result.
 
 ## The terminal's capability manifest and database
 

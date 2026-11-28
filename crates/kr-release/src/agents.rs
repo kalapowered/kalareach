@@ -4,7 +4,8 @@
 //! of the version qualification, each executable build by application, distribution, version,
 //! operating system, architecture and digest. A release lists the builds for its own platform with
 //! the capabilities the entry declares: a named build opens every capability its release declares.
-//! The index names none today, and the release lists none.
+//! The bundled index names one build today, for macOS on arm64, so only a release for that target
+//! lists one.
 
 use std::collections::BTreeMap;
 use std::path::Path;

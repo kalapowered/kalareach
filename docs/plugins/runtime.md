@@ -802,8 +802,10 @@ How far the plan reaches is the connector table's. The host writes a plan only a
 table spells, which today is a cancellation (`operations.turn_cancel`): an action declared as a
 prompt, an attachment or a method of its own is refused as `UNSUPPORTED_CAPABILITY` before the
 marker, a plan for another operation than the declared one is refused as `INVALID_ARGUMENT`, a
-package's action is refused on a Claude Code channel, and no connector table in the bundled
-generation declares operations ([Agent methods](../host/README.md#agent-methods)).
+package's action is refused on a Claude Code channel, and only one connector table in the bundled
+generation declares operations, the Codex 0.4.0 table (`prompt_submit`, `turn_steer` and
+`turn_cancel`), so the cancellation action of each other bundled package is refused as
+`UNSUPPORTED_CAPABILITY` ([Agent methods](../host/README.md#agent-methods)).
 
 1. The first pass is the admission. The request goes through everything any mutation goes through
    up to the receipt's `accepted` state: the envelope, the action window, the limits, the rights of

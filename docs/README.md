@@ -140,8 +140,10 @@ stops, so a limit that a part has is written in that part's own document.
   replaces the host's. Of the
   bundled packages, Claude Code, Gemini CLI, Qoder CLI and Codex declare a command integration.
   OpenCode and Kimi do not. The Codex integration starts the Codex App Server as the session's
-  backend and serves the terminal through a gateway, for a launch that types no option or one that
-  resumes or forks a thread. It applies only on macOS and Linux, and only to a Codex executable
+  backend and serves the terminal through a gateway, for a launch that types no option and whose
+  first word, if it has one, is `resume` or `fork`. A launch that types an option anywhere, or a
+  first word that is anything else, a prompt included, runs as typed. It applies only on macOS and
+  Linux, and only to a Codex executable
   whose SHA-256 digest is a build that the signed index lists for that system and architecture. The
   bundled index lists one, Codex 0.155.1 on macOS with an arm64 processor. Any other Codex, the
   `codex` script that npm installs included, runs as typed in its own terminal. On macOS and
@@ -152,7 +154,7 @@ stops, so a limit that a part has is written in that part's own document.
   to neither, and its announcement names both.
   The Claude Code and Gemini CLI
   bridges are applied only where a signed index names a qualified build of the agent's executable,
-  and no index names one yet. The host applies no bridge to an executable that is a script, and the
+  and no index names a build of either yet. The host applies no bridge to an executable that is a script, and the
   `gemini` that npm installs is one, so a signed index cannot make the Gemini CLI bridge apply to that
   distribution. Where a bridge applies, Claude Code's approvals are answered over its bridge channel and
   Gemini CLI's hooks reach the worker. The Qoder CLI package reports an agent's hooks to the worker,
