@@ -153,6 +153,11 @@ case "$mode" in
     lock-screen | capture-silenced) [ "$platform" = android ] || usage ;;
     *) usage ;;
 esac
+# The capture-silenced mode runs behind an adb server of its own, through the one client that names that
+# server and the one connection it holds to the emulator (`scripts/lib/leg-adb.py` and
+# `scripts/lib/leg-server.py`); every other mode runs as it always has.
+kr_guarded=0
+[ "$mode" != capture-silenced ] || kr_guarded=1
 all_legs=(production positive first_utterance mute gap dtx malformed late_fragment broker_disagrees)
 legs=("")
 if [ "$mode" = delegating ]; then
@@ -204,6 +209,15 @@ emulator_avd=""
 # installed into it, changed in it or stopped through it, and only this script's own emulator process
 # is ended, by its pid.
 emulator_checked=0
+# The capture-silenced mode's own adb server (`android_own_start`): the folder the client and the holder
+# share, the holder's pid and whether it was started (the end waits for it only then), the emulator's start
+# time and console port as the start logged them, and how long the end waits for the emulator.
+leg_dir=""
+hold_pid=""
+hold_started=0
+emulator_start=""
+emulator_port=""
+kr_end_wait=30
 # Set once this run has made its adb forward of the peer's port, so that only that forward is removed.
 peer_forward=""
 # The simulator application's directory for the run's request, set when the run has made it, so that its
@@ -211,6 +225,18 @@ peer_forward=""
 app_data_directory=""
 
 say() { printf '== [voice-call-device] %s\n' "$*" | tee -a "${log:-/dev/null}"; }
+
+# One adb command on the emulator. In the capture-silenced mode it is held to <seconds> (a call to a
+# transport that has gone would otherwise wait for ever); in every other mode it runs as it always has.
+adbd() { # <seconds> <adb words after the serial...>
+    local seconds="$1"
+    shift
+    if [ "$kr_guarded" = 1 ]; then
+        kr_android_bounded "$seconds" "$emulator_adb" -s "$emulator_serial" "$@"
+    else
+        "$emulator_adb" -s "$emulator_serial" "$@"
+    fi
+}
 
 # shellcheck source=scripts/lib/voice-call-judge.sh
 . "$here/scripts/lib/voice-call-judge.sh"
@@ -254,10 +280,14 @@ end_run() {
     [ -n "$harness" ] || return 0
     local restored=0
     touch "$harness/finish" 2>/dev/null
-    # A leg that stopped between its steps leaves the virtual device's lock as the leg made it.
-    [ "$emulator_checked" != 1 ] || lock_screen_restore
-    # A leg that stopped between its steps leaves the application's recording operation as it set it.
-    [ "$emulator_checked" != 1 ] || silence_restore || restored=1
+    # In the capture-silenced mode the run sends nothing through adb here: the instance and its disks go
+    # when the instance ends.
+    if [ "$kr_guarded" != 1 ]; then
+        # A leg that stopped between its steps leaves the virtual device's lock as the leg made it.
+        [ "$emulator_checked" != 1 ] || lock_screen_restore
+        # A leg that stopped between its steps leaves the application's recording operation as it set it.
+        [ "$emulator_checked" != 1 ] || silence_restore || restored=1
+    fi
     # A later launch of the installed application must not find this run's request or start its peer.
     [ -z "$app_data_directory" ] || rm -f "${app_data_directory:?}/request.json" "${app_data_directory:?}/peer.json"
     if [ -n "$harness_pid" ]; then
@@ -268,7 +298,7 @@ end_run() {
         done
         kill -0 "$harness_pid" 2>/dev/null && kill "$harness_pid" 2>/dev/null
     fi
-    if [ "$emulator_checked" = 1 ] && [ -n "$emulator_adb" ]; then
+    if [ "$kr_guarded" != 1 ] && [ "$emulator_checked" = 1 ] && [ -n "$emulator_adb" ]; then
         [ -z "$peer_forward" ] || "$emulator_adb" -s "$emulator_serial" forward --remove "tcp:$peer_port" >/dev/null 2>&1
         [ -z "$service_forward" ] || "$emulator_adb" -s "$emulator_serial" reverse --remove "tcp:$service_forward" >/dev/null 2>&1
     fi
@@ -278,11 +308,68 @@ end_run() {
     return "$restored"
 }
 
+# Whether the emulator pid is still the process this run started: its start is the one logged and its
+# words hold its console port and the read-only switch. Nothing is signalled on any other showing.
+own_emulator_confirmed() {
+    local line words
+    line="$(ps -ww -o lstart=,command= -p "$emulator_pid" 2>/dev/null)"
+    { [ -n "$line" ] && [ "${line:0:24}" = "$emulator_start" ]; } || return 1
+    words=" ${line:24} "
+    case "$words" in *" -port $emulator_port "*) ;; *) return 1 ;; esac
+    case "$words" in *" -read-only "*) ;; *) return 1 ;; esac
+}
+
+# The end of the capture-silenced mode's instance and server. The emulator gets one TERM once it is
+# confirmed to be the process the run started, and a second only after the same confirmation, each
+# followed by a wait of `kr_end_wait` seconds; it is never ended by its serial, a name or adb. Then
+# the holder's input is closed, which has the holder end the adb server, and the end waits for the
+# holder's word. Returns 2 when an end was not confirmed.
+end_own_instance() {
+    local rc=0 tries=0 waited
+    if [ -n "$emulator_pid" ] && kill -0 "$emulator_pid" 2>/dev/null; then
+        while kill -0 "$emulator_pid" 2>/dev/null && [ "$tries" -lt 2 ] && own_emulator_confirmed; do
+            kill "$emulator_pid" 2>/dev/null
+            tries=$((tries + 1))
+            waited=0
+            while kill -0 "$emulator_pid" 2>/dev/null && [ "$waited" -lt "$kr_end_wait" ]; do
+                sleep 1
+                waited=$((waited + 1))
+            done
+        done
+        if kill -0 "$emulator_pid" 2>/dev/null; then
+            say "the emulator pid $emulator_pid start $emulator_start was not confirmed ended"
+            rc=2
+        fi
+    fi
+    if [ "$hold_started" = 1 ]; then
+        exec 8>&-
+        waited=0
+        while [ ! -e "$leg_dir/server-gone" ] && [ ! -e "$leg_dir/server-unconfirmed" ] && [ "$waited" -lt 15 ]; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        if [ -e "$leg_dir/server-unconfirmed" ]; then
+            say "the run's adb server was not confirmed ended"
+            rc=2
+        elif [ ! -e "$leg_dir/server-gone" ]; then
+            say "the run's adb server did not report its end within 15 seconds"
+            rc=2
+        fi
+    fi
+    return "$rc"
+}
+
 # Ends the run, then the emulator: once its device was shown to be KalaReach's, it is asked to stop
 # through its serial, and is ended by its pid when it does not stop (an emulator not yet shown to be
 # is ended by its pid alone).
 finish() {
     local status=$?
+    if [ "$kr_guarded" = 1 ]; then
+        trap '' TERM INT HUP
+        end_run
+        end_own_instance || status=2
+        exit "$status"
+    fi
     end_run || status=2
     if [ -n "$emulator_pid" ] && kill -0 "$emulator_pid" 2>/dev/null; then
         if [ "$emulator_checked" = 1 ]; then
@@ -351,7 +438,7 @@ start_harness() { # <peer>
         KR_HARNESS_SESSIONS="$sessions" KR_HARNESS_LEG="$harness_leg" \
         KR_HARNESS_PLATFORM="$platform" KR_TEST_ARTIFACTS_DIR="$artefacts" \
         host_start "$harness_exe" --ignored --exact a_phone_is_paired_and_runs_a_call_against_a_real_host --nocapture \
-        >"$artefacts/harness.log" 2>&1 &
+        >"$artefacts/harness.log" 2>&1 8>&- &
     harness_pid=$!
     local waited=0
     while [ ! -s "$harness/ready.json" ]; do
@@ -837,7 +924,7 @@ run_ios() {
 android_written() { "$app_adb" -s "$app_serial" shell run-as "$app_id" cat "kr-probe/$result_name" 2>/dev/null | tr -d '\r'; }
 android_runs() { [ -n "$("$app_adb" -s "$app_serial" shell pidof "$app_id" 2>/dev/null | tr -d '\r')" ]; }
 android_end_record() {
-    "$app_adb" -s "$app_serial" logcat -b events -d 2>/dev/null | tr -d '\r' \
+    adbd 15 logcat -b events -d 2>/dev/null | tr -d '\r' \
         | grep -F "am_kill" | grep -F ",$app_pid,$app_id," | tail -1 | cut -c1-300
 }
 android_cues() { # <the result text so far>
@@ -860,8 +947,14 @@ android_run() { # <adb> <serial> <package>
     # the host there; the voice service is on this machine's loopback TCP port, which the emulator
     # reaches as its own through a reverse forward.
     start_harness 10.0.2.2 || return 2
-    "$adb" -s "$serial" reverse "tcp:$port" "tcp:$port" >/dev/null \
-        || { say "the voice service could not be forwarded to the emulator"; return 2; }
+    if [ "$kr_guarded" = 1 ]; then
+        # Without a rebind, as the forward below: a port that something else reversed is not taken over.
+        "$adb" -s "$serial" reverse --no-rebind "tcp:$port" "tcp:$port" >/dev/null \
+            || { say "the voice service could not be forwarded to the emulator"; return 2; }
+    else
+        "$adb" -s "$serial" reverse "tcp:$port" "tcp:$port" >/dev/null \
+            || { say "the voice service could not be forwarded to the emulator"; return 2; }
+    fi
     service_forward="$port"
     # The other way: the application's peer listens on the emulator's loopback interface, and this
     # machine reaches it on the same port number.
@@ -914,10 +1007,10 @@ android_run() { # <adb> <serial> <package>
     fi
     # What the application said while it ran, kept for a run that wrote no result.
     if [ -n "$app_pid" ]; then
-        "$adb" -s "$serial" logcat -d --pid="$app_pid" 2>/dev/null \
+        adbd 60 logcat -d --pid="$app_pid" 2>/dev/null \
             | grep -v -E 'avc: |AssetManager|HWUI|vulkan|glBind|Tauri/Plugin' | tail -1500 >"$artefacts/logcat.log"
     else
-        "$adb" -s "$serial" logcat -d 2>/dev/null | tail -300 >"$artefacts/logcat.log"
+        adbd 60 logcat -d 2>/dev/null | tail -300 >"$artefacts/logcat.log"
     fi
     # The next run installs afresh: this application is stopped, by its own package name.
     "$adb" -s "$serial" shell am force-stop "$app_id" >/dev/null 2>&1
@@ -927,30 +1020,9 @@ android_run() { # <adb> <serial> <package>
     conclude "$app_rc" "$host_rc"
 }
 
-run_android() {
-    local sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}" avd
-    local adb="${KR_ADB:-$sdk/platform-tools/adb}" serial_port=5586
-    local serial="emulator-$serial_port"
-    [ -x "$adb" ] || { say "no adb at $adb"; return 3; }
-    # Before the builds, so a machine without KalaReach's virtual device does not wait for one.
-    if ! avd="$(kr_android_avd "$sdk/emulator/emulator")"; then
-        say "$avd"
-        return 3
-    fi
-    emulator_avd=$avd
-
-    case "${KR_MINIFY_DEBUG:-}" in
-        "" | 1) ;;
-        *) say "KR_MINIFY_DEBUG is $KR_MINIFY_DEBUG, and the build reads only 1"; return 2 ;;
-    esac
-    say "building the debug application for the emulator${KR_MINIFY_DEBUG:+ (KR_MINIFY_DEBUG=$KR_MINIFY_DEBUG)}"
-    mkdir -p "${artefacts_base:?}"
-    ( cd "$companion" && pnpm android --debug --target aarch64 ) >"$artefacts_base/build.log" 2>&1 \
-        || { say "the build failed; see $artefacts_base/build.log"; return 2; }
-    local apk="$companion/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
-    [ -f "$apk" ] || { say "the build left no package"; return 2; }
-    build_harness || return 2
-
+# The start of every mode but capture-silenced: the emulator on a serial of its own, on the shared adb
+# server. It reads `sdk`, `adb`, `avd`, `serial` and `serial_port` from `run_android`, which calls it.
+android_plain_start() {
     # A device already on the serial is someone else's: it is neither used nor stopped.
     if "$adb" devices 2>/dev/null | awk '{print $1}' | grep -qx "$serial"; then
         say "a device is already on $serial, which is left alone"
@@ -992,6 +1064,148 @@ run_android() {
     local left
     left="$(kr_android_restore_leftover "$adb" "$serial" "$avd")" || { say "$left"; return 2; }
     [ -z "$left" ] || say "$left"
+}
+
+# The start of the capture-silenced mode: the emulator's instance, read-only, behind an adb server of its
+# own that the run starts, holds and ends with the instance. Called as
+#
+#   android_own_start <sdk> <real adb> <avd> <serial port>
+#
+# It binds nothing the run does not hold: a console or adb port in use stops the start before anything is
+# started. The server is started by `scripts/lib/leg-server.py`, first, as a job of this shell with its
+# input from a pipe whose write end this shell holds on descriptor 8 until `end_own_instance` closes it,
+# so that the holder keeps the server's port while any command of the run lives. The emulator's own adb
+# clients are the real adb, pointed at that server by their environment, and every adb command of the run
+# goes through `scripts/lib/leg-adb.py`, which names only that server and the one connection it adopted.
+# The run goes on only when the instance is shown to be the one this run started, before and after the
+# adoption (`kr_android_proof`, `scripts/lib/android-avd.sh`). Returns 0, 2 where the run's own words are
+# wrong, or 3 where there is nothing to run on; sets the emulator's variables as the other modes do.
+android_own_start() {
+    local sdk="$1" real="$2" avd="$3" serial_port="$4"
+    local serial="emulator-$serial_port" wrap="$here/scripts/lib/leg-adb.py"
+    local audio=() scrub=() each busy port server_pid waited listed=0 proof adopted booted=0 reported
+    # The call's audio needs the guest to have an audio device: exactly `-audio <word>`.
+    read -r -a audio <<<"${KR_EMULATOR_AUDIO_ARGS--audio none}"
+    if [ "${#audio[@]}" != 2 ] || [ "${audio[0]}" != -audio ] || ! printf '%s' "${audio[1]}" | grep -q -E '^[a-z0-9_-]+$'; then
+        say "KR_EMULATOR_AUDIO_ARGS is not -audio and one word of lower case letters, digits, _ and -, so the emulator is not started"
+        return 2
+    fi
+    # The console port and the adb port next to it are free on this machine (bound and closed, nothing sent).
+    for busy in "$serial_port" "$((serial_port + 1))"; do
+        if ! python3 -I -c 'import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))' "$busy" 2>/dev/null; then
+            say "port $busy is in use on this machine, so the emulator is not started"
+            return 3
+        fi
+    done
+    leg_dir="$(mktemp -d "$kr_artifacts/voice-call-device-android-capture-silenced-leg.XXXXXX")" \
+        || { say "no folder could be made for the run's adb server"; return 2; }
+    printf '%s\n' "$real" >"$leg_dir/real"
+    printf '%s\n' "$serial" >"$leg_dir/serial"
+    mkfifo "$leg_dir/hold" || { say "the pipe of the run's adb server could not be made"; return 2; }
+    "$here/scripts/lib/leg-server.py" "$leg_dir" <"$leg_dir/hold" >>"$leg_dir/hold.log" 2>&1 &
+    hold_pid=$!
+    hold_started=1
+    kill -0 "$hold_pid" 2>/dev/null || { say "the holder of the run's adb server did not start; see $leg_dir/hold.log"; return 3; }
+    exec 8<>"$leg_dir/hold"
+    waited=0
+    while { [ ! -s "$leg_dir/port" ] || [ ! -s "$leg_dir/server-pid" ]; } && [ ! -e "$leg_dir/server-gone" ] && [ "$waited" -lt 10 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    port="$(cat "$leg_dir/port" 2>/dev/null)"
+    server_pid="$(cat "$leg_dir/server-pid" 2>/dev/null)"
+    if [ -z "$port" ] || [ -z "$server_pid" ] || [ -z "$(ps -ww -o lstart= -p "$server_pid" 2>/dev/null)" ]; then
+        say "the run's adb server did not start; see $leg_dir/server.log and $leg_dir/hold.log"
+        return 3
+    fi
+    export KR_LEG_DIR="$leg_dir"
+    say "the run's adb server: pid $server_pid, port $port, held by pid $hold_pid"
+    # The emulator's environment: no adb name of the caller, and the run's own server by address and port.
+    while IFS= read -r each; do
+        case "$each" in ADB* | ANDROID_ADB* | ANDROID_SERIAL) scrub+=(-u "$each") ;; esac
+    done < <(compgen -e)
+    say "starting the emulator $avd, audio arguments: ${audio[*]}"
+    env ${scrub[@]+"${scrub[@]}"} ANDROID_ADB_SERVER_PORT="$port" ANDROID_ADB_SERVER_ADDRESS=127.0.0.1 \
+        ADB_USB=0 ADB_EMU=0 ADB_MDNS=0 \
+        "$sdk/emulator/emulator" -avd "$avd" -port "$serial_port" -read-only -no-snapshot-load -no-snapshot-save \
+        -adb-path "$real" -no-boot-anim -no-window "${audio[@]}" \
+        -no-metrics -gpu swiftshader_indirect -netdelay none -netspeed full >"$artefacts_base/emulator.log" 2>&1 8>&- &
+    emulator_pid=$!
+    emulator_serial=$serial
+    emulator_adb=$wrap
+    emulator_port=$serial_port
+    emulator_start="$(ps -ww -o lstart= -p "$emulator_pid" 2>/dev/null)"
+    [ -n "$emulator_start" ] || { say "the emulator did not start"; return 3; }
+    say "started emulator pid $emulator_pid start $emulator_start serial $serial read-only"
+    # The server lists the emulator as its one device.
+    for _ in $(seq 1 120); do
+        kill -0 "$emulator_pid" 2>/dev/null || break
+        if [ -e "$leg_dir/server-gone" ] || [ -e "$leg_dir/server-unconfirmed" ]; then break; fi
+        if kr_android_bounded 10 "$wrap" --list 2>/dev/null | grep -q -E "^${serial}[[:space:]]+device([[:space:]]|\$)"; then
+            listed=1
+            break
+        fi
+        sleep 2
+    done
+    [ "$listed" = 1 ] || { say "the emulator did not come up on the run's adb server"; return 3; }
+    # The instance is the one this run started, before the adoption of its connection.
+    proof="$(kr_android_proof "1 2 3 5 6 7" "$emulator_pid" "$emulator_start" "$serial_port" "$avd" "$server_pid" "$port" "$hold_pid")" \
+        || { say "$proof, so the device is left alone: nothing is installed into it, changed in it or stopped through it"; return 3; }
+    adopted="$(kr_android_bounded 20 "$wrap" --adopt 2>&1)" || { say "the connection was not adopted: $adopted"; return 3; }
+    say "$adopted"
+    proof="$(kr_android_proof "1 3 7" "$emulator_pid" "$emulator_start" "$serial_port" "$avd" "$server_pid" "$port" "$hold_pid")" \
+        || { say "$proof after the adoption, so the device is left alone: nothing is installed into it, changed in it or stopped through it"; return 3; }
+    for _ in $(seq 1 180); do
+        kill -0 "$emulator_pid" 2>/dev/null || break
+        if [ "$(adbd 10 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
+            booted=1
+            break
+        fi
+        sleep 2
+    done
+    { [ "$booted" = 1 ] && kill -0 "$emulator_pid" 2>/dev/null; } || { say "the emulator did not come up"; return 3; }
+    reported="$(adbd 10 shell getprop ro.boot.qemu.avd_name 2>/dev/null | tr -d '\r')"
+    if [ "$reported" != "$avd" ]; then
+        say "the device on $serial reports ${reported:-no name}, not $avd, so it is left alone: nothing is installed into it, changed in it or stopped through it"
+        return 3
+    fi
+    emulator_checked=1
+}
+
+
+run_android() {
+    local sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}" avd
+    local adb="${KR_ADB:-$sdk/platform-tools/adb}" serial_port=5586
+    local serial="emulator-$serial_port"
+    [ -x "$adb" ] || { say "no adb at $adb"; return 3; }
+    # Before the builds, so a machine without KalaReach's virtual device does not wait for one.
+    if ! avd="$(kr_android_avd "$sdk/emulator/emulator")"; then
+        say "$avd"
+        return 3
+    fi
+    emulator_avd=$avd
+
+    case "${KR_MINIFY_DEBUG:-}" in
+        "" | 1) ;;
+        *) say "KR_MINIFY_DEBUG is $KR_MINIFY_DEBUG, and the build reads only 1"; return 2 ;;
+    esac
+    say "building the debug application for the emulator${KR_MINIFY_DEBUG:+ (KR_MINIFY_DEBUG=$KR_MINIFY_DEBUG)}"
+    mkdir -p "${artefacts_base:?}"
+    ( cd "$companion" && pnpm android --debug --target aarch64 ) >"$artefacts_base/build.log" 2>&1 \
+        || { say "the build failed; see $artefacts_base/build.log"; return 2; }
+    local apk="$companion/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
+    [ -f "$apk" ] || { say "the build left no package"; return 2; }
+    build_harness || return 2
+
+    if [ "$kr_guarded" = 1 ]; then
+        android_own_start "$sdk" "$adb" "$avd" "$serial_port" || return $?
+        adb=$emulator_adb
+    else
+        android_plain_start || return $?
+    fi
 
     # Only Wi-Fi carries the run. The emulator's simulated mobile network drops and returns every
     # minute or so, and a loss the run did not make would be read as part of what it measures.

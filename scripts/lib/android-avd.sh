@@ -160,3 +160,101 @@ kr_android_restore_leftover() { # <adb> <serial> <avd>
     fi
     printf 'the %s mode of %s reads %s again and the record of the change is removed\n' "$operation" "$package" "$mode"
 }
+
+# The host's proof that the instance behind a leg's own adb server is the one the leg started. It reads
+# only: `ps` and `lsof`, nothing sent to the instance. Prints the number of the first test that fails and
+# why, and returns 3; returns 0 when every test asked for holds.
+#
+#   kr_android_proof <tests> <emulator pid> <start> <port> <avd> <server pid> <server port> <holder pid>
+#
+# <tests> is a list of the numbers 1 2 3 5 6 7: (1) the pid's start is the one logged at the start (the
+# first 24 characters of `ps -o lstart=`); (2) its words hold `-port <port>` and `-read-only`; (3) it is the
+# only process that listens on <port> and on <port>+1; (5) every file it holds under the virtual device's
+# own folder is held for reading only, and at least one is held; (6) the processes that listen on
+# <server port> are the holder and the server, and the server's words hold `-L acceptfd:` and `server
+# nodaemon`; (7) the connection to the instance's adb port <port>+1 is one connection, with the instance
+# at one end and the server at the other, as two mirrored records of those two processes and no third.
+kr_android_proof() { # <tests> <pid> <start> <port> <avd> <server pid> <server port> <holder pid>
+    local tests="$1" pid="$2" start="$3" port="$4" avd="$5" server="$6" server_port="$7" holder="$8"
+    local test line words listening home dir
+    for test in $tests; do
+        case "$test" in
+            1)
+                line="$(ps -ww -o lstart=,command= -p "$pid" 2>/dev/null)"
+                if [ -z "$line" ] || [ "${line:0:24}" != "$start" ]; then
+                    printf 'test (1): process %s does not show the start %s\n' "$pid" "$start"
+                    return 3
+                fi
+                ;;
+            2)
+                words=" $(ps -ww -o command= -p "$pid" 2>/dev/null) "
+                case "$words" in
+                    *" -port $port "*) ;;
+                    *)
+                        printf 'test (2): the words of process %s do not hold -port %s\n' "$pid" "$port"
+                        return 3
+                        ;;
+                esac
+                case "$words" in
+                    *" -read-only "*) ;;
+                    *)
+                        printf 'test (2): the words of process %s do not hold -read-only\n' "$pid"
+                        return 3
+                        ;;
+                esac
+                ;;
+            3)
+                for listening in "$port" "$((port + 1))"; do
+                    if [ "$(lsof -nP -iTCP:"$listening" -sTCP:LISTEN -t 2>/dev/null | sort -u)" != "$pid" ]; then
+                        printf 'test (3): process %s is not the only one that listens on port %s\n' "$pid" "$listening"
+                        return 3
+                    fi
+                done
+                ;;
+            5)
+                home="${ANDROID_AVD_HOME:-${ANDROID_USER_HOME:-$HOME/.android}/avd}"
+                dir="$(cd -P "$home/$avd.avd" 2>/dev/null && pwd -P)"
+                if [ -z "$dir" ] || ! lsof -nP -p "$pid" -Ffan 2>/dev/null | awk -v dir="$dir" '
+                    /^f/ { fd = substr($0, 2) }
+                    /^a/ { access = substr($0, 2) }
+                    /^n/ { name = substr($0, 2); if (index(name, dir "/") == 1) { held++; if (access != "r" || fd !~ /^[0-9]+$/) bad++ } }
+                    END { exit !(held > 0 && bad == 0) }'; then
+                    printf 'test (5): process %s holds no file of %s for reading only, or holds one for writing\n' "$pid" "${dir:-the virtual device}"
+                    return 3
+                fi
+                ;;
+            6)
+                listening="$(lsof -nP -iTCP:"$server_port" -sTCP:LISTEN -t 2>/dev/null | sort -u | tr '\n' ' ')"
+                if [ "$listening" != "$(printf '%s\n%s\n' "$holder" "$server" | sort -u | tr '\n' ' ')" ]; then
+                    printf 'test (6): the processes that listen on port %s are [%s], not the holder %s and the server %s\n' "$server_port" "$listening" "$holder" "$server"
+                    return 3
+                fi
+                words=" $(ps -ww -o command= -p "$server" 2>/dev/null) "
+                case "$words" in
+                    *" -L acceptfd:"*" server nodaemon "*) ;;
+                    *)
+                        printf 'test (6): the words of process %s are not an adb server on a socket it was given\n' "$server"
+                        return 3
+                        ;;
+                esac
+                ;;
+            7)
+                if ! lsof -nP -iTCP:"$((port + 1))" -sTCP:ESTABLISHED -Fpn 2>/dev/null | awk -v emulator="$pid" -v server="$server" -v adb_port="$((port + 1))" '
+                    /^p/ { process = substr($0, 2); processes++; seen[process] = 1 }
+                    /^n/ { records[process]++; name[process] = substr($0, 2) }
+                    END {
+                        if (processes != 2 || !(emulator in seen) || !(server in seen) || emulator == server) exit 1
+                        if (records[emulator] != 1 || records[server] != 1) exit 1
+                        split(name[emulator], a, "->")
+                        split(name[server], b, "->")
+                        if (a[1] != "127.0.0.1:" adb_port || b[2] != "127.0.0.1:" adb_port) exit 1
+                        if (a[2] != b[1] || a[2] !~ /^127\.0\.0\.1:[0-9]+$/) exit 1
+                    }'; then
+                    printf 'test (7): the connection to port %s is not one connection between process %s and the server %s\n' "$((port + 1))" "$pid" "$server"
+                    return 3
+                fi
+                ;;
+        esac
+    done
+    return 0
+}

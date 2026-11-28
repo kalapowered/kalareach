@@ -86,6 +86,9 @@ case "$*" in
         if [ -f "$d/list" ]; then cat "$d/list"; fi
         if [ -f "$d/list-status" ]; then exit "$(cat "$d/list-status")"; fi
         ;;
+    *pidof*) echo 1234 ;;
+    *"getprop sys.boot_completed"*) echo 1 ;;
+    *"getprop ro.boot.qemu.avd_name"*) cat "$d/avd-name" 2>/dev/null ;;
 esac
 exit 0
 STUB
@@ -542,6 +545,80 @@ isolation() { # <name> <program> <words...>: the program runs through its first 
     same "$name, control: the same layout without -I does import it" "$(exists "$marker")" "1"
 }
 isolation "W5 the client" "$wrap_prog" --list
+
+# ---- L: the call script's text for this mode ----
+call_script="$here/scripts/e2e-voice-call-device.sh"
+cut_function() { # <file> <name>: the text of the function, from its first line to its closing line
+    awk -v name="$2" '$0 ~ ("^" name "\\(\\) \\{") { on = 1 } on { print } on && /^}/ { exit }' "$1"
+}
+# The text of the capture-silenced mode's own functions and the guarded branch of the two shared ones.
+private_text="$(
+    cut_function "$call_script" android_own_start
+    cut_function "$call_script" end_own_instance
+    cut_function "$call_script" own_emulator_confirmed
+    cut_function "$call_script" adbd | awk '/kr_guarded. = 1/ { on = 1; next } /^    else/ { on = 0 } on { print }'
+    cut_function "$call_script" finish | awk '/kr_guarded. = 1/ { on = 1; next } /^    fi/ { on = 0 } on { print }'
+)"
+check "L3 the own functions and branches are found, and are not short" "$([ "$(printf '%s\n' "$private_text" | wc -l | tr -d ' ')" -gt 120 ] && echo 1 || echo 0)" "the cut text has $(printf '%s\n' "$private_text" | wc -l | tr -d ' ') lines"
+same "L3 no -H, -P, 5037, kill-server, start-server, --remove, connect or emu in them" "$(printf '%s\n' "$private_text" | grep -c -E ' -H | -P |5037|kill-server|start-server|--remove|\bconnect\b|\bemu\b')" "0"
+same "L3 the real adb's path stands only in the folder's file and the emulator's -adb-path" "$(printf '%s\n' "$private_text" | grep -F '$real' | grep -v -F -e '>"$leg_dir/real"' -e '-adb-path "$real"' | wc -l | tr -d ' ')" "0"
+same "L3 ANDROID_ADB_SERVER_PORT stands once in the script, on the emulator's environment" "$(grep -c -F 'ANDROID_ADB_SERVER_PORT' "$call_script"):$(printf '%s\n' "$private_text" | grep -c -F 'ANDROID_ADB_SERVER_PORT=')" "1:1"
+same "L3 no ADB or ANDROID name is exported by the script" "$(grep -c -E 'export[[:space:]]+(ADB|ANDROID)' "$call_script")" "0"
+same "L3 descriptor 8 is closed on the harness line and the emulator line, and nowhere else" "$(grep -c -F '8>&-' "$call_script"):$(grep -F 'harness.log" 2>&1 8>&-' "$call_script" | wc -l | tr -d ' '):$(grep -F 'emulator.log" 2>&1 8>&-' "$call_script" | wc -l | tr -d ' ')" "3:1:1"
+same "L3 the emulator's line holds -adb-path, once" "$(grep -c -F -e '-adb-path "$real"' "$call_script")" "1"
+same "L3 the guest's texts hold no nc, toybox, 5037 or host: in the three scripts" "$(cat "$call_script" "$here/scripts/lib/voice-call-capture-silenced.sh" "$here/scripts/lib/voice-call-lock-screen.sh" | grep -c -E '\bnc\b|toybox|5037|host:')" "0"
+same "L3 10.0.2.2 stands in the invitation and one comment, and in no other script" "$(grep -c -F '10.0.2.2' "$call_script"):$(grep -F '10.0.2.2' "$call_script" | grep -v '^[[:space:]]*#' | grep -c -F 'start_harness 10.0.2.2'):$(cat "$here/scripts/lib/voice-call-capture-silenced.sh" "$here/scripts/lib/voice-call-lock-screen.sh" | grep -c -F '10.0.2.2')" "2:1:0"
+same "L3 the other modes' start function holds nothing of the own server" "$(cut_function "$call_script" android_plain_start | grep -c -E 'kr_guarded|leg_dir|hold_pid|-adb-path')" "0"
+
+# L4: the real android_run, the client and a stand-in real adb that answers every verb. Every call of the
+# run reaches the real adb as the server's address, the adopted id and the verb, and none is refused.
+# shellcheck disable=SC2034,SC2100  # the variables are read by the call script's functions, cut at run time
+l4_case() {
+    local fn="$cdir/android-run.sh"
+    new_case wrap
+    cut_function "$call_script" android_run >"$fn"
+    cut_function "$call_script" adbd >>"$fn"
+    (
+        mode=capture-silenced
+        kr_guarded=1
+        app_id=to.kala.reach
+        run=r1
+        port=5600
+        peer_port=5601
+        peer_token=tok
+        result_name=result-r1.txt
+        harness="$cdir/h"
+        artefacts="$cdir/a"
+        service_forward=""
+        peer_forward=""
+        waited_text=""
+        emulator_adb="$wrap_prog"
+        emulator_serial=emulator-5586
+        mkdir -p "$harness" "$artefacts"
+        export KR_LEG_DIR="$cdir/leg"
+        # shellcheck source=scripts/lib/android-avd.sh
+        . "$here/scripts/lib/android-avd.sh"
+        # shellcheck disable=SC1090
+        . "$fn"
+        say() { :; }
+        with_peer() { return 0; }
+        start_harness() { return 0; }
+        write_request() { : >"$1"; }
+        wait_for_result() { waited_text="x"; }
+        judge() { return 0; }
+        judge_host() { return 0; }
+        conclude() { return 0; }
+        sleep() { :; }
+        android_run "$wrap_prog" emulator-5586 /tmp/app.apk
+    ) >"$cdir/rec/l4.out" 2>&1 </dev/null
+}
+l4_case
+l4_calls="$(calls)"
+check "L4 the run's calls were made" "$([ "$(printf '%s\n' "$l4_calls" | wc -l | tr -d ' ')" -gt 12 ] && echo 1 || echo 0)" "calls: [$(printf '%s' "$l4_calls" | tr '\n' '|')] out: [$(head -c 400 "$cdir/rec/l4.out" | tr '\n' '|')]"
+same "L4 every call reaches the real adb as the server's address, the adopted id and the verb" "$(printf '%s\n' "$l4_calls" | grep -c -v -E '^-H 127\.0\.0\.1 -P 51234 -t 23 [a-z]')" "0"
+same "L4 no call was refused" "$(lines_of "$cdir/leg/refused.log")" "0"
+same "L4 the voice service's reverse carries --no-rebind, and so does the peer's forward" "$(printf '%s\n' "$l4_calls" | grep -c -E ' reverse --no-rebind tcp:5600 tcp:5600$'):$(printf '%s\n' "$l4_calls" | grep -c -E ' forward --no-rebind tcp:5601 tcp:5601$')" "1:1"
+same "L4 the logcat call of the run's end was made" "$(printf '%s\n' "$l4_calls" | grep -c ' logcat -d --pid=1234$')" "1"
 
 # ---- H: the launcher ----
 # H7: the launcher's text.
