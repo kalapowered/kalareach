@@ -292,7 +292,7 @@ describe('a file picked on a phone paired with a host', () => {
         new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
       ])
       const first = await started(controls)
-      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting: this phone sends one file at a time')
       expect(controls.pairedUploads.started).toHaveLength(1)
       expect(readNames(reading)).toEqual(['one.pdf'])
       act(() => {
@@ -325,7 +325,7 @@ describe('a file picked on a phone paired with a host', () => {
         new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
       ])
       const first = await started(controls)
-      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting: this phone sends one file at a time')
       act(() => {
         controls.pairedUploads.finish(first)
       })
@@ -379,7 +379,7 @@ describe('a file picked on a phone paired with a host', () => {
       await pick(person, 'two.pdf', 4)
       await screen.findByText('two.pdf')
       expect(readNames(reading)).toEqual(['one.pdf'])
-      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting: this phone sends one file at a time')
       expect(controls.pairedUploads.started).toHaveLength(1)
       act(() => {
         controls.pairedUploads.finish(first)
@@ -415,7 +415,7 @@ describe('a file picked on a phone paired with a host', () => {
       new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
     ])
     const first = await started(controls)
-    expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+    expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting: this phone sends one file at a time')
     // The first file's own lookups are made; the second file's is refused.
     act(() => {
       controls.pairedUploads.finish(first)

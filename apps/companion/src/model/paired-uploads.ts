@@ -133,7 +133,7 @@ function share(done: number, of: number): number {
 export function lineOf(phase: Phase): Line {
   switch (phase.kind) {
     case 'queued':
-      return { text: 'Waiting for the file before it', progress: null, tone: 'plain' }
+      return { text: 'Waiting: this phone sends one file at a time', progress: null, tone: 'plain' }
     case 'unreadable':
       return { text: UNREADABLE_WORDS, progress: null, tone: 'danger' }
     case 'checking':

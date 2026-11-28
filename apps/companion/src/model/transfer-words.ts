@@ -134,9 +134,10 @@ const APPLICATION_WORDS: readonly (readonly [string, RefusalKind])[] = [
   [DRAFT_GONE, 'gone'],
   [DRAFT_GONE_FOR_TEXT, 'gone'],
   [NO_DRAFT, 'gone'],
+  // A file that did not arrive whole is refused as an invalid argument, and is shown in its own words.
+  [HANDED_NOT_READ, 'other'],
   // The application refuses these as it refuses a missing right, so its code cannot tell them apart:
   // each is shown in its own words and not as a right the device lacks.
-  [HANDED_NOT_READ, 'other'],
   [CANNOT_RESUME, 'other'],
   [KEY_IN_USE, 'other'],
   [NEWER_DRAFT, 'other'],

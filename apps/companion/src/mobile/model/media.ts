@@ -67,7 +67,7 @@ export type Admission =
  * Decides whether one picked file can go from a phone of `surface`.
  *
  * The refusal names the file, its size and the bound, because "it did not work" leaves a person
- * guessing and "this phone sends a file of at most 32 MB" tells them what to choose instead. The
+ * guessing and "this phone sends a picked file of at most 64 MB" tells them what to choose instead. The
  * size is rounded up, so that a file one byte over the bound never reads as the bound itself.
  */
 export function admit(picked: Picked, surface: Surface): Admission {
