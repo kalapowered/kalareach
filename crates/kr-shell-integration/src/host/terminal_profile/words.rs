@@ -4,9 +4,10 @@
 //! therefore two layers: the file or setting's own syntax, which the writer for it handles, and the
 //! emulator's parse of the command string, which is here. Single quotes keep every character
 //! literal to the parsers that read a shell's words (Konsole's, iTerm2's, GNOME's
-//! `g_shell_parse_argv`, and a shell itself), and Windows has its own rules for a command line.
-//! Terminal splits a command it runs in place of the shell at white space and reads no quote, so
-//! its profile has a shell read the command instead.
+//! `g_shell_parse_argv`, and a Bourne-family shell or zsh itself), and Windows has its own rules for
+//! a command line. Terminal splits a command it runs in place of the shell at white space and reads
+//! no quote, so its profile has the person's login shell read the command instead, and that shell
+//! can be fish or csh, which read a backslash and a `!` inside single quotes differently.
 
 use crate::contract::qualification::ShellKind;
 use crate::host::quoting::quote;
@@ -22,11 +23,50 @@ pub fn shell_words(vector: &[String]) -> String {
 }
 
 /// The vector as the line a login shell reads to run the program in place of itself: `exec`, then
-/// the words of [`shell_words`], so the shell's own parse of the quotes gives the program's path
-/// whole and the program replaces the shell.
+/// the words, so the shell's own parse of the quotes gives the program's path whole and the program
+/// replaces the shell.
+///
+/// The person's login shell can be any of the Bourne family, zsh, fish or csh, and the line is the
+/// same for all of them. Each word is single-quoted, and the three characters that those shells do
+/// not read alike inside single quotes are written outside them, each after a backslash, which every
+/// one of them reads the same: `\` (fish reads `\\` and `\'` inside quotes as escapes, and tcsh does
+/// when `backslash_quote` is set), `'` (it cannot be inside) and `!` (csh applies history
+/// substitution inside single quotes). A word of letters, digits and `. _ + / -` needs no quote.
 #[must_use]
 pub fn exec_words(vector: &[String]) -> String {
-    format!("exec {}", shell_words(vector))
+    let words: Vec<String> = vector.iter().map(|word| login_shell_word(word)).collect();
+    format!("exec {}", words.join(" "))
+}
+
+/// One word of [`exec_words`].
+fn login_shell_word(word: &str) -> String {
+    if word.is_empty() {
+        return "''".to_owned();
+    }
+    if word.chars().all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '+' | '/' | '-')
+    }) {
+        return word.to_owned();
+    }
+    let mut quoted = String::with_capacity(word.len() + 2);
+    let mut open = false;
+    for character in word.chars() {
+        if matches!(character, '\\' | '\'' | '!') {
+            if open {
+                quoted.push('\'');
+                open = false;
+            }
+            quoted.push('\\');
+        } else if !open {
+            quoted.push('\'');
+            open = true;
+        }
+        quoted.push(character);
+    }
+    if open {
+        quoted.push('\'');
+    }
+    quoted
 }
 
 /// The vector as one Windows command line, quoted the way the standard argument parser of a
@@ -116,6 +156,89 @@ mod tests {
             ),
         ] {
             assert_eq!(shell_words(&vector(kr)), expected, "{kr}");
+        }
+    }
+
+    /// The line a login shell reads: `exec`, then the words, with a backslash, a quote and a `!`
+    /// outside the single quotes, where bash, zsh, fish and csh all read them alike.
+    #[test]
+    fn exec_words_write_a_backslash_a_quote_and_a_bang_outside_the_quotes() {
+        for (kr, expected) in [
+            (
+                "/opt/kr/bin/kr",
+                "exec /opt/kr/bin/kr new --attach --hold-on-failure",
+            ),
+            (
+                "/opt/a b/Library/Application Support/kr/current/bin/kr",
+                "exec '/opt/a b/Library/Application Support/kr/current/bin/kr' new --attach --hold-on-failure",
+            ),
+            (
+                "/o'brien/kr",
+                r"exec '/o'\''brien/kr' new --attach --hold-on-failure",
+            ),
+            (
+                r#"/a"b/kr"#,
+                r#"exec '/a"b/kr' new --attach --hold-on-failure"#,
+            ),
+            (
+                r"/a\b/kr",
+                r"exec '/a'\\'b/kr' new --attach --hold-on-failure",
+            ),
+            (
+                r"/a\\b/kr",
+                r"exec '/a'\\\\'b/kr' new --attach --hold-on-failure",
+            ),
+            (
+                r"/a\'b/kr",
+                r"exec '/a'\\\''b/kr' new --attach --hold-on-failure",
+            ),
+            (
+                "/a!b/kr",
+                r"exec '/a'\!'b/kr' new --attach --hold-on-failure",
+            ),
+            ("/a$b/kr", "exec '/a$b/kr' new --attach --hold-on-failure"),
+            (r"/ends\", r"exec '/ends'\\ new --attach --hold-on-failure"),
+        ] {
+            assert_eq!(exec_words(&vector(kr)), expected, "{kr}");
+        }
+    }
+
+    /// Where no fish or csh runs, what makes them read the line as the others do still holds: no
+    /// backslash and no `!` stands inside single quotes, in any word.
+    #[test]
+    fn exec_words_hold_no_backslash_and_no_bang_inside_single_quotes() {
+        for word in [
+            r"/a\b/kr",
+            r"/a\\b/kr",
+            r"/a\'b/kr",
+            "/a'b/kr",
+            "/a!b/kr",
+            r"\",
+            "!",
+            "'",
+            "a b",
+            "$HOME",
+            "",
+        ] {
+            let text = exec_words(&vector(word));
+            let mut inside = false;
+            let mut escaped = false;
+            for character in text.chars() {
+                if escaped {
+                    escaped = false;
+                } else if inside {
+                    assert!(
+                        !matches!(character, '\\' | '!'),
+                        "{word:?}: {character:?} inside quotes in {text}"
+                    );
+                    inside = character != '\'';
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == '\'' {
+                    inside = true;
+                }
+            }
+            assert!(!inside, "{word:?}: a quote is left open in {text}");
         }
     }
 
