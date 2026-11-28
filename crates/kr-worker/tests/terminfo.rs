@@ -487,9 +487,9 @@ struct Found {
 }
 
 /// The probe's decision once it has read the host: `None` where the new terminal already has the
-/// group `tty` (`sshd` would not change it) or where `sshd` goes on after the change, else why
-/// `sshd` stops. `change` makes the change of the terminal's group to `tty`, given the terminal's
-/// owner and that group, and answers what the host says.
+/// group `tty` (the probe makes no change and leaves the test to find out) or where `sshd` goes on
+/// after the change, else why `sshd` stops. `change` makes the change of the terminal's group to
+/// `tty`, given the terminal's owner and that group, and answers what the host says.
 fn refusal_to_change_group(
     found: Found,
     tty: u32,
