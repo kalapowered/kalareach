@@ -305,7 +305,7 @@ export class PairedUploads {
   #reads = 0
   /** The end of the last turn of each session: a turn starts when the one before it has settled. */
   #turns = new Map<string, Promise<void>>()
-  /** The end of the last file handed to native code, on whichever session's screen it was picked. */
+  /** The end of the turn of the last file handed to native code, on whichever session's screen it was picked, however that turn ended. */
   #handed: Promise<void> = Promise.resolve()
   /** How many files are on their way to native code or wait for the one before them. */
   #handing = 0
@@ -658,12 +658,17 @@ export class PairedUploads {
     return this.#handing > 0
   }
 
-  /** Runs `work`, which never rejects, when every file picked before this one has ended its turn. */
+  /**
+   * Runs `work` when every file picked before this one has ended its turn. A turn ends when `work` is
+   * done, whether it returned, rejected or threw, as the turns of a session do: a fault in one file's
+   * work never holds the files after it.
+   */
   handOver(work: () => Promise<void>): void {
     this.#handing += 1
-    this.#handed = this.#handed.then(work).finally(() => {
+    const done = (): void => {
       this.#handing -= 1
-    })
+    }
+    this.#handed = this.#handed.then(work).then(done, done)
   }
 
   /** Makes the row of a file that waits for the one before it to be handed to native code. */

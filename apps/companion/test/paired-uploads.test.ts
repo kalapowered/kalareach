@@ -970,3 +970,72 @@ describe('the draft the application keeps is read as it answers it', () => {
     expect(boundIdsOf(null)).toEqual(new Set())
   })
 })
+
+describe('the files a phone hands to native code one at a time', () => {
+  /** A store, and the work of a file that ends when the case says so. */
+  function held() {
+    const { port } = fakeHost()
+    const uploads = new PairedUploads(port, 60_000)
+    let end: () => void = () => undefined
+    const work = new Promise<void>((resolve) => {
+      end = resolve
+    })
+    return { uploads, work: () => work, end: () => end() }
+  }
+
+  it('hands the next file over after a file whose work threw at once', async () => {
+    const { uploads } = held()
+    const order: string[] = []
+    uploads.handOver((): Promise<void> => {
+      throw new Error('the work threw')
+    })
+    expect(uploads.handing).toBe(true)
+    uploads.handOver(() => {
+      order.push('second')
+      return Promise.resolve()
+    })
+    await vi.waitFor(() => {
+      expect(order).toEqual(['second'])
+    })
+    await vi.waitFor(() => {
+      expect(uploads.handing).toBe(false)
+    })
+  })
+
+  it('hands the next file over after a file whose work rejected', async () => {
+    const { uploads } = held()
+    const order: string[] = []
+    uploads.handOver(() => Promise.reject(new Error('the work rejected')))
+    uploads.handOver(() => {
+      order.push('second')
+      return Promise.resolve()
+    })
+    await vi.waitFor(() => {
+      expect(order).toEqual(['second'])
+    })
+    await vi.waitFor(() => {
+      expect(uploads.handing).toBe(false)
+    })
+  })
+
+  it('keeps a file waiting for the one before it across a reset of the store', async () => {
+    const { uploads, work, end } = held()
+    const order: string[] = []
+    uploads.handOver(work)
+    uploads.handOver(() => {
+      order.push('second')
+      return Promise.resolve()
+    })
+    uploads.reset()
+    expect(uploads.handing).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(order).toEqual([])
+    end()
+    await vi.waitFor(() => {
+      expect(order).toEqual(['second'])
+    })
+    await vi.waitFor(() => {
+      expect(uploads.handing).toBe(false)
+    })
+  })
+})
