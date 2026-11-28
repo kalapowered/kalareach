@@ -690,6 +690,9 @@ async fn replay(broker: &Broker, lane: &ObservationLane, binding: BrokerBindingI
                 lane.offered(binding, Instant::now());
                 lane.answered(binding);
                 moved = true;
+                #[cfg(feature = "testing")]
+                lane.paused_at(Pause::ReplayGiven(sent.frames + sent.pieces))
+                    .await;
             }
             // The runtime made room by dropping something, refused the piece or did not answer:
             // what the component holds is not what the window says.

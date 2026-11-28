@@ -753,6 +753,18 @@ pub enum Epoch {
     Held,
 }
 
+/// What the plugin host a world starts speaks and writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runtime {
+    /// As a shipped host has it: the third and the fourth protocol, with the writer of the fourth
+    /// closed, so that it reports no consumed position and takes no restore position.
+    Shipped,
+    /// The same with the writer open: the host reports what its component consumed and takes a
+    /// restore with a position. The worker's lane is told the same by the case, since both read the
+    /// shipped gate otherwise.
+    WriterOpen,
+}
+
 /// A pipe between this process and the plugin host, through which a case reaches the host.
 ///
 /// While it is held the host's replies are kept back, so a call the case has made stays unanswered
@@ -913,13 +925,14 @@ pub async fn hosted_on(
     epoch: Epoch,
     clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
 ) -> Hosted {
-    hosted_running(epoch, clock, "exec cat").await
+    hosted_running(epoch, Runtime::Shipped, clock, "exec cat").await
 }
 
-/// [`hosted_on`], with the shell command the session runs: a case about what the terminal does
-/// beside a component needs a shell that does something.
+/// [`hosted_on`], with the shell command the session runs and what the plugin host speaks: a case
+/// about what the terminal does beside a component needs a shell that does something.
 pub async fn hosted_running(
     epoch: Epoch,
+    runtime: Runtime,
     clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
     shell: &str,
 ) -> Hosted {
@@ -942,10 +955,14 @@ pub async fn hosted_in(
         .root()
         .join(format!("kr-worker{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&worker, b"").expect("a stand-in for the worker program");
-    let host_arguments = match epoch {
+    let mut host_arguments = match epoch {
         Epoch::Running => Vec::new(),
         Epoch::Held => vec!["--hold-epoch".to_owned()],
     };
+    match runtime {
+        Runtime::Shipped => {}
+        Runtime::WriterOpen => host_arguments.push("--writer-open".to_owned()),
+    }
     let host_program = tree
         .root()
         .join(format!("kr-plugin-host{}", std::env::consts::EXE_SUFFIX));
@@ -966,7 +983,7 @@ pub async fn hosted_in(
             .unwrap_or_default();
         panic!(
             "this world starts the plugin host with {host_arguments:?}, which the one at {} would \
-             not take: {said}. A host with its epoch held is built with `cargo build -p \
+             not take: {said}. A host with its epoch held or its writer open is built with `cargo build -p \
              kr-plugin-host --features testing`, which a workspace test run does itself",
             host_source.display()
         );

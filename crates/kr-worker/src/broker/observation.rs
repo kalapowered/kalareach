@@ -632,6 +632,8 @@ pub enum Pause {
     BaselineGiven(u64),
     /// An entry that has been handed to this binding, before it is offered to the next one.
     OfferedTo(BrokerBindingId),
+    /// A replay that has given this many pieces, before it hands over the next or ends its step.
+    ReplayGiven(u64),
 }
 
 /// A pause a test set and the two halves of its hold: a signal that the pump has stopped there, and

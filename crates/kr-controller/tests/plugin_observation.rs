@@ -38,7 +38,7 @@ use plugin_world::observing::{
     Observing, Options, Spec, answered, binding, credential, digest, highest_line, instance,
     lose_the_runtime, notification, request, request_noting, unlisted,
 };
-use plugin_world::{Epoch, until};
+use plugin_world::{Epoch, Runtime, until};
 
 /// A shell that asks the terminal a question every time round and stops until it is answered.
 ///
@@ -2678,4 +2678,118 @@ async fn kr_req_11_01_a_component_reads_the_execution_its_binding_is_bound_to_an
         })
         .await;
     reads("facts=2/idle/thread-5/-/").await;
+}
+
+/// The digest the recording component gives the notification named `name`.
+fn digest_of(name: &str) -> u64 {
+    digest(notification(name).to_string().as_bytes())
+}
+
+/// Waits until the lane holds a state of binding `number` that covers every upstream frame its
+/// window took, and returns once nothing the window holds is above it.
+async fn until_a_state_covers_the_window(world: &Observing, number: u8) {
+    let lane = world.broker().observation();
+    until(
+        "the lane to hold a state that covers what the component observed",
+        || async {
+            let window = lane.window_of(binding(number))?;
+            (window.native_anchor.is_some() && window.kept.is_empty()).then_some(())
+        },
+    )
+    .await;
+}
+
+/// KR-REQ-24.24: a component whose runtime is lost twice, the second time while it is given what it
+/// missed, is given each event once and in order, and the state it was restored from stays held for
+/// the second loss.
+///
+/// The upstream sends two frames and one the component declines, and a state of the component is
+/// held that covers them. Two more are sent as the runtime is killed, one while it is away, and the
+/// replacement is killed after it was given the first of what it missed. The component that the
+/// third runtime registers is restored once, and then given every event above the state: the
+/// sequence it reports is each frame once, the declined one in its place, and the one sent after
+/// the replay ended last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_24_24_a_component_restored_twice_is_given_each_event_once_and_in_order() {
+    let Some(world) = Observing::start(Options {
+        runtime: Runtime::WriterOpen,
+        ..Options::with(vec![Spec::semantic_only(1)])
+    })
+    .await
+    else {
+        return;
+    };
+    world.until_ready(1).await;
+    let lane = world.broker().observation();
+    assert!(
+        lane.is_capturing(),
+        "the session speaks the fourth protocol to a host whose writer is open: it replays"
+    );
+
+    // Two frames and a declined one, and a state that covers them.
+    for name in ["one", "two", "!decline"] {
+        world.send(&notification(name));
+    }
+    world
+        .until_account(
+            1,
+            "the component to have observed three events",
+            |account| account.observes >= 3,
+        )
+        .await;
+    until_a_state_covers_the_window(&world, 1).await;
+
+    // Two more as the runtime is killed: whether the runtime had consumed them is not what the
+    // replay depends on. One more while the replacement waits at the compile gate.
+    world.send(&notification("three"));
+    world.send(&notification("four"));
+    lose_the_runtime(&world).await;
+    world.send(&notification("five"));
+
+    // The replacement is registered and restored; the replay stops after its first event, and the
+    // replacement is killed there.
+    let stop = lane.pause_at(Pause::ReplayGiven(1));
+    world.let_the_compiles_go();
+    until("the replay to have given its first event", || async {
+        stop.parked().then_some(())
+    })
+    .await;
+    let second = world.hosted.published().expect("the runtime is published");
+    plugin_world::kill(&second);
+    until("the second runtime to have ended", || async {
+        (kr_ipc::identity::process_state(&second) == kr_ipc::identity::ProcessState::Ended)
+            .then_some(())
+    })
+    .await;
+    stop.release();
+
+    // The third runtime is given the component again, restored from the state that stayed held, and
+    // everything above it, which the confirmed replay ends.
+    world
+        .until_reason(
+            1,
+            "were replayed and the runtime confirmed they were observed",
+        )
+        .await;
+    world.send(&notification("six"));
+    let account = world
+        .until_account(
+            1,
+            "the component to have observed the last event",
+            |account| account.observes >= 7,
+        )
+        .await;
+    let names = ["one", "two", "!decline", "three", "four", "five", "six"];
+    let seen: Vec<u64> = account.seen.iter().map(|seen| seen.digest).collect();
+    let expected: Vec<u64> = names.iter().map(|name| digest_of(name)).collect();
+    assert_eq!(
+        seen, expected,
+        "each event was observed once and in order: {account:?}"
+    );
+    assert_eq!(account.observes, 7, "{account:?}");
+    assert_eq!(
+        account.restores, 1,
+        "the third runtime's component was restored once, from the state kept: {account:?}"
+    );
+    assert_eq!(account.binds, 1, "{account:?}");
 }

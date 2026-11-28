@@ -209,7 +209,14 @@ fn prepare(options: &Options) -> Result<Prepared, Box<StartFailure>> {
     };
     #[cfg(not(feature = "testing"))]
     let host = PluginHost::new(identity, config);
-    let host = Arc::new(host.map_err(|error| StartFailure::at(Step::Host, error))?);
+    let host = host.map_err(|error| StartFailure::at(Step::Host, error))?;
+    #[cfg(feature = "testing")]
+    let host = if options.writer_open {
+        host.with_writer_open(true)
+    } else {
+        host
+    };
+    let host = Arc::new(host);
     Ok(Prepared {
         listener,
         listener4,
@@ -464,6 +471,8 @@ mod tests {
             packages_dir: packages,
             #[cfg(feature = "testing")]
             hold_epoch: false,
+            #[cfg(feature = "testing")]
+            writer_open: false,
         };
         let error = run(options)
             .await

@@ -53,7 +53,7 @@ use kr_worker::broker::{
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 use super::acting::{installed, rich};
-use super::{Epoch, Hosted, PATIENCE, Wire, component, hosted_running, until, wire};
+use super::{Epoch, Hosted, PATIENCE, Runtime, Wire, component, hosted_running, until, wire};
 
 /// The plugin host's compile gate and the file it makes beside it when a compile is queued behind
 /// the closed gate (`COMPILE_GATE` and `COMPILE_GATE_REACHED` in `kr-plugin-runtime`'s
@@ -239,16 +239,20 @@ pub struct Options {
     /// Whether the plugin host queues every compile behind a hold until
     /// [`Observing::let_the_compiles_go`] is called.
     pub holding_compiles: bool,
+    /// What the plugin host speaks and writes. Where its writer is open, the world tells the
+    /// worker's lane the same, so that the session can replay.
+    pub runtime: Runtime,
 }
 
 impl Options {
-    /// Held epoch, a shell that waits, and these bindings.
+    /// Held epoch, a shell that waits, a shipped runtime, and these bindings.
     pub fn with(bindings: Vec<Spec>) -> Self {
         Self {
             epoch: Epoch::Held,
             shell: "exec cat".to_owned(),
             bindings,
             holding_compiles: false,
+            runtime: Runtime::Shipped,
         }
     }
 }
@@ -524,7 +528,7 @@ impl Observing {
             }
         }
         let mut installed_components = Vec::new();
-        let hosted = hosted_running(options.epoch, None, &options.shell).await;
+        let hosted = hosted_running(options.epoch, options.runtime, None, &options.shell).await;
         if options.holding_compiles {
             // The plugin host reads the gate when a registration reaches its compile, so the gate
             // is closed before the worker's link asks for the host.
@@ -537,6 +541,11 @@ impl Observing {
             installed_components.push((*name, install_named(&hosted, name, &wasm)));
         }
         let broker = hosted._service.broker();
+        if options.runtime == Runtime::WriterOpen {
+            // The worker reads the shipped gate, which is closed, where a case does not say
+            // otherwise; the host it starts is told the same by its arguments.
+            broker.observation().set_writer_open_for_tests(Some(true));
+        }
         let process = ProcessStartIdentity::new(41, ProcessStartSource::MacosProcBsdInfo, 900);
         broker
             .register_instance(
