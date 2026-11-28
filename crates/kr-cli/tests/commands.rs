@@ -638,6 +638,10 @@ fn kr_external_start_takes_the_program_and_its_own_arguments_after_a_terminator(
     };
     assert_eq!(start.session, "3");
     assert_eq!(start.command, ["/bin/ls", "-l", "--all"]);
+    assert!(
+        parse(&["external", "start", "3", "/bin/ls"]).is_err(),
+        "the program comes only after the terminator"
+    );
 
     // A terminator with nothing after it parses; the command refuses it as a usage mistake before
     // it looks for the session or opens any connection.
