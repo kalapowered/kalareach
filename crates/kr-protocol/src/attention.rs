@@ -704,11 +704,13 @@ pub struct AttentionReadResult {
 /// revision that no earlier acknowledgement names. A caller whose grant starts at a moment is
 /// shown a number it can send back and compare for equality and cannot put in order. A key whose
 /// item has gone or is outside what the actor may see, and a key named at a number that is not the
-/// item's current one, record nothing and are answered as stale. A number above 9223372036854775807
-/// refuses the whole request as an invalid argument, for every caller. For the owner and a device whose grant starts at the beginning of time, a revision beyond the item's own,
-/// below that number, refuses the whole request with nothing written; a number a device holds from
-/// a grant that has a bound reads as such a revision under a grant that starts at the beginning of
-/// time, and the device reads the items again.
+/// item's current one, record nothing and are answered as stale. A number above
+/// 9223372036854775807 refuses the whole request as an invalid argument, for every caller. For the
+/// owner and for a device whose grant starts at the beginning of time, a number at or below that
+/// one that is beyond the revision of an item they are shown refuses the whole request with
+/// nothing written. A number that a device holds from a grant that has a bound reads as such a
+/// revision under a grant that starts at the beginning of time, and the device has to read the
+/// items again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttentionItemRevision {

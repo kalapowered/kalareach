@@ -398,8 +398,10 @@ pub struct Announcement {
 /// One actor's acknowledgement of one item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemAck {
-    /// The host's own revision of the item when it was acknowledged. It is never the number the
-    /// caller named: a caller whose grant starts at a moment names a token, which is not stored.
+    /// The host's own revision of the item when it was acknowledged. The engine copies it from the
+    /// item and not from the number the caller named: a token that a device whose grant starts at a
+    /// moment names is not stored. For the owner and for a device whose grant starts at the
+    /// beginning of time the two numbers are equal.
     ///
     /// A later occurrence, or the condition ending and returning, gives the item a later revision,
     /// and the acknowledgement does not cover it.
@@ -757,9 +759,9 @@ impl Engine {
     /// a bound names tokens, and no number it names is past anything, so this check never refuses
     /// it. A number the store cannot hold (above 9223372036854775807) is refused as an invalid
     /// argument by the daemon before this check is asked, whoever the caller is; no token is that
-    /// large. A token held
-    /// from a grant with a bound is above every revision the host hands out, so named under a grant
-    /// that starts at the beginning of time it is refused as ahead, and the device reads again.
+    /// large. A token held from a grant with a bound is above every revision the host hands out:
+    /// named for an item that the caller is shown, under a grant that starts at the beginning of
+    /// time, it is refused as ahead, and the device has to read the items again.
     ///
     /// # Errors
     ///
@@ -794,8 +796,8 @@ impl Engine {
     /// that has moved on, has gone, or is outside the caller's scope is returned as stale and
     /// nothing is recorded for it, and so is any other number a caller with a bound names, so an
     /// acknowledgement never covers work the caller did not see and never tells a caller anything
-    /// about an item it may not see. What is recorded is the item's own revision, and never the
-    /// number the caller named.
+    /// about an item it may not see. What is recorded is the item's own revision, copied from the
+    /// item, and not a token that a device with a bound named.
     ///
     /// Nothing about the host's own reminders changes. Section 23 makes an acknowledgement affect
     /// only the actor that made it, so one device marking an approval seen does not stop the host
