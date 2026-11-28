@@ -94,6 +94,21 @@ read_evidence() {
     evidence_dir="$(kr_artifacts_dir_if_set && printf '%s' "$kr_artifacts")" || evidence_dir=""
 }
 
+# A directory of the report's own, made by the reader with the variable not set. Where the run
+# named a value, which the reader refused and said so when it was read, the reader's line that the
+# variable is not set would be false, so it is left out; where the run named none, that line is
+# true and says where the directory is. A directory that the reader cannot make is said in the
+# reader's words, and the function fails.
+own_directory() {
+    local made
+    made="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir 2>&1 && printf '%s' "$kr_artifacts")" || {
+        printf '%s\n' "$made" >&2
+        return 1
+    }
+    [ "${KR_TEST_ARTIFACTS_DIR+set}" = set ] || printf '%s\n' "${made%$'\n'*}" >&2
+    printf '%s' "${made##*$'\n'}"
+}
+
 report() {
     echo "== disk: $label ($(date -u +%H:%M:%SZ))"
     df -h / 2> /dev/null
@@ -307,7 +322,7 @@ kernel_storage_errors() {
     read_evidence
     kept_in="$evidence_dir"
     if [ -z "$kept_in" ]; then
-        kept_in="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || kept_in="$state"
+        kept_in="$(own_directory)" || kept_in="$state"
     fi
     out="$kept_in/disk-faults.txt"
     mkdir -p "$kept_in" 2> /dev/null

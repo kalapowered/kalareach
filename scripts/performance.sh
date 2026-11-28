@@ -159,15 +159,20 @@ echo
 # reader reads and checks it. The reader runs in a subshell with the variable not set, so that it
 # makes a directory of its own and the caller's value stays as it is. A temporary folder that the
 # reader refuses (a relative one, or one that is no temporary root) ends this script here, with the
-# reader's words and before anything is made or started. The reader says that the run keeps its
-# evidence in the directory it made: that line names the run root, and, where the caller named no
-# directory, the line before it names the caller's.
+# reader's words and before anything is made or started. The reader's line that says the run keeps
+# its evidence in the directory it made is kept out of this script's output: it would name the run
+# root as the place of the evidence and say that the variable is not set where the caller named
+# it. Where the caller named no directory, the line of the first read names the caller's.
 # Nothing is written outside the run root and the caller's directory.
 # shellcheck source=scripts/lib/artifacts-dir.sh
 . "$root/scripts/lib/artifacts-dir.sh"
 kr_artifacts_dir
 evidence="$kr_artifacts"
-run_root="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || exit 1
+made="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir 2>&1 && printf '%s' "$kr_artifacts")" || {
+  printf '%s\n' "$made" >&2
+  exit 1
+}
+run_root="${made##*$'\n'}"
 export TMPDIR="$run_root"
 run_evidence="$run_root/evidence"
 export KR_TEST_ARTIFACTS_DIR="$run_evidence"

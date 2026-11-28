@@ -3800,13 +3800,20 @@ const LIST: &[Listed] = &[
             1,
         )],
     ),
-    // The variable is unset for the one read that makes a directory of the reader's own.
+    // The variable is unset for the one read that makes a directory of the reader's own, and the
+    // reader's line that it is not set is kept only where the run named none.
     lines(
         "scripts/disk-report.sh",
-        &[(
-            r#"kept_in="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || kept_in="$state""#,
-            1,
-        )],
+        &[
+            (
+                r#"made="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir 2>&1 && printf '%s' "$kr_artifacts")" || {"#,
+                1,
+            ),
+            (
+                r#"[ "${KR_TEST_ARTIFACTS_DIR+set}" = set ] || printf '%s\n' "${made%$'\n'*}" >&2"#,
+                1,
+            ),
+        ],
     ),
     // Starts a program with the variable set to the reader's own directory.
     lines(
@@ -3853,7 +3860,7 @@ const LIST: &[Listed] = &[
         "scripts/performance.sh",
         &[
             (
-                r#"run_root="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || exit 1"#,
+                r#"made="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir 2>&1 && printf '%s' "$kr_artifacts")" || {"#,
                 1,
             ),
             (r#"export KR_TEST_ARTIFACTS_DIR="$run_evidence""#, 1),
@@ -3960,7 +3967,11 @@ const LIST: &[Listed] = &[
                 r#"Some(value) => format!("mkdir -p '{value}'\nexport KR_TEST_ARTIFACTS_DIR='{value}'\n"),"#,
                 1,
             ),
-            (r#"None => "unset KR_TEST_ARTIFACTS_DIR\n".to_owned(),"#, 1),
+            (
+                r#"Some(value) => format!("export KR_TEST_ARTIFACTS_DIR='{value}'\n"),"#,
+                1,
+            ),
+            (r#"None => "unset KR_TEST_ARTIFACTS_DIR\n".to_owned(),"#, 2),
         ],
     ),
     // The case sets the variable for the program it starts, under its own temporary folder.
