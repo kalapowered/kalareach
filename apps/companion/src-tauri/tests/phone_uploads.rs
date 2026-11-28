@@ -984,11 +984,20 @@ fn bind(
     session: kr_protocol::ids::SessionId,
     handle: &Value,
 ) -> Result<Value, Value> {
+    bind_params(companion, session, page_bind(session, handle))
+}
+
+/// Binds with `params` as given: the page's own, or the page's with a part a case sets for itself.
+fn bind_params(
+    companion: &Companion,
+    session: kr_protocol::ids::SessionId,
+    params: Value,
+) -> Result<Value, Value> {
     companion.call(
         "draft_add_attachment",
         json!({
             "subject": on_session(session),
-            "params": page_bind(session, handle),
+            "params": params,
         }),
     )
 }
@@ -1988,11 +1997,18 @@ async fn kr_req_23_41_a_bind_refused_for_another_reason_than_gone_keeps_the_draf
     let (phone, _control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
+    // The contribution of this case holds four files, so its fifth bind is the host's refusal for the
+    // count; the page's own contribution holds more.
+    let counted = |handle: &Value| {
+        let mut params = page_bind(session, handle);
+        params["contribution"] = contribution();
+        bind_params(companion, session, params)
+    };
     let mut last = Value::Null;
     for _ in 0..4 {
-        last = bind(companion, session, &handed(companion)).expect("a bind within the count");
+        last = counted(&handed(companion)).expect("a bind within the count");
     }
-    let refused = bind(companion, session, &handed(companion)).expect_err("a fifth is refused");
+    let refused = counted(&handed(companion)).expect_err("a fifth is refused");
     assert_ne!(
         refused["message"],
         companion_tauri::paired_drafts::GONE,
