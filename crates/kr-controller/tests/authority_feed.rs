@@ -6066,16 +6066,16 @@ async fn a_route_the_platforms_proxy_setting_closes_costs_the_host_no_removal_it
             && rig.host.controller().startup().unusable.is_none(),
         "the route is closed and the document is usable"
     );
-    refused_for_the_removal(&rig, &phone, &record).await;
-    assert!(
-        rig.shown().await.removal_item.is_some(),
-        "the owner is still told"
-    );
     let (closed_removal, closed_feed) = held!(rig);
     assert_eq!(closed_removal, removal, "the removal is as it was");
     assert_eq!(
         closed_feed.records, feed.records,
         "and so are the feed's records"
+    );
+    refused_for_the_removal(&rig, &phone, &record).await;
+    assert!(
+        rig.shown().await.removal_item.is_some(),
+        "the owner is still told"
     );
 
     // Open, with the feed unreachable: the removal still stands, and the records are those a
