@@ -457,6 +457,10 @@ pub struct Controller {
     /// a status read would invalidate a close that had already been authorised. One connection per
     /// worker, used in order, is what stops that.
     connections: Mutex<BTreeMap<SessionId, Arc<tokio::sync::Mutex<Option<BoundLink>>>>>,
+    /// The link this daemon reads each worker over: a proxy of its own, in a slot of its own, so
+    /// that a read waits for no exchange over the authority link (a close that stands in its
+    /// worker holds that link's slot) and fences nothing ([`workers::READ_LINK_BOUND`]).
+    read_links: std::sync::Mutex<BTreeMap<SessionId, Arc<tokio::sync::Mutex<Option<BoundLink>>>>>,
     /// The opening of a link to each worker that is under way or has ended with a link that nobody
     /// has taken yet ([`workers::Opening`]): the one presentation of this daemon that a worker may
     /// be holding at its dispatch boundary.
@@ -1702,6 +1706,21 @@ impl Controller {
     #[cfg(feature = "testing")]
     pub async fn forget_the_worker_link_for_tests(&self, session_id: SessionId) {
         let slot = self.connections.lock().await.get(&session_id).cloned();
+        if let Some(slot) = slot {
+            slot.lock().await.take();
+        }
+    }
+
+    /// Closes the daemon's read link to the worker and leaves its slot empty, so that the next read
+    /// opens one, for this host's own tests.
+    #[cfg(feature = "testing")]
+    pub async fn forget_the_read_link_for_tests(&self, session_id: SessionId) {
+        let slot = self
+            .read_links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&session_id)
+            .cloned();
         if let Some(slot) = slot {
             slot.lock().await.take();
         }

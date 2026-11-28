@@ -31,6 +31,15 @@ pub(super) const UNACCOUNTED_WORKER: &str = "unaccounted_worker";
 /// the report goes out without it.
 pub(super) const WORKER_EXCHANGE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a read of a session waits for its worker over the daemon's read link, from the wait
+/// for the link's slot to the end of the answer.
+///
+/// The read link is a proxy of its own, so no exchange of the authority link holds it up; what
+/// the bound covers is the worker's own wait: a presentation it decides at a dispatch boundary
+/// that a close holds, or an answer it does not give. A first value, which holds until the bounds
+/// are measured.
+pub(super) const READ_LINK_BOUND: std::time::Duration = WORKER_EXCHANGE;
+
 /// How long making a worker known waits for it to be told what the host's local owner may do. A
 /// worker this daemon launched holds its local owner to the lease until it is told, so waiting
 /// longer protects nothing; the publisher tells it when it can.
@@ -497,6 +506,96 @@ impl Controller {
             .heard(worker.descriptor.session_id, &read.session);
         drop(link);
         Ok(read)
+    }
+
+    /// Reads a session from its worker over this daemon's read link, within `patience` in all.
+    ///
+    /// The read link is a proxy of its own, in a slot of its own ([`Controller::read_links`]): a
+    /// close, a write or any other exchange over the authority link holds that link's slot and the
+    /// worker's dispatch boundary, and a read that waited for either would wait as long as the
+    /// close does. This one waits for neither, and the worker answers it at once with the state
+    /// its domain holds. It sends no frame that tells the worker what its local owner may do: that
+    /// is the authority link's, and the worker refuses it from a proxy.
+    ///
+    /// One deadline covers the wait for the slot, the opening of the link and the exchange, which
+    /// are waits on one worker. The link is taken out of its slot for the exchange and goes back
+    /// only when an answer was read to its end, so a read that ran out of time, or whose future was
+    /// dropped, leaves the slot empty and the link closed: an answer still on its way would be
+    /// taken for the next read's own. A link that came out of the slot and fails at once is an old
+    /// one, which the worker or the path ended since; one fresh link is opened for it inside the
+    /// same deadline.
+    pub(super) async fn read_over_the_read_link(
+        self: &Arc<Self>,
+        worker: &KnownWorker,
+        patience: std::time::Duration,
+    ) -> Result<SessionReadResult> {
+        let session_id = worker.descriptor.session_id;
+        let deadline = tokio::time::Instant::now() + patience;
+        tokio::time::timeout_at(deadline, async {
+            let mut slot = self.read_slot_of(session_id).await?.lock_owned().await;
+            let params = SessionReadParams { session_id };
+            let (mut link, from_slot) = match slot.take() {
+                Some(link) => (link, true),
+                None => (self.open_read_link(worker).await?, false),
+            };
+            let mut answered = link.request(Method::SessionRead, &params).await;
+            if from_slot && answered.is_err() {
+                link = self.open_read_link(worker).await?;
+                answered = link.request(Method::SessionRead, &params).await;
+            }
+            // A transport failure ends the link, and so does a refusal: it is dropped here, and the
+            // next read opens another and presents the generation again.
+            let value =
+                answered?.map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+            let read = link
+                .level()
+                .decode_value::<SessionReadResult>(&value)
+                .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+            // Kept for the moment this worker can no longer be asked (`Directory::ending`), while
+            // the slot is still held, so that what the worker said is kept in the order it said it.
+            self.directory.lock().await.heard(session_id, &read.session);
+            *slot = Some(link);
+            Ok(read)
+        })
+        .await
+        .map_err(|_| ControllerError::supervision("the worker did not answer the read in time"))?
+    }
+
+    /// The slot of this daemon's read link to a worker, made for a worker the directory holds, with
+    /// the directory's lock kept while it is made, as for the authority link
+    /// ([`Self::worker_client`]): a closure takes the worker out of the directory and then out of
+    /// the table, so a read that found the directory without the worker makes no slot.
+    async fn read_slot_of(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Arc<tokio::sync::Mutex<Option<BoundLink>>>> {
+        let directory = self.directory.lock().await;
+        if directory.get(session_id).is_none() {
+            return Err(ControllerError::UnknownSession {
+                session: session_id.to_string(),
+            });
+        }
+        let slot = Arc::clone(
+            self.read_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(session_id)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None))),
+        );
+        drop(directory);
+        Ok(slot)
+    }
+
+    /// Opens this daemon's read link to a worker, and one more where the worker says that a later
+    /// connection of the same role holds its place: two reads that open a link at once are decided
+    /// in the order the worker answered their hellos, and the earlier is refused.
+    async fn open_read_link(self: &Arc<Self>, worker: &KnownWorker) -> Result<BoundLink> {
+        match WorkerProxy::open_read_link(self, worker).await {
+            Err(error) if is_displaced_by_a_later_connection(&error) => {
+                WorkerProxy::open_read_link(self, worker).await
+            }
+            opened => opened,
+        }
     }
 
     /// Returns this daemon's one connection to a worker, opening it if there is none.

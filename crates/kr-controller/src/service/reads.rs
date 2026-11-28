@@ -17,7 +17,7 @@ use crate::error::{ControllerError, Result};
 use crate::registry::LaunchPhase;
 
 use super::routes::is_owners_own_socket;
-use super::workers::{UNACCOUNTED_WORKER, WORKER_EXCHANGE};
+use super::workers::{READ_LINK_BOUND, UNACCOUNTED_WORKER};
 use super::{Controller, encode, parse};
 
 impl Controller {
@@ -39,14 +39,11 @@ impl Controller {
         let workers: Vec<KnownWorker> = self.directory.lock().await.iter().cloned().collect();
         for worker in workers {
             let session_id = worker.descriptor.session_id;
-            // A worker that is connected and does not answer holds the list for two exchanges, and
-            // no longer: every other session is listed whatever it does. Two, because the daemon's
-            // own link to the worker can be held by an exchange of its own, which takes up to one,
-            // and the read then waits for its turn and for the answer.
-            let session = match self
-                .read_from_worker_within(&worker, Some(WORKER_EXCHANGE * 2))
-                .await
-            {
+            // A worker that is connected and does not answer holds the list for one read bound, and
+            // no longer: every other session is listed whatever it does. The read goes over the
+            // daemon's read link, which no exchange of the authority link holds up, so the bound
+            // is the worker's own wait and not a turn behind a close.
+            let session = match self.read_over_the_read_link(&worker, READ_LINK_BOUND).await {
                 Ok(read) => {
                     settled.insert(session_id);
                     Some(read.session)
@@ -112,16 +109,16 @@ impl Controller {
         self: &Arc<Self>,
         params: &ParamsValue,
     ) -> Result<ParamsValue> {
-        self.session_read_within(params, None).await
+        self.session_read_within(params, READ_LINK_BOUND).await
     }
 
-    /// Reads one session as [`Self::session_read`] does, giving its worker `patience` to answer
-    /// when a caller states one. The bound is inside the read, where the link to the worker is
-    /// given up with it ([`Self::read_from_worker_within`]).
+    /// Reads one session as [`Self::session_read`] does, giving its worker `patience` to answer.
+    /// The bound is inside the read, where the read link is given up with it
+    /// ([`Self::read_over_the_read_link`]).
     pub(super) async fn session_read_within(
         self: &Arc<Self>,
         params: &ParamsValue,
-        patience: Option<std::time::Duration>,
+        patience: std::time::Duration,
     ) -> Result<ParamsValue> {
         let params: SessionReadParams = parse(params)?;
         // A worker that did not answer at startup is not gone; it was busy, or it started slowly.
@@ -134,7 +131,7 @@ impl Controller {
         }
         let worker = self.directory.lock().await.get(params.session_id).cloned();
         if let Some(worker) = worker {
-            match self.read_from_worker_within(&worker, patience).await {
+            match self.read_over_the_read_link(&worker, patience).await {
                 Ok(read) => {
                     return encode(&SessionReadResult {
                         session: read.session,

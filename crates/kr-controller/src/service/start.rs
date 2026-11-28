@@ -1322,6 +1322,7 @@ impl Controller {
             registry: Mutex::new(registry),
             directory: Mutex::new(Directory::default()),
             connections: Mutex::new(BTreeMap::new()),
+            read_links: std::sync::Mutex::new(BTreeMap::new()),
             openings: std::sync::Mutex::new(BTreeMap::new()),
             task_holds: Arc::new(super::barrier::TaskHolds::default()),
             #[cfg(test)]

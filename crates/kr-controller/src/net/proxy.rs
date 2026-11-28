@@ -351,6 +351,31 @@ impl WorkerProxy {
         Ok(client)
     }
 
+    /// Opens the link this daemon reads a worker over: a connection of its own that declares the
+    /// proxy role and presents the generation, and is told nothing about what the host's local
+    /// owner may do.
+    ///
+    /// A proxy takes no authority binding, so this link fences no exchange of the daemon's
+    /// authority link, and a read over it waits for none. It is the daemon's own and serves no
+    /// device: no relay budget, no notifications.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the worker cannot be reached, does not prove itself, or refuses the
+    /// role or the generation.
+    pub(crate) async fn open_read_link(
+        controller: &Arc<Controller>,
+        worker: &KnownWorker,
+    ) -> Result<BoundLink> {
+        Self::connect_as(
+            controller,
+            worker,
+            ReceiveLimits::default(),
+            ControllerConnectionRole::Proxy,
+        )
+        .await
+    }
+
     /// Opens the link that carries one attachment's typing to its worker: a second connection that
     /// declares the input-lane role and borrows the binding of the `Proxy` link whose connection
     /// identity `lane` names.

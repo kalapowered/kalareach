@@ -960,6 +960,16 @@ async fn let_the_close_go(release: std::sync::mpsc::Sender<()>, closing: &Slot) 
     answer_within(closing, WRITE_FINISHES).await;
 }
 
+/// Closes the read link that the rig's start opened and leaves the daemon without one, so that the
+/// next list or show has to open it.
+async fn forget_the_read_link(rig: &Rig) {
+    rig.adopted
+        .host
+        .controller()
+        .forget_the_read_link_for_tests(rig.worker().session_id)
+        .await;
+}
+
 fn authority_presentations(rig: &Rig) -> u64 {
     rig.worker()
         .service
@@ -977,6 +987,7 @@ fn proxy_presentations(rig: &Rig) -> u64 {
 /// The list's link is a proxy of its own: it presents no authority, so it fences nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_list_while_the_workers_close_stands_still_says_closing_and_does_not_wait_for_it() {
+    // The rig's start read the session once at the daemon, which opened the daemon's read link.
     let rig = Rig::start().await;
     let authority = authority_presentations(&rig);
     let proxies = proxy_presentations(&rig);
@@ -992,12 +1003,12 @@ async fn a_list_while_the_workers_close_stands_still_says_closing_and_does_not_w
         "control: nothing stands still and the worker says that the session is live: {}",
         control.said()
     );
+    let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
+    let during = list_at_the_daemon(&rig).await;
     let presented = (
         authority_presentations(&rig) - authority,
         proxy_presentations(&rig) - proxies,
     );
-    let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
-    let during = list_at_the_daemon(&rig).await;
     let_the_close_go(release, &closing).await;
     let state = during
         .answer
@@ -1027,8 +1038,12 @@ async fn a_list_while_the_workers_close_stands_still_says_closing_and_does_not_w
     );
     assert_eq!(
         presented,
-        (0, 1),
-        "the first list opened a link that presents as a proxy and as no authority"
+        (0, 0),
+        "the lists went over the link the daemon's first read opened and presented no authority"
+    );
+    assert!(
+        proxy_presentations(&rig) >= 1,
+        "the daemon reads over a link that presents as a proxy"
     );
 }
 
@@ -1096,6 +1111,7 @@ async fn a_show_while_the_workers_close_stands_still_says_closing_and_does_not_w
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_list_whose_link_opens_during_the_stall_gives_the_link_up_at_its_bound() {
     let rig = Rig::start().await;
+    forget_the_read_link(&rig).await;
     let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
     let during = list_at_the_daemon(&rig).await;
     let_the_close_go(release, &closing).await;
@@ -1121,6 +1137,7 @@ async fn a_list_whose_link_opens_during_the_stall_gives_the_link_up_at_its_bound
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_show_whose_link_opens_during_the_stall_gives_the_link_up_at_its_bound() {
     let rig = Rig::start().await;
+    forget_the_read_link(&rig).await;
     let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
     let during = show_at_the_daemon(&rig).await;
     let_the_close_go(release, &closing).await;

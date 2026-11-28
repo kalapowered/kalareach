@@ -245,7 +245,7 @@ impl Controller {
             .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
         let read: SessionReadResult = parse(
             &self
-                .session_read_within(&params, Some(self.voice_budgets().read))
+                .session_read_within(&params, self.voice_budgets().read)
                 .await?,
         )?;
         let described = self.voice_description_of(&read.session).await?;
@@ -600,7 +600,7 @@ impl Controller {
                 .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
             let read: SessionReadResult = parse(
                 &self
-                    .session_read_within(&params, Some(self.voice_budgets().read))
+                    .session_read_within(&params, self.voice_budgets().read)
                     .await?,
             )?;
             // The session as the context names it, with the name a person pinned. What a model
