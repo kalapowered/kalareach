@@ -1836,6 +1836,53 @@ fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_fail
     );
 }
 
+/// A program that another wait has collected is gone: a real `ECHILD` says that no child has its
+/// number, so the number may name another process by now. The runner makes no call on it, neither a
+/// signal nor a collect, waits for the outputs and returns the failure. The stand-in for the state
+/// collects the program itself with a blocking wait and then reads its state, which gives that error.
+/// An old runner would send one signal to the freed number, so this case runs only in a process
+/// namespace of its own, where that number can name nothing outside it, and elsewhere passes after a
+/// line that says it did not run.
+#[test]
+fn a_step_whose_program_another_wait_collected_is_not_ended_by_its_number() {
+    const CASE: &str = "a_step_whose_program_another_wait_collected_is_not_ended_by_its_number";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let outcome = run_apart(
+        Command::new("true"),
+        "the collected step",
+        STEP_BOUND,
+        |program| {
+            rustix::process::waitpid(Some(program), rustix::process::WaitOptions::empty())?;
+            program_state(program)
+        },
+        true,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        run.is_err(),
+        "a step whose program was collected by another wait was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        !message.contains("could not be ended") && !message.contains("could not be collected"),
+        "a call was made on the number of a program that another wait had collected: {message}"
+    );
+    assert!(
+        message.contains("the collected step")
+            && message.contains("the state of the program could not be read"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("no call was made on its number"),
+        "{message}"
+    );
+}
+
 /// A step run where no group may be signalled fails at its bound like any other and ends its
 /// program through its handle alone: a descendant that holds the output past the grace writes its
 /// file, and the failure says that no group was signalled. This is the form in which a step runs
