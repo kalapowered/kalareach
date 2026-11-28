@@ -32,8 +32,10 @@
 //!
 //! # A component that starts again
 //!
-//! A component registered again after the plugin runtime was lost is a new instance with no state,
-//! and the worker gives it none: what it holds is what the broker holds. Between the loss and the
+//! A component registered again after the plugin runtime was lost is a new instance with no state.
+//! Where the link restored a state the lane held for it (see the next section) the pump replays to
+//! it what the window holds above that state; otherwise the worker gives it no state, and what it
+//! holds is what the broker holds. Between the loss and the
 //! registration the pump takes entries off the lane for such a binding and counts them as passed
 //! over, and what the lane drops for it is counted as dropped: neither is a loss that owes a snapshot,
 //! since the component holds nothing of them. When it is registered the binding is owed its baseline,
@@ -50,6 +52,21 @@
 //! that would be offered it, before it asks whether the binding is ready, and offers the entry under
 //! the handles the window gave it ([`crate::broker::window`]). What the lane lost for those
 //! bindings is a hole in their windows. A session that cannot replay records nothing.
+//!
+//! # The replay
+//!
+//! A binding restored from its held state is offered nothing live until its replay has ended:
+//! what the pump takes off the lane for it goes into the window and is counted apart. The replay
+//! sends the window's pieces above what the state covers in the order they were produced, a step of
+//! at most a mebibyte for each binding in each turn, each piece by [`PluginClient::deliver_paced`]
+//! and awaited, within the room the host's queue says it has. It ends when the host reports that the
+//! instance consumed the last piece it sent of each source, which is the only proof the worker takes;
+//! that report is waited for, for a bounded time, after the last piece and after any piece that
+//! fills the queue. A replay that the window can no longer vouch for, that the host refused or
+//! dropped, that a change of privacy mode ended, or that the host did not confirm in time ends
+//! without holding: the binding is unbound and registered again, and is given the baseline. A
+//! connection that is lost ends nothing: the state stays held, and the next registration restores
+//! it again.
 //!
 //! Between the two sources there is no order, and none is claimed. Within a source the order is the
 //! order produced, and a snapshot is asked for after a loss and before any later entry is handed to

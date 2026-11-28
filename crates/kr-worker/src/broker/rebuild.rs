@@ -1,10 +1,11 @@
 //! What a component that starts again is given, and what the worker tells of it.
 //!
 //! When the plugin runtime is lost, every component on it is lost with it, and the component the
-//! link registers afterwards is a new instance with no state. The worker does not give it a state it
-//! saved before the loss: the state is opaque to the worker, and a state of unknown coverage cannot
-//! be made to hold exactly the requests the broker holds unresolved (a request answered since stays
-//! in it, and a request it holds is held twice when the worker gives it again). The worker gives it
+//! link registers afterwards is a new instance with no state. The worker gives it a state it saved
+//! before the loss only where it also knows what the state covers and holds every event above that
+//! (the replay of `crate::plugin_observation`); a state of unknown coverage cannot be made to hold
+//! exactly the requests the broker holds unresolved (a request answered since stays in it, and a
+//! request it holds is held twice when the worker gives it again). Otherwise the worker gives it
 //! what the broker holds instead: every request that is still pending, once each, in the order the
 //! broker recorded them, under the handle the broker holds each by. An interpreted request's bytes
 //! come from its decoder entry, which keeps the original whole after the retained frame is
