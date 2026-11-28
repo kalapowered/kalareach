@@ -1283,7 +1283,9 @@ impl RemoteConnection {
                     Ok(Ok(given)) => noting(
                         crate::service::net::AtTheNetworkDoor::here(),
                         &mut origin,
-                        given.map(|answer| self.shown_materialisation(answer)),
+                        given
+                            .map_async(|answer| self.shown_materialisation(request_id, answer))
+                            .await,
                     ),
                     Ok(Err(_)) | Err(_) => failure(request_id, outcome_unknown()),
                 }
@@ -1330,7 +1332,11 @@ impl RemoteConnection {
                     Ok(Ok(given)) => noting(
                         crate::service::net::AtTheNetworkDoor::here(),
                         &mut origin,
-                        given.map(|answer| self.shown_working_tree_change(answer, method)),
+                        given
+                            .map_async(|answer| {
+                                self.shown_working_tree_change(request_id, answer, method)
+                            })
+                            .await,
                     ),
                     Ok(Err(_)) | Err(_) => failure(request_id, outcome_unknown()),
                 }

@@ -524,11 +524,21 @@ impl RemoteConnection {
         };
         let answer =
             without_host_text(self.controller.changesets().read_frame(&pinned, None).await);
-        numbered(
+        shown_off_the_async_thread(
+            self.version_numbers(),
+            request.request_id,
             answer,
-            self.version_numbers().as_ref(),
-            |numbers, read: kr_protocol::changeset::DiffReadResult| Some(numbers.diff(read)),
+            |answer, numbers| {
+                numbered(
+                    answer,
+                    numbers,
+                    |numbers, read: kr_protocol::changeset::DiffReadResult| {
+                        Some(numbers.diff(read))
+                    },
+                )
+            },
         )
+        .await
     }
 
     /// Answers a device's `diff.read` of a working copy.
@@ -738,7 +748,8 @@ impl RemoteConnection {
             .await
             .map_err(|_| outcome_not_shown())?;
         Ok(Some(Recorded::read(
-            self.shown_working_tree_change(retained, method),
+            self.shown_working_tree_change(mutation.request_id, retained, method)
+                .await,
         )))
     }
 
@@ -813,7 +824,10 @@ impl RemoteConnection {
         self.check_version(params.change_set_id, Some(params.version))
             .await
             .map_err(|_| outcome_not_shown())?;
-        Ok(Some(Recorded::read(self.shown_materialisation(retained))))
+        Ok(Some(Recorded::read(
+            self.shown_materialisation(turned.request_id, retained)
+                .await,
+        )))
     }
 }
 
@@ -898,18 +912,61 @@ pub(super) fn without_service_text(answer: ControlFrame) -> ControlFrame {
 impl RemoteConnection {
     /// Puts the answer to a materialisation in the form this device is shown: no host path, and the
     /// version in the number the device is shown.
-    pub(super) fn shown_materialisation(&self, answer: ControlFrame) -> ControlFrame {
-        materialisation_shown(answer, self.version_numbers().as_ref())
+    pub(super) async fn shown_materialisation(
+        &self,
+        request_id: RequestId,
+        answer: ControlFrame,
+    ) -> ControlFrame {
+        shown_off_the_async_thread(
+            self.version_numbers(),
+            request_id,
+            answer,
+            materialisation_shown,
+        )
+        .await
     }
 
     /// Puts the answer to a capture, an apply or a revert in the form this device is shown.
-    pub(super) fn shown_working_tree_change(
+    pub(super) async fn shown_working_tree_change(
         &self,
+        request_id: RequestId,
         answer: ControlFrame,
         method: Method,
     ) -> ControlFrame {
-        working_tree_change_shown(answer, method, self.version_numbers().as_ref())
+        shown_off_the_async_thread(
+            self.version_numbers(),
+            request_id,
+            answer,
+            move |answer, numbers| working_tree_change_shown(answer, method, numbers),
+        )
+        .await
     }
+}
+
+/// Puts an answer in the numbers a device is shown on a thread that may block.
+///
+/// The first number a device is shown for a change set reads that change set's retained dates
+/// under the change-set service's lock, which a scan can hold for a while, so the answer is not
+/// put in the device's numbers on the thread of the connection. An answer that cannot be put in
+/// them is told as an outcome that is not known.
+async fn shown_off_the_async_thread(
+    numbers: Option<VersionNumbers>,
+    request_id: RequestId,
+    answer: ControlFrame,
+    show: impl FnOnce(ControlFrame, Option<&VersionNumbers>) -> ControlFrame + Send + 'static,
+) -> ControlFrame {
+    tokio::task::spawn_blocking(move || show(answer, numbers.as_ref()))
+        .await
+        .unwrap_or_else(|_| {
+            failure(
+                request_id,
+                ProtocolError::new(
+                    ErrorCode::OutcomeUnknown,
+                    "this host performed the action and could not state its answer to a paired \
+                     device",
+                ),
+            )
+        })
 }
 
 /// Puts the answer to a materialisation in the form a device is shown: no host path, and the
@@ -1095,6 +1152,47 @@ mod tests {
             }) => (error.code, error.message.clone()),
             other => panic!("a refusal was expected: {other:?}"),
         }
+    }
+
+    /// KR-REQ-10.49: an answer is put in the numbers a device is shown on a thread that may block,
+    /// because the first number it is shown for a change set reads the change-set store. The
+    /// source here blocks the thread it runs on, which a thread of the runtime may not do.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_answer_is_put_in_a_devices_numbers_on_a_thread_that_may_block() {
+        let (opened, gate) = tokio::sync::oneshot::channel::<()>();
+        opened.send(()).expect("the gate is open");
+        let gate = std::sync::Mutex::new(Some(gate));
+        let numbers = VersionNumbers::from_source(Some(Box::new(move |_| {
+            let gate = gate.lock().ok()?.take()?;
+            gate.blocking_recv().ok()?;
+            Some((1, 5))
+        })));
+        let answer = ControlFrame::Response(Response {
+            request_id: RequestId::new(7),
+            outcome: Outcome::Ok(ParamsValue::empty()),
+        });
+        let shown = shown_off_the_async_thread(
+            Some(numbers),
+            RequestId::new(7),
+            answer,
+            |answer, numbers| {
+                numbers
+                    .expect("the numbers of a device with a bound")
+                    .prime(kr_protocol::ids::ChangeSetId::new(kr_ipc::new_uuid()));
+                answer
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                shown,
+                ControlFrame::Response(Response {
+                    outcome: Outcome::Ok(_),
+                    ..
+                })
+            ),
+            "the answer was put in the device's numbers: {shown:?}"
+        );
     }
 
     /// A refusal that carries a store's own words reaches a device without them, and one the

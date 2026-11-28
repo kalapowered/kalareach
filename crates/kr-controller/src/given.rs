@@ -165,6 +165,17 @@ impl<T> Given<T> {
             answer: form(self.answer),
         }
     }
+
+    /// The same provenance on another form of the answer, made by an asynchronous step.
+    pub(crate) async fn map_async<U, F>(self, form: impl FnOnce(T) -> F) -> Given<U>
+    where
+        F: std::future::Future<Output = U>,
+    {
+        Given {
+            origin: self.origin,
+            answer: form(self.answer).await,
+        }
+    }
 }
 
 impl<T, E> Given<Result<T, E>> {

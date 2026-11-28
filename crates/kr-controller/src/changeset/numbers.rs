@@ -65,7 +65,7 @@ struct Numbers {
 
 /// Where the floor and the offset of a change set come from: its first reached version and the
 /// offset its versions are shown by, or nothing when no version of it is reached.
-type Source = Box<dyn Fn(ChangeSetId) -> Option<(u64, u64)> + Send + Sync>;
+pub(crate) type Source = Box<dyn Fn(ChangeSetId) -> Option<(u64, u64)> + Send + Sync>;
 
 /// The numbers one device is shown for the versions of the change sets an answer names.
 ///
@@ -101,7 +101,7 @@ impl VersionNumbers {
         })))
     }
 
-    fn from_source(source: Option<Source>) -> Self {
+    pub(crate) fn from_source(source: Option<Source>) -> Self {
         Self {
             source,
             known: Mutex::new(BTreeMap::new()),
