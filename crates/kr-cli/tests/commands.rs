@@ -638,9 +638,21 @@ fn kr_external_start_takes_the_program_and_its_own_arguments_after_a_terminator(
     };
     assert_eq!(start.session, "3");
     assert_eq!(start.command, ["/bin/ls", "-l", "--all"]);
+
+    // A terminator with nothing after it parses; the command refuses it as a usage mistake before
+    // it looks for the session or opens any connection.
+    let tree = Tree::new();
+    let output = tree.kr(&["external", "start", "1", "--"]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(
-        parse(&["external", "start", "3", "--"]).is_err(),
-        "a start names a program"
+        output.stdout.is_empty(),
+        "nothing is said as done: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
 
