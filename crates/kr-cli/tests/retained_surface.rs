@@ -142,6 +142,15 @@ const SAME: &[Same] = &[
              size and a prefix of its digest, only that a value is there. The value's decoder \
              and its encoder are as they were, so what the level accepts is read as before.",
     },
+    Same {
+        root: "Sentence",
+        digest: "69c3941fb10879468587c1912048e4f0008bb6f253443d012429316941c82c99",
+        reason: "The rules of a sentence read the export table through the lookup of a field's \
+                 class, and the table gained one row: the optional `worker_program` member of \
+                 the host's answer, exported as a path's class and length. What a sentence may \
+                 carry and what an export states of it are as they were, and a host of the \
+                 retained level never writes the member.",
+    },
 ];
 
 /// The rules of the surface, as the roots the walker follows them from:
