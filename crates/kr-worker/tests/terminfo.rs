@@ -435,12 +435,12 @@ fn program(name: &str, requirement: &str) -> Option<std::path::PathBuf> {
 ///
 /// For a session that asks for a terminal, `sshd` gives the new pseudo-terminal to the group `tty`,
 /// and ends the session when the host refuses that change, but for a read-only file system under a
-/// terminal that is already the account's (see [`refusal_of`]). A host refuses it where the group
-/// is not one this account can give a file, as in a user namespace that maps only the account's
-/// own group: no `ssh -tt` session starts there, whatever a test does. This makes the same change
-/// on a pseudo-terminal of its own and reports what the host answers. It answers `None`, and
-/// leaves the test to find out, where the host has no group `tty`, cannot say, already gives a new
-/// terminal that group, or answers in the way that `sshd` goes on after.
+/// terminal that is already the account's or root's (see [`refusal_of`]). A host refuses it where
+/// the group is not one this account can give a file, as in a user namespace that maps only the
+/// account's own group: no `ssh -tt` session starts there, whatever a test does. This makes the
+/// same change on a pseudo-terminal of its own and reports what the host answers. It answers
+/// `None`, and leaves the test to find out, where the host has no group `tty`, cannot say, already
+/// gives a new terminal that group, or answers in the way that `sshd` goes on after.
 fn sshd_cannot_give_a_terminal() -> Option<String> {
     use std::os::unix::ffi::OsStringExt as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -465,16 +465,40 @@ fn sshd_cannot_give_a_terminal() -> Option<String> {
         rustix::pty::ptsname(&master, Vec::new()).ok()?.into_bytes(),
     ));
     let made = std::fs::metadata(&name).ok()?;
-    if made.gid() == group {
+    refusal_to_change_group(
+        Found {
+            owner: made.uid(),
+            group: made.gid(),
+            account: rustix::process::geteuid().as_raw(),
+        },
+        group,
+        |owner, group| std::os::unix::fs::chown(&name, Some(owner), Some(group)),
+    )
+}
+
+/// What the probe reads from the host before it makes `sshd`'s change.
+struct Found {
+    /// The owner of the new pseudo-terminal.
+    owner: u32,
+    /// The group of the new pseudo-terminal.
+    group: u32,
+    /// The account the session is for.
+    account: u32,
+}
+
+/// The probe's decision once it has read the host: `None` where the new terminal already has the
+/// group `tty` (`sshd` would not change it) or where `sshd` goes on after the change, else why
+/// `sshd` stops. `change` makes the change of the terminal's group to `tty`, given the terminal's
+/// owner and that group, and answers what the host says.
+fn refusal_to_change_group(
+    found: Found,
+    tty: u32,
+    change: impl FnOnce(u32, u32) -> std::io::Result<()>,
+) -> Option<String> {
+    if found.group == tty {
         return None;
     }
-    let account = rustix::process::geteuid().as_raw();
-    refusal_of(
-        std::os::unix::fs::chown(&name, Some(made.uid()), Some(group)),
-        group,
-        made.uid(),
-        account,
-    )
+    refusal_of(change(found.owner, tty), tty, found.owner, found.account)
 }
 
 /// What `sshd` ends a session with when `change` is its change of a new pseudo-terminal's group to
@@ -570,6 +594,73 @@ fn sshd_goes_on_where_a_read_only_file_system_refuses_the_change_of_a_terminals_
             "{errno} under owner {owner}: {said:?}"
         );
     }
+}
+
+/// The probe judges a refusal by the terminal's owner and the account, in that order, and makes the
+/// change with the terminal's owner and the group `tty`.
+///
+/// A host whose file system is read-only gives a refusal that depends on which of the two is root
+/// and which is the account, so each order of a pair is tried; the change is simulated, and it
+/// records what the probe asked it to make.
+#[test]
+fn the_probe_judges_a_refusal_by_the_terminals_owner_and_the_account_in_that_order() {
+    use rustix::io::Errno;
+
+    // What the probe says, and what it asked the change to make, for a terminal in group 7 that
+    // `owner` owns, a session for `account`, and a host that answers `errno`.
+    let probe = |owner: u32, account: u32, errno: Errno| {
+        let asked = std::cell::Cell::new(None);
+        let said = refusal_to_change_group(
+            Found {
+                owner,
+                group: 7,
+                account,
+            },
+            5,
+            |owner, group| {
+                asked.set(Some((owner, group)));
+                Err(std::io::Error::from(errno))
+            },
+        );
+        (said, asked.get())
+    };
+    let stops = |said: &Option<String>| {
+        said.as_deref()
+            .is_some_and(|said| said.contains("the group tty (gid 5)"))
+    };
+
+    // root owns the terminal for another account: sshd goes on, and the change keeps the owner.
+    assert_eq!(probe(0, 1000, Errno::ROFS), (None, Some((0, 5))));
+    // The account owns it: sshd goes on.
+    assert_eq!(probe(1000, 1000, Errno::ROFS), (None, Some((1000, 5))));
+    // The account is root and another user owns the terminal: sshd stops.
+    let (said, asked) = probe(1000, 0, Errno::ROFS);
+    assert!(stops(&said), "{said:?}");
+    assert_eq!(asked, Some((1000, 5)));
+    // A third user owns it: sshd stops.
+    let (said, asked) = probe(1, 1000, Errno::ROFS);
+    assert!(stops(&said), "{said:?}");
+    assert_eq!(asked, Some((1, 5)));
+    // Any other refusal stops sshd, whoever owns the terminal.
+    let (said, asked) = probe(1000, 1000, Errno::INVAL);
+    assert!(stops(&said), "{said:?}");
+    assert_eq!(asked, Some((1000, 5)));
+
+    // A terminal that already has the group is not changed.
+    let asked = std::cell::Cell::new(false);
+    let said = refusal_to_change_group(
+        Found {
+            owner: 1000,
+            group: 5,
+            account: 1000,
+        },
+        5,
+        |_, _| {
+            asked.set(true);
+            Err(std::io::Error::from(Errno::INVAL))
+        },
+    );
+    assert_eq!((said, asked.get()), (None, false));
 }
 
 /// Whether this process's user namespace leaves `group` out of its group map, so that no file can
