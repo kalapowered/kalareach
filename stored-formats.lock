@@ -608,6 +608,21 @@
     },
     {
       "entry": {
+        "store": "prompt-markers",
+        "scope": "environment",
+        "path": "transfers/prompt-markers.sqlite3",
+        "recording": {
+          "kind": "sqlite_table",
+          "table": "prompt_markers_schema"
+        },
+        "version": 1,
+        "migrates_from": 1
+      },
+      "digest": "d44853c438cd2e06be9879abb1c394b0f037b43bd99ef3369a4118e99a5e44ad",
+      "kept": []
+    },
+    {
+      "entry": {
         "store": "registry",
         "scope": "environment",
         "path": "registry.sqlite",

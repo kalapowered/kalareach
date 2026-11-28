@@ -6709,7 +6709,9 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(
             release_stores()
                 .into_iter()
-                .filter(|store| store.store != "draft-revisions")
+                .filter(|store| {
+                    !matches!(store.store.as_str(), "draft-revisions" | "prompt-markers")
+                })
                 .map(|store| match journal {
                     Some((version, reads_through)) if store.store == "transfers" => ReleaseStore {
                         migrates_from: 1,

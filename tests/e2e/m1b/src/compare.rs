@@ -370,6 +370,10 @@ pub fn daemon_rows(layout: &Layout) -> Vec<Daemon> {
             "crates/kr-transfer/src/revisions.rs:24",
         ),
         (
+            "transfers/prompt-markers.sqlite3",
+            "crates/kr-transfer/src/prompt_markers.rs:51",
+        ),
+        (
             "transfers/transfers.sqlite",
             "crates/kr-transfer/src/staging.rs:46",
         ),

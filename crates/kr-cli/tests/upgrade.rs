@@ -141,13 +141,13 @@ fn stores_of_the_release_at(commit: &str) -> Vec<ReleaseStore> {
 }
 
 /// `stores` as a release of the same level built before a draft's binding revision had a store of
-/// its own lists them: no store of binding revisions, and the transfers journal at version 5 that
-/// reads no higher, so the release reads the journal below the version that keeps the revision in
-/// the journal.
+/// its own lists them: no store of binding revisions and none of prompt markers, and the transfers
+/// journal at version 5 that reads no higher, so the release reads the journal below the version
+/// that keeps the revision in the journal.
 fn the_stores_before_binding_revisions_had_a_store(stores: &[ReleaseStore]) -> Vec<ReleaseStore> {
     stores
         .iter()
-        .filter(|store| store.store != "draft-revisions")
+        .filter(|store| !matches!(store.store.as_str(), "draft-revisions" | "prompt-markers"))
         .map(|store| match store.store.as_str() {
             "transfers" => ReleaseStore {
                 reads_through: None,

@@ -1162,6 +1162,24 @@ pub fn table() -> Vec<Store> {
             owned: Vec::new(),
             kept: Vec::new(),
         },
+        // Which files a prompt carried to a session, under which privacy generation and when, and
+        // the fence a restart-bound start raises over what the store held, which the daemon keeps
+        // beside the transfers journal in a store of its own. The transfers claim below covers
+        // the file.
+        Store {
+            levels: None,
+            writers: Writers::Daemon,
+            entry: entry(
+                "prompt-markers",
+                StoreScope::Environment,
+                "transfers/prompt-markers.sqlite3",
+                sqlite_table("prompt_markers_schema"),
+                version(kr_transfer::prompt_markers::SCHEMA_VERSION),
+                version(kr_transfer::prompt_markers::SCHEMA_VERSION),
+            ),
+            owned: Vec::new(),
+            kept: Vec::new(),
+        },
         Store {
             levels: None,
             writers: Writers::Daemon,
