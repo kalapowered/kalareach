@@ -4551,14 +4551,14 @@ fn on_account(paired: &Paired, mark: u8, after: u64) -> Paired {
 /// starts for the upload that the cleanup kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_a_cleanup_ends_the_upload_it_kept_when_it_has_no_connection() {
-    a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
+    let resolved = a_cleanup_whose_work_panics_waits_for_the_send(PanickingCleanup {
         after_copy: false,
         fault: Some(testing::Fault::CopyFlushFails),
         other_account: true,
     })
-    .await
-    .finish()
     .await;
+    assert_eq!(resolved.phase, None, "the resolution ends the kept upload");
+    resolved.finish().await;
 }
 
 /// KR-REQ-13.12 (FU13b): a reach that read a paused upload does not end it once a second cleanup
