@@ -30,6 +30,30 @@ struct World {
 }
 
 fn fresh() -> World {
+    world_with(|keys, _| keys)
+}
+
+/// A key source whose read takes `takes` on the continuous clock, as a secret store that is slow
+/// to answer does.
+#[derive(Debug)]
+struct SlowKey {
+    keys: Arc<StaticKey>,
+    clock: kr_transport::clock::ManualClock,
+    takes: Duration,
+}
+
+impl OwnKeySource for SlowKey {
+    fn key(&self) -> std::result::Result<Option<SecretText>, KeyUnreadable> {
+        self.clock.advance(self.takes);
+        self.keys.key()
+    }
+}
+
+/// A world whose provider reads its key from the source that `source` makes of the key store and
+/// the continuous clock.
+fn world_with(
+    source: impl FnOnce(Arc<StaticKey>, kr_transport::clock::ManualClock) -> Arc<dyn OwnKeySource>,
+) -> World {
     let stand_in = StandIn::new();
     let ledger = MemoryLedger::new();
     let keys = StaticKey::holding(Some(KEY));
@@ -38,7 +62,7 @@ fn fresh() -> World {
     let provider = OwnVoiceProvider::new(
         ledger.clone(),
         registry,
-        keys.clone(),
+        source(keys.clone(), continuous.clone()),
         Arc::new(stand_in.clone()),
         Arc::new(|| 1_700_000_000_000),
         Arc::new(continuous.clone()),
@@ -461,6 +485,49 @@ async fn a_start_past_its_send_limit_asks_nothing_and_leaves_no_row() {
         .dispatch(attempt, &next)
         .await
         .expect("a start inside its limit is sent");
+    assert!(matches!(started, VoiceStart::StartedOwn(_)), "{started:?}");
+    assert_eq!(world.stand_in.recorded().creates.len(), 1);
+}
+
+/// The limit is read after the key is, immediately before the request is written: a key store that
+/// answers slowly can carry a start past its limit, and then nothing is sent. A check made before
+/// the key is read would let this start through.
+#[tokio::test(start_paused = true)]
+async fn a_start_whose_key_read_carries_it_past_its_send_limit_asks_nothing_and_leaves_no_row() {
+    let world = world_with(|keys, clock| {
+        Arc::new(SlowKey {
+            keys,
+            clock,
+            takes: Duration::from_secs(31),
+        })
+    });
+    let request = limited(&world, 30);
+    let attempt = world.provider.begin(&request).await.expect("begin");
+    let refusal = world
+        .provider
+        .dispatch(attempt, &request)
+        .await
+        .expect_err("the key read took the start past its limit");
+    assert_eq!(refusal.code(), ErrorCode::UpstreamUnavailable);
+    assert_eq!(
+        world.keys.reads(),
+        1,
+        "the key was read before the limit was checked"
+    );
+    assert!(
+        world.stand_in.recorded().creates.is_empty(),
+        "nothing was sent past the limit"
+    );
+    assert!(world.ledger.rows().expect("rows").is_empty());
+    assert_eq!(world.provider.registry().state(), RegistryState::Idle);
+    // The same slow read inside a longer limit is sent.
+    let next = limited(&world, 60);
+    let attempt = world.provider.begin(&next).await.expect("begin");
+    let started = world
+        .provider
+        .dispatch(attempt, &next)
+        .await
+        .expect("a start whose limit outlasts the key read is sent");
     assert!(matches!(started, VoiceStart::StartedOwn(_)), "{started:?}");
     assert_eq!(world.stand_in.recorded().creates.len(), 1);
 }
