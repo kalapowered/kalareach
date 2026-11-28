@@ -24,7 +24,7 @@ use support::{Fixture, include_everything, ordinary_repository, reference, write
 /// A run that started before this moment and ended at it.
 ///
 /// The end matters: this host compares it with the instant anything beneath the materialisation
-/// was last written, and a file written after the run ended is a file the run did not use.
+/// was last written, and a file dated after the run ended is taken for a write after it.
 fn report() -> RunReport {
     let ended = kr_ipc::now_ms();
     RunReport {
@@ -1128,7 +1128,8 @@ fn a_run_that_wrote_through_a_shared_mapping_and_put_the_byte_back_attests_nothi
 /// through it and put the byte back, leaves a copy that reads as the version. On the disk
 /// filesystems this host trusts the store is recorded when the page is first written, and on macOS
 /// when the mapping is released, so the result attests nothing there too. This is the control of
-/// the same program on tmpfs.
+/// the same program on tmpfs. It asserts the words of a seen write, so on a copy in memory it
+/// fails and does not pass by the refusal.
 #[test]
 fn a_run_that_read_a_page_through_a_shared_mapping_and_then_stored_attests_nothing() {
     let fixture = Fixture::create();
@@ -1142,6 +1143,17 @@ fn a_run_that_read_a_page_through_a_shared_mapping_and_then_stored_attests_nothi
         result.attestation
     );
     assert!(result.tested_version.0.is_none(), "it attests no version");
+    // The words of a refused filesystem say that the host could not establish that nothing "was
+    // written in it" too, so only these words show that the host saw the write and the copy was
+    // not refused.
+    assert!(
+        result
+            .attestation
+            .contains("something was written in it while the command ran")
+            && result.attestation.contains("README.md"),
+        "the host saw the store in README.md: {}",
+        result.attestation
+    );
 }
 
 /// Whether the change set `of` names has a version newer than it.
@@ -1199,8 +1211,10 @@ fn assert_derived_with(
 /// KR-REQ-14.34: a copy whose content differs from the version when the result is recorded is
 /// recorded as a derived version by what it holds, and neither the watcher nor the stamps of the
 /// binding decide that. One run is bound before it starts, declares an output, makes and removes a
-/// name in the directory the output is in (a write the watcher and the stamps both report) and
-/// leaves a file changed. Another changes the same file with a binding this host does not hold.
+/// name in the directory the output is in, which is the copy's own directory (only the watcher
+/// reports that name: the host records no stamp of a directory an output is in), and leaves a file
+/// changed (the stamps report that file). Another changes the same file with a binding this host
+/// does not hold.
 #[test]
 fn a_changed_copy_is_a_derived_version_whatever_the_binding_saw() {
     let fixture = Fixture::create();
@@ -1212,6 +1226,13 @@ fn a_changed_copy_is_a_derived_version_whatever_the_binding_saw() {
         std::fs::remove_file(directory.join("stray.tmp")).expect("the run removes the name");
         write_bytes(directory, "README.md", changed);
     });
+    assert!(
+        watched
+            .attestation
+            .contains("was changed while it was in use"),
+        "the reading of the copy decided it, not the binding: {}",
+        watched.attestation
+    );
     assert_derived_with(&fixture, &watched, "README.md", changed);
 
     let (record, made) = a_copy_to_run_in(&fixture, "changed-and-unbound");
@@ -1231,14 +1252,22 @@ fn a_changed_copy_is_a_derived_version_whatever_the_binding_saw() {
     )
     .expect("the result is recorded")
     .result;
+    assert!(
+        unbound
+            .attestation
+            .contains("was changed while it was in use"),
+        "the reading of the copy decided it, with no binding: {}",
+        unbound.attestation
+    );
     assert_derived_with(&fixture, &unbound, "README.md", changed);
 }
 
 /// KR-REQ-14.34: a file whose own modification time is later than the end of the run the caller
-/// reported is a file the run did not use, so a result about the copy attests no version and
-/// records no derived version either, even though the copy was changed: a stray later write must
-/// not become the newest version of the change set. The control is the same change without the
-/// later time, which is recorded.
+/// reported is taken for a write after the run, because the host cannot tell which times the run
+/// itself set, so a result about the copy attests no version and records no derived version
+/// either, even though the copy was changed: a stray later write must not become the newest
+/// version of the change set. Here the run writes the file and dates it later itself, and the
+/// result is the same. The control is the same change without the later time, which is recorded.
 #[test]
 fn a_file_dated_after_the_end_of_the_run_attests_nothing_and_records_no_version() {
     let fixture = Fixture::create();
@@ -1301,6 +1330,15 @@ fn a_copy_moved_away_and_back_with_no_declared_output_is_a_write() {
         result.attestation
     );
     assert!(result.tested_version.0.is_none(), "it attests no version");
+    // Only these words show that the host saw the move: those of a refused filesystem differ.
+    assert!(
+        result
+            .attestation
+            .contains("something was written in it while the command ran")
+            && result.attestation.contains("the copy's own directory"),
+        "the host saw the move of the copy's own directory: {}",
+        result.attestation
+    );
 }
 
 /// What `statfs` says a path is on, as the magic number of Linux filesystems.
