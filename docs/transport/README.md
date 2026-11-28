@@ -142,8 +142,12 @@ system's configuration includes the hosts file, which the resolver finds under `
 over TLS verifies against the relay's anchors: the public ones, and any `relay_ca_roots` add.
 
 The proxy is each machine's own choice. A pairing invitation and a host bundle carry the relays and
-discovery services a device dials with, never the proxy the inviting machine goes through. Nothing
-reads it from the environment: `bind` never calls iroh's `proxy_from_env`, and the Pkarr publisher
+discovery services a device dials with, never the proxy the inviting machine goes through. The host
+takes the address from the document's `proxy_url` or, when the document names none and
+`network.platform_proxy` is true, from this machine's own proxy settings, and the endpoint treats
+the two alike. A setting the host cannot follow closes its route: the host starts no endpoint and
+no service, and nothing goes around the proxy. Nothing reads it from the
+environment: `bind` never calls iroh's `proxy_from_env`, and the Pkarr publisher
 and resolver are this crate's own, built on iroh's public `AddressLookup` trait, because iroh's own
 take the endpoint's proxy when one is selected but, given none, follow `HTTP_PROXY`,
 `HTTPS_PROXY` and `ALL_PROXY`. They publish and read the same signed records, verified by iroh's
