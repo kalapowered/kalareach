@@ -52,7 +52,7 @@
 #   scripts/e2e-push-device.sh android
 #
 # KR_PUSH_ANDROID_APK and KR_PUSH_IOS_APP name a build to install instead of making one.
-# KR_PUSH_SHOTS is where the screenshots go (default /tmp/kr-push-phone).
+# KR_PUSH_SHOTS is where the screenshots go (default screenshots/push-phone in the artefact directory).
 # KR_IOS_PACKAGES names an absolute folder that the iOS test build keeps the Swift packages in, so
 # that builds share one copy instead of fetching one each (see scripts/lib/xcode.sh).
 # The driving test's result bundle is written to driving-test.xcresult in the artefacts folder,
@@ -84,7 +84,8 @@ web="${KR_WEB_TREE:-}"
 . "$here/scripts/lib/host-program.sh"
 kr_artifacts_dir
 artefacts="$kr_artifacts/push-device-$platform"
-shots="${KR_PUSH_SHOTS:-/tmp/kr-push-phone}"
+kr_artifacts_shots KR_PUSH_SHOTS push-phone
+shots="$kr_shots"
 cache="${HOME}/Library/Caches/kalareach-tests/push-device"
 mkdir -p "${artefacts:?}" "${shots:?}" "${cache:?}"
 app_id=to.kala.reach

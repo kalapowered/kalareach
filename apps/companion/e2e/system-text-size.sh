@@ -15,7 +15,7 @@
 #   bash <lease script> <label> apps/companion/e2e/system-text-size.sh
 #
 # Environment: KR_IOS_DEVICE names the simulator (default "iPhone 17 Pro"); KR_TEXT_SIZE_SHOTS is
-# where its screenshots go (default /tmp); KR_HARNESS_DIST names another built harness to hold to
+# where its screenshots go (default screenshots/text-size in the artefact directory); KR_HARNESS_DIST names another built harness to hold to
 # the same sizes, which is how a build that does not follow them is shown to fail. The script
 # refuses a simulator that was already running, whose settings are not its to change. Exit status:
 # 0 when every size held, 1 when one did not, 3 when there is no simulator to run on.
@@ -23,6 +23,11 @@ set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 dist=${KR_HARNESS_DIST:-$here/dist-harness}
 [ -f "$dist/harness.html" ] || { echo "no built harness at $dist: run pnpm -C apps/companion build:harness"; exit 3; }
+# shellcheck source=scripts/lib/artifacts-dir.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/artifacts-dir.sh"
+kr_artifacts_shots KR_TEXT_SIZE_SHOTS text-size
+mkdir -p "${kr_shots:?}"
+export KR_TEXT_SIZE_SHOTS="$kr_shots"
 # The checks themselves are Node, read from the rest of this file.
 exec node --input-type=module - "$dist" <<'JS'
 import { execFileSync } from 'node:child_process'
@@ -32,7 +37,7 @@ import { extname, join, normalize } from 'node:path'
 
 const root = process.argv[2]
 const device = process.env.KR_IOS_DEVICE ?? 'iPhone 17 Pro'
-const shots = process.env.KR_TEXT_SIZE_SHOTS ?? '/tmp'
+const shots = process.env.KR_TEXT_SIZE_SHOTS
 const LINE = 'Find why the reconnect test is flaky.'
 
 /**

@@ -3969,13 +3969,19 @@ const LIST: &[Listed] = &[
     ),
     // Reader: this case: its list and its samples spell the name.
     reader("tests/conformance/tests/ci_evidence.rs"),
-    // The case sets the variable for the device scripts it starts, under its own temporary folder.
+    // The cases set the variable for the device scripts they start, under their own temporary folder.
     lines(
         "tests/conformance/tests/device_scripts.rs",
-        &[(
-            r#".env("KR_TEST_ARTIFACTS_DIR", root.join("scratch/artefacts"))"#,
-            1,
-        )],
+        &[
+            (
+                r#".env("KR_TEST_ARTIFACTS_DIR", root.join("scratch/artefacts"))"#,
+                1,
+            ),
+            (
+                r#".env("KR_TEST_ARTIFACTS_DIR", root.join("scratch/artefacts"));"#,
+                1,
+            ),
+        ],
     ),
     // The case sets the variable for the closing disk report, under its own temporary folder, where
     // a reader it writes stands in for the system's log.

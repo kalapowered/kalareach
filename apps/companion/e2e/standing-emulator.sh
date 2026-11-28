@@ -18,7 +18,7 @@
 #   bash <lease script> <label> apps/companion/e2e/standing-emulator.sh
 #
 # Environment: the virtual device is always KalaReach_API_36_Play, and a KR_ANDROID_AVD that names another is refused;
-# KR_STANDING_SHOTS is where its screenshots go (default /tmp). Every command goes to the one emulator
+# KR_STANDING_SHOTS is where its screenshots go (default screenshots/standing in the artefact directory). Every command goes to the one emulator
 # this script starts, named by its own serial: ANDROID_SERIAL is cleared, so a phone that is connected
 # is never touched, and an emulator that was already running is refused, because its settings are not
 # this script's to change. The font scale is put back as it was found. Exit status: 0 when every scale
@@ -34,6 +34,11 @@ emulator=$sdk/emulator/emulator
 [ -x "$adb" ] && [ -x "$emulator" ] || { echo "no Android platform tools or emulator"; exit 3; }
 command -v timeout >/dev/null || { echo "the timeout command is needed (coreutils)"; exit 3; }
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/android-avd.sh"
+# shellcheck source=scripts/lib/artifacts-dir.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/artifacts-dir.sh"
+kr_artifacts_shots KR_STANDING_SHOTS standing
+mkdir -p "${kr_shots:?}"
+export KR_STANDING_SHOTS="$kr_shots"
 avd=$(kr_android_avd "$emulator") || { echo "$avd"; exit 3; }
 if timeout --foreground -k 10 60 "$adb" devices | grep -q '^emulator-'; then
   echo "an emulator is already running: its font scale is not this script's to change"
@@ -85,7 +90,7 @@ import { extname, join, normalize } from 'node:path'
 const root = process.env.DIST
 const adb = process.env.ADB
 const serial = process.env.SERIAL
-const shots = process.env.KR_STANDING_SHOTS ?? '/tmp'
+const shots = process.env.KR_STANDING_SHOTS
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
 /** The font scales held: the default and a large one. */

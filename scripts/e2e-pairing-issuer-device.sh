@@ -47,7 +47,7 @@
 # the host's endpoint on every network interface of this machine, the local network too, while the
 # first-owner invitation is open (until it is approved or expires, at most five minutes), and the invitation then names this machine's own
 # addresses: use it only on a network you trust.
-# KR_PAIRING_SHOTS is where the phone's screenshots go (default /tmp/kr-pair-issuer); KR_PAIRING_GRPC_PORT is
+# KR_PAIRING_SHOTS is where the phone's screenshots go (default screenshots/pairing-issuer in the artefact directory); KR_PAIRING_GRPC_PORT is
 # the port of the Android emulator's controller (default 8754), which must be free: the camera is moved
 # through it, so a port that already answers would move another emulator's. KR_IOS_PACKAGES names an
 # absolute folder that the iOS test build keeps the Swift packages in (see scripts/lib/xcode.sh).
@@ -81,7 +81,8 @@ esac
 kr_artifacts_dir
 artefacts="$kr_artifacts/pairing-issuer-device-$platform-$(date +%Y%m%d%H%M%S)-$$"
 transcripts="$artefacts/transcripts"
-shots="${KR_PAIRING_SHOTS:-/tmp/kr-pair-issuer}"
+kr_artifacts_shots KR_PAIRING_SHOTS pairing-issuer
+shots="$kr_shots"
 mkdir -p "${artefacts:?}" "${transcripts:?}" "${shots:?}"
 if [ ! -O "$shots" ] || [ -k "$shots" ]; then
     printf 'KR_PAIRING_SHOTS names %s, which is shared or another account'"'"'s: name a folder of its own\n' "$shots" >&2

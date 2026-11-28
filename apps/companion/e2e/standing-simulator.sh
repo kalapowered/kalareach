@@ -16,13 +16,18 @@
 #   bash <lease script> <label> apps/companion/e2e/standing-simulator.sh
 #
 # Environment: KR_IOS_DEVICE names the simulator (default "iPhone 17 Pro"); KR_STANDING_SHOTS is where
-# its screenshots go (default /tmp); KR_HARNESS_DIST names another built harness. The script refuses a
+# its screenshots go (default screenshots/standing in the artefact directory); KR_HARNESS_DIST names another built harness. The script refuses a
 # simulator that was already running, whose settings are not its to change. Exit status: 0 when every
 # size held, 1 when one did not, 3 when there is no simulator to run on.
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 dist=${KR_HARNESS_DIST:-$here/dist-harness}
 [ -f "$dist/harness.html" ] || { echo "no built harness at $dist: run pnpm -C apps/companion build:harness"; exit 3; }
+# shellcheck source=scripts/lib/artifacts-dir.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/artifacts-dir.sh"
+kr_artifacts_shots KR_STANDING_SHOTS standing
+mkdir -p "${kr_shots:?}"
+export KR_STANDING_SHOTS="$kr_shots"
 exec node --input-type=module - "$dist" <<'JS'
 import { execFileSync } from 'node:child_process'
 import { createReadStream, existsSync, statSync } from 'node:fs'
@@ -31,7 +36,7 @@ import { extname, join, normalize } from 'node:path'
 
 const root = process.argv[2]
 const device = process.env.KR_IOS_DEVICE ?? 'iPhone 17 Pro'
-const shots = process.env.KR_STANDING_SHOTS ?? '/tmp'
+const shots = process.env.KR_STANDING_SHOTS
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
 /** The system's body text at each Dynamic Type setting, in points; the page's root is 16px at 17. */
