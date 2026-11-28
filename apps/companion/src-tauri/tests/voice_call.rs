@@ -9289,9 +9289,16 @@ async fn local_mute_and_closure_survive_a_host_control_failure() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_ends_its_media() {
     // The stop that follows the silence is answered by the host, or refused by it with an error that
-    // does not say whether the host holds the call.
+    // does not say whether the host holds the call. The answered pass waits until the phone has read
+    // the host's answer to the stop: an answer that a lost connection took leaves the stop's outcome
+    // unknown, which is neither ending that this case accepts.
     for stop_answered in [true, false] {
         let timings = Timings {
+            // The link tells the phone the connection ended after it writes each heartbeat, and the
+            // connection stays open, so every heartbeat of the silent three seconds queues at the
+            // host, which closes a connection that has more than 64 frames unread. A beat of 250 ms
+            // writes about a dozen, however slowly the host serves them.
+            host_beat: Some(Duration::from_millis(250)),
             host_miss: Duration::from_millis(150),
             host_silent: Duration::from_secs(3),
             ..own_timings()
@@ -9306,15 +9313,17 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
             })
             .await;
 
-        if !stop_answered {
-            scene.link.refuse_request(Some((
+        scene.link.refuse_request(if stop_answered {
+            None
+        } else {
+            Some((
                 HostMethod::VoiceStop,
                 kr_protocol::error::ProtocolError::new(
                     kr_protocol::error::ErrorCode::PermissionDenied,
                     "The host did not look at the call.",
                 ),
-            )));
-        }
+            ))
+        });
         scene
             .link
             .lose_the_answer_to(Some(HostMethod::VoiceControl));
@@ -9340,7 +9349,14 @@ async fn a_lost_host_path_ends_the_call_by_the_hosts_absent_rule_and_the_device_
             "the host that does not answer is not the voice service: {told}"
         );
 
-        // The host stays silent: the phone ends the call at the host's absent bound.
+        // The host stays silent: the phone ends the call at the host's absent bound and asks the
+        // host to stop the call. The host's answer to that stop is read before the ending is judged.
+        if stop_answered {
+            scene
+                .link
+                .until_the_host_answers(1, HostMethod::VoiceStop)
+                .await;
+        }
         let ended = scene
             .state_where("the end", |state| state["ended"]["cause"] == "host_silent")
             .await;
