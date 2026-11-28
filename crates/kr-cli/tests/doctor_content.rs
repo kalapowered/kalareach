@@ -628,6 +628,16 @@ async fn kr_doctor_prints_the_members_a_higher_level_document_adds_and_the_bundl
         )),
         "the key is this build's own word and the names are the owner's, whole: {row}"
     );
+    // KR-REQ-11.17: the command says where the desktop checks stand, and on a host that has not
+    // run them it says so and names the command that does.
+    let checks = said
+        .lines()
+        .find(|line| line.starts_with("desktop checks:"))
+        .unwrap_or_else(|| panic!("no line of the desktop checks: {said}"));
+    assert_eq!(
+        checks, "desktop checks: not run since this host started. Run `kr host desktop-checks`.",
+        "a host that has not run them says so"
+    );
     let status = said
         .lines()
         .find(|line| line.starts_with("configuration ") && line.contains(&format!("level {above}")))
