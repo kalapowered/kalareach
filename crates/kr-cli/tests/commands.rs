@@ -13,7 +13,7 @@
 use std::process::{Command, Output, Stdio};
 
 use clap::{CommandFactory as _, Parser as _};
-use kr_cli::cli::{Cli, Command as Parsed, PairCommand};
+use kr_cli::cli::{Cli, Command as Parsed, ExternalCommand, PairCommand};
 use serde_json::Value;
 
 mod support;
@@ -289,6 +289,27 @@ impl Tree {
     /// Runs `kr` with this tree's directories, on plain pipes, from the directory the binaries
     /// are in, which is on the internal disk.
     fn kr(&self, line: &[&str]) -> Output {
+        self.command(line)
+            // Whatever session the tests themselves run in is not the one these commands ask
+            // about.
+            .env_remove("KR_SESSION")
+            .env_remove("KR_ATTACHMENT")
+            .output()
+            .expect("kr runs")
+    }
+
+    /// Runs `kr` as [`Self::kr`] does, from inside a session: `KR_SESSION` names one.
+    fn kr_inside_a_session(&self, line: &[&str]) -> Output {
+        self.command(line)
+            .env("KR_SESSION", UUID)
+            .env_remove("KR_ATTACHMENT")
+            .output()
+            .expect("kr runs")
+    }
+
+    /// The `kr` command for `line`, with this tree's directories, on plain pipes, from the
+    /// directory the binaries are in.
+    fn command(&self, line: &[&str]) -> Command {
         let mut command = Command::new(support::kr());
         kr_ipc::testing::started_environment::StartedEnvironment::within(self.temp.root())
             .apply(&mut command);
@@ -302,14 +323,9 @@ impl Tree {
                 kr_ipc::paths::STATE_DIR_VARIABLE,
                 self.temp.paths().state_root(),
             )
-            // Whatever session the tests themselves run in is not the one these commands ask
-            // about.
-            .env_remove("KR_SESSION")
-            .env_remove("KR_ATTACHMENT")
             .current_dir(support::command_binaries())
-            .stdin(Stdio::null())
-            .output()
-            .expect("kr runs")
+            .stdin(Stdio::null());
+        command
     }
 }
 
@@ -607,4 +623,59 @@ fn a_json_option_after_the_terminator_asks_for_nothing() {
     assert_eq!(output.status.code(), Some(2));
     let document: Value = serde_json::from_slice(&output.stdout).expect("a document");
     assert_eq!(document["exit_code"], 2, "{document}");
+}
+
+/// KR-REQ-07.63: `kr external start` takes the session, then the program and its arguments after a
+/// literal `--`, so that a program's own options reach it and none is read as the command's.
+#[test]
+fn kr_external_start_takes_the_program_and_its_own_arguments_after_a_terminator() {
+    let Parsed::External(ExternalCommand::Start(start)) =
+        parse(&["external", "start", "3", "--", "/bin/ls", "-l", "--all"])
+            .expect("parses")
+            .command
+    else {
+        panic!("kr external start is the external command's start");
+    };
+    assert_eq!(start.session, "3");
+    assert_eq!(start.command, ["/bin/ls", "-l", "--all"]);
+    assert!(
+        parse(&["external", "start", "3", "--"]).is_err(),
+        "a start names a program"
+    );
+}
+
+/// KR-REQ-07.63: inside a session `kr external start` is refused with `PERMISSION_DENIED` and exit
+/// 8, says why, and goes no further.
+///
+/// A command inside a session could start a replacement for itself that the session's job does not
+/// hold. The tree here serves no session, so a start that went on past the guard would end with
+/// another status and another message, and the refusal would not be this one.
+#[test]
+fn kr_external_start_is_refused_inside_a_session_and_goes_no_further() {
+    let tree = Tree::new();
+    let line = ["external", "start", "1", "--", "/bin/ls"];
+    let output = tree.kr_inside_a_session(&line);
+    assert_eq!(
+        output.status.code(),
+        Some(8),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "nothing is said as done: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("KR_SESSION is set, so this is inside a KalaReach session")
+            && said.contains("since a command inside one could start a replacement for itself"),
+        "{said}"
+    );
+
+    let mut as_a_document = vec!["--json"];
+    as_a_document.extend(line);
+    let output = tree.kr_inside_a_session(&as_a_document);
+    let document: Value = serde_json::from_slice(&output.stdout).expect("a document");
+    assert_eq!(document["code"], "PERMISSION_DENIED", "{document}");
 }
