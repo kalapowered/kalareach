@@ -931,6 +931,60 @@ fn a_result_row_is_read_with_its_own_receipt_and_a_row_that_lost_it_is_a_hole() 
     std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
 }
 
+#[test]
+fn an_identity_with_two_accepted_events_reads_each_row_through_the_newest_one_below_it() {
+    // KR-REQ-24.20: the occurrence of a row is the latest `accepted` event of its identity at or
+    // below the row's own event. An identity that began a second occurrence while the first one's
+    // events still stand gives the later row the later occurrence, and leaves the earlier row with
+    // its own.
+    let path = journal_path("two-accepted");
+    let mut journal = Journal::open(&path).expect("opens");
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    // The events 1 to 3 (accepted, dispatching, unknown) and their rows are the first occurrence.
+    left_unknown(&mut journal, 1);
+    // A second `accepted` event (4) and a second `unknown` event (5) of the same identity, each
+    // with the row that the journal writes beside its event.
+    store
+        .execute_batch(
+            "INSERT INTO receipt_events (actor_id, action_id, revision, state, recorded_at_ms)
+             SELECT actor_id, action_id, revision, state, recorded_at_ms
+               FROM receipt_events WHERE sequence = 1;
+             INSERT INTO receipt_events (actor_id, action_id, revision, state, recorded_at_ms)
+             SELECT actor_id, action_id, revision, state, recorded_at_ms
+               FROM receipt_events WHERE sequence = 3;
+             INSERT INTO outbox (event_id, stream, source, actor_id, action_id, subject_revision,
+                                 content, detail, recorded_at_ms)
+             SELECT randomblob(16), stream, source, actor_id, action_id, subject_revision,
+                    content, detail, recorded_at_ms
+               FROM outbox WHERE cursor = 1;
+             INSERT INTO outbox (event_id, stream, source, actor_id, action_id, subject_revision,
+                                 content, detail, recorded_at_ms)
+             SELECT randomblob(16), stream, source, actor_id, action_id, subject_revision,
+                    content, detail, recorded_at_ms
+               FROM outbox WHERE cursor = 3;",
+        )
+        .expect("writes the second occurrence");
+    let page = journal.receipt_page(0, 256).expect("reads");
+    assert_eq!(page.head.get(), 5, "the second occurrence is in the outbox");
+    assert_eq!(
+        page.missing.0, None,
+        "each row is proved by an event of its own"
+    );
+    let read: Vec<(u64, u64)> = page
+        .records
+        .iter()
+        .map(|record| (record.cursor.get(), record.occurrence.get()))
+        .collect();
+    assert_eq!(
+        read,
+        vec![(3, 1), (5, 4)],
+        "each row carries the newest `accepted` event at or below its own event"
+    );
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
 /// Writes `count` rows that tell of an `unknown` result and have no receipt, each beside an event
 /// of its own, so that the journal's two orders stay aligned for the rows that follow.
 fn unreadable_rows(store: &rusqlite::Connection, count: u32) {
