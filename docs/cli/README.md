@@ -50,6 +50,7 @@ worker directly for what a session owns.
 | `kr project [list/init/clone/adopt]` | — | An environment's source repositories: list them, create one, clone one, or register a checkout that exists |
 | `kr workspace [list/create/remove]` | — | The shared or isolated working copies of a repository. A live session is never moved |
 | `kr launch [list/add/remove]` | — | The commands the launch buttons offer beside the installed agents: list them, save one, or remove one |
+| `kr external start <session> -- <program> [arguments...]` | — | Start a program outside a session's job, so that closing the session does not end it |
 | `kr changeset [capture/read/test-reports/materialize]` | — | Capture an exact version of a workspace's work, read one, read the test reports of its runs, or write one out on its own |
 | `kr diff [read/apply/revert]` | — | Read changes, or apply or revert a change-set version at a destination you name |
 | `kr workflow rearm <causal-root> --grant <id>` | — | Give a causal chain of automation workflows whose budget ran out a new budget, and continue it |
@@ -2161,6 +2162,29 @@ as the host wrote it: `applied`, `changed` and `replaced` for `add`, `applied` a
 A paired device with `host.manage` may list; saving and removing are possible only on the local
 connection. A rollback to a release that does not know the list leaves the file as it is and hides
 the buttons until the next update.
+
+## `kr external`
+
+| Command | What it does |
+| --- | --- |
+| `kr external start <session> [--environment <id>] -- <program> [arguments...]` | Starts a program outside the session's job, so that closing the session does not end it |
+
+`kr external start` is for a browser, a simulator or another program the person wants to keep after
+the session. The session is named by display number or identifier, as for `kr close`; the program
+is the absolute path of an executable, and what follows it on the line is its arguments, which `kr`
+passes as they are written. The session's worker starts the program in the folder of its own
+executable, with no input and no output, none of the worker's handles and none of its variables
+whose name begins with `KR_`, and the session's closure lists it while it runs, as a surviving
+resource of the kind `external`, and never ends it. `kr` prints the process identifier and the
+start value of the process it started, which are what to end it by with the system's own tools.
+`--json` prints `{ "session_id", "pid", "start": { "pid", "source", "start_value" } }`.
+
+The command runs only in a terminal that is not a KalaReach session. Inside one it refuses before it
+sends anything, with exit 8 and `PERMISSION_DENIED`, because a command inside the session could
+start a replacement for itself that the session's job does not hold; the worker asks the kernel who
+is calling and refuses such a caller too. Only a worker on Windows that is bound to the person's
+desktop starts a program: a worker with a desktop of its own, and a worker on any other platform,
+refuses with `UNSUPPORTED_CAPABILITY`. A session has at most sixteen such programs that still run.
 
 ## `kr changeset` and `kr diff`
 

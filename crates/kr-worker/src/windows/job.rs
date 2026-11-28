@@ -23,10 +23,10 @@
 //! that creates a job of its own nests inside this one, which Windows 8 and later support, and
 //! that child job's limits apply on top of these rather than instead of them. \[S48\]
 //!
-//! **What is deliberately outside it.** A GUI resource that has to outlive the session is created
-//! through the desktop broker, which starts it outside this job and records it as an external
-//! resource. Existing browsers, simulators and their shared services are never in the job and are
-//! never ended by closing it.
+//! **What is deliberately outside it.** A program the person asks the worker to start so that it
+//! outlives the session is created outside this job, and the closure lists it as an external
+//! resource while it runs. Existing browsers, simulators and their shared services are never in the
+//! job and are never ended by closing it.
 //!
 //! **What this worker is not in.** The worker process itself is never assigned to the job it owns.
 //! Kill-on-close would then make the worker's own exit its own killer, and section 7 is explicit
