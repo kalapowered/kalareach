@@ -3006,7 +3006,7 @@ async fn real_transport_over(
             reading,
         )
         .expect("what the connector spells is pinned");
-    broker
+    let connection = broker
         .open_native_connection(
             instance(),
             &[9; 32],
@@ -3019,7 +3019,7 @@ async fn real_transport_over(
     let (client_here, client_there) = socket_pair();
     let (owner, writes) = kr_worker::broker::Duplex::new(
         Arc::clone(broker),
-        kr_protocol::ids::GatewayConnectionId::new(1),
+        connection,
         kr_worker::broker::Framing::new(kr_protocol::gateway::NativeFraming::JsonLines),
         upstream_here,
         tokio::io::split(client_here).1,
@@ -3029,7 +3029,7 @@ async fn real_transport_over(
     let driving = tokio::spawn(writes);
     let carrying = owner.dispatch().expect("it carries operations");
     broker.bind_connection_dispatch(
-        kr_protocol::ids::GatewayConnectionId::new(1),
+        connection,
         Arc::clone(&carrying) as Arc<dyn UpstreamDispatch>,
     );
     broker
@@ -3418,8 +3418,7 @@ async fn kr_req_09_05_a_reply_after_the_workers_own_deadline_still_settles_the_r
 /// KR-REQ-12.09: a prompt the upstream answers over the program's own gateway connection ends with
 /// a typed result. The word is the transport's, taken from the answer the real connection carried:
 /// it is in the result the caller is given, and in the result the applied receipt keeps and a retry
-/// is answered with. It is no channel mark, so the journal stores none: that column is a channel's
-/// alone.
+/// is answered with. An applied receipt keeps no channel mark, so the journal stores none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_12_09_a_prompt_the_upstream_answers_ends_with_a_typed_result() {
     let host = host().await;
@@ -3478,7 +3477,7 @@ async fn kr_req_12_09_a_prompt_the_upstream_answers_ends_with_a_typed_result() {
     assert_eq!(
         stored_provenance(&host, action_id),
         None,
-        "a typed result is no channel's mark, and the journal stores none"
+        "an applied receipt keeps no channel mark, and the journal stores none"
     );
 }
 
