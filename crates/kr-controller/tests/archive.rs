@@ -1730,8 +1730,11 @@ fn a_closure_record_lists_terminated_identities_survivors_and_the_coverage_flag(
         forced: true,
     }];
     record.surviving = vec![SurvivingResource {
-        kind: "simulator".to_owned(),
-        detail: "started through the desktop broker".to_owned(),
+        kind: "external".to_owned(),
+        detail:
+            "a simulator (process 4242, started 1) was started outside the session and is still \
+                 running"
+                .to_owned(),
     }];
     {
         let mut journal = journal_for(&archive, session_id);

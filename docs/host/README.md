@@ -2215,9 +2215,35 @@ Where the job cannot be created, cannot hold what it must, or does not hold the 
 fails by name**: no session is silently given a weaker boundary instead. Section 7's other permitted
 outcome, an explicitly selected reduced-ownership execution profile, belongs to an agent and not to
 a session: no session is given one, and an agent runs under one only where its launch profile
-records `ownership` as `reduced`, which no profile this host writes does. A GUI resource that has
-to outlive the session is created outside the job and is never ended by closing one. *A vendor's
-own sandbox*, below, says what an agent's sandbox needs of these jobs.
+records `ownership` as `reduced`, which no profile this host writes does. A program that has to
+outlive the session is started outside the job, at the person's request, and is never ended by
+closing the session: *A program that outlives a session*, below, says how. *A vendor's own sandbox*,
+below, says what an agent's sandbox needs of these jobs.
+
+**A program that outlives a session.** `kr external start <session> -- <program> [arguments]` asks
+the session's worker to start a program that closing the session does not end, such as a browser or
+a simulator the person wants to keep. The registry takes the local socket alone, `kr` refuses to run
+inside a session, and the worker asks the kernel who is calling and refuses a caller inside the
+session, or one the kernel cannot place, with `PERMISSION_DENIED`: a command inside the session could
+otherwise start a replacement for itself that the job does not hold. Only a worker on Windows that is
+bound to the person's desktop starts the program. A worker with a desktop of its own, and a worker
+on any other platform, refuses with `UNSUPPORTED_CAPABILITY`; a program that is not an absolute
+path, or an argument over its bound, is `INVALID_ARGUMENT`. The program is created suspended and in no job of the worker's; the kernel is
+asked that the session's job does not hold it, and one the job holds is ended before it runs. It
+starts in the folder of its own executable, with the null device for its standard streams, none of
+the worker's handles and none of the worker's environment variables whose name begins with `KR_`;
+it is not given a hidden window, so a program with a window shows it on the desktop.
+
+The record that says a program was started is on disk before the program runs. While the program
+runs, the closure lists it as a surviving resource of the kind `external`, by the base name of its
+executable, its process identifier and its start value, and it is neither one of the processes the
+session owns nor one the cleanup after a crash stops. A session has at most sixteen of them that
+still run. The worker keeps nothing else about the program: after a worker crash the closure cannot
+name it, so the stored record carries one fixed statement of that, the closure says its coverage is
+incomplete, and the session's repository registration stays until the daemon restarts, as for
+any process this host cannot follow. A closure that lists only such programs releases the
+registration. Such a program outlives the registration, so a quiesced capture of the session's
+repository does not cover what it writes.
 
 A closure says what it could not establish. A job that stops answering, a process the operating
 system will not describe, and a termination the kernel refused are each carried into the closure
@@ -5235,7 +5261,9 @@ session. The closure names it by identifier, start value and where it ran, with 
 coverage, so that nobody reads it as gone. The next session's control group is named from its own
 reservation, and the number of its endpoint only grows, so no later session shares an identity with
 a survivor. Coverage is complete only where the cleanup confirmed a boundary: a control group the
-worker ran in and the kernel read empty, or a job that needed no help.
+worker ran in and the kernel read empty, or a job that needed no help. A program that the person
+asked the worker to start outside the job, with `kr external start`, is none of these: it is not
+one the cleanup failed to find, but one the closure lists as `external` and never ends.
 
 **Where the cleanup cannot see.** This happens where `/proc` is mounted to hide the processes of
 other accounts: a recorded number that a process of another account now holds is described as one
@@ -5283,6 +5311,13 @@ server neither asks it to terminate nor forces it. A daemon that does not move i
 there too: the walk below a server starts from every process recorded below it, whatever its parent
 is now, so a daemon that did not move stays recorded after its command has ended, and what it starts
 later is recorded with it.
+
+The worker's own closure lists a program started outside the job with `kr external start` in the
+same way, with the kind `external`, apart from the processes the session owned and outside the
+coverage decision, while the program runs. It is never recorded among the processes a crash's
+cleanup stops. A crash closure cannot list it, because only the worker knew it, and says so
+through the one statement the stored record carries from the first start on, which keeps that
+closure's coverage incomplete.
 
 **Who waits for it.** The closure is recorded after the cleanup, so a read, a list, the barrier
 and a daemon that starts beside a crashed session wait for it: about five seconds when a recorded

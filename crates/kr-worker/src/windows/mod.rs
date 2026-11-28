@@ -12,11 +12,11 @@
 //! | `uds` | A Unix-domain socket, and the process at the other end of one, named by the kernel |
 //!
 //! Section 7 puts the three together. The worker holds the sole owning handle for a per-session
-//! job object with kill-on-close; every process it starts joins that job **before** it runs, which
-//! is why the shell is created suspended and resumed only once it is inside; default breakaway
-//! stays disabled, so a child cannot leave by asking; and a GUI resource that has to outlive the
-//! session is created through the desktop broker, outside the job, and recorded as an external
-//! resource rather than killed.
+//! job object with kill-on-close; every process it starts for the session joins that job
+//! **before** it runs, which is why the shell is created suspended and resumed only once it is
+//! inside; default breakaway stays disabled, so a child cannot leave by asking; and a program the
+//! person asks the worker to start so that it outlives the session is created outside the job, and
+//! recorded as an external resource rather than killed.
 //!
 //! What this platform does not have is a foreground process group, so there is nothing to signal.
 //! The console's own interrupt is a byte written into the pseudo-console's input, which the

@@ -40,6 +40,10 @@
 //! incomplete, always on macOS and on a Linux host with no service manager, because a process the
 //! record does not name is not found there: one that began after its last write, one the worker
 //! started outside the session, and one that left the session before an observation recorded it.
+//! A program the owner asked the worker to start outside the session's job is never among the
+//! processes to stop, so the pass leaves it running; the one statement the record carries from that
+//! start on is a reason the pass lists, so a closure over a crashed worker cannot call its coverage
+//! complete.
 
 use std::time::{Duration, Instant};
 
@@ -482,7 +486,8 @@ impl ArchiveService {
             }
         }
         // What the platform's boundary cannot reach, said where it does not: a job holds the whole
-        // tree, so a Windows closure that is incomplete has named why.
+        // tree, so a Windows closure that is incomplete has named why, among the reasons the
+        // record carries, the statement that a program was started outside the job.
         if !complete && !cfg!(windows) {
             surviving.push(unestablished(
                 if group.is_some() {

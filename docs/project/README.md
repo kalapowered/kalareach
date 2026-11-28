@@ -1054,6 +1054,12 @@ and a worker still running after that counts until the daemon restarts.
   session's processes. It counts until the daemon restarts, whoever wrote the closure. A restart
   forgets it, and nothing follows that process.
 
+A program that the person started outside the session's job with `kr external start` is not one
+of these. It is the person's and not the session's, so a closure that lists nothing but such
+programs releases the session as one that lists nothing does, and what the program writes is the
+writing of another program, below. A closure that lists such a program beside a survivor of the
+kinds above keeps what that survivor keeps.
+
 A closure that lists nothing releases the session even where its ownership coverage is
 incomplete. The closure the host writes over a crashed worker lists a reason on macOS, and on
 Linux unless the worker ran in a service of its own and the cleanup read that service's control
@@ -1063,7 +1069,9 @@ restarts, and a hold on a tree of its repository is refused until then.
 
 What a reservation does not see: a session in a tree this host does not record (a linked worktree
 the user added by hand), a shell that changes into a tree after it started elsewhere, a parent
-directory the daemon cannot open, which ends the climb above it, and the writers of other programs.
+directory the daemon cannot open, which ends the climb above it, and the writers of other programs,
+among them a program that `kr external start` started outside a session's job: a quiesced capture
+does not cover what such a program writes.
 
 A refused `workspace.create`, `workspace.remove`, `project.init`, `project.clone` or
 `session.create` is recorded under its action identifier, like any other outcome of those methods,
