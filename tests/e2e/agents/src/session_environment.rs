@@ -1794,8 +1794,8 @@ mod tests {
         let baseline = baseline.unwrap_or_default();
         assert!(baseline.len() > 3 * PART_NAMES, "{} names", baseline.len());
         assert!(!baseline.iter().any(|name| name == LINE_CAPABILITY));
-        // The first part held it and the later ones did not: the shell said it exports one name
-        // more, and then one fewer.
+        // The first part held it and the later ones did not: the shell exported one name more in
+        // the first part, and one fewer after.
         assert_eq!(
             exported_names_read_in_parts(zsh, &environment, |part| part == 0),
             Ok(baseline.clone()),
