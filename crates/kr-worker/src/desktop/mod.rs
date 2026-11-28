@@ -52,6 +52,7 @@
 pub mod capability;
 pub mod checks;
 mod children;
+mod launch_instance;
 mod payload;
 pub mod platform;
 pub mod probe;
