@@ -141,12 +141,21 @@ Android's microphone foreground service:
   the capture as paused by the system, and that the call's own screen says so and says that nothing
   spoken can authorise an action. It then puts the operation back and reads all three again. It
   changes the operation only where it reads the application's user id mode first and can put that mode
-  back, keeps a record of the mode beside the virtual device's own files until the mode is read back as
-  it was, and fails the run when it cannot confirm that; the next start of an Android leg puts a mode
-  back from a record that a run left. With `KR_SILENCE_ACTION=hold` the silence is kept through the
-  looks at the recovery, which then fail by their own names, and the run's end puts the mode back.
-  Another application's capture, Siri, a phone call, a headset and a phone's privacy switch are not
-  made there; they need a phone.
+  back. It runs on an emulator instance that it starts itself in the emulator's read-only mode, behind
+  an adb server of its own that it starts, holds and ends with the instance. Every adb command that
+  the run sends goes through one program that names only that server and the one connection that
+  server holds to that instance, and the run goes on only after the server lists the instance and
+  nothing else; the emulator's own adb commands go to that server only while the run lasts, and a
+  server that another program starts on the same port after the run's processes have ended is not
+  covered. What the run changes inside the virtual device lives in the instance's disks and goes when
+  the instance ends; the six entries of the device's own folder that every start rewrites
+  (`bootcompleted.ini`, `emu-launch-params.txt`, `emulator-user.ini`, `initrd`, `read-snapshot.txt`,
+  `tmpAdbCmds`) and the host's logs are not discarded, and the instance's disks of an interrupted run
+  are not covered. Two starts of the device in one instant are excluded only by the device lease. The
+  leg also gives the recording back once at the recovery step. With `KR_SILENCE_ACTION=hold` the
+  silence is kept through the looks at the recovery, which then fail by their own names. Another
+  application's capture, Siri, a phone call, a headset and a phone's privacy switch are not made
+  there; they need a phone.
 - **Unattended activation forbidden**: building a call makes its offer with the recorder and the
   microphone track off, and opens no audio session and no foreground service. Nothing records until
   the host's answer to a start permits the call. That answer names the voice session and the moment
