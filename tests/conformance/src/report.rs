@@ -2481,12 +2481,14 @@ pub fn result_path(evidence: &Path) -> PathBuf {
     evidence.join("conformance").join("result.json")
 }
 
-/// The run a test's record reproduces: the first that ran it, passed or failed, or else the first
+/// The run a test's record reproduces: the first that failed, since a record with a failed run reads
+/// failed and the failure is what a command has to show; else the first that passed; else the first
 /// that listed it. Its command and the variables that command needs both come from that run's
 /// step, so a record never names a command without what the command reads.
 fn reproducing(runs: &[RunRecord]) -> Option<&RunRecord> {
-    runs.iter()
-        .find(|run| matches!(run.outcome, Outcome::Passed | Outcome::Failed))
+    let first = |wanted: Outcome| runs.iter().find(|run| run.outcome == wanted);
+    first(Outcome::Failed)
+        .or_else(|| first(Outcome::Passed))
         .or_else(|| runs.first())
 }
 
@@ -2615,6 +2617,32 @@ mod tests {
             Some(Outcome::Ignored)
         );
         assert_eq!(combine(&[]), None);
+    }
+
+    /// KR-REQ-29.01, the part about reproducible commands: the run a record is reproduced from is
+    /// its first failed run when one failed, whatever ran before it, else its first passed run, else
+    /// the first that listed it.
+    #[test]
+    fn a_record_is_reproduced_from_its_first_failed_run_else_its_first_passed_run() {
+        let runs = |outcomes: &[Outcome]| -> Vec<RunRecord> {
+            outcomes
+                .iter()
+                .enumerate()
+                .map(|(at, outcome)| RunRecord {
+                    step: at + 1,
+                    outcome: outcome.clone(),
+                    reason: None,
+                    flaky: false,
+                })
+                .collect()
+        };
+        let step = |outcomes: &[Outcome]| reproducing(&runs(outcomes)).map(|run| run.step);
+        use Outcome::{Failed, Ignored, NotRun, Passed};
+        assert_eq!(step(&[Passed, Failed, Failed]), Some(2));
+        assert_eq!(step(&[Failed, Passed]), Some(1));
+        assert_eq!(step(&[NotRun, Passed, Passed]), Some(2));
+        assert_eq!(step(&[Ignored, NotRun]), Some(1));
+        assert_eq!(step(&[]), None);
     }
 
     #[test]

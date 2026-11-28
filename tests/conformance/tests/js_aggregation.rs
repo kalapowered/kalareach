@@ -331,21 +331,35 @@ fn rows_of_one_title_pair_only_by_a_token_both_configurations_give() {
     );
     assert_eq!(equal.identifiers[ROW].tests.len(), 4);
     assert_eq!(equal.identifiers[ROW].counts.passed, 4);
-    let tokened = |token: &str| {
-        let mut cases = two();
-        cases[0].identity = Some(format!("{token}-a"));
-        cases[1].identity = Some(format!("{token}-b"));
-        cases
+    // The second step reports its rows in the other order, and the two tokens carry two outcomes:
+    // rows that paired by their place would pair `a` with `b` and read both tests failed.
+    let row = |token: &str, outcome: js::Outcome| {
+        let mut row = case(3, "row", outcome);
+        row.identity = Some(token.to_owned());
+        row
     };
     let paired = assembled(
         &[(3, "row")],
         &[
-            ran(companion_step(), report_of(tokened("same"))),
-            second(report_of(tokened("same"))),
+            ran(
+                companion_step(),
+                report_of(vec![
+                    row("a", js::Outcome::Passed),
+                    row("b", js::Outcome::Failed),
+                ]),
+            ),
+            second(report_of(vec![
+                row("b", js::Outcome::Failed),
+                row("a", js::Outcome::Passed),
+            ])),
         ],
     );
     assert_eq!(paired.identifiers[ROW].tests.len(), 2);
     assert_eq!(steps_of(&paired), [vec![1, 2], vec![1, 2]]);
+    assert_eq!(
+        outcomes_and_flags(&paired),
+        [(Outcome::Passed, false), (Outcome::Failed, false)]
+    );
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: two
@@ -812,21 +826,78 @@ fn a_case_a_reader_reports_not_run_keeps_its_reason_and_reads_not_run() {
     assert_eq!(document.identifiers[ROW].verdict, report::Verdict::NotRun);
 }
 
+/// A step of the companion's package that runs with `config` and covers the package.
+fn step_with_config(config: Option<&str>) -> Step {
+    let mut step = companion_step();
+    step.reading = Reading::Vitest {
+        directory: PACKAGE.to_owned(),
+        config: config.map(str::to_owned),
+        covers: vec![format!("{PACKAGE}/**")],
+    };
+    step
+}
+
+/// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: a test
+/// that passed after a failed attempt in one configuration and failed in the other reads failed,
+/// keeps its flag, and is reproduced by the command of the run that failed, with that step's
+/// `--config`, where it passed in the other configuration.
+#[test]
+fn a_flaky_pass_beside_a_failure_keeps_its_flag_and_the_failed_runs_command() {
+    use js::Outcome::{Failed, Passed};
+    let mut flaky = case(3, "t", Passed);
+    flaky.flaky = true;
+    let document = assembled(
+        &[(3, "t")],
+        &[
+            ran(step_with_config(None), report_of(vec![flaky])),
+            ran(
+                step_with_config(Some("vitest.second.ts")),
+                report_of(vec![case(3, "t", Failed)]),
+            ),
+        ],
+    );
+    let identifier = &document.identifiers[ROW];
+    let record = &identifier.tests[0];
+    assert_eq!(record.outcome, Outcome::Failed, "{record:?}");
+    assert!(record.flaky, "{record:?}");
+    assert_eq!(
+        record.runs.iter().map(|run| run.flaky).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert_eq!((identifier.counts.failed, identifier.counts.flaky), (1, 1));
+    let command = record.command.as_deref().expect("a command");
+    assert!(command.contains("--config vitest.second.ts"), "{command}");
+    // The same two runs the other way round: the failed run is the first, and its command has no config.
+    let mut flaky = case(3, "t", Passed);
+    flaky.flaky = true;
+    let reversed = assembled(
+        &[(3, "t")],
+        &[
+            ran(
+                step_with_config(None),
+                report_of(vec![case(3, "t", Failed)]),
+            ),
+            ran(
+                step_with_config(Some("vitest.second.ts")),
+                report_of(vec![flaky]),
+            ),
+        ],
+    );
+    let command = reversed.identifiers[ROW].tests[0]
+        .command
+        .as_deref()
+        .expect("a command");
+    assert!(!command.contains("--config"), "{command}");
+    assert!(reversed.identifiers[ROW].tests[0].flaky);
+}
+
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
 /// command that reproduces a test comes from the step that reported it, so the second
 /// configuration's command holds its `--config`, and a pattern accepts the title names of both
 /// Vitest versions, which join a suite's and a test's titles with ` > ` or a space.
 #[test]
 fn the_command_of_a_test_is_the_reporting_steps_with_its_config_and_both_name_joins() {
-    let with_config = |config: Option<&str>| {
-        let mut step = companion_step();
-        step.reading = Reading::Vitest {
-            directory: PACKAGE.to_owned(),
-            config: config.map(str::to_owned),
-            covers: vec![format!("{PACKAGE}/**")],
-        };
-        step
-    };
+    let with_config = step_with_config;
     let mut nested = case(3, "t", js::Outcome::Passed);
     nested.titles = vec!["suite".to_owned(), "t (a)".to_owned()];
     let only_second = assembled(
