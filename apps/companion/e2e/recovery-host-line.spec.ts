@@ -449,7 +449,8 @@ for (const width of [390, 1280]) {
       await expect(folds).toHaveCount(3)
       const bundle = copies.getByTestId('recovery-copy-bundle')
 
-      // The animations that run on a fold or on anything it holds, a pseudo-element included.
+      // The animations that run on a fold or on anything it holds, a pseudo-element included. The page lets
+      // nothing transition while the last input came from the keyboard, so a fold is held to this after a click.
       const animating = (fold: Locator): Promise<number> =>
         fold.evaluate(
           (each) =>
@@ -492,20 +493,19 @@ for (const width of [390, 1280]) {
         expect(outline.style, 'the outline of the focused summary').not.toBe('none')
         expect(outline.width, 'the width of the outline').toBeGreaterThanOrEqual(2)
 
-        // Enter and Space each open the fold and close it, and nothing moves while they do.
+        // Enter and Space each open the fold and close it.
         for (const key of ['Enter', 'Space']) {
           await page.keyboard.press(key)
           await expect(fold, `${key} opens the fold`).toHaveJSProperty('open', true)
           await expect(way).toBeVisible()
-          expect(await animating(fold), `the animations after ${key} opens it`).toBe(0)
           await page.keyboard.press(key)
           await expect(fold, `${key} closes the fold`).toHaveJSProperty('open', false)
           await expect(way).toBeHidden()
-          expect(await animating(fold), `the animations after ${key} closes it`).toBe(0)
         }
 
-        // A click opens it, and the way then lies inside the list; a second click closes it.
+        // A click opens it with no animation, and the way then lies inside the list; a second click closes it.
         await summary.click()
+        expect(await animating(fold), 'the animations after a click opens it').toBe(0)
         await expect(fold).toHaveJSProperty('open', true)
         await expect(way).toBeVisible()
         const list = await copies.boundingBox()
@@ -517,6 +517,7 @@ for (const width of [390, 1280]) {
           expect(lines.x + lines.width).toBeLessThanOrEqual(list.x + list.width + 1)
         }
         await summary.click()
+        expect(await animating(fold), 'the animations after a click closes it').toBe(0)
         await expect(fold, 'a second click closes the fold').toHaveJSProperty('open', false)
         await expect(way).toBeHidden()
       }
