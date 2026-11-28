@@ -28,8 +28,10 @@ pub struct Case {
     pub titles: Vec<String>,
     /// The project the tool ran it in, for a tool that has projects.
     pub project: Option<String>,
-    /// A token that the tool gives this case and no other in the same run, when it gives one. Two
-    /// steps' cases with one key are one test only when both steps give the same token.
+    /// A token that the tool gives this case and no other in the same run, when it gives one. A case
+    /// whose key no other case of its step has pairs with the other steps' cases of that key, and
+    /// the token plays no part. Where a step holds more than one case with one key, the cases of two
+    /// steps are one test only when both give the same token.
     pub identity: Option<String>,
     /// What it came to.
     pub outcome: Outcome,
