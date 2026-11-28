@@ -17,6 +17,7 @@ import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { handedLimit } from '../../src/mobile/model/media'
 import type { AccountView } from '../../src/model/account'
+import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
 import * as words from '../../src/model/transfer-words'
 import { technicalWordText } from '../technical-word-text'
 import bindParams from '../../src-tauri/tests/fixtures/paired-bind-params.json'
@@ -310,6 +311,23 @@ describe('a file picked on a phone paired with a host', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(controls.pairedUploads.started).toHaveLength(1)
+  })
+
+  it('says a photo the web view cannot read could not be read, and does not call it cancelled', async () => {
+    const { controls, person } = await open()
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockRejectedValue(new Error('EFAULT'))
+    try {
+      await pick(person, 'photo.jpg')
+      await waitFor(() => {
+        expect(line()).toBe(UNREADABLE_WORDS)
+      })
+      expect(line()).not.toMatch(/Cancelled/)
+      expect(controls.pairedUploads.started).toHaveLength(0)
+      await person.click(screen.getByRole('button', { name: 'Remove photo.jpg' }))
+      expect(screen.queryByTestId('m-upload')).toBeNull()
+    } finally {
+      reading.mockRestore()
+    }
   })
 
   it('keeps the finished upload when the draft refuses it, and adds it again on request', async () => {

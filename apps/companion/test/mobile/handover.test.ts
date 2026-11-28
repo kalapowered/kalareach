@@ -2,14 +2,18 @@
  * How a picked file is read for the hand-over to native code (KR-REQ-13.17): bytes on an iPhone and on
  * the desktop, base64 text on an Android phone, whose web view gives a scheme handler no request
  * body, so the framework would send bytes there as a JSON array of numbers that native code does
- * not take.
+ * not take. A file the web view cannot read is told apart from every other failure.
  */
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { readHanded } from '../../src/mobile/model/handover'
+import { readHanded, UnreadableFile } from '../../src/mobile/model/handover'
 
 const SAMPLE = new Uint8Array([0, 1, 2, 250, 251, 252, 253, 254, 255])
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('reading a picked file for the hand-over', () => {
   it('reads base64 text on Android, whose decode is the file and whose size is the file’s', async () => {
@@ -29,5 +33,15 @@ describe('reading a picked file for the hand-over', () => {
     const handed = await readHanded(new File([SAMPLE], 'pic.png'), 'pic.png', surface)
     if (!('bytes' in handed)) throw new Error('not bytes')
     expect([...handed.bytes]).toEqual([...SAMPLE])
+  })
+
+  it.each(['ios', 'android'] as const)('says a file the web view cannot read is unreadable, on %s', async (surface) => {
+    vi.spyOn(File.prototype, 'arrayBuffer').mockRejectedValue(new Error('EFAULT'))
+    vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader) {
+      queueMicrotask(() => {
+        this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>)
+      })
+    })
+    await expect(readHanded(new File([SAMPLE], 'pic.png'), 'pic.png', surface)).rejects.toBeInstanceOf(UnreadableFile)
   })
 })

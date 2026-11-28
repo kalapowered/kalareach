@@ -32,6 +32,8 @@ import {
 export type Phase =
   /** The file waits for the one before it: the phone hands native code one file at a time. */
   | { readonly kind: 'queued' }
+  /** The web view could not read the file, so nothing was handed over. */
+  | { readonly kind: 'unreadable' }
   /** The file is being read, or the host is being asked to take it. */
   | { readonly kind: 'checking' }
   | { readonly kind: 'sending'; readonly done: number; readonly of: number }
@@ -112,6 +114,9 @@ export function canCancel(phase: Phase): boolean {
   return CANCELLABLE.has(phase.kind)
 }
 
+/** What a file the web view could not read says: the person picks it again, as it was the first time. */
+export const UNREADABLE_WORDS = 'This file could not be read from the phone. Remove it and choose it again.'
+
 /** What a row says, how far it is, and how it reads. */
 export interface Line {
   readonly text: string
@@ -129,6 +134,8 @@ export function lineOf(phase: Phase): Line {
   switch (phase.kind) {
     case 'queued':
       return { text: 'Waiting for the file before it', progress: null, tone: 'plain' }
+    case 'unreadable':
+      return { text: UNREADABLE_WORDS, progress: null, tone: 'danger' }
     case 'checking':
       return { text: 'Checking with the host', progress: null, tone: 'plain' }
     case 'sending':
@@ -613,6 +620,11 @@ export class PairedUploads {
   /** Makes the row of a file that waits for the one before it to be handed to native code. */
   queue(input: { readonly key: string; readonly sessionId: string; readonly name: string; readonly byteLen: number }): void {
     this.#put({ ...input, phase: { kind: 'queued' }, handle: null, note: null, awaited: false })
+  }
+
+  /** Makes the row of a file the web view could not read: nothing was handed over, and nothing is held for it. */
+  unreadable(input: { readonly key: string; readonly sessionId: string; readonly name: string; readonly byteLen: number }): void {
+    this.#put({ ...input, phase: { kind: 'unreadable' }, handle: null, note: null, awaited: false })
   }
 
   /** Whether the person cancelled the file before its turn came: it is then never read, and this forgets the cancel. */

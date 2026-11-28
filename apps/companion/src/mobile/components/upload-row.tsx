@@ -64,6 +64,7 @@ export function UploadRowView({
   const settled =
     phase === 'cancelled' ||
     phase === 'refused' ||
+    phase === 'unreadable' ||
     phase === 'bound' ||
     phase === 'adding' ||
     adds ||

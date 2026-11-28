@@ -19,7 +19,7 @@ import type { UploadRow } from '../model/paired-uploads'
 import { boundIdsOf, isReset, keptHandlesOf, lineOf } from '../model/paired-uploads'
 import { refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
-import { readHanded } from './model/handover'
+import { isUnreadable, readHanded } from './model/handover'
 import type { Picked } from './model/media'
 import type { Surface } from './platform'
 
@@ -285,6 +285,13 @@ export function usePairedFiles({
           if (isReset(failure)) return
           settle({ upload: 'failed' })
           if (removed.current.has(key)) return
+          // The web view would not give the file up: nothing was handed over, and the card says so
+          // rather than that the person cancelled.
+          if (isUnreadable(failure)) {
+            uploads.unreadable({ key, sessionId, name: picked.name, byteLen: picked.byteLen })
+            say(`${picked.name} could not be read from the phone.`, 'danger')
+            return
+          }
           const refusal = refusalOf(failure)
           // The person cancelled it, and the file's own line says so.
           if (refusal.kind === 'cancelled') return

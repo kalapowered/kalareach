@@ -11,10 +11,27 @@
 import type { HandedFile } from '../../host/port'
 import type { Surface } from '../platform'
 
+/** The web view could not read the picked file, which happens for a file its provider will not give it. */
+export class UnreadableFile extends Error {
+  constructor() {
+    super('the picked file could not be read')
+    this.name = 'UnreadableFile'
+  }
+}
+
+/** Whether `failure` is the web view's failure to read the picked file. */
+export function isUnreadable(failure: unknown): boolean {
+  return failure instanceof UnreadableFile
+}
+
 /** Reads `file` as the form its `surface` hands over: base64 text on Android, bytes elsewhere. */
 export async function readHanded(file: File, name: string, surface: Surface): Promise<HandedFile> {
-  if (surface === 'android') return { name, base64: await base64Of(file), byteLen: file.size }
-  return { name, bytes: new Uint8Array(await file.arrayBuffer()) }
+  try {
+    if (surface === 'android') return { name, base64: await base64Of(file), byteLen: file.size }
+    return { name, bytes: new Uint8Array(await file.arrayBuffer()) }
+  } catch {
+    throw new UnreadableFile()
+  }
 }
 
 /** The file's content as base64 text: the data URL's payload, with no prefix. */
