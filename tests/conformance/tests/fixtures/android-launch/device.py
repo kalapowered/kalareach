@@ -34,8 +34,16 @@ The device's state is a directory, named by the environment variable KR_FAKE_DEV
   meminfo    what `/proc/meminfo` holds (a device with 2.3 GiB to spare when absent)
   kills-at-install
              when present, the system logs a low-memory kill at the moment the package is installed
+  install-takes
+             a number: the install takes that many seconds, which the case's own clock moves on
+  log-after-install
+             what the log holds once the package is installed: a log that rolled over during the
+             install and no longer holds what was logged before it, a kill of the install among it
   rolled-log what the log holds from the second look at the device on: a log that has rolled over
              and no longer holds what the first look found in it
+  hangs-after-the-first-look
+             when present, every look at the device after the first prints the device's clock and
+             then never returns (for five minutes, which no run waits for)
   installed-at, started-at
              written by the device: its clock, in seconds since midnight, when the package was
              installed and when the main activity was started
@@ -57,7 +65,7 @@ import time
 
 PACKAGE = "to.kala.reach"
 WIDTH, HEIGHT = 64, 128
-# A device with 3920 MiB, of which 2344 MiB are to spare.
+# A device with 3920 MiB, of which 2343 MiB are to spare.
 MEMINFO = "MemTotal:        4014080 kB\nMemFree:          412000 kB\nMemAvailable:    2400000 kB\n"
 
 
@@ -123,6 +131,35 @@ def log_a_kill():
         )
 
 
+def look(words, out):
+    """One look at the device: the commands of the line the script sends, answered in order. The
+    log is the one the device holds at this look; the oldest line of the main buffer is the first
+    line of that log."""
+    looks = nth_call("look")
+    log = read("log")
+    if os.path.exists(state_file("rolled-log")) and looks > 1:
+        log = read("rolled-log")
+    for command in (part.strip() for part in words.split(";")):
+        if command == "date +%T":
+            out.write((clock_text(device_seconds()) + "\n").encode())
+            if os.path.exists(state_file("hangs-after-the-first-look")) and looks > 1:
+                out.flush()
+                time.sleep(300)
+        elif command == "cat /proc/meminfo":
+            out.write(read("meminfo", MEMINFO).encode())
+        elif command == "logcat -d -b all":
+            out.write(log.encode())
+        elif command == "logcat -d -b main -m 1":
+            out.write(b"--------- beginning of main\n")
+            lines = log.splitlines()
+            if lines:
+                out.write((lines[0] + "\n").encode())
+        elif command.startswith("echo "):
+            out.write((command[len("echo ") :] + "\n").encode())
+        else:
+            sys.exit(f"adb stand-in: no answer for {command}")
+
+
 def ends_at(stage):
     if read("ends").strip() == stage and os.path.exists(state_file("pid")):
         end_the_process()
@@ -163,6 +200,14 @@ def adb(arguments):
             note_time("installed-at")
             if os.path.exists(state_file("kills-at-install")):
                 log_a_kill()
+            takes = count("install-takes")
+            if takes:
+                moved = int(read("clock", "1000000").strip() or 1000000) + takes
+                with open(state_file("clock"), "w") as handle:
+                    handle.write(str(moved))
+            if os.path.exists(state_file("log-after-install")):
+                with open(state_file("log"), "w") as handle:
+                    handle.write(read("log-after-install"))
         out.write(b"Success\n")
     elif command == "logcat" and "-c" in rest:
         open(state_file("log"), "w").close()
@@ -200,13 +245,7 @@ def adb(arguments):
             note_time("started-at")
             out.write(b"Status: ok\nActivity: to.kala.reach/.MainActivity\n")
         elif words.startswith("date +%T"):
-            # One look at the device: its clock, then its memory, then its log.
-            out.write((clock_text(device_seconds()) + "\n").encode())
-            out.write(read("meminfo", MEMINFO).encode())
-            log = read("log")
-            if os.path.exists(state_file("rolled-log")) and nth_call("look") > 1:
-                log = read("rolled-log")
-            out.write(log.encode())
+            look(words, out)
         elif words.startswith("pidof"):
             if os.path.exists(state_file("log-read")) and os.path.exists(state_file("silent-after-the-log")):
                 after = nth_call("pidof-after-the-log")
