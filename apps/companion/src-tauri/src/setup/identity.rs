@@ -1261,7 +1261,7 @@ mod tests {
 
         let host = named(true, Some(&program));
         let same_team = helper_of(Some(&host), &own, &reading("ABCDE12345"));
-        assert_eq!(asked.borrow().as_slice(), [program.clone()]);
+        assert_eq!(asked.borrow().as_slice(), std::slice::from_ref(&program));
         assert_eq!(same_team.status, HelperStatus::Named);
         assert_eq!(same_team.program.as_deref(), Some(program.as_str()));
         assert!(same_team.stable, "{:?}", same_team.note);
