@@ -5939,8 +5939,8 @@ fn kinds_in(folder: &Path) -> (usize, usize, usize) {
 /// holds the connection the sweep may not have begun, or may still be reading the host's
 /// sessions. A case that holds a draft sweep, or counts what a sweep leaves, waits for this first
 /// and before it makes a fixture, so that the only sweeps at work after it are the ones it means.
-/// The wait covers the sweep of the connection `first` names. It does not cover a third
-/// connection that the phone makes later, and it is no barrier for a sweep that a case calls itself.
+/// The wait covers the sweep of the connection `first` names. It does not cover a later
+/// connection that the phone makes, and it is no barrier for a sweep that a case calls itself.
 async fn first_sweep_ended(first: &Paired) {
     tokio::time::timeout(
         WATCHDOG,
