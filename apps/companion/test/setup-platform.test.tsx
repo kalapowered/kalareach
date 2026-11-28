@@ -587,11 +587,9 @@ describe('the route each check has on this desktop', () => {
     ).toEqual(['Not checked', 'Passed'])
     // The result of the second tool carries the time its check ran, and the platform's answer for
     // the first carries none.
-    expect(
-      within(card)
-        .getAllByTestId('setup-checked-desktop.screen_capture')
-        .map((when) => when.textContent)
-    ).toEqual([expect.stringMatching(CHECKED)])
+    const stamps = within(card).queryAllByTestId('setup-checked-desktop.screen_capture')
+    expect(stamps).toHaveLength(1)
+    expect(stamps[0]?.textContent ?? '').toMatch(CHECKED)
     expect(
 
       within(card)
@@ -652,11 +650,9 @@ describe('a file the operating system refused to open', () => {
       screen.getByTestId('setup-disclosed-state-desktop.authorised_file_read').textContent
     ).toBe('Permission required')
     // And the time its check found the refusal, beside the badge on the card.
-    expect(
-      within(screen.getByTestId('setup-disclosed-desktop.authorised_file_read')).getByTestId(
-        'setup-checked-desktop.authorised_file_read'
-      ).textContent
-    ).toMatch(CHECKED)
+    const file = screen.getByTestId('setup-disclosed-desktop.authorised_file_read')
+    const checked = within(file).queryByTestId('setup-checked-desktop.authorised_file_read')
+    expect(checked?.textContent ?? '').toMatch(CHECKED)
   })
 
   it('keeps macOS’s own sentence on macOS', () => {

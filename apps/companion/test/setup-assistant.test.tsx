@@ -178,11 +178,11 @@ describe('the permission categories', () => {
     await goTo('permissions')
     const card = screen.getByTestId('setup-permission-screen_recording')
     expect(within(card).getByText('Passed')).toBeInTheDocument()
-    expect(within(card).getByTestId('setup-checked-desktop.screen_capture').textContent).toMatch(CHECKED)
+    expect(within(card).queryByTestId('setup-checked-desktop.screen_capture')?.textContent ?? '').toMatch(CHECKED)
     // A refusal the host holds is dated as well.
     const refused = screen.getByTestId('setup-permission-accessibility')
     expect(within(refused).getByText('Permission required')).toBeInTheDocument()
-    expect(within(refused).getByTestId('setup-checked-desktop.accessibility').textContent).toMatch(CHECKED)
+    expect(within(refused).queryByTestId('setup-checked-desktop.accessibility')?.textContent ?? '').toMatch(CHECKED)
     // A capability the host holds no result for has no time to give.
     expect(screen.queryByTestId('setup-checked-desktop.input_injection')).toBeNull()
   })
@@ -199,8 +199,8 @@ describe('the permission categories', () => {
     await goTo('ready')
     const summary = screen.getByTestId('setup-summary')
     expect(within(summary).getAllByText('Passed').length).toBeGreaterThan(0)
-    expect(within(summary).getByTestId('setup-checked-desktop.screen_capture').textContent).toMatch(CHECKED)
-    expect(within(summary).getByTestId('setup-checked-desktop.accessibility').textContent).toMatch(CHECKED)
+    expect(within(summary).queryByTestId('setup-checked-desktop.screen_capture')?.textContent ?? '').toMatch(CHECKED)
+    expect(within(summary).queryByTestId('setup-checked-desktop.accessibility')?.textContent ?? '').toMatch(CHECKED)
     expect(within(summary).queryByTestId('setup-checked-desktop.input_injection')).toBeNull()
   })
 
