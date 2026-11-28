@@ -19424,7 +19424,7 @@
           "description": "When this controller process started serving."
         },
         "worker_program": {
-          "description": "The program this host starts as a worker: an absolute path in the owner's answer, and a\npath's class and length in an exported one. It names a file and says nothing of what the\nfile is, so a reader that wants to know checks the file itself. Absent from a host of an\nearlier release.",
+          "description": "The program this host starts as a worker: an absolute path in the owner's answer, and a\npath's class and length in an exported one. It names a file and says nothing of what the\nfile is, so a reader that wants to know checks the file itself. Absent from a host of an\nearlier release, and from a host whose path to it is not valid Unicode, which cannot be\nwritten as text without naming another file.",
           "type": [
             "string",
             "null"
