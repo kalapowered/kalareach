@@ -311,7 +311,7 @@ pub enum RetainedOutcome {
     },
 }
 
-/// Counts of what the store's derived dates have done.
+/// Counts of what the store's lists of retained versions and their dates have done.
 ///
 /// Compiled with the fault-injection feature, so a test can tell a list that was kept in step from
 /// one that was built again. Nothing in the service sets it.
@@ -326,7 +326,7 @@ pub struct DatesProbe {
     pub floor_steps: std::sync::atomic::AtomicU64,
 }
 
-/// One change set's derived dates, as the store holds them.
+/// One change set's list of retained versions and their dates, as the store holds it.
 ///
 /// Compiled with the fault-injection feature, so a test can compare the list with the rows.
 #[cfg(feature = "fault-injection")]
@@ -357,8 +357,8 @@ const PAIR_COUNT_SQL: &str = "SELECT COUNT(*) FROM versions WHERE change_set_id 
 /// whether a writer this store does not know of has stored or deleted a version since.
 ///
 /// The two numbers stand for the rows only while every writer moves the counter on when it stores
-/// a version, and no writer changes the date a stored version has: a writer that does either
-/// leaves a list that the numbers cannot tell is out of date.
+/// a version, and no writer changes the date a stored version has: a writer that violates either
+/// condition leaves a list that the numbers cannot tell is out of date.
 #[derive(Debug)]
 struct Dates {
     /// The counter the list was built at, moved on by every version stored since.
@@ -4080,7 +4080,7 @@ mod tests {
             for _ in 0..2 {
                 insert(&mut store, change_set_id, &[], None).expect("a version");
             }
-            compare(&mut store, "after versions were stored by the method");
+            compare(&mut store, "after insert_next_version stored versions");
         }
     }
 

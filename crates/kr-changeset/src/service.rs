@@ -454,7 +454,7 @@ impl ChangeSetService {
         self.locked()?.next_version(change_set_id)
     }
 
-    /// Counts what the store's derived dates do, or stops counting.
+    /// Counts what the store's lists of retained versions and their dates do, or stops counting.
     ///
     /// Compiled with the fault-injection feature, so a test can tell a list that was kept in step
     /// from one that was built again. Nothing in the service sets it.

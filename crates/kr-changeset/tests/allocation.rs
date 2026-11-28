@@ -5,7 +5,8 @@
 //! steps back between the steps, a call fails after its number is taken, or the newest version is
 //! deleted between two of them. After every step the dates of the retained versions never fall as
 //! their numbers rise, and the counter is one above the highest number ever stored: no number is
-//! taken without its version.
+//! taken without its version. A call that commits takes the number one above the highest handed
+//! out so far, so no number is used twice, also after the newest version is deleted (KR-REQ-14.31).
 
 #![cfg(not(windows))]
 
@@ -465,7 +466,8 @@ fn a_capture_the_store_refuses_takes_no_number_in_any_order() {
     assert_eq!(explore(Variant::FailingToStore), (ORDERS, None));
 }
 
-/// The same orders with the newest version deleted after each call that commits.
+/// The same orders with the newest version deleted after each call that commits: a number that a
+/// later call takes again after its version was deleted is a violation.
 #[test]
 fn dates_follow_numbers_when_the_newest_version_is_deleted_between_calls() {
     assert_eq!(explore(Variant::DeletingTheNewest), (ORDERS, None));
@@ -824,8 +826,8 @@ fn the_list_is_built_outside_the_authority_s_hold() {
     );
 }
 
-/// The floor a bound reaches is the first version dated at or after it, over versions that the
-/// method dated, and over a change set this host has never heard of.
+/// The floor a bound reaches is the first version dated at or after it, over versions that
+/// `insert_next_version` dated, and over a change set this host has never heard of.
 #[test]
 fn the_floor_a_bound_reaches_is_the_first_version_dated_at_or_after_it() {
     let fixture = Fixture::create();
