@@ -21,12 +21,14 @@
 //! INT case holds the behaviour and no case holds the INT trap); KILL runs no trap.
 //! These checks end a run inside a measurement, by TERM, INT and HUP, which run the trap, and by
 //! KILL, which does not, with a stand-in measurement that stops after it has recorded. A check that
-//! ends a run signals the process group of the script it started, by the script's own process
-//! number from its handle, so it runs where no other process of the machine is in reach: on the
-//! build host, in a process namespace of its own. Every check starts the script with INT and HUP at
-//! their default dispositions, so that it does not depend on what the runner that runs it ignores:
-//! a runner can hand its steps those two signals as ignored, and bash cannot trap a signal that was
-//! ignored when it started.
+//! ends a run signals only the process group that its own child leads: the child starts as the
+//! leader of a group of its own and is not reaped before the signal, the number sent to is the one
+//! its handle gives (a number above 1 and at most the largest signed number, or the check stops
+//! before it sends anything), and the script signals nothing. So no check reaches a process that it
+//! did not start, and the checks run wherever the suite runs. Every check starts the script with
+//! INT and HUP at their default dispositions, so that it does not depend on what the runner that
+//! runs it ignores: a runner can hand its steps those two signals as ignored, and bash cannot trap
+//! a signal that was ignored when it started.
 //!
 //! Unix only: the script is a Unix shell script.
 
@@ -141,6 +143,21 @@ fn performance(temporary: &Path, evidence: Option<&Path>) -> Output {
         .expect("the script runs")
 }
 
+/// The process group that a check signals: the one that its held child leads, whose number is the
+/// child's own. A number of 0 or 1 would name this check's own group or every process that it may
+/// signal, and one above the largest signed number is not a process group at all, so none of them is
+/// sent a signal.
+fn group_to_signal(child: u32) -> Result<u32, String> {
+    if child > 1 && child <= i32::MAX.unsigned_abs() {
+        Ok(child)
+    } else {
+        Err(format!(
+            "the process number {child} is not a group to signal: it has to be above 1 and at most {}",
+            i32::MAX
+        ))
+    }
+}
+
 /// The script, started as the leader of a process group of its own, as a runner starts a step, with
 /// the measurement that is counted to `at` held after it has recorded.
 struct Held {
@@ -190,14 +207,34 @@ impl Held {
     /// Ends the script and everything it started with `signal`, as a runner ends a step that has
     /// timed out or been cancelled, and waits for the script to end.
     fn end_by(mut self, signal: &str) {
+        let group = group_to_signal(self.child.id()).unwrap_or_else(|words| panic!("{words}"));
         let sent = Command::new("/bin/bash")
             .args(["-c", r#"kill -s "$0" -- "-$1""#, signal])
-            .arg(self.child.id().to_string())
+            .arg(group.to_string())
             .status()
             .expect("sends the signal");
         assert!(sent.success(), "the signal {signal} was not sent");
         let status = self.child.wait().expect("the script ends");
         assert!(!status.success(), "the script ended well after {signal}");
+    }
+}
+
+/// A check signals a group only by a number above 1 and at most the largest signed number; any
+/// other number stops the check with the guard's own words, before anything is sent. No process
+/// starts in this case.
+#[test]
+fn a_check_signals_only_a_group_number_above_one_and_at_most_the_largest_signed_number() {
+    let largest = i32::MAX.unsigned_abs();
+    for refused in [0, 1, largest + 1, u32::MAX] {
+        let words = group_to_signal(refused)
+            .expect_err(&format!("the number {refused} is not a group to signal"));
+        assert!(
+            words.contains(&refused.to_string()),
+            "the guard does not name the number {refused}: {words}"
+        );
+    }
+    for sent in [2, 4242, largest] {
+        assert_eq!(group_to_signal(sent), Ok(sent), "the number {sent}");
     }
 }
 
