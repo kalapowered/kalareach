@@ -894,7 +894,13 @@ fn the_palette_source_is_recorded_and_survives_a_snapshot() {
 
 // ---------------------------------------------------------------------- terminfo
 
-/// Every capability the pinned database advertises has a supported class.
+/// KR-REQ-08.11, the part about the pinned terminfo database: every output sequence the database
+/// advertises has a supported class. Each output capability's own value, expanded with its
+/// representative arguments, lexes into classes the canonical grid knows and the policy does not
+/// refuse. Not shown here: the 142 input, 2 report and 1 data entries, which `coverage` marks
+/// supported without examining them, so no claim of coverage for every input or every argument
+/// value follows from this case; and the capability manifest's signature, which the release tree's
+/// cases show.
 #[test]
 fn every_advertised_capability_has_a_class() {
     let coverage = terminfo::coverage();
