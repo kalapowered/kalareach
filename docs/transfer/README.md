@@ -314,6 +314,28 @@ revision is not sent. A create writes the revision first and then the draft, and
 revision cannot be written is refused and writes nothing. A row whose draft was ended, or whose
 create failed, is deleted when the journal is next opened.
 
+Which files a prompt carried to a session is kept in `prompt-markers.sqlite3`, beside the journal,
+a store of its own at schema version 1. A prompt that names a draft writes one marker for each file
+the draft holds that is not failed: the draft, the session, the prompt's moment and the privacy
+generation the prompt was admitted under, read before any wait of the prompt. The markers are
+written in one transaction after the journal records the prompt. A marker that cannot be written
+does not fail the prompt, and a file with no marker has the first marker that a later record of a
+draft naming it writes. A marker is never replaced, so the first one of a file stands.
+
+A daemon that starts over a privacy record that cannot say when privacy mode last took effect, at a
+generation above nought, raises the store's restart fence to the highest sequence the store has
+given, for that start and every later one: a file whose first marker is at or below the fence is not
+listed again, whatever the later readings say. A marker written after the start is above the fence
+until the next such start. The fence is also raised when the restored generation is below the
+highest generation among the markers above it, which a privacy record that was lost or put back
+shows. A raise that cannot be committed closes the store for that boot: prompts are still
+recorded and no marker is written. The fence does not cover three cases. After a raise that did not
+commit, a later start that is not restart-bound raises nothing, so the markers that the failed
+raise should have fenced stay above the fence. A store file that is removed or put back from an
+older copy holds an older fence and sequence, outside the store's contract. A privacy record that
+is lost is seen only through a marker above the fence whose generation is higher than the restored
+one.
+
 A journal at schema version 6 is one that a build before this one wrote while it kept the revision
 in a column of the table of drafts. A journal this build makes has no such column. One brought back
 from version 6 keeps the column unused, and so does one below version 6 that a build before this one

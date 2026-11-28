@@ -682,6 +682,8 @@ When the release `kr host rollback` goes to reads the transfers journal below ve
 
 When the release it goes to reads the transfers journal below version 6 and lists no store named `draft-revisions`, that release keeps no binding revision for a draft: it records a prompt that names a draft written for an application under the binding revision in force at the prompt, not the one the draft was written under. The rollback ends no draft and says so, in its lines and in the `draft_limit` member of `--json`. No release carries the text of a draft to an agent on such a prompt, so what it makes is a record, not a delivery. When the host is updated again, the draft is kept as the record of what that session was sent, and the record is not repaired. A release that reads the journal at version 6, whether it writes that version or reads it through, refuses a draft that holds no binding revision, so the rollback says nothing of this for it.
 
+When the release a rollback goes to lists no store named `prompt-markers`, that release never opens `prompt-markers.sqlite3`: a prompt it records writes no marker, so the files of that prompt are not listed by a later release, and when the host is updated again the markers resume and those prompts stay unlisted. The rollback prints no line for this.
+
 If a live session’s worker is running at a compatibility level that the target release’s control daemon will not speak, `kr host rollback` waits: it exits with exit code 9 and names the session. This is true both if the session was found during the first survey, when no daemon has been stopped, and if it was found later, after some daemons had been stopped; each daemon that was stopped is started again in that case.
 
 ```text
