@@ -25,7 +25,7 @@ mod source_scan;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use source_scan::{Kind, Token, closing, functions, parsed};
+use source_scan::{Kind, Reading, Token, closing, functions, parsed};
 
 /// The words that name a call which can send a signal to a number, when a `(` follows.
 const CALLS: [&str; 8] = [
@@ -164,17 +164,38 @@ fn family_calls(file: &str, text: &str) -> Vec<Found> {
     found
 }
 
+/// The first form in a file that makes the scan read less than the crate's source, in words: a
+/// module or a `path` attribute that the reading can not place, an `include!` call and a `path`
+/// attribute. The scan reads each `.rs` file under `src` and follows no declaration, so a file
+/// that a declaration moves or adds would be read wrongly or not at all.
+fn unfollowed(reading: &Reading) -> Option<String> {
+    if let Some(first) = reading.refusals.first() {
+        return Some(first.clone());
+    }
+    if let Some(line) = reading.includes.first() {
+        return Some(format!(
+            "line {line}: an include! call, whose file is not read"
+        ));
+    }
+    (reading.paths > 0).then(|| "a path attribute, whose file is not followed".to_owned())
+}
+
 /// What is wrong with the files `files` (a path under `src` and its text), as sentences; none when
 /// they hold exactly the pinned calls in product code and exactly the calls of `listed` in test
 /// code.
 fn problems(files: &[(String, String)], listed: &[(&str, &str, &str, usize)]) -> Vec<String> {
+    let mut wrong: Vec<String> = files
+        .iter()
+        .filter_map(|(file, text)| {
+            unfollowed(&parsed(file, text)).map(|form| format!("{file}: {form}"))
+        })
+        .collect();
     let found: Vec<Found> = files
         .iter()
         .flat_map(|(file, text)| family_calls(file, text))
         .collect();
     let (in_tests, found): (Vec<Found>, Vec<Found>) =
         found.into_iter().partition(|call| call.in_test);
-    let mut wrong = Vec::new();
     for call in &found {
         let pinned = PINNED.iter().find(|(file, function, name, _)| {
             *file == call.file && *function == call.function && *name == call.name
@@ -455,6 +476,28 @@ fn each_refusal_of_the_scan_is_shown_on_a_sample() {
         sample(SEND, &LEADER.replace("leads_live", "leads_else"), &[]),
         "no such call is pinned",
     );
+    // A form that makes the scan read less than the crate's source is refused by the file's name.
+    for (text, form) in [
+        (
+            "#[path = \"elsewhere.rs\"] mod elsewhere;",
+            "a path attribute, whose file",
+        ),
+        ("include!(\"elsewhere.rs\");", "an include! call"),
+        ("fn a() { include!(\"elsewhere.rs\"); }", "an include! call"),
+        ("m! { mod hidden; }", "a module declaration inside tokens"),
+        (
+            "#[path = \"x.rs\"] fn f() {} mod other;",
+            "path attribute(s) that are not exactly",
+        ),
+    ] {
+        let wrong = sample(SEND, LEADER, &[("other.rs", text)]);
+        assert!(
+            wrong
+                .iter()
+                .any(|line| line.starts_with("other.rs: ") && line.contains(form)),
+            "expected `{form}` of other.rs in {wrong:?}"
+        );
+    }
     let quiet = [(
         "other.rs",
         r#"

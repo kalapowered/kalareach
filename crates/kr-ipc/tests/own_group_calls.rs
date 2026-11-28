@@ -7,17 +7,22 @@
 //! from Cargo itself (`cargo metadata --no-deps`, which the test starts, and which reads the
 //! manifests and signals and removes nothing): for each workspace member that is not under `tests`,
 //! the directory of the root file of each target that is not a test, a benchmark or an example is
-//! read whole, and each build script is read as a file. A file outside those directories that a
-//! `#[path = ".."]` module declaration of a read file names, or a plain `mod x;` of such a file,
-//! is read too; a path attribute that is not a plain literal, and one inside an inline module
-//! or a block, fail the case. The companion application's native crates are members too. A case
-//! compares what is read with a walk of the checkout that uses no help from Cargo.
+//! read whole, and each build script is read as a file. Every file that a module declaration of a
+//! read file names is read too, wherever it stands and whatever its ending: a plain `mod x;` is
+//! looked up by the compiler's rule (a root and a file that a path attribute names have their
+//! modules in their own folder, any other file `x.rs` in the folder `x`), and a plain module that
+//! resolves to no file, a path attribute that is not a plain literal, one inside an inline module
+//! or a block, an `include!` call, a module declared in tokens that are not parsed, and a file that
+//! two routes reach and that declares a plain module fail the case. The companion application's
+//! native crates are members too. A case compares what is read with a walk of the checkout that
+//! uses no help from Cargo.
 //!
 //! Items that only a test build compiles (after `#[cfg(test)]` or `#[cfg(all(test, ..))]`) are
-//! read like the rest: a test that changes its group or session makes the same call. The files
-//! that only such an item names (`#[cfg(test)] mod tests;`, a module that it declares by a path
-//! attribute) are read as test code. Each call in test code has a test row of its own in the
-//! roster, with its count and the reason `test code`; a product row does not cover it.
+//! read like the rest: a test that changes its group or session makes the same call. A file is
+//! read as test code only when every declaration that names it stands in such an item, or in a
+//! file that is itself read as test code; a file that no declaration names is product code. Each
+//! call in test code has a test row of its own in the roster, with its count and the reason `test
+//! code`; a product row does not cover it.
 //!
 //! Each call of the names below is found, and a call that has no row, or a row that has no call,
 //! fails the case until the roster says what the call is and when it runs.
@@ -42,9 +47,7 @@
 //! the workspace. It does not read anything under a member's own `tests`, `benches` or `examples`
 //! directory unless a module declaration of a read file names it, nor the members under the
 //! repository's `tests` directory, the stand-ins and test programs, which are not linked with the
-//! door. A plain module declared inside a file that a `#[cfg(test)] mod x;` names is not
-//! followed, and the file is read as product code (the safe direction: a call in it needs a
-//! product row).
+//! door.
 
 #[path = "support/source_scan.rs"]
 mod source_scan;
@@ -52,8 +55,9 @@ mod source_scan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use source_scan::{Kind, Reading, Token, functions, parsed};
+use source_scan::{Kind, ModDecl, Reading, Token, functions, parsed};
 
 /// Names that make a call when a `(` follows and no `.` stands before them.
 const CALLS: [&str; 10] = [
@@ -294,11 +298,16 @@ fn roots_from(
 struct Reach {
     directories: Vec<PathBuf>,
     scripts: Vec<PathBuf>,
+    /// Every root file of the product's targets, build scripts among them, whatever its ending.
+    roots: Vec<PathBuf>,
 }
 
 fn reach_from(roots: &[Root]) -> Reach {
     let mut directories: Vec<PathBuf> = Vec::new();
     let mut scripts = Vec::new();
+    let mut files: Vec<PathBuf> = roots.iter().map(|root| root.file.clone()).collect();
+    files.sort();
+    files.dedup();
     for root in roots {
         if root.build_script {
             scripts.push(root.file.clone());
@@ -318,6 +327,7 @@ fn reach_from(roots: &[Root]) -> Reach {
     Reach {
         directories,
         scripts,
+        roots: files,
     }
 }
 
@@ -363,191 +373,204 @@ fn reach_of(root: &Path) -> Result<Reach, String> {
     Ok(reach_from(&roots_from(&json, root, &canonicalised)?))
 }
 
-/// The files that the module declarations of `tokens`, the tokens of `file`, name, each with
-/// whether the declaration stands in an item that only a test build compiles: each
-/// `#[path = ".."]` that stands on a `mod x;` (relative to the directory of `file`), each plain
-/// `mod x;` of a file outside the directories read whole (`x.rs` or `x/mod.rs` in the directory of
-/// `file`: a build script and a file named by a path attribute own their directory), and each plain
-/// `mod x;` in an item that only a test build compiles, in any file (a root or a `mod.rs` file
-/// names it in its own directory, any other file in a directory of its own name first; an inline
-/// module adds its name to the directory). A path attribute that is not a plain `path = ".."` or
-/// stands inside an inline module or a block, and a followed plain module that stands inside a
-/// block or is not one file, are errors, since the file they name can not be told from the text.
-fn declared(file: &Path, outside: bool, reading: &Reading) -> Result<Vec<(PathBuf, bool)>, String> {
-    let directory = file.parent().ok_or("a source file has no directory")?;
+/// A route to a file: the file whose declaration names it, and whether that declaration stands in
+/// code that only a test build compiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Edge {
+    from: PathBuf,
+    to: PathBuf,
+    test_owned: bool,
+}
+
+/// The module declarations of `file`, read as `reading`, or the reason that the scan can not place
+/// them: a form that makes a module or a path that the reading can not follow, an `include!` call
+/// (its file is not followed), and a plain module declared inside a block.
+fn modules_of<'a>(file: &Path, reading: &'a Reading) -> Result<&'a [ModDecl], String> {
+    if let Some(first) = reading.refusals.first() {
+        return Err(format!("{}: {first}", file.display()));
+    }
+    if let Some(line) = reading.includes.first() {
+        return Err(format!(
+            "{}:{line}: an include! call, whose file the scan does not follow",
+            file.display()
+        ));
+    }
+    if let Some(declaration) = reading
+        .modules
+        .iter()
+        .find(|declaration| declaration.in_block)
+    {
+        return Err(format!(
+            "{}:{}: the module {} is declared inside a block",
+            file.display(),
+            declaration.line,
+            declaration.name
+        ));
+    }
+    Ok(&reading.modules)
+}
+
+/// The folder in which the plain modules of `file` are looked for, by the compiler's rule. A target
+/// root and a file that a `path` attribute names own the folder that holds them; so do a `mod.rs`
+/// file and a file named like a root; any other file has its modules in the folder of its stem.
+fn folder_of(file: &Path, owns: bool) -> PathBuf {
+    let directory = file.parent().unwrap_or_else(|| Path::new(""));
     let stem = file
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or_default();
-    let (tokens, in_tests) = (&reading.tokens, &reading.in_test);
-    let mut found = Vec::new();
-    // The brackets open at the token: the name of the inline module that a brace opens, or none for
-    // any other brace.
-    let mut braces: Vec<Option<&str>> = Vec::new();
-    for (at, token) in tokens.iter().enumerate() {
-        if token.is_punct('{') {
-            let module = at
-                .checked_sub(2)
-                .filter(|&back| tokens[back].is_word("mod"))
-                .and_then(|_| tokens[at - 1].word());
-            braces.push(module);
-        } else if token.is_punct('}') {
-            braces.pop();
-        }
-        let named = tokens.get(at + 1).and_then(Token::word);
-        let item = token.is_word("mod")
-            && named.is_some()
-            && tokens.get(at + 2).is_some_and(|next| next.is_punct(';'));
-        if !item {
-            continue;
-        }
-        let place = format!("{}:{}", file.display(), token.line);
-        let attribute = path_attribute(tokens, at).map_err(|error| format!("{place}: {error}"))?;
-        let follow = outside || in_tests[at];
-        match attribute {
-            Some(relative) if !braces.is_empty() => {
-                return Err(format!(
-                    "{place}: the path attribute {relative:?} stands inside a block or an inline module"
-                ));
-            }
-            Some(relative) => found.push((directory.join(relative), in_tests[at])),
-            None if follow => {
-                let module = named.unwrap_or_default();
-                let Some(nested) = braces.iter().copied().collect::<Option<Vec<&str>>>() else {
-                    return Err(format!(
-                        "{place}: a module that is followed is declared inside a block"
-                    ));
-                };
-                // A root, a `mod.rs` file and a file outside the directories read whole name their
-                // modules in their own directory; any other file names them in a directory of its
-                // own name, and in its own directory when that holds none.
-                let mut homes = vec![directory.to_path_buf()];
-                if !outside && !["mod", "lib", "main"].contains(&stem) {
-                    homes.insert(0, directory.join(stem));
-                }
-                let mut existing: Vec<PathBuf> = Vec::new();
-                for home in &mut homes {
-                    home.extend(&nested);
-                    existing = [
-                        home.join(format!("{module}.rs")),
-                        home.join(module).join("mod.rs"),
-                    ]
-                    .into_iter()
-                    .filter(|candidate| candidate.is_file())
-                    .collect();
-                    if !existing.is_empty() {
-                        break;
-                    }
-                }
-                match existing.as_slice() {
-                    [only] => found.push((only.clone(), in_tests[at])),
-                    _ => return Err(format!("{place}: the module {module} is not one file")),
-                }
-            }
-            None => {}
-        }
+    if owns || ["mod", "lib", "main"].contains(&stem) {
+        directory.to_path_buf()
+    } else {
+        directory.join(stem)
     }
-    Ok(found)
 }
 
-/// The literal path of the attribute `#[path = ".."]` among the attributes before the `mod` at
-/// `at`, if there is one; any attribute there that holds the word `path` and is not exactly that
-/// form, and two such attributes, are errors.
-fn path_attribute(tokens: &[Token], at: usize) -> Result<Option<String>, String> {
-    let mut start = at;
-    // A visibility: `pub`, or `pub(..)`.
-    if start > 0 && tokens[start - 1].is_punct(')') {
-        let open = opening(tokens, start - 1);
-        if open > 0 && tokens[open - 1].is_word("pub") {
-            start = open - 1;
-        }
-    } else if start > 0 && tokens[start - 1].is_word("pub") {
-        start -= 1;
+/// The file that the plain declaration `declaration` of `file` names: `name.rs` or `name/mod.rs`
+/// in `folder`, below the folders of the inline modules around the declaration. Two files, and none,
+/// are errors that name the file, the module and the paths tried.
+fn resolve(file: &Path, folder: &Path, declaration: &ModDecl) -> Result<PathBuf, String> {
+    let mut home = folder.to_path_buf();
+    home.extend(&declaration.nested);
+    let tried = [
+        home.join(format!("{}.rs", declaration.name)),
+        home.join(&declaration.name).join("mod.rs"),
+    ];
+    let existing: Vec<&PathBuf> = tried
+        .iter()
+        .filter(|candidate| candidate.is_file())
+        .collect();
+    match existing.as_slice() {
+        [only] => Ok((*only).clone()),
+        _ => Err(format!(
+            "{}:{}: the module {} is not one file (tried {} and {})",
+            file.display(),
+            declaration.line,
+            declaration.name,
+            tried[0].display(),
+            tried[1].display()
+        )),
     }
-    let mut found = None;
-    while start > 1 && tokens[start - 1].is_punct(']') {
-        let open = opening(tokens, start - 1);
-        if open == 0 || !tokens[open - 1].is_punct('#') {
-            break;
-        }
-        let content = &tokens[open + 1..start - 1];
-        if let [name, equals, value] = content
-            && name.is_word("path")
-            && equals.is_punct('=')
-            && let Some(relative) = value.literal()
-        {
-            if found.replace(relative.to_owned()).is_some() {
-                return Err("two path attributes on one module".to_owned());
-            }
-        } else if content.iter().any(|token| token.is_word("path")) {
-            return Err("a path attribute that is not a plain `path = \"..\"`".to_owned());
-        }
-        start = open - 1;
-    }
-    Ok(found)
 }
 
-/// The index of the bracket that opens the one that `tokens[close]` closes, or 0.
-fn opening(tokens: &[Token], close: usize) -> usize {
-    let mut depth = 0_usize;
-    for at in (0..=close).rev() {
-        if matches!(tokens[at].kind, Kind::Punct(')' | ']' | '}')) {
-            depth += 1;
-        } else if matches!(tokens[at].kind, Kind::Punct('(' | '[' | '{')) {
-            depth -= 1;
-            if depth == 0 {
-                return at;
-            }
-        }
-    }
-    0
+/// The files that a product build reads: each root, each file that no declaration names, and each
+/// file that a declaration outside test code names in a file that is already in the set. Every other
+/// file in `files` is read only by a test build.
+fn product_set(roots: &[PathBuf], files: &BTreeSet<PathBuf>, edges: &[Edge]) -> BTreeSet<PathBuf> {
+    let named: BTreeSet<&PathBuf> = edges.iter().map(|edge| &edge.to).collect();
+    let mut product: BTreeSet<PathBuf> = files
+        .iter()
+        .filter(|file| !named.contains(file))
+        .cloned()
+        .collect();
+    product.extend(roots.iter().cloned());
+    while edges.iter().any(|edge| {
+        !edge.test_owned && product.contains(&edge.from) && product.insert(edge.to.clone())
+    }) {}
+    product
 }
 
 /// Every file that the scan reads, each with whether only a test build reads it: each `.rs` file
-/// under the directories read whole, each build script, and each file outside them that a module
-/// declaration of one of these files names. A file is read by a product build when no declaration
-/// names it, or when a declaration outside a test item, in a file that a product build reads,
-/// names it; every other file is read only by a test build.
+/// under the directories read whole, each root (whatever its ending), and each file that a module
+/// declaration of a read file names (whatever its ending, and wherever it stands). A plain module
+/// is looked up by the compiler's rule from the way its file was reached, a file reached by two
+/// routes that declares a plain module is an error, and so is a module that resolves to no file.
 fn scanned_files(reach: &Reach) -> Result<Vec<(PathBuf, bool)>, String> {
-    let inside = |file: &Path| {
-        reach
-            .directories
-            .iter()
-            .any(|directory| file.starts_with(directory))
-    };
-    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut pending: Vec<(PathBuf, bool)> = Vec::new();
+    let mut pending: Vec<PathBuf> = Vec::new();
     for directory in &reach.directories {
-        for file in source_scan::rust_files(directory)? {
-            files.insert(file.clone());
-            pending.push((file, false));
-        }
+        pending.extend(source_scan::rust_files(directory)?);
     }
-    for script in &reach.scripts {
-        if files.insert(script.clone()) {
-            pending.push((script.clone(), true));
-        }
-    }
-    // Each declaration: the file that makes it, the file it names, and whether it stands in an item
-    // that only a test build compiles.
-    let mut edges: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
-    while let Some((file, outside)) = pending.pop() {
-        let text = std::fs::read_to_string(&file)
-            .map_err(|error| format!("{} does not read: {error}", file.display()))?;
-        let read = parsed(&file.to_string_lossy(), &text);
-        for (named, in_a_test_item) in declared(&file, outside, &read)? {
-            let named = canonicalised(&named)?;
-            edges.push((file.clone(), named.clone(), in_a_test_item));
-            if !inside(&named) && files.insert(named.clone()) {
-                pending.push((named, true));
+    pending.extend(reach.roots.iter().cloned());
+    let mut readings: BTreeMap<PathBuf, Reading> = BTreeMap::new();
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut by_path: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut folders: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    while !pending.is_empty() {
+        while let Some(file) = pending.pop() {
+            if readings.contains_key(&file) {
+                continue;
             }
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| format!("{} does not read: {error}", file.display()))?;
+            let reading = source_scan::read_file(&text)
+                .map_err(|reason| format!("{} is not read: {reason}", file.display()))?;
+            let directory = file.parent().ok_or("a source file has no directory")?;
+            for declaration in modules_of(&file, &reading)? {
+                if let Some(relative) = &declaration.path {
+                    let named = canonicalised(&directory.join(relative))?;
+                    by_path.insert(named.clone());
+                    edges.push(Edge {
+                        from: file.clone(),
+                        to: named.clone(),
+                        test_owned: declaration.in_test,
+                    });
+                    pending.push(named);
+                }
+            }
+            readings.insert(file, reading);
+        }
+        let unresolved: Vec<PathBuf> = readings
+            .keys()
+            .filter(|file| !folders.contains_key(*file))
+            .cloned()
+            .collect();
+        for file in unresolved {
+            let folder = folder_of(
+                &file,
+                reach.roots.contains(&file) || by_path.contains(&file),
+            );
+            for declaration in readings[&file]
+                .modules
+                .iter()
+                .filter(|declaration| declaration.path.is_none())
+            {
+                let named = canonicalised(&resolve(&file, &folder, declaration)?)?;
+                edges.push(Edge {
+                    from: file.clone(),
+                    to: named.clone(),
+                    test_owned: declaration.in_test,
+                });
+                pending.push(named);
+            }
+            folders.insert(file, folder);
         }
     }
-    let named: BTreeSet<PathBuf> = edges.iter().map(|(_, named, _)| named.clone()).collect();
-    let mut product: BTreeSet<PathBuf> = files.difference(&named).cloned().collect();
-    while edges.iter().any(|(from, to, in_a_test_item)| {
-        !in_a_test_item && product.contains(from) && product.insert(to.clone())
-    }) {}
+    for (file, folder) in &folders {
+        let owns = reach.roots.contains(file) || by_path.contains(file);
+        if *folder != folder_of(file, owns) {
+            return Err(format!(
+                "{}: the folder of its modules depends on the order of reading",
+                file.display()
+            ));
+        }
+    }
+    for (file, reading) in &readings {
+        let Some(plain) = reading
+            .modules
+            .iter()
+            .find(|declaration| declaration.path.is_none())
+        else {
+            continue;
+        };
+        let mut routes: Vec<String> = edges
+            .iter()
+            .filter(|edge| edge.to == *file)
+            .map(|edge| edge.from.display().to_string())
+            .collect();
+        if reach.roots.contains(file) {
+            routes.push("a target root".to_owned());
+        }
+        if routes.len() > 1 {
+            return Err(format!(
+                "{} is reached by {} and declares the plain module {}",
+                file.display(),
+                routes.join(" and "),
+                plain.name
+            ));
+        }
+    }
+    let files: BTreeSet<PathBuf> = readings.keys().cloned().collect();
+    let product = product_set(&reach.roots, &files, &edges);
     Ok(files
         .into_iter()
         .map(|file| {
@@ -815,9 +838,9 @@ fn walked_sources(root: &Path) -> Vec<PathBuf> {
 }
 
 /// The scan reads the directories of the product's targets (the companion application's native
-/// crates among them) from Cargo's own list of the workspace's members, each build script, and each
-/// file outside those directories that a module declaration of theirs names, and what a plain walk
-/// of the checkout finds as product source is all read.
+/// crates among them) from Cargo's own list of the workspace's members, each root file, and each
+/// file that a module declaration of a read file names, and what a plain walk of the checkout finds
+/// as product source is all read.
 #[test]
 fn the_scan_reads_every_workspace_member_outside_tests() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -883,10 +906,11 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
             "crates/kr-transport/tests/support/tls.rs",
         ]
     );
-    // The files that only a test build reads: the four outside files that a test module names, and
-    // the modules that `#[cfg(test)] mod tests;` names (three shown: one names an outside file, and
-    // two share their file name with a module of a parent directory). The roots, and the build modules that a build script names, are read by a
-    // product build.
+    // The files that only a test build reads: the four outside files that a test module names, the
+    // modules that `#[cfg(test)] mod tests;` names (three shown: one names an outside file, and two
+    // share their file name with a module of a parent directory), and the three files of the client
+    // that a test module names (two sync test files and the stand-in proxy). The roots, and the
+    // build modules that a build script names, are read by a product build.
     let read_by = |name: &str| {
         files
             .iter()
@@ -899,6 +923,9 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
         "crates/kr-controller/tests/voice_provider/mod.rs",
         "crates/kr-cli/src/doctor/content/tests.rs",
         "crates/kr-cli/src/doctor/content/redact/tests.rs",
+        "crates/kr-client/src/services/sync/tests/bundle.rs",
+        "crates/kr-client/src/services/sync/tests/shared.rs",
+        "crates/kr-client/src/services/http/connect_proxy.rs",
         "crates/kr-plugin-catalogue/tests/support/mod.rs",
         "crates/kr-transport/tests/support/tls.rs",
     ] {
@@ -977,6 +1004,12 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
                 PathBuf::from("/r/crates/a/tools")
             ],
             scripts: vec![PathBuf::from("/r/crates/a/build.rs")],
+            roots: vec![
+                PathBuf::from("/r/crates/a/build.rs"),
+                PathBuf::from("/r/crates/a/src/bin/x.rs"),
+                PathBuf::from("/r/crates/a/src/lib.rs"),
+                PathBuf::from("/r/crates/a/tools/t.rs"),
+            ],
         }
     );
     let refused = |members: &str, packages: &str| {
@@ -1007,119 +1040,445 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
     for text in ["not json", "{}", r#"{"workspace_members":["a"]}"#] {
         assert!(roots_from(text, root, &same).is_err(), "{text}");
     }
-    // The module declarations: a path attribute is followed, a plain module only in a file outside
-    // the directories read whole, and a form that cannot be told is refused.
+    // The module declarations of a file: a `path` attribute names its file, a plain module names
+    // none, a declaration says whether it stands in code that only a test build compiles, and a form
+    // that cannot be placed is refused by the file's name.
     let script = Path::new("/r/crates/a/build.rs");
-    let named = |text: &str, outside: bool| declared(script, outside, &parsed("build.rs", text));
-    let guard = Ok(vec![(PathBuf::from("/r/crates/a/build/guard.rs"), false)]);
-    assert_eq!(
-        named("#[path = \"build/guard.rs\"] mod guard;", true),
-        guard
-    );
-    assert_eq!(
-        named("#[path = \"build/guard.rs\"] mod guard;", false),
-        guard
-    );
-    assert_eq!(
-        named("#[path = \"build/guard.rs\"] pub(crate) mod guard;", false),
-        guard
-    );
-    assert_eq!(
-        named(
-            "#[cfg(unix)] #[path = \"build/guard.rs\"] mod guard;",
-            false
-        ),
-        guard
-    );
-    assert_eq!(
-        named(
-            "#[cfg(test)] #[path = \"build/guard.rs\"] mod guard;",
-            false
-        ),
-        Ok(vec![(PathBuf::from("/r/crates/a/build/guard.rs"), true)]),
-        "the file that an item of a test build names is read, and says that only a test build reads it"
-    );
-    assert_eq!(named("mod inside { fn a() {} }", false), Ok(vec![]));
-    assert_eq!(named("mod plain;", false), Ok(vec![]));
-    let error = |text: &str, outside: bool| named(text, outside).expect_err(text);
-    assert!(error("#[path = concat!(\"a\", \"b\")] mod x;", false).contains("not a plain"));
-    assert!(error("#[cfg_attr(unix, path = \"x.rs\")] mod x;", false).contains("not a plain"));
-    assert!(
-        error("#[path = \"a.rs\"] #[path = \"b.rs\"] mod x;", false)
-            .contains("two path attributes")
-    );
-    assert!(
-        error("mod a { #[path = \"x.rs\"] mod x; }", false)
-            .contains("inside a block or an inline module")
-    );
-    assert!(
-        error("fn a() { #[path = \"x.rs\"] mod x; }", false)
-            .contains("inside a block or an inline module")
-    );
-    assert!(error("fn a() { mod x; }", true).contains("inside a block"));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let from_source = |text: &str| declared(&source.join("lib.rs"), true, &parsed("lib.rs", text));
-    assert_eq!(
-        from_source("mod signal;"),
-        Ok(vec![(source.join("signal/mod.rs"), false)]),
-        "a plain module of a file outside the directories read whole is `x/mod.rs` or `x.rs`"
-    );
-    assert!(
-        from_source("mod absent_module;")
-            .expect_err("absent")
-            .contains("is not one file")
-    );
-    // A plain module in an item that only a test build compiles is followed in a file inside the
-    // directories read whole too, and the file is named as read by a test build.
-    let in_source =
-        |name: &str, text: &str| declared(&source.join(name), false, &parsed(name, text));
-    assert_eq!(
-        in_source("lib.rs", "#[cfg(test)] mod signal;"),
-        Ok(vec![(source.join("signal/mod.rs"), true)])
-    );
-    assert_eq!(
-        in_source("lib.rs", "mod signal;"),
-        Ok(vec![]),
-        "a product module inside the directories is read by the walk"
-    );
-    assert_eq!(
-        in_source("signal/mod.rs", "#[cfg(test)] mod send;"),
-        Ok(vec![(source.join("signal/send.rs"), true)])
-    );
-    assert_eq!(
-        in_source("signal/send.rs", "#[cfg(test)] mod leader;"),
-        Ok(vec![(source.join("signal/leader.rs"), true)]),
-        "a file that is not a root names its modules in its own directory or in one of its own name"
-    );
-    assert!(
-        in_source("lib.rs", "#[cfg(test)] mod absent_module;")
-            .expect_err("absent")
-            .contains("is not one file")
-    );
-    assert_eq!(
-        in_source("lib.rs", "#[cfg(test)] mod signal { mod send; }"),
-        Ok(vec![(source.join("signal/send.rs"), true)]),
-        "an inline module adds its name to the directory of the modules it holds"
-    );
-    assert!(
-        in_source(
-            "lib.rs",
-            "#[cfg(test)] mod signal { mod inner { mod send; } }"
+    let named = |text: &str| -> Result<Vec<(String, Option<String>, bool)>, String> {
+        modules_of(script, &parsed("build.rs", text)).map(|found| {
+            found
+                .iter()
+                .map(|declaration| {
+                    (
+                        declaration.name.clone(),
+                        declaration.path.clone(),
+                        declaration.in_test,
+                    )
+                })
+                .collect()
+        })
+    };
+    let guard = |in_test: bool| {
+        (
+            "guard".to_owned(),
+            Some("build/guard.rs".to_owned()),
+            in_test,
         )
-        .expect_err("two levels")
-        .contains("is not one file")
-    );
-    assert!(
-        in_source("lib.rs", "#[cfg(test)] fn a() { mod signal; }")
-            .expect_err("block")
-            .contains("inside a block")
-    );
-    // A test attribute on a field does not make the module after it a test module.
+    };
+    let plain = |name: &str, in_test: bool| (name.to_owned(), None, in_test);
     assert_eq!(
-        from_source("struct S { #[cfg(test)] f: u8 }\nmod signal;"),
-        Ok(vec![(source.join("signal/mod.rs"), false)]),
+        named("#[path = \"build/guard.rs\"] mod guard;"),
+        Ok(vec![guard(false)])
+    );
+    assert_eq!(
+        named("#[path = \"build/guard.rs\"] pub(crate) mod guard;"),
+        Ok(vec![guard(false)])
+    );
+    assert_eq!(
+        named("#[cfg(unix)] #[path = \"build/guard.rs\"] mod guard;"),
+        Ok(vec![guard(false)])
+    );
+    assert_eq!(
+        named("#[cfg(test)] #[path = \"build/guard.rs\"] mod guard;"),
+        Ok(vec![guard(true)]),
+        "the declaration of an item that a test build compiles says so"
+    );
+    assert_eq!(named("mod inside { fn a() {} }"), Ok(vec![]));
+    assert_eq!(named("mod plain;"), Ok(vec![plain("plain", false)]));
+    assert_eq!(
+        named("#[cfg(test)] mod plain;"),
+        Ok(vec![plain("plain", true)])
+    );
+    assert_eq!(
+        named("struct S { #[cfg(test)] f: u8 }\nmod signal;"),
+        Ok(vec![plain("signal", false)]),
         "a module after a field that carries a test attribute is a product module"
     );
+    let error = |text: &str| named(text).expect_err(text);
+    for text in [
+        "#[path = concat!(\"a\", \"b\")] mod x;",
+        "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[path = \"a.rs\"] #[path = \"b.rs\"] mod x;",
+        "#[path = \"x.rs\"] fn f() {} mod other;",
+        "mod a { #[path = \"x.rs\"] mod x; }",
+        "fn a() { #[path = \"x.rs\"] mod x; }",
+        "m! { mod x; }",
+    ] {
+        assert!(
+            error(text).starts_with("/r/crates/a/build.rs: "),
+            "{text}: {}",
+            error(text)
+        );
+    }
+    assert!(error("include!(\"x.rs\");").contains("an include! call"));
+    assert!(error("fn a() { mod x; }").contains("declared inside a block"));
+    // The files that a product build reads: each root, each file that no declaration names, and each
+    // file that a declaration outside test code names in a file that a product build reads.
+    let at = |name: &str| PathBuf::from(format!("/r/{name}"));
+    let route = |from: &str, to: &str, test_owned: bool| Edge {
+        from: at(from),
+        to: at(to),
+        test_owned,
+    };
+    let files: BTreeSet<PathBuf> = ["lib.rs", "a.rs", "b.rs", "c.rs", "d.rs", "stray.rs"]
+        .iter()
+        .map(|name| at(name))
+        .collect();
+    let roots = [at("lib.rs")];
+    let product = |edges: &[Edge]| product_set(&roots, &files, edges);
+    let mixed = product(&[
+        route("lib.rs", "a.rs", false),
+        route("lib.rs", "b.rs", true),
+        route("b.rs", "c.rs", false),
+        route("a.rs", "d.rs", true),
+        route("d.rs", "d.rs", false),
+    ]);
+    assert!(
+        mixed.contains(&at("a.rs")),
+        "a product route makes a product file"
+    );
+    assert!(
+        !mixed.contains(&at("b.rs")),
+        "a test route makes a test file"
+    );
+    assert!(
+        !mixed.contains(&at("c.rs")),
+        "a route out of a test file is a test route"
+    );
+    assert!(
+        !mixed.contains(&at("d.rs")),
+        "a file that only itself and a test route name is a test file"
+    );
+    assert!(
+        mixed.contains(&at("stray.rs")),
+        "a file that no declaration names is product code"
+    );
+    assert!(
+        product(&[
+            route("lib.rs", "a.rs", true),
+            route("lib.rs", "a.rs", false)
+        ])
+        .contains(&at("a.rs")),
+        "a file that two routes reach is product when either one is"
+    );
+    assert!(
+        product(&[route("a.rs", "lib.rs", true)]).contains(&at("lib.rs")),
+        "a root is product whatever names it"
+    );
+}
+
+/// A new folder under the target's scratch folder that holds `files` (a path from the folder, and its
+/// text), canonical. Its name holds the process number and a counter, so that the files of an earlier
+/// run are never read; nothing is removed.
+fn tree(files: &[(&str, &str)]) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "reach-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir(&folder).expect("a new scratch folder");
+    for (name, text) in files {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        std::fs::write(&path, text).expect("a file");
+    }
+    folder.canonicalize().expect("the scratch folder resolves")
+}
+
+/// What `scanned_files` reads in a scratch tree of `files`, each file by its path from the tree with
+/// whether only a test build reads it; `roots` are the target roots and `directories` the folders
+/// that are read whole, both by their path from the tree.
+fn read_tree(
+    files: &[(&str, &str)],
+    roots: &[&str],
+    directories: &[&str],
+) -> Result<BTreeMap<String, bool>, String> {
+    let folder = tree(files);
+    let reach = Reach {
+        directories: directories.iter().map(|name| folder.join(name)).collect(),
+        scripts: Vec::new(),
+        roots: roots.iter().map(|name| folder.join(name)).collect(),
+    };
+    scanned_files(&reach).map(|read| {
+        read.into_iter()
+            .map(|(path, only)| {
+                let name = path.strip_prefix(&folder).expect("a file of the tree");
+                (name.to_string_lossy().into_owned(), only)
+            })
+            .collect()
+    })
+}
+
+/// Whether only a test build reads the file `name` (a path from the tree) of `read`.
+fn test_only(read: &BTreeMap<String, bool>, name: &str) -> bool {
+    *read
+        .get(name)
+        .unwrap_or_else(|| panic!("{name} is not read: {read:?}"))
+}
+
+/// A plain module is looked up by the compiler's rule and in no other place: a root and a file that a
+/// `path` attribute names look in their own folder, a file `x.rs` in the folder `x`, and an inline
+/// module adds its name. A file that is in the other place is not reached.
+#[test]
+fn a_plain_module_is_looked_up_in_the_one_folder_that_the_compiler_names() {
+    // A file `x.rs` has its modules in `x/`, not beside it.
+    let read = read_tree(
+        &[
+            ("src/lib.rs", "#[cfg(test)] mod x;"),
+            ("src/x.rs", "mod y;"),
+            ("src/x/y.rs", ""),
+            ("src/y.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(test_only(&read, "src/x.rs"));
+    assert!(
+        test_only(&read, "src/x/y.rs"),
+        "x.rs names y in the folder x"
+    );
+    assert!(
+        !test_only(&read, "src/y.rs"),
+        "no declaration names the file beside x.rs"
+    );
+    let error = read_tree(
+        &[
+            ("src/lib.rs", "mod x;"),
+            ("src/x.rs", "mod y;"),
+            ("src/y.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect_err("y is not in the folder x");
+    let tried = Path::new("src").join("x").join("y.rs");
+    for word in ["x.rs", "the module y", tried.to_string_lossy().as_ref()] {
+        assert!(error.contains(word), "{word}: {error}");
+    }
+    // A root with any name has its modules in its own folder, not in a folder of its name.
+    let read = read_tree(
+        &[
+            ("src/app.rs", "#[cfg(test)] mod z;"),
+            ("src/z.rs", ""),
+            ("src/app/z.rs", ""),
+        ],
+        &["src/app.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(
+        test_only(&read, "src/z.rs"),
+        "a root names z in its own folder"
+    );
+    assert!(
+        !test_only(&read, "src/app/z.rs"),
+        "no declaration names the file in a folder of the root's name"
+    );
+    // A binary root, in a file and in a folder of its own.
+    let read = read_tree(
+        &[
+            ("src/lib.rs", ""),
+            ("src/bin/tool.rs", "#[cfg(test)] mod helper;"),
+            ("src/bin/helper.rs", ""),
+            ("src/bin/tool/helper.rs", ""),
+            ("src/bin/other/main.rs", "#[cfg(test)] mod part;"),
+            ("src/bin/other/part.rs", ""),
+            ("src/bin/other/main/part.rs", ""),
+        ],
+        &["src/lib.rs", "src/bin/tool.rs", "src/bin/other/main.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(test_only(&read, "src/bin/helper.rs"));
+    assert!(!test_only(&read, "src/bin/tool/helper.rs"));
+    assert!(test_only(&read, "src/bin/other/part.rs"));
+    assert!(!test_only(&read, "src/bin/other/main/part.rs"));
+    // A file that a `path` attribute names, outside the folders read whole, has its modules in its
+    // own folder; a folder of its name is not looked in.
+    let ext = [
+        ("src/lib.rs", "#[path = \"../ext/side.rs\"] mod side;"),
+        ("ext/side.rs", "#[cfg(test)] mod leaf;"),
+        ("ext/leaf.rs", ""),
+        ("ext/side/leaf.rs", ""),
+    ];
+    let read = read_tree(&ext, &["src/lib.rs"], &["src"]).expect("the tree is read");
+    assert!(!test_only(&read, "ext/side.rs"));
+    assert!(test_only(&read, "ext/leaf.rs"));
+    assert!(!read.contains_key("ext/side/leaf.rs"), "{read:?}");
+    let error = read_tree(
+        &[
+            ("src/lib.rs", "#[path = \"../ext/side.rs\"] mod side;"),
+            ("ext/side.rs", "mod leaf;"),
+            ("ext/side/leaf.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect_err("the leaf is not beside the file");
+    assert!(error.contains("the module leaf"), "{error}");
+    // An inline module adds its name to the folder.
+    let read = read_tree(
+        &[
+            ("src/lib.rs", "mod outer { mod inner; }"),
+            ("src/outer/inner.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(!test_only(&read, "src/outer/inner.rs"));
+    let read = read_tree(
+        &[
+            ("src/lib.rs", "#[cfg(test)] mod x;"),
+            ("src/x.rs", "mod outer { mod inner; }"),
+            ("src/x/outer/inner.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(test_only(&read, "src/x/outer/inner.rs"));
+    // `x.rs` and `x/mod.rs` together are not one file.
+    let error = read_tree(
+        &[
+            ("src/lib.rs", "mod x;"),
+            ("src/x.rs", ""),
+            ("src/x/mod.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect_err("two files");
+    assert!(error.contains("the module x"), "{error}");
+}
+
+/// The class of each file from the routes to it: a file that two routes reach is product when either
+/// route is, a file that no declaration names is product, a child of a test-only file is test-only,
+/// and a root or a file that a `path` attribute names is read whatever its ending. A module that
+/// resolves to no file, a `path` that names no file and a file that two routes reach and that declares
+/// a plain module fail by name.
+#[test]
+fn a_file_is_read_as_product_code_unless_every_route_to_it_is_test_code() {
+    // A product route and a test copy of the same file: the file stays product code.
+    let read = read_tree(
+        &[
+            (
+                "src/lib.rs",
+                "mod live;\n#[cfg(test)] #[path = \"live.rs\"] mod test_copy;",
+            ),
+            ("src/live.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(!test_only(&read, "src/live.rs"));
+    // Only test routes: the file is test-only.
+    let read = read_tree(
+        &[
+            (
+                "src/lib.rs",
+                "#[cfg(test)] mod live;\n#[cfg(test)] #[path = \"live.rs\"] mod test_copy;",
+            ),
+            ("src/live.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(test_only(&read, "src/live.rs"));
+    // A file in a folder read whole that no declaration names is product code, and a child of a
+    // test-only file is test-only.
+    let read = read_tree(
+        &[
+            ("src/lib.rs", "#[cfg(test)] mod tests;"),
+            ("src/tests.rs", "mod nested;"),
+            ("src/tests/nested.rs", ""),
+            ("src/stray.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(!test_only(&read, "src/stray.rs"));
+    assert!(test_only(&read, "src/tests.rs"));
+    assert!(test_only(&read, "src/tests/nested.rs"));
+    // A root whose name does not end in `.rs` is read, and so is a file that a `path` attribute names
+    // inside a folder read whole.
+    let read = read_tree(
+        &[
+            ("src/root.inc", "mod child;"),
+            ("src/child.rs", ""),
+            ("src/lib.rs", "#[path = \"side.inc\"] mod side;"),
+            ("src/side.inc", "fn a() {}"),
+        ],
+        &["src/root.inc", "src/lib.rs"],
+        &["src"],
+    )
+    .expect("the tree is read");
+    assert!(!test_only(&read, "src/root.inc"));
+    assert!(!test_only(&read, "src/child.rs"));
+    assert!(!test_only(&read, "src/side.inc"));
+    // A `path` that names no file fails, by the name that it holds.
+    let error = read_tree(
+        &[("src/lib.rs", "#[path = \"absent.inc\"] mod side;")],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect_err("a path that names no file");
+    assert!(error.contains("absent.inc"), "{error}");
+    // A plain module that resolves to no file fails by the file, the module and the paths tried,
+    // whatever the item that declares it.
+    for text in [
+        "mod absent;",
+        "#[cfg(test)] mod absent;",
+        "#[cfg(windows)] mod absent;",
+    ] {
+        let error = read_tree(&[("src/lib.rs", text)], &["src/lib.rs"], &["src"]).expect_err(text);
+        for word in ["lib.rs", "the module absent", "absent.rs", "mod.rs"] {
+            assert!(error.contains(word), "{text}: {word}: {error}");
+        }
+    }
+    // A file that two routes reach and that declares a plain module is refused, with both routes.
+    let error = read_tree(
+        &[
+            ("src/lib.rs", "mod one;\n#[path = \"one.rs\"] mod two;"),
+            ("src/one.rs", "mod inner;"),
+            ("src/inner.rs", ""),
+        ],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect_err("two routes and a plain module");
+    for word in ["one.rs", "the plain module inner", "lib.rs and"] {
+        assert!(error.contains(word), "{word}: {error}");
+    }
+    // A form that the declarations cannot place stops the scan at the file that holds it.
+    let error = read_tree(
+        &[("src/lib.rs", "include!(\"other.rs\");")],
+        &["src/lib.rs"],
+        &["src"],
+    )
+    .expect_err("an include");
+    assert!(
+        error.contains("lib.rs") && error.contains("an include! call"),
+        "{error}"
+    );
+}
+
+/// An entry of a folder that does not read stops the walk by its name, and does not drop out of it.
+#[test]
+fn an_entry_that_does_not_read_stops_the_walk_of_a_folder() {
+    #[cfg(unix)]
+    {
+        let folder = tree(&[("src/lib.rs", "")]);
+        let broken = folder.join("src").join("dangling.txt");
+        std::os::unix::fs::symlink(folder.join("absent"), &broken).expect("a link");
+        let error = source_scan::rust_files(&folder.join("src")).expect_err("a dangling link");
+        assert!(error.contains("dangling.txt"), "{error}");
+    }
 }
 
 /// Each form the scan reads is read on a sample, and each form it leaves out is left out.
