@@ -817,9 +817,15 @@ fn kr_req_24_24_an_entry_larger_than_its_sources_budget_is_a_hole() {
     let lane = replaying_lane();
     let binding = binding_of(39);
     let big = 4 * MEBIBYTE - 500;
+    let early_frame = offer_news(&lane, &[binding], 1000).seq();
+    let early_output = offer_span(&lane, &[binding], 1000).seq();
     let frame = offer_news(&lane, &[binding], big).seq();
     let output = offer_span(&lane, &[binding], big).seq();
-    assert!(kept_seqs(&lane, binding).is_empty());
+    assert_eq!(
+        kept_seqs(&lane, binding),
+        vec![early_frame, early_output],
+        "an entry that is too large is refused alone: it evicts nothing that was kept"
+    );
     assert_eq!(
         holes_of(&lane, binding),
         vec![
@@ -828,7 +834,10 @@ fn kr_req_24_24_an_entry_larger_than_its_sources_budget_is_a_hole() {
         ]
     );
     let small = offer_span(&lane, &[binding], 1000).seq();
-    assert_eq!(kept_seqs(&lane, binding), vec![small]);
+    assert_eq!(
+        kept_seqs(&lane, binding),
+        vec![early_frame, early_output, small]
+    );
 }
 
 /// KR-REQ-24.24: each piece of an entry has a handle for good: a request keeps the handle the broker
@@ -1055,7 +1064,11 @@ fn kr_req_24_24_a_second_checkpoint_at_the_same_position_finds_its_anchor() {
         "what the state covers is trimmed"
     );
     let view = lane.window_of(binding).expect("a window");
-    assert_eq!(view.native_anchor.expect("an anchor").handle, at);
+    assert_eq!(
+        view.native_anchor.map(|anchor| anchor.handle),
+        Some(at.clone()),
+        "the trim sets the anchor"
+    );
 
     let second_span = offer_span(&lane, &[binding], 100);
     assert!(
