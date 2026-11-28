@@ -267,7 +267,13 @@ fn program_state(program: rustix::process::Pid) -> Result<bool, rustix::io::Errn
             WaitId::Pid(program),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
-            Ok(state) => return Ok(state.is_some()),
+            // Only an exit, a kill or a core dump ends a program. On some systems `waitid` also
+            // answers for a program that is stopped, which has not ended and is still to be ended.
+            Ok(state) => {
+                return Ok(
+                    state.is_some_and(|state| state.exited() || state.killed() || state.dumped())
+                );
+            }
             Err(Errno::INTR) => {}
             Err(error) => return Err(error),
         }
