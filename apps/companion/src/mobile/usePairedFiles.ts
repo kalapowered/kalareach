@@ -222,12 +222,10 @@ export function usePairedFiles({
     [nameSession, port, sessionId, uploads, draft.text]
   )
 
-  // The phone hands native code one file at a time, from its read to the application's answer: the
-  // read copies the file into memory, and two files at once would hold both. A file picked while
-  // another is going says so, and is not read until its turn.
-  const turn = useRef<Promise<void>>(Promise.resolve())
-  const waiting = useRef(0)
-
+  // The phone hands native code one file at a time, from its read to the application's answer, on
+  // every session's screen: the read copies the file into memory, and two files at once would hold
+  // both. A file picked while another is going says so, and is not read until its turn; the store
+  // keeps the order, so that it holds after the person leaves this screen.
   const send = useCallback(
     (picked: Picked, file: File) => {
       const key = newKey()
@@ -251,8 +249,7 @@ export function usePairedFiles({
       // A reset while the file is read or the session is named sends nothing: the file is the earlier
       // sign-in's, and its card is already off the composer.
       const still = uploads.guard()
-      if (waiting.current > 0) uploads.queue({ key, sessionId, name: picked.name, byteLen: picked.byteLen })
-      waiting.current += 1
+      if (uploads.handing) uploads.queue({ key, sessionId, name: picked.name, byteLen: picked.byteLen })
       const work = (): Promise<void> => {
         // The person cancelled it while it waited: it is never read.
         if (uploads.takeEarlyCancel(key)) {
@@ -298,9 +295,7 @@ export function usePairedFiles({
           say(`${picked.name} was not sent: ${refusal.words || failureWords(failure)}`, 'danger')
         })
       }
-      turn.current = turn.current.then(work).finally(() => {
-        waiting.current -= 1
-      })
+      uploads.handOver(work)
     },
     [bind, changeFiles, nameSession, removed, say, sessionId, surface, uploads]
   )

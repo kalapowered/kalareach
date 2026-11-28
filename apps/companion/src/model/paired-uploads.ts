@@ -289,6 +289,10 @@ export class PairedUploads {
   #reads = 0
   /** The end of the last turn of each session: a turn starts when the one before it has settled. */
   #turns = new Map<string, Promise<void>>()
+  /** The end of the last file handed to native code, on whichever session's screen it was picked. */
+  #handed: Promise<void> = Promise.resolve()
+  /** How many files are on their way to native code or wait for the one before them. */
+  #handing = 0
   /** The screens that show a session's composer, and how each reads the kept draft and shows what it holds. */
   readonly #attached = new Map<string, Reconciler>()
   /** Where the reconciliation of each session stands in this cycle. */
@@ -615,6 +619,24 @@ export class PairedUploads {
   hasTransfer(transferId: string): boolean {
     for (const row of this.#rows.values()) if (row.handle?.transfer_id === transferId) return true
     return false
+  }
+
+  /**
+   * Whether a file picked now waits for another. The phone hands native code one file at a time, from
+   * its read to the application's answer, whichever session's screen it was picked on: the read
+   * copies the file into memory, and two at once would hold both. A reset does not end the wait, since
+   * a read that began before it goes on.
+   */
+  get handing(): boolean {
+    return this.#handing > 0
+  }
+
+  /** Runs `work`, which never rejects, when every file picked before this one has ended its turn. */
+  handOver(work: () => Promise<void>): void {
+    this.#handing += 1
+    this.#handed = this.#handed.then(work).finally(() => {
+      this.#handing -= 1
+    })
   }
 
   /** Makes the row of a file that waits for the one before it to be handed to native code. */

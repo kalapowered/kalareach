@@ -330,6 +330,32 @@ describe('a file picked on a phone paired with a host', () => {
     }
   })
 
+  it('hands one file at a time across the screens of the sessions: a file picked after the person left and came back waits', async () => {
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer')
+    try {
+      const { controls, person } = await open()
+      await pick(person, 'one.pdf', 3)
+      const first = await started(controls)
+      // Leaving the session ends its screen and opening it makes a new one; the first file goes on.
+      await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+      await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+      await screen.findByRole('group', { name: 'Add an attachment' })
+      await pick(person, 'two.pdf', 4)
+      await screen.findByText('two.pdf')
+      expect(readNames(reading)).toEqual(['one.pdf'])
+      expect(lineOfFile('two.pdf').getByTestId('upload-line')).toHaveTextContent('Waiting for the file before it')
+      expect(controls.pairedUploads.started).toHaveLength(1)
+      act(() => {
+        controls.pairedUploads.finish(first)
+      })
+      await started(controls, 2)
+      expect(controls.pairedUploads.started[1]).toMatchObject({ name: 'two.pdf' })
+      expect(readNames(reading)).toEqual(['one.pdf', 'two.pdf'])
+    } finally {
+      reading.mockRestore()
+    }
+  })
+
   it('says a photo the web view cannot read could not be read, and does not call it cancelled', async () => {
     const { controls, person } = await open()
     const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockRejectedValue(new Error('EFAULT'))
