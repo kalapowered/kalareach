@@ -85,19 +85,33 @@ async fn host_prepared(prepare: impl FnOnce(&std::path::Path)) -> Host {
     host_with(prepare, |_| kr_worker::action::time::TimeSources::system()).await
 }
 
+/// Starts a host as [`host_prepared`] does, for a test whose records must name the session and the
+/// environment the host will serve: `prepare` is given both, because a request's digest covers its
+/// target and a record that is to be the answer to a repeat has to hold the digest of that repeat.
+async fn host_prepared_for_its_own_ids(
+    prepare: impl FnOnce(&std::path::Path, SessionId, kr_protocol::ids::EnvironmentId),
+) -> Host {
+    host_on(
+        prepare,
+        |_| kr_worker::action::time::TimeSources::system(),
+        None,
+    )
+    .await
+}
+
 /// Starts a host as [`host_prepared`] does, whose session's time contract reads the clocks and
 /// the clock floor `time` gives it for the environment.
 async fn host_with(
     prepare: impl FnOnce(&std::path::Path),
     time: impl FnOnce(&kr_ipc::paths::EnvironmentPaths) -> kr_worker::action::time::TimeSources,
 ) -> Host {
-    host_on(prepare, time, None).await
+    host_on(|path, _, _| prepare(path), time, None).await
 }
 
 /// Starts a host as [`host_with`] does, whose action windows and deadlines are decided on `clock`
 /// when one is given, so that a test moves them by hand.
 async fn host_on(
-    prepare: impl FnOnce(&std::path::Path),
+    prepare: impl FnOnce(&std::path::Path, SessionId, kr_protocol::ids::EnvironmentId),
     time: impl FnOnce(&kr_ipc::paths::EnvironmentPaths) -> kr_worker::action::time::TimeSources,
     clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
 ) -> Host {
@@ -127,7 +141,7 @@ async fn host_on(
     if let Some(parent) = journal_path.parent() {
         std::fs::create_dir_all(parent).expect("the journal directory");
     }
-    prepare(&journal_path);
+    prepare(&journal_path, session_id, environment_id);
     let config = SessionConfig {
         time: time(&environment),
         ..session_config(&environment, session_id)
@@ -4921,6 +4935,100 @@ fn a_worker_that_opens_its_session_again_reads_a_marker_with_no_outcome_as_unkno
     );
 }
 
+/// The `session.close` that a client of an earlier process of this worker sent and that process
+/// accepted. It names a window that the process now serving never issued, which is what a repeat
+/// of it after a restart carries: the connection that held the window is gone.
+fn a_close_an_earlier_process_accepted(
+    session_id: SessionId,
+    environment_id: kr_protocol::ids::EnvironmentId,
+) -> MutationRequest {
+    MutationRequest {
+        request_id: RequestId::new(92),
+        method: Method::SessionClose.into(),
+        method_version: MethodVersion::V1,
+        action_id: action(70),
+        grant_id: Nullable::null(),
+        target: ActionTarget {
+            environment_id,
+            session_id: Nullable::some(session_id),
+            session_epoch: Nullable::some(SessionEpoch::V1),
+            application_instance_id: Nullable::null(),
+            agent_binding_revision: Nullable::null(),
+        },
+        expected: ParamsValue::empty(),
+        action_window_id: ActionWindowId::new("window-of-the-earlier-process".to_owned())
+            .expect("a window name"),
+        requested_ttl_ms: DurationMs::new(DEFAULT_MUTATION_TTL.get()),
+        params: ParamsValue::from_typed(&kr_protocol::session::SessionCloseParams { session_id })
+            .expect("encodes"),
+    }
+}
+
+/// KR-REQ-09.09: an exact repeat of an action whose dispatch marker a restart read as unknown is
+/// answered at the host's own endpoint with the receipt as it stands, and nothing is dispatched
+/// again. The window the repeat names is gone with the process that issued it, and that does not
+/// refuse the repeat: a retained action is answered before any window is asked for, so the caller
+/// learns the real state of an action it can no longer be told the result of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeat_of_an_action_a_restart_left_unknown_is_answered_with_its_receipt_and_dispatches_nothing()
+ {
+    let caller = actor(&format!("local:{}", kr_ipc::paths::current_uid()));
+    let host = host_prepared_for_its_own_ids(|path, session_id, environment_id| {
+        let close = a_close_an_earlier_process_accepted(session_id, environment_id);
+        let now = kr_ipc::now_ms();
+        let mut journal = Journal::open(path).expect("a journal");
+        journal
+            .accept(&Submission {
+                actor_id: caller.clone(),
+                action_id: close.action_id,
+                method: Method::SessionClose.into(),
+                method_version: MethodVersion::V1,
+                payload_digest: kr_protocol::digest::mutation_digest(&close, &caller)
+                    .expect("a digest"),
+                subject_digest: kr_protocol::action::subject_digest(&close)
+                    .expect("a subject digest"),
+                intent: kr_cbor::to_canonical_vec(&close).expect("the intent encodes"),
+                accepted_deadline_ms: Some(TimestampMs::new(now.get() + 120_000)),
+                now_ms: now,
+            })
+            .expect("the earlier process accepted the close");
+        journal
+            .mark_dispatching(caller.clone(), close.action_id, now)
+            .expect("and committed its marker before the effect");
+    })
+    .await;
+    let close = a_close_an_earlier_process_accepted(host.session_id, host.environment_id);
+    {
+        // The host's recovery read the marker: nothing confirmed an outcome.
+        let mut session = host.service.runtime().session();
+        let journal = session.journal_mut().expect("a journal");
+        let recovered = journal
+            .read(caller.clone(), close.action_id)
+            .expect("reads")
+            .expect("a receipt");
+        assert_eq!(recovered.state, ReceiptState::Unknown);
+    }
+
+    let mut client = cli(&host).await;
+    let Outcome::Ok(answer) = send_mutation(&mut client, close.clone()).await else {
+        panic!("an exact repeat of a known action is answered with its receipt");
+    };
+    let response: kr_protocol::receipt::ReceiptResponse =
+        answer.to_typed().expect("the answer is a receipt response");
+    assert_eq!(response.request_id, close.request_id);
+    assert_eq!(response.receipt.action_id, close.action_id);
+    assert_eq!(
+        response.receipt.state,
+        ReceiptState::Unknown,
+        "the repeat is told the action's real state"
+    );
+    assert_eq!(
+        host.service.runtime().state().as_str(),
+        "live",
+        "the repeat dispatched nothing: the close was not carried out"
+    );
+}
+
 /// KR-REQ-09.09: a connection that is fenced after its mutation passed the entry check and before
 /// the mutation takes the dispatch barrier is refused by the barrier's own check of current
 /// authority, and nothing is carried out. The entry check cannot be what refuses it: it ran while
@@ -6006,7 +6114,7 @@ async fn an_expired_window_first_admits_nothing_at_the_endpoint_even_after_reten
 
     let clock = ManualClock::new();
     let host = host_on(
-        |_| {},
+        |_, _, _| {},
         |_| kr_worker::action::time::TimeSources::system(),
         Some(Arc::new(clock.clone())),
     )
