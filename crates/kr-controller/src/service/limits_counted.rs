@@ -111,10 +111,11 @@ fn claimed(registry: &mut crate::registry::Registry, token: u8) -> crate::regist
 
 /// KR-REQ-09.22: the walk that finds the sessions whose worker may still run also reads the
 /// reservations that no worker row shows. A worker that claimed its reservation and was lost before
-/// its ready report has no row, and a reservation that was fenced after a claim has none either, so
-/// the start of a daemon finds those sessions only by this walk: a claimed reservation, and a fenced
-/// one that holds a worker's key. A fenced reservation that nobody claimed handed no one a
-/// specification, and a launch that this run made is not a session of an earlier run.
+/// its ready report has no row, and a reservation that was fenced after its claim and before its
+/// ready report has none either, so the start of a daemon finds those sessions only by this walk: a
+/// claimed reservation, and a fenced one that holds a worker's key. A fenced reservation that
+/// nobody claimed handed no one a specification, and a launch that this run made is not a session
+/// of an earlier run.
 #[test]
 fn the_walk_finds_a_session_by_its_reservation_when_no_worker_row_shows_it() {
     let directory = tempfile::tempdir().expect("a directory");

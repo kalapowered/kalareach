@@ -1779,9 +1779,10 @@ fn says(words: &Option<String>, part: &str) -> bool {
 /// KR-REQ-09.22: the words about connections that are already open stay on a row whose limit was
 /// lower and is at its maximum again, until the daemon restarts with no running session that an
 /// earlier run started. A daemon that never held a lower number prints them only while such a
-/// session is open (the next case). The host does not know its connections' history, so the words
-/// can stand with no connection that was made under the lower number. A restart ends the daemon's
-/// own connections; it need not end what a session's worker keeps open, which is the next case's.
+/// session is open (the next case), or while the registry cannot be read and the start found one.
+/// The host does not know its connections' history, so the words can stand with no connection that
+/// was made under the lower number. A restart ends the daemon's own connections; it need not end
+/// what a session's worker keeps open, which is the next case's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_words_about_open_connections_stay_after_a_limit_is_raised_until_a_restart() {
     const INPUT: &str = "limits.input_frame_bytes";

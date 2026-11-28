@@ -324,7 +324,9 @@ pub fn unaccepted(
 /// the local connections that hold an attachment or a subscription, when it meets the newer
 /// daemon): so a daemon that starts at the maximum still owes the words while a session that an
 /// earlier run started is open ([`ceilings::LimitWorkers::earlier_run`]), whether or not it held a
-/// lower number. A row's words go when its own flag is clear and no such session is open.
+/// lower number. A row's words about open connections go when its own flag is clear and no such
+/// session is open. While the registry cannot be read they stay when the start found any such
+/// session, because it cannot be told whether that session is still open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LimitsNarrowed {
     /// The control frame.
