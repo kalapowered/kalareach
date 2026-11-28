@@ -108,9 +108,16 @@ interface Finished {
  * What the list of offline copies says of one archive: its line, and, when a host's report keeps the
  * archive back, the way that exists beneath it, folded under a summary: the way is a second path
  * that most people never take, and at a large text size it is longer than the line it follows. A
- * host's mark stays in groups on the line.
+ * host's mark stays in groups on the line. The summary is as high as the row's own button, which is
+ * the least that a control of the list may be.
  */
-function ArchiveWords({ archive }: { readonly archive: RecoveryArchive }): ReactElement {
+function ArchiveWords({
+  archive,
+  target
+}: {
+  readonly archive: RecoveryArchive
+  readonly target: number
+}): ReactElement {
   const way = describeRestoreCommand(archive)
   return (
     <>
@@ -119,7 +126,7 @@ function ArchiveWords({ archive }: { readonly archive: RecoveryArchive }): React
       </p>
       {way === null ? null : (
         <details className="archive-way-fold">
-          <summary>{RESTORE_WAY_SUMMARY}</summary>
+          <summary style={{ minBlockSize: target }}>{RESTORE_WAY_SUMMARY}</summary>
           <p className="small muted archive-way" data-testid={`recovery-way-${archive.archive_id}`}>
             {way}
           </p>
@@ -986,7 +993,7 @@ export function SyncPanel({
                         {archive === null ? (
                           <p className="account-lead">The recovery bundle alone.</p>
                         ) : (
-                          <ArchiveWords archive={archive} />
+                          <ArchiveWords archive={archive} target={target} />
                         )}
                       </div>
                       <Button

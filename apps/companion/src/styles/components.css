@@ -1411,15 +1411,14 @@ textarea::placeholder {
 /*
  * The way that exists when a host's report keeps an archive back, beneath the line that says so. It
  * is three sentences, so it is folded under a summary that names it, closed until the person asks,
- * and wraps at any text size once it is open. The summary is a control the size of a finger, with a
- * chevron that turns when the fold opens; it does not move, since a person opens it seldom and at
- * once.
+ * and wraps at any text size once it is open. The summary is a control as high as the row's own
+ * button (the panel sets that height on the element, as it does for the buttons), with a chevron
+ * that turns when the fold opens; it does not move, since a person opens it seldom and at once.
  */
 .archive-way-fold > summary {
   display: flex;
   align-items: center;
   gap: var(--gap-2);
-  min-block-size: var(--target);
   color: var(--accent);
   font-size: 0.8125rem;
   line-height: 1.45;
