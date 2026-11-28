@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
@@ -63,6 +63,10 @@ const INHERITED_BY_NEW: u8 = 0x03;
 const PROTECTED: u16 = 0x1000;
 /// The control flag of a list that the system marked as maintained by inheritance.
 const AUTO_INHERITED: u16 = 0x0400;
+/// The control flag of a descriptor that holds its parts after its header, and of one that has a
+/// permission list.
+const SELF_RELATIVE: u16 = 0x8000;
+const LIST_PRESENT: u16 = 0x0004;
 /// The access errors that a refusal of the access check gives, and a sharing violation gives.
 const ACCESS_DENIED: i32 = 5;
 const SHARING_VIOLATION: i32 = 32;
@@ -218,6 +222,49 @@ fn changed(before: &BTreeMap<String, Seen>, now: &BTreeMap<String, Seen>) -> BTr
         .filter(|(below, seen)| before.get(*below) != Some(*seen))
         .map(|(below, _)| below.clone())
         .collect()
+}
+
+/// Writes the list that `path` has again, with `SetFileSecurityW`, as one that takes nothing from the
+/// parent and that the system is not asked to mark as maintained by inheritance: the shape of a
+/// protected list that a program of an older kind writes, whose control flags the guest then shows.
+fn protect_without_the_mark(path: &Path) {
+    let list = scan(path)[""]
+        .list
+        .clone()
+        .expect("the file has a list to write again");
+    // The header of a self-relative descriptor, with no owner, no group and no system list, and the
+    // permission list right after it.
+    let mut bytes = vec![1_u8, 0];
+    bytes.extend_from_slice(&(SELF_RELATIVE | LIST_PRESENT | PROTECTED).to_le_bytes());
+    bytes.extend_from_slice(&[0_u8; 12]);
+    bytes.extend_from_slice(&20_u32.to_le_bytes());
+    bytes.extend_from_slice(&list);
+    // The platform reads a descriptor from memory that is aligned to its 32-bit fields.
+    let mut aligned = vec![0_u32; bytes.len().div_ceil(4)];
+    // SAFETY: the buffer holds at least `bytes.len()` bytes and the two do not overlap.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            aligned.as_mut_ptr().cast::<u8>(),
+            bytes.len(),
+        );
+    }
+    let name = wide_path(path);
+    // SAFETY: the name is NUL-terminated and outlives the call; the descriptor is a whole
+    // self-relative one in memory that outlives the call.
+    let written = unsafe {
+        SetFileSecurityW(
+            name.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            aligned.as_mut_ptr().cast(),
+        )
+    };
+    // SAFETY: reads the calling thread's last error and nothing else.
+    let code = unsafe { GetLastError() };
+    assert_ne!(
+        written, 0,
+        "the list is written without the mark, error {code}"
+    );
 }
 
 /// An object of the grant as its `Grant` row says it was.
@@ -1177,6 +1224,12 @@ fn broker_grant_keeps_each_list_as_inherited_or_protected_as_it_was() {
     let alone = project.root.join("own.txt");
     fs::write(&alone, b"own\n").unwrap();
     run("icacls", &[&display(&alone), "/inheritance:d"]);
+    // A file whose list takes nothing from the parent and that the system did not mark as maintained
+    // by inheritance either: the one shape that the grant sends without the request to keep the mark.
+    let unmarked = project.root.join("own-unmarked.txt");
+    fs::write(&unmarked, b"own\n").unwrap();
+    run("icacls", &[&display(&unmarked), "/inheritance:d"]);
+    protect_without_the_mark(&unmarked);
     let group = group();
     let before = scan(&project.root);
     let mut started = Started::new(&person, &scratch, &project, &group, 12);
@@ -1210,6 +1263,17 @@ fn broker_grant_keeps_each_list_as_inherited_or_protected_as_it_was() {
         before[&"own.txt".to_owned()].control & PROTECTED != 0,
         "the file that takes nothing from the parent is protected"
     );
+    let unmarked = &before["own-unmarked.txt"];
+    assert!(
+        unmarked.control & PROTECTED != 0,
+        "the file written without the mark is protected: {:#06x}",
+        unmarked.control
+    );
+    if unmarked.control & AUTO_INHERITED != 0 {
+        println!(
+            "NOT SHOWN: the guest marked a list written without the request as maintained by inheritance"
+        );
+    }
     if !before
         .values()
         .any(|seen| seen.control & AUTO_INHERITED != 0)
