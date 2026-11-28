@@ -2926,3 +2926,65 @@ fn kr_req_10_49_a_closed_sessions_receipts_are_shown_whole_to_the_owner_and_as_s
         kr_cbor::from_canonical_slice(&kept, &kr_cbor::Limits::DEFAULT).expect("the stored form");
     assert_eq!(kept, resolution);
 }
+
+/// KR-REQ-07.63: a program a session's worker started outside the session's job is never one the
+/// fence stops, and a closure made over a worker that died cannot list it, so that closure says the
+/// worker's record held something it could not name and its coverage is incomplete, whatever the
+/// job needed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_leaves_an_external_program_running_and_the_closure_says_it_could_not_list_it() {
+    let (_temp, archive) = host();
+    let session_id = session();
+    let root = leftover();
+    let external = leftover();
+    {
+        // The record the worker itself writes after it started one program outside the job.
+        let mut owned = kr_worker::ownership::OwnedProcesses::establish(
+            kr_worker::ownership::OwnershipBoundary::TerminalGroup {
+                group: root.identity.pid.get().try_into().unwrap_or_default(),
+                terminal: None,
+            },
+            root.identity.clone(),
+        );
+        owned.begin_external().expect("room for one");
+        owned.add_external(external.identity.clone(), "a browser");
+        let record = owned.record();
+        assert!(
+            !record.processes.contains(&external.identity),
+            "the worker never records it for a daemon to stop"
+        );
+        let mut journal = journal_for(&archive, session_id);
+        journal
+            .record_owned(session_id, &record)
+            .expect("records what the session owned");
+    }
+    let ownership = take(&archive, session_id);
+
+    let fenced = archive.fence_owned(&ownership, None).await;
+
+    assert!(!root.running(), "the session's own process was stopped");
+    assert!(
+        external.running(),
+        "the program started outside the job is left running: {fenced:?}"
+    );
+    assert!(
+        fenced
+            .ended
+            .iter()
+            .all(|ended| ended.identity != external.identity),
+        "it is not among what the pass ended: {fenced:?}"
+    );
+    assert!(
+        fenced
+            .surviving
+            .iter()
+            .any(|resource| resource.kind == "unestablished"
+                && resource.detail == kr_worker::ownership::EXTERNAL_START_LIMIT),
+        "the closure says the record held a program it cannot name: {fenced:?}"
+    );
+    assert_eq!(
+        fenced.coverage,
+        kr_protocol::session::OwnershipCoverage::Incomplete,
+        "{fenced:?}"
+    );
+}

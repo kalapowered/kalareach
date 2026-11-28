@@ -15,6 +15,7 @@ use kr_protocol::session::{
 };
 use kr_protocol::worker::ReservationId;
 use kr_transport::window::AcceptedDeadline;
+use kr_worker::ownership::EXTERNAL;
 
 use crate::error::{ControllerError, Result};
 use crate::given::{Given, Recorded};
@@ -1415,7 +1416,9 @@ impl Controller {
     /// process the session left running keeps the registration until the daemon restarts, which
     /// forgets it: this host has no way to follow that process. A closure that could not confirm
     /// its worker ended keeps it until the kernel says the worker's process has ended and the
-    /// worker's own journal shows nothing it left running.
+    /// worker's own journal shows nothing it left running. A program started outside the session's
+    /// job at the owner's request is not the session's: it holds no registration, and a closure
+    /// that lists only such programs releases it as one that lists nothing does.
     fn end_session_hold(
         &self,
         record: &ClosureRecord,
@@ -1423,21 +1426,16 @@ impl Controller {
     ) {
         let holds = Arc::clone(self.project().service().holds());
         let session_id = record.session_id;
-        if record.surviving.is_empty() {
-            holds.end_session(session_id);
-            return;
+        match HoldAfter::of(&record.surviving) {
+            HoldAfter::Ends => holds.end_session(session_id),
+            HoldAfter::UntilTheDaemonRestarts => {}
+            HoldAfter::UntilTheWorkerEnds => {
+                let Some(identity) = launched else {
+                    return;
+                };
+                self.end_session_when_ended(session_id, identity, false);
+            }
         }
-        if record
-            .surviving
-            .iter()
-            .any(|resource| resource.kind != UNACCOUNTED_WORKER)
-        {
-            return;
-        }
-        let Some(identity) = launched else {
-            return;
-        };
-        self.end_session_when_ended(session_id, identity, false);
     }
 
     /// Registers, as writers, the sessions this daemon found alive when it started.
@@ -1879,10 +1877,39 @@ async fn places_within(
     places
 }
 
+/// How long a closed session's registration as a writer lasts, by what its closure lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldAfter {
+    /// The closure lists nothing the session left, or only programs it started outside its job.
+    Ends,
+    /// It lists a process the session left running or a reason its processes were not accounted
+    /// for, which this host cannot follow.
+    UntilTheDaemonRestarts,
+    /// It lists only a worker it could not confirm ended, whom the kernel will say has.
+    UntilTheWorkerEnds,
+}
+
+impl HoldAfter {
+    /// What a closure's surviving resources decide.
+    fn of(surviving: &[kr_protocol::session::SurvivingResource]) -> Self {
+        if surviving.iter().all(|resource| resource.kind == EXTERNAL) {
+            Self::Ends
+        } else if surviving
+            .iter()
+            .any(|resource| resource.kind != UNACCOUNTED_WORKER && resource.kind != EXTERNAL)
+        {
+            Self::UntilTheDaemonRestarts
+        } else {
+            Self::UntilTheWorkerEnds
+        }
+    }
+}
+
 /// Whether a worker that has ended shows that its session left nothing running: no claim took its
 /// launch, so it started no session, or its journal holds a closure that lists no survivor. A
 /// worker that was claimed and kept no journal (it starts its shell even when it cannot open
 /// one), a journal with no closure in it, and one that cannot be looked for or read show nothing.
+/// A program the session's worker started outside the session's job is not what the session left.
 ///
 /// A journal an earlier release wrote is brought forward first, which the archive does only once
 /// the kernel has said that the worker which owned it ended.
@@ -1902,7 +1929,7 @@ fn worker_left_nothing(
     kr_worker::journal::Journal::open_read_only(&journal)
         .ok()
         .and_then(|journal| journal.read_closure(session_id).ok().flatten())
-        .is_some_and(|closure| closure.surviving.is_empty())
+        .is_some_and(|closure| HoldAfter::of(&closure.surviving) == HoldAfter::Ends)
 }
 
 /// Removes a worker's job on a thread that may block, since the platform is asked with commands
@@ -1931,5 +1958,52 @@ fn stopped_before_withdrawing() -> ControllerError {
     ControllerError::RegistryUnavailable {
         detail: "this daemon stopped before it withdrew the invitations of a closed session"
             .to_owned(),
+    }
+}
+
+/// Which closures release a session's registration: the decision, apart from the registry it acts
+/// on.
+#[cfg(test)]
+mod a_closure_that_lists_an_external_program {
+    use kr_protocol::session::SurvivingResource;
+
+    use super::{EXTERNAL, HoldAfter, UNACCOUNTED_WORKER};
+
+    fn listing(kinds: &[&str]) -> Vec<SurvivingResource> {
+        kinds
+            .iter()
+            .map(|kind| SurvivingResource {
+                kind: (*kind).to_owned(),
+                detail: "a detail".to_owned(),
+            })
+            .collect()
+    }
+
+    /// KR-REQ-07.63: a program started outside the session's job is not the session's, so a closure
+    /// that lists only such programs releases the registration as one that lists nothing does, and
+    /// one that lists another survivor keeps what that survivor keeps.
+    #[test]
+    fn an_external_program_alone_keeps_no_registration_and_beside_another_survivor_changes_nothing()
+    {
+        assert_eq!(HoldAfter::of(&listing(&[])), HoldAfter::Ends);
+        assert_eq!(HoldAfter::of(&listing(&[EXTERNAL])), HoldAfter::Ends);
+        assert_eq!(
+            HoldAfter::of(&listing(&[EXTERNAL, EXTERNAL])),
+            HoldAfter::Ends
+        );
+        assert_eq!(
+            HoldAfter::of(&listing(&[EXTERNAL, UNACCOUNTED_WORKER])),
+            HoldAfter::UntilTheWorkerEnds,
+            "a worker that was not confirmed gone is still waited for"
+        );
+        assert_eq!(
+            HoldAfter::of(&listing(&[EXTERNAL, "process"])),
+            HoldAfter::UntilTheDaemonRestarts,
+            "a process the session left running is still held"
+        );
+        assert_eq!(
+            HoldAfter::of(&listing(&["left_for_a_daemon"])),
+            HoldAfter::UntilTheDaemonRestarts
+        );
     }
 }
