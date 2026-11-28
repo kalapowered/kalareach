@@ -1692,13 +1692,17 @@ test.describe('the first-start assistant', () => {
 
   // ---- Keyboard focus and the bar -----------------------------------------------------------------
   //
-  // A control that takes focus from the keyboard is shown whole: its box and its ring lie above the
-  // bar's soft edge and inside the window. An engine brings a focused control into view without
-  // knowing that the bar lies over the page, so the page gives that scroll its room: the bar's own
-  // height and its soft edge (`--setup-bar-room` on the setup view, measured from the bar), where
-  // the edge shows, and the ring, which what takes focus there keeps below itself as a scroll margin.
-  // Where no edge shows (reduced transparency, more contrast or forced colours), the room is the
-  // bar's height alone.
+  // A control that takes focus from the keyboard is shown whole where one fits: its box and its ring
+  // lie between the top bar's lower edge (the window's top where the top bar scrolls away with the
+  // page, above 720 points) and the bar's soft edge, inside the window. An engine brings a focused
+  // control into view without knowing that either bar lies over the page, so the page gives that
+  // scroll its room. Below: the bar's own height and its soft edge (`--setup-bar-room` on the setup
+  // view, measured from the bar), where the edge shows, and the ring, which what takes focus there
+  // keeps below itself as a scroll margin; where no edge shows (reduced transparency, more contrast
+  // or forced colours), the room is the bar's height alone. Above: the top bar's height
+  // (`--workspace-bar-room` on the workspace, measured by the shell from the bar, which is sticky at
+  // 720 points and below) and the ring. A control taller than what lies between the two cannot be
+  // shown whole by any scroll, and a list says which, and what each still shows.
 
   /** Where the focused control lies, with its ring, in the window's coordinates. */
   interface FocusedBox {
@@ -1713,17 +1717,26 @@ test.describe('the first-start assistant', () => {
     bottom: number
     fadeTop: number
     barTop: number
+    lineTop: number
     ring: number
     width: number
     scrollY: number
   }
 
+  /**
+   * Reads where the focused control lies and the lines that bound the room it is shown in: above, the
+   * lower edge of the top bar where that bar lies over the page (it is sticky in a narrow window), and
+   * the window's top where none does; below, the top of the soft edge, or of the bar where none shows.
+   */
   function focusedBox(page: Page): Promise<FocusedBox | null> {
     return page.evaluate(() => {
       const bar = document.querySelector('.setup-controls')
       const main = document.getElementById('main')
       const active = document.activeElement
       if (!bar || !main || !active || active === document.body) return null
+      const topBar = document.querySelector('.topbar')
+      const lineTop =
+        topBar !== null && getComputedStyle(topBar).position === 'sticky' ? topBar.getBoundingClientRect().bottom : 0
       const box = active.getBoundingClientRect()
       const style = getComputedStyle(active)
       // The ring is drawn outside the box, by its offset and its width, where the page draws one.
@@ -1744,6 +1757,7 @@ test.describe('the first-start assistant', () => {
         bottom: box.bottom + ring,
         fadeTop: bar.getBoundingClientRect().top - fade,
         barTop: bar.getBoundingClientRect().top,
+        lineTop,
         ring,
         width: window.innerWidth,
         scrollY: window.scrollY
@@ -1817,43 +1831,59 @@ test.describe('the first-start assistant', () => {
   }
 
   /**
-   * The controls whose box with its ring is taller than the room above the soft edge today, by window
-   * width and text size, with what each must still show after the keyboard moves to it. No scroll can
-   * show one of these whole. All are buttons of the step rail, whose steps grow taller than the room at
-   * the largest text on a narrow window.
+   * The controls whose box with its ring is taller than the room between the top line (the top bar's
+   * lower edge, the window's top where no top bar lies over the page) and the bottom line (the soft
+   * edge, or the bar where none shows), by window width and text size, with what each must still show
+   * after the keyboard moves to it. No scroll can show one of these whole. These are buttons of the
+   * step rail, whose steps grow taller than the room at the largest text on a narrow window.
    *
    * - `ring`: the box's top edge and the ring's top lie in the room, so that a person sees where the
    *   control starts and scrolls on.
-   * - `box`: the box's top edge lies in the window and in the room, and the ring's top may lie above
-   *   the window by no more than the ring's own width. This is the rail's first step at 320 points with
-   *   the largest text going forward, where the step's box with its margin (578.7 px) is taller than
-   *   the window (568 px), so that an engine keeps one end of it only.
+   * - `fills`: the room is smaller than the control and its margins together are taller than the
+   *   window, so that an engine centres it or keeps one end. The control with its ring must fill the
+   *   room, so that neither bar hides it. This is a phone's window, 320 points wide, at the largest
+   *   text: its top bar and its setup bar leave 32 px (107 px where no edge shows) in a window 568 px
+   *   high, so no control fits, and `ANY_CONTROL` gives the rule to all of them.
    *
    * The list is exact, per control and per direction, both ways: a control that does not fit and is
-   * not here fails the case, one here that now fits fails it, a `box` entry that begins to meet `ring`
-   * fails it, and a `ring` entry that falls to `box` fails it. The list shrinks when the rail is cured.
+   * not here fails the case, one here that now fits fails it, and a `ring` entry that falls short of
+   * the top line fails it. The list shrinks when the rail is cured.
    */
-  type StartRule = 'ring' | 'box'
+  type StartRule = 'ring' | 'fills'
+  const ANY_CONTROL = '*'
   type TallerList = Readonly<Record<string, Readonly<Record<'forward' | 'back', StartRule>>>>
+  const THE_CAPABILITIES_STEP: TallerList = { 'setup-step-capabilities': { forward: 'ring', back: 'ring' } }
+  const NO_CONTROL_FITS: TallerList = { [ANY_CONTROL]: { forward: 'fills', back: 'fills' } }
   const TALLER_THAN_THE_ROOM: Readonly<Record<string, TallerList>> = {
-    '320 largest': {
-      'setup-step-identity': { forward: 'box', back: 'ring' },
-      'setup-step-host': { forward: 'ring', back: 'ring' },
-      'setup-step-capabilities': { forward: 'ring', back: 'ring' }
-    },
-    '1280 largest': {
-      'setup-step-capabilities': { forward: 'ring', back: 'ring' }
-    }
+    '320 largest': NO_CONTROL_FITS,
+    '390 largest': THE_CAPABILITIES_STEP,
+    '480 largest': THE_CAPABILITIES_STEP,
+    '600 largest': THE_CAPABILITIES_STEP,
+    '720 largest': THE_CAPABILITIES_STEP,
+    '1280 largest': THE_CAPABILITIES_STEP
   }
 
   /** The steps whose focus the cases walk: the same five, in every window. */
   const FOCUS_STEPS = ['identity', 'permissions', 'capabilities', 'host', 'ready'] as const
 
   /**
+   * The width at and below which the sidebar is a drawer and the top bar lies over the page (the
+   * shell's narrow query), and the height of the windows that the cases between 480 and 720 points
+   * are held in, which `narrow-window.spec.ts` uses as well.
+   */
+  const SHELL_NARROW = 720
+  const SHELL_HEIGHT = 800
+
+  /**
    * Moves the keyboard through the open step, forward and back, and checks every control that takes
    * focus: it is shown whole above the bar, or it is on the list of controls that cannot be.
    */
-  async function expectFocusWhole(page: Page, browserName: string, tallerThanTheRoom: TallerList): Promise<void> {
+  async function expectFocusWhole(
+    page: Page,
+    browserName: string,
+    tallerThanTheRoom: TallerList,
+    topBarLies: boolean
+  ): Promise<void> {
     const option = browserName === 'webkit' && platform() === 'darwin'
     const found: string[] = []
     const expected = (await reachableInMain(page)).sort()
@@ -1866,6 +1896,11 @@ test.describe('the first-start assistant', () => {
       ).toEqual(expected)
       for (const stop of stops) {
         const where = `${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}`
+        // The walk is measured against the top bar only where that bar lies over the page: the window
+        // says which it is, and the walk must have read it so, or it would measure against the window.
+        if ((stop.lineTop > 0) !== topBarLies) {
+          found.push(`${where}: the top bar ${topBarLies ? 'does not lie' : 'lies'} over the page (its lower edge ${stop.lineTop.toFixed(1)})`)
+        }
         if (stop.left < -0.5 || stop.right > stop.width + 0.5) {
           const reach = `${stop.left.toFixed(1)} to ${stop.right.toFixed(1)} of ${String(stop.width)}`
           if (stop.inRail) {
@@ -1880,47 +1915,52 @@ test.describe('the first-start assistant', () => {
             found.push(`${where}: outside the window sideways (${reach})`)
           }
         }
-        // A control whose box with its ring fits the room above the soft edge is shown whole: the
-        // box and the ring both lie in it. One that does not fit cannot be shown whole by any
+        // The room is what lies between the top line (the top bar's lower edge where that bar lies
+        // over the page, else the window's top) and the bottom line (the soft edge's top, or the
+        // bar's where no edge shows). A control whose box with its ring fits the room is shown whole:
+        // the box and the ring both lie in it. One that does not fit cannot be shown whole by any
         // scroll, and is exempt only where it is measured to be taller than the room and is on
         // `TALLER_THAN_THE_ROOM` for this direction, with the start rule that the list gives it.
+        const room = stop.fadeTop - stop.lineTop
+        const topLine = stop.lineTop > 0 ? "the top bar's lower edge" : 'the window'
         const withRing = stop.bottom - stop.top
         const boxTop = stop.top + stop.ring
         const boxBottom = stop.bottom - stop.ring
-        const sizes = `box ${(boxBottom - boxTop).toFixed(1)} px, with its ring ${withRing.toFixed(1)} px, room ${stop.fadeTop.toFixed(1)} px; box ${boxTop.toFixed(1)} to ${boxBottom.toFixed(1)}`
-        const rule = tallerThanTheRoom[stop.label]?.[direction]
-        if (withRing <= stop.fadeTop + 0.5) {
-          if (rule !== undefined) found.push(`${where}: now fits the room, so it is off the list of controls that cannot (${sizes})`)
-          if (stop.top < -0.5) found.push(`${where}: its ring starts ${(-stop.top).toFixed(1)} above the window (${sizes})`)
+        const sizes = `box ${(boxBottom - boxTop).toFixed(1)} px, with its ring ${withRing.toFixed(1)} px, room ${room.toFixed(1)} px from ${stop.lineTop.toFixed(1)} to ${stop.fadeTop.toFixed(1)}; box ${boxTop.toFixed(1)} to ${boxBottom.toFixed(1)}`
+        const named = tallerThanTheRoom[stop.label]?.[direction]
+        const rule = named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
+        if (withRing <= room + 0.5) {
+          if (named !== undefined) found.push(`${where}: now fits the room, so it is off the list of controls that cannot (${sizes})`)
+          if (stop.top < stop.lineTop - 0.5) {
+            found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} above ${topLine} (${sizes})`)
+          }
           if (stop.bottom > stop.fadeTop + 0.5) {
             found.push(`${where}: ends ${(stop.bottom - stop.fadeTop).toFixed(1)} under the soft edge or the bar (${sizes})`)
           }
         } else {
           test.info().annotations.push({ type: 'taller than the room, with its ring', description: `${where}: ${sizes}` })
           const topInRoom = boxTop < stop.fadeTop - 0.5
-          const ringTopInWindow = stop.top >= -0.5
-          // How far the ring's top lies above the window, against the ring's own width (outline
-          // width plus offset, read from the computed style).
-          const ringTopCut = Math.max(0, -stop.top)
-          const cutWithinTheRing = ringTopCut <= stop.ring + 0.5
+          const ringTopInRoom = stop.top >= stop.lineTop - 0.5
+          // What of the box with its ring lies in the room, against what could: all of the room, or all of it.
+          const shown = Math.min(stop.bottom, stop.fadeTop) - Math.max(stop.top, stop.lineTop)
           if (rule === undefined) {
             found.push(`${where}: does not fit the room and is not on the list of controls that cannot (${sizes})`)
+          } else if (rule === 'fills') {
+            if (shown < Math.min(room, withRing) - 0.5) {
+              found.push(`${where}: only ${Math.max(0, shown).toFixed(1)} px of it with its ring lies in the room, which it should fill (${sizes})`)
+            }
           } else if (!topInRoom) {
             found.push(`${where}: its top edge is not in the room above the soft edge (${sizes})`)
-          } else if (rule === 'ring' && !ringTopInWindow) {
-            found.push(`${where}: the top of its ring is ${ringTopCut.toFixed(1)} above the window, and the list says the ring's top is in it (${sizes})`)
-          } else if (rule === 'box' && !cutWithinTheRing) {
-            found.push(`${where}: its box starts ${(-boxTop).toFixed(1)} above the window, more than the ring's ${stop.ring.toFixed(1)} px allows (${sizes})`)
-          } else if (rule === 'box' && ringTopInWindow) {
-            found.push(`${where}: the top of its ring is in the window now, so the list must say so (${sizes})`)
+          } else if (!ringTopInRoom) {
+            found.push(`${where}: the top of its ring is ${(stop.lineTop - stop.top).toFixed(1)} above ${topLine}, and the list says the ring's top is below it (${sizes})`)
           }
         }
       }
     }
-    for (const label of Object.keys(tallerThanTheRoom)) {
+    for (const label of Object.keys(tallerThanTheRoom).filter((each) => each !== ANY_CONTROL)) {
       expect(expected, `${label}, on the list of controls that cannot fit, is a control of the step`).toContain(label)
     }
-    expect(found, 'where a control that took focus is not whole above the bar').toEqual([])
+    expect(found, 'where a control that took focus is not whole between the top bar and the setup bar').toEqual([])
   }
 
   for (const [width, height] of BAR_WINDOWS) {
@@ -1932,28 +1972,32 @@ test.describe('the first-start assistant', () => {
           browserName
         }) => {
           await openForBar(page, name, width, height, ratio)
-          await expectFocusWhole(page, browserName, tallerThanTheRoom)
+          await expectFocusWhole(page, browserName, tallerThanTheRoom, width <= SHELL_NARROW)
         })
       }
     }
   }
 
-  /**
-   * The controls whose box with its ring is taller than the room where no soft edge shows, at 320
-   * points and the largest text, with what each must still show (as `TALLER_THAN_THE_ROOM`). The room
-   * ends at the bar's top line, so it is the window less the bar: 326.5 px, where the soft edge's gap
-   * of 74.8 px would take its share. The identity step of the rail fits it with its ring and is shown
-   * whole; the host and capabilities steps of the rail do not, and are two of the three that the list
-   * for the soft edge holds. The list is exact, in the same way.
-   */
-  const TALLER_THAN_THE_ROOM_WITHOUT_THE_EDGE: TallerList = {
-    'setup-step-host': { forward: 'ring', back: 'ring' },
-    'setup-step-capabilities': { forward: 'ring', back: 'ring' }
+  // The shell's windows between its smallest width and the width where the sidebar stands beside the
+  // page again, at the largest text: the top bar lies over the page there too, as it does in a phone's
+  // window, and a control that takes focus is shown whole below its lower edge, with its ring.
+  for (const width of [480, 600, 720] as const) {
+    for (const name of FOCUS_STEPS) {
+      test(`shows a control that takes focus whole below the top bar and above the setup bar on the ${name} step at the largest text size, ${width} wide`, async ({
+        page,
+        browserName
+      }) => {
+        await openForBar(page, name, width, SHELL_HEIGHT, LARGEST)
+        await expectFocusWhole(page, browserName, TALLER_THAN_THE_ROOM[`${String(width)} largest`] ?? {}, true)
+      })
+    }
   }
 
   // In reduced transparency the bar has a line in place of the soft edge, so the room that the edge
-  // covers above the bar is not kept for focus: a control and its ring that fit the window less the
-  // bar are shown whole, and none has its ring cut at the window's top.
+  // covers above the bar is not kept for focus: the room ends at the bar's top line, and is the window
+  // less the two bars, 106.9 px at 320 points and the largest text. A control and its ring that fit it
+  // are shown whole below the top bar; none of the rail's steps and no wrapped button does, and
+  // `NO_CONTROL_FITS` holds for them as it does with the soft edge.
   for (const name of FOCUS_STEPS) {
     test(`shows a control that takes focus whole above the setup bar in reduced transparency on the ${name} step at the largest text size, 320 wide`, async ({
       page,
@@ -1964,13 +2008,13 @@ test.describe('the first-start assistant', () => {
       await reduceTransparency(page, browserName)
       await settled(page)
       expect((await barMaterial(page)).edgeShown, 'no soft edge').toBe(false)
-      await expectFocusWhole(page, browserName, TALLER_THAN_THE_ROOM_WITHOUT_THE_EDGE)
+      await expectFocusWhole(page, browserName, NO_CONTROL_FITS, true)
     })
   }
 
   // More contrast takes the same room as reduced transparency (one media rule), and both engines take
-  // the preference from the test tool, so the identity step's walk shows it in each: that step fits the
-  // window less the bar, and is shown whole, ring and all, only where the gap is not kept.
+  // the preference from the test tool, so the identity step's walk shows it in each: a control must
+  // still not lie under the top bar, where the room below no longer holds the gap.
   test('shows a control that takes focus whole above the setup bar when more contrast is asked for on the identity step at the largest text size, 320 wide', async ({
     page,
     browserName
@@ -1984,7 +2028,7 @@ test.describe('the first-start assistant', () => {
     await settled(page)
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     expect((await barMaterial(page)).edgeShown, 'no soft edge').toBe(false)
-    await expectFocusWhole(page, browserName, TALLER_THAN_THE_ROOM_WITHOUT_THE_EDGE)
+    await expectFocusWhole(page, browserName, NO_CONTROL_FITS, true)
   })
 
   test('measures the room under the setup bar, writes it only when the bar changes and removes it with the view', async ({
@@ -2108,6 +2152,64 @@ test.describe('the first-start assistant', () => {
       )
       expect(after.held, `the room at ${String(ratio)} times the text size`).toBeCloseTo(after.bar + after.gap, 0)
     }
+  })
+
+  // The room above a control that takes focus, read by its value: the top bar's own height and the
+  // ring where that bar lies over the page, which it does at 720 points and below, measured again
+  // when the bar's height changes with the text size; the ring alone where the bar scrolls away with
+  // the page and the shell holds no room at all.
+  test('keeps the room under the top bar above a control that takes focus, measured from the bar, in a narrow window and in no wide one', async ({
+    page
+  }) => {
+    const read = (): Promise<{ margin: number; bar: number; sticky: boolean; held: string }> =>
+      page.evaluate(() => {
+        const control = document.querySelector('.setup .setup-step')
+        const topBar = document.querySelector('.topbar')
+        const workspace = document.querySelector('.workspace')
+        if (!control || !topBar || !(workspace instanceof HTMLElement)) throw new Error('the setup view is not on the page')
+        return {
+          margin: parseFloat(getComputedStyle(control).scrollMarginTop),
+          bar: topBar.getBoundingClientRect().height,
+          sticky: getComputedStyle(topBar).position === 'sticky',
+          held: workspace.style.getPropertyValue('--workspace-bar-room')
+        }
+      })
+    const frames = (): Promise<unknown> =>
+      page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    for (const width of [480, 600, 720] as const) {
+      await openForBar(page, 'capabilities', width, SHELL_HEIGHT, 1)
+      await frames()
+      const before = await read()
+      expect(before.sticky, `${String(width)} wide: the top bar lies over the page`).toBe(true)
+      expect(
+        before.margin,
+        `${String(width)} wide: the room above a control that takes focus (the bar ${before.bar.toFixed(1)} px, the ring ${String(FOCUS_RING_ROOM)} px)`
+      ).toBeCloseTo(before.bar + FOCUS_RING_ROOM, 1)
+      // The bar's height follows the text size, and the room follows the bar, in both directions.
+      for (const ratio of [LARGEST, 1]) {
+        await page.evaluate((value) => {
+          document.documentElement.style.setProperty('--text-scale', String(value))
+        }, ratio)
+        await settled(page)
+        await frames()
+        const after = await read()
+        if (ratio !== 1) {
+          expect(after.bar, `${String(width)} wide: the top bar's height at the largest text size`).toBeGreaterThan(before.bar + 0.5)
+        }
+        expect(
+          after.margin,
+          `${String(width)} wide, text at ${String(ratio)} times: the room above a control that takes focus (the bar ${after.bar.toFixed(1)} px, the ring ${String(FOCUS_RING_ROOM)} px)`
+        ).toBeCloseTo(after.bar + FOCUS_RING_ROOM, 1)
+      }
+    }
+    // The sidebar stands beside the page from 721 points: the bar scrolls away with the page and
+    // keeps nothing of it, so the shell holds no room and a control keeps its ring alone.
+    await page.setViewportSize({ width: SHELL_NARROW + 1, height: SHELL_HEIGHT })
+    await frames()
+    const wide = await read()
+    expect(wide.sticky, 'the top bar lies over the page at 721 wide').toBe(false)
+    expect(wide.held, 'the room that the shell holds at 721 wide').toBe('')
+    expect(wide.margin, 'the room above a control that takes focus at 721 wide').toBeCloseTo(FOCUS_RING_ROOM, 1)
   })
 
   test('draws in both colour modes from the same tokens', async ({ page }) => {
