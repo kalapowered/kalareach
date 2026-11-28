@@ -29,8 +29,12 @@
 //! this application. That is an advice and not an access decision: the operating system matches a
 //! grant to the code that asks for it when it asks, whatever this module concluded. The reading is
 //! a signature observation with change detection. The file is looked at before and after the
-//! signing tool runs, and a file that moved in between is not read. It proves neither that a worker
-//! already running is that file nor that the next start launches it, and the report says so.
+//! signing tool runs, and a file that moved in between is not read. What is compared is the file
+//! the path leads to at each look, so a link, or a directory on the path, that is pointed at
+//! another file and back again between the looks is not seen: the file at the path has the same
+//! device, inode and times at both, and the two runs of the tool may have read different files. It
+//! proves neither that a worker already running is that file nor that the next start launches it,
+//! and the report says so.
 //!
 //! A host that is paired and not on this machine names a path of somebody else's machine. It is
 //! never read.
@@ -185,7 +189,10 @@ pub struct Helper {
 /// What reading the worker's file never establishes, in the words the assistant shows.
 const HELPER_UNVERIFIED: &str = "This reads the signature on the file the host names, once, now. \
                                  It does not show that a worker that is already running is that \
-                                 file, or that the host starts the same file next time.";
+                                 file, or that the host starts the same file next time. The file \
+                                 is checked before and after the reading, and a link on its path \
+                                 that was pointed at another file and back between the two checks \
+                                 would not be seen.";
 
 /// The signature on an executable, as the platform reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -390,13 +397,9 @@ pub fn helper_refusal(program: &str) -> Option<String> {
 /// comparison to mean anything.
 #[must_use]
 pub fn helper_verdict(program: &str, own: &Signature, helper: &Signature) -> Option<String> {
-    if !own.is_durable() {
-        return Some(
-            "This application's own signature is not one the operating system recognises again \
-             after a rebuild, so the worker's cannot be compared with it."
-                .to_owned(),
-        );
-    }
+    // The worker's own reading comes first: where nothing could be read, as on a platform with no
+    // signing tool, the reason is the platform's, and a remark about this application's signature
+    // would be a different matter that the page does not show there.
     if !helper.read {
         return Some(format!(
             "The signature on {program} could not be read{}.",
@@ -405,6 +408,13 @@ pub fn helper_verdict(program: &str, own: &Signature, helper: &Signature) -> Opt
                 .as_deref()
                 .map_or_else(String::new, |said| format!(": {said}"))
         ));
+    }
+    if !own.is_durable() {
+        return Some(
+            "This application's own signature is not one the operating system recognises again \
+             after a rebuild, so the worker's cannot be compared with it."
+                .to_owned(),
+        );
     }
     if !helper.valid {
         return Some(format!(
@@ -520,7 +530,10 @@ pub fn read_signature(executable: &str) -> Signature {
 /// team from one file and a verdict from another. What is compared is what a person could not set
 /// back: the device, the inode, the length and the times of modification and of change, in the
 /// finest steps the platform keeps. A path that is a link is followed, so a link pointed at another
-/// file between the looks is a moved file.
+/// file and left there between the looks is a moved file. A link, or a directory on the path, that
+/// is pointed at another file and back again between the looks is not seen: the file the path leads
+/// to has the same stamp at both, and the two runs of the tool may have read different files. What
+/// this gives is an observation of one file, not a guarantee that both runs read it.
 #[must_use]
 pub fn observed<S: PartialEq>(
     path: &str,
@@ -1206,6 +1219,29 @@ mod tests {
             said(&teamless, &teamless).contains("team"),
             "no team on either side is not the same team"
         );
+    }
+
+    /// KR-REQ-03.28: where neither signature could be read, as on a platform with no signing
+    /// tool, the worker's verdict says that the worker's could not be read and why, and does not
+    /// blame this application's own signature, which could not be read there either and which the
+    /// page does not show.
+    #[test]
+    fn an_unread_worker_signature_is_reported_before_the_applications_own() {
+        let path = "/opt/kalareach/bin/kr-worker";
+        let refusal = "this platform has no signing tool this application reads";
+        let said = helper_verdict(
+            path,
+            &Signature::unread(refusal),
+            &Signature::unread(refusal),
+        )
+        .unwrap_or_default();
+        assert!(
+            said.contains(&format!(
+                "The signature on {path} could not be read: {refusal}"
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("own signature"), "{said}");
     }
 
     /// KR-REQ-03.28: only the file that a host on this machine names is read, through the one
