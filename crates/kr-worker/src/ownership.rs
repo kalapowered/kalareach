@@ -183,6 +183,17 @@ pub struct OwnedProcesses {
     /// holds it, so that an observation reads the processes the server started from the job it
     /// was given, and a copy of the record reads the job it holds, never the registry's.
     jobs: BTreeMap<(u64, u64), std::sync::Arc<BackendJob>>,
+    /// The programs the worker started outside the session's job at the local owner's request,
+    /// each with the base name of its executable.
+    ///
+    /// They are the session's closure to list and never to end, so they stay apart from every
+    /// other member: not in `seen`, `live` or `backends`, so no observation reads one and no stop
+    /// reaches it, and never in the record [`Self::record`] hands to the journal, whose processes
+    /// a daemon stops after a crash. Only the worker's memory holds them.
+    external: Vec<External>,
+    /// Whether a program was ever started outside the session's job. From the first start on, the
+    /// stored record carries [`EXTERNAL_START_LIMIT`].
+    external_started: bool,
     /// Every recorded process that is a backend root or was read below one, with the root it is
     /// below and the process it was read as a child of (a root's own is itself), that has not been
     /// read as ended. It is what the next reading of the trees starts from, so a process whose
@@ -345,6 +356,32 @@ pub use crate::windows::job::AgentJob as BackendJob;
 #[derive(Debug)]
 pub enum BackendJob {}
 
+/// The kind a closure gives a program the worker started outside the session's job at the local
+/// owner's request, while it runs.
+pub const EXTERNAL: &str = "external";
+
+/// The most programs a session has started outside its job and still running at once.
+pub const MAX_EXTERNAL_RESOURCES: usize = 16;
+
+/// The longest base name of an external program's executable a closure keeps, in bytes.
+pub const MAX_EXTERNAL_NAME_BYTES: usize = 255;
+
+/// The one statement the stored record carries from the first start of an external program on.
+///
+/// The program is known to the worker's memory alone, so a closure written after the worker died
+/// cannot list it. The statement keeps that closure from calling its coverage complete. It is not
+/// among what [`OwnedProcesses::unestablished`] returns: the worker's own closure lists the
+/// program, so its coverage is not made incomplete by one that runs.
+pub const EXTERNAL_START_LIMIT: &str = "a program was started outside the session's job and only \
+    the worker that started it knew it, so a closure made after that worker died cannot list it";
+
+/// A program the worker started outside the session's job.
+#[derive(Debug)]
+struct External {
+    identity: ProcessStartIdentity,
+    name: String,
+}
+
 /// The most processes a session records at once.
 ///
 /// A session that runs builds for a long time sees thousands of short-lived processes. The record
@@ -410,6 +447,8 @@ impl OwnedProcesses {
             outstanding: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             backends: BTreeMap::new(),
             jobs: BTreeMap::new(),
+            external: Vec::new(),
+            external_started: false,
             under_backends: BTreeMap::new(),
             #[cfg(target_os = "linux")]
             elsewhere: std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new())),
@@ -491,6 +530,10 @@ impl OwnedProcesses {
                 outstanding: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1)),
                 backends: self.backends.clone(),
                 jobs: self.jobs.clone(),
+                // The copy reads the session's own processes and none of these, and what it finds
+                // is put back into the record that holds them.
+                external: Vec::new(),
+                external_started: self.external_started,
                 under_backends: self.under_backends.clone(),
                 #[cfg(target_os = "linux")]
                 elsewhere: std::sync::Arc::clone(&self.elsewhere),
@@ -801,7 +844,13 @@ impl OwnedProcesses {
                 .collect(),
             cgroup: self.cgroup.clone(),
             boundary: self.boundary.describe(),
-            limits: self.unestablished(),
+            limits: {
+                let mut limits = self.unestablished();
+                if self.external_started {
+                    limits.push(EXTERNAL_START_LIMIT.to_owned());
+                }
+                limits
+            },
             backends: self
                 .backends
                 .iter()
@@ -881,6 +930,57 @@ impl OwnedProcesses {
                 root.pid
             ));
         }
+    }
+
+    /// Makes room for a program that is about to be started outside the session's job, and notes
+    /// that the stored record is to carry [`EXTERNAL_START_LIMIT`] from here on.
+    ///
+    /// A program that has ended is dropped to make the room. The caller writes the record before
+    /// it starts anything, so a program that runs is never one the stored record said nothing of.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no program may be started: the session already has [`MAX_EXTERNAL_RESOURCES`]
+    /// that run.
+    pub fn begin_external(&mut self) -> Result<(), String> {
+        self.external.retain(|resource| {
+            !matches!(
+                kr_ipc::identity::process_state(&resource.identity),
+                kr_ipc::identity::ProcessState::Ended
+            )
+        });
+        if self.external.len() >= MAX_EXTERNAL_RESOURCES {
+            return Err(format!(
+                "this session already has {MAX_EXTERNAL_RESOURCES} programs started outside its \
+                 job that still run"
+            ));
+        }
+        self.external_started = true;
+        Ok(())
+    }
+
+    /// Records a program the worker started outside the session's job, by its start identity and
+    /// the base name of its executable, cut and made printable.
+    ///
+    /// The program is listed by [`Self::surviving_resources`] while it runs, and by nothing else:
+    /// the closure neither stops it nor counts it among what it accounts for.
+    pub fn add_external(&mut self, identity: ProcessStartIdentity, name: &str) {
+        let mut kept = String::new();
+        for character in name.chars() {
+            let character = if character.is_control() {
+                '?'
+            } else {
+                character
+            };
+            if kept.len() + character.len_utf8() > MAX_EXTERNAL_NAME_BYTES {
+                break;
+            }
+            kept.push(character);
+        }
+        self.external.push(External {
+            identity,
+            name: kept,
+        });
     }
 
     /// Returns whether `identity` is a backend root.
@@ -2400,7 +2500,37 @@ impl OwnedProcesses {
             })
             .collect();
         resources.extend(self.processes_that_survived());
+        resources.extend(self.external_that_survive());
         resources
+    }
+
+    /// The programs started outside the session's job that have not ended, as the closure lists
+    /// them: by base name, process identifier and start, and by nothing the program was given.
+    fn external_that_survive(&self) -> Vec<SurvivingResource> {
+        self.external
+            .iter()
+            .filter_map(|resource| {
+                let words = format!(
+                    "{} (process {}, started {})",
+                    resource.name, resource.identity.pid, resource.identity.start_value
+                );
+                let detail = match kr_ipc::identity::process_state(&resource.identity) {
+                    kr_ipc::identity::ProcessState::Ended => return None,
+                    kr_ipc::identity::ProcessState::Running => {
+                        format!("{words} was started outside the session and is still running")
+                    }
+                    // The kernel will not say, which is not the same as running or as gone.
+                    kr_ipc::identity::ProcessState::Unknown { .. } => format!(
+                        "this host cannot say whether {words}, started outside the session, \
+                         ended"
+                    ),
+                };
+                Some(SurvivingResource {
+                    kind: EXTERNAL.to_owned(),
+                    detail,
+                })
+            })
+            .collect()
     }
 
     fn processes_that_survived(&self) -> Vec<SurvivingResource> {
