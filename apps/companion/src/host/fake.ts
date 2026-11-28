@@ -6153,7 +6153,6 @@ const SETTINGS_PANES: readonly SettingsPane[] = [
   }
 ]
 
-/** The identity this host reports for the application asking. */
 /** What the application reads of the program the host on this machine starts as a worker. */
 function setupHelper(
   stable: boolean,
@@ -6225,6 +6224,7 @@ function setupHelper(
   }
 }
 
+/** The identity this host reports for the application asking. */
 function setupIdentity(
   stable: boolean,
   connected: boolean,
