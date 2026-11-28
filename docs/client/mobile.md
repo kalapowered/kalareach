@@ -538,9 +538,12 @@ scripts/ios-app-launch.sh path/to/KalaReach.app <simulator identifier> screensho
 `scripts/android-app-launch.sh` first waits for a quiet device, before it installs the application
 and again before it starts it. A device is quiet when its low-memory killer has ended no process for
 20 seconds by the device's own clock and at least 1536 MiB of memory are available to the system.
-The device's own programs fill its memory as they start after the boot and after an install, and the
-killer then ends the application along with them. The output gives the figures of the last look, and
-a device that is not quiet by the deadline fails the run with those figures. The script then checks
+The script must also have seen the device's log for those 20 seconds: each look reads the log back
+to the time of the look before it, and a look whose log begins later starts the count again at the
+log's first line, so a kill that left the log unseen never counts as quiet. The device's own
+programs fill its memory as they start after the boot and after an install, and the killer then
+ends the application along with them. The output gives the figures of the last full look, and a
+device that is not quiet by the deadline fails the run with those figures. The script then checks
 that the application installs and its main activity starts; that its process has native code of the
 package mapped (the Rust library, which the package stores uncompressed and the system maps from the
 package); that the web view lists the interface's own document, titled `KalaReach` and served by the
