@@ -826,3 +826,317 @@ async fn a_close_on_a_client_opened_before_the_stall_is_answered_while_the_regis
     assert_eq!(shortfalls_of_a_repeat(&second_answer), Vec::<String>::new());
     assert_eq!(recorded_durability(&recorded), Some(Durability::Durable));
 }
+
+// What the daemon says of a session while its worker's close stands still: the listing and the show
+// (KR-REQ-07.53, 07.57). A close that the worker has admitted and whose later calls wait for a disk
+// holds the worker's dispatch boundary and its session. The daemon's one link to the worker is held
+// by that close's own exchange, so a list or a show that waited for it would wait for the stall and
+// then say what the registry's row says, which is live.
+
+/// How long a list or a show may take when the worker answers it from what it keeps: the worker's
+/// take of its session is bounded at a quarter of a second, and the rest is the round trip and a
+/// loaded machine.
+const READ_ANSWERED: Duration = Duration::from_secs(3);
+/// The daemon's bound on a read link that cannot be opened, five seconds, and the same allowance.
+const READ_LINK_GIVEN_UP: Duration = Duration::from_secs(8);
+/// How long a probe waits before it is called unanswered, so that a read that waits for the whole
+/// stall shows as that and does not hang the case.
+const READ_PROBE: Duration = Duration::from_secs(14);
+
+/// What a list or a show was answered, counted from its own send.
+struct Said<T> {
+    after: Duration,
+    answer: Option<Result<T, String>>,
+}
+
+impl<T> Said<T> {
+    fn said(&self) -> String {
+        match &self.answer {
+            None => format!("no answer within {READ_PROBE:?}"),
+            Some(Err(error)) => format!("an error after {:.2?}: {error}", self.after),
+            Some(Ok(_)) => format!("an answer after {:.2?}", self.after),
+        }
+    }
+}
+
+/// Lists the sessions at the daemon's local socket, as `kr list` does.
+async fn list_at_the_daemon(rig: &Rig) -> Said<kr_protocol::session::SessionSummary> {
+    let mut client = rig.adopted.host.client().await;
+    let session_id = rig.worker().session_id;
+    let sent = Instant::now();
+    let read = tokio::time::timeout(
+        READ_PROBE,
+        client.request(
+            Method::SessionList,
+            &kr_protocol::session::SessionListParams {
+                environment_id: Nullable::null(),
+                include_closed: false,
+            },
+        ),
+    )
+    .await;
+    let answer = match read {
+        Err(_) => None,
+        Ok(Err(error)) => Some(Err(format!("the list failed: {error}"))),
+        Ok(Ok(Err(error))) => Some(Err(format!("the list was refused: {error}"))),
+        Ok(Ok(Ok(value))) => Some(
+            value
+                .to_typed::<kr_protocol::session::SessionListResult>()
+                .map_err(|error| format!("an answer that does not decode: {error}"))
+                .and_then(|listed| {
+                    listed
+                        .sessions
+                        .into_iter()
+                        .find(|session| session.session_id == session_id)
+                        .ok_or_else(|| "the list does not name the session".to_owned())
+                }),
+        ),
+    };
+    Said {
+        after: sent.elapsed(),
+        answer,
+    }
+}
+
+/// Shows the session at the daemon's local socket, as `kr show` does.
+async fn show_at_the_daemon(rig: &Rig) -> Said<kr_protocol::session::SessionReadResult> {
+    let mut client = rig.adopted.host.client().await;
+    let session_id = rig.worker().session_id;
+    let sent = Instant::now();
+    let read = tokio::time::timeout(
+        READ_PROBE,
+        client.request(
+            Method::SessionRead,
+            &kr_protocol::session::SessionReadParams { session_id },
+        ),
+    )
+    .await;
+    let answer = match read {
+        Err(_) => None,
+        Ok(Err(error)) => Some(Err(format!("the show failed: {error}"))),
+        Ok(Ok(Err(error))) => Some(Err(format!("the show was refused: {error}"))),
+        Ok(Ok(Ok(value))) => Some(
+            value
+                .to_typed::<kr_protocol::session::SessionReadResult>()
+                .map_err(|error| format!("an answer that does not decode: {error}")),
+        ),
+    };
+    Said {
+        after: sent.elapsed(),
+        answer,
+    }
+}
+
+/// The lifecycle state the worker's input domain holds, which is where a close that was admitted
+/// shows first.
+fn worker_state(rig: &Rig) -> SessionState {
+    rig.worker().runtime().input().lock().state()
+}
+
+/// Holds the worker's next close after its admission, sends a close at the daemon, and waits until
+/// the worker has admitted it and stands in the stall. Returns what lets the stall go.
+async fn a_close_that_stands_in_the_worker(rig: &Rig) -> (std::sync::mpsc::Sender<()>, Slot) {
+    let (arrived, release) = rig
+        .worker()
+        .runtime()
+        .session()
+        .stall_next_close_tail_blocking();
+    let closing = close_at_the_daemon(rig).await;
+    tokio::time::timeout(REACH, arrived)
+        .await
+        .unwrap_or_else(|_| panic!("the close did not reach its stall within {REACH:?}"))
+        .expect("the stall was dropped before it was reached");
+    assert_eq!(
+        worker_state(rig),
+        SessionState::Closing,
+        "what the case stands on: the worker admitted the close"
+    );
+    (release, closing)
+}
+
+/// Lets the stall go and waits for the close that stood in it to be answered.
+async fn let_the_close_go(release: std::sync::mpsc::Sender<()>, closing: &Slot) {
+    let _ = release.send(());
+    answer_within(closing, WRITE_FINISHES).await;
+}
+
+fn authority_presentations(rig: &Rig) -> u64 {
+    rig.worker()
+        .service
+        .presentations_begun_for_tests(kr_protocol::local::ControllerConnectionRole::Authority)
+}
+
+fn proxy_presentations(rig: &Rig) -> u64 {
+    rig.worker()
+        .service
+        .presentations_begun_for_tests(kr_protocol::local::ControllerConnectionRole::Proxy)
+}
+
+/// N5: a list while the worker's close stands still says that the session is closing, from the
+/// worker's own answer, and does not wait for the close, whose exchange holds the daemon's link.
+/// The list's link is a proxy of its own: it presents no authority, so it fences nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_list_while_the_workers_close_stands_still_says_closing_and_does_not_wait_for_it() {
+    let rig = Rig::start().await;
+    let authority = authority_presentations(&rig);
+    let proxies = proxy_presentations(&rig);
+    let control = list_at_the_daemon(&rig).await;
+    let listed = control
+        .answer
+        .as_ref()
+        .and_then(|answer| answer.as_ref().ok());
+    assert!(
+        listed.is_some_and(
+            |session| session.state == SessionState::Live && !session.shell_path.is_empty()
+        ),
+        "control: nothing stands still and the worker says that the session is live: {}",
+        control.said()
+    );
+    let presented = (
+        authority_presentations(&rig) - authority,
+        proxy_presentations(&rig) - proxies,
+    );
+    let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
+    let during = list_at_the_daemon(&rig).await;
+    let_the_close_go(release, &closing).await;
+    let state = during
+        .answer
+        .as_ref()
+        .and_then(|answer| answer.as_ref().ok())
+        .map(|session| session.state);
+    eprintln!(
+        "RESULT list during the close's stall: {}; state {state:?}",
+        during.said()
+    );
+    assert!(
+        during.answer.is_some(),
+        "the list was not answered: {}",
+        during.said()
+    );
+    assert_eq!(
+        state,
+        Some(SessionState::Closing),
+        "the list says what the worker says of its session: {}",
+        during.said()
+    );
+    assert!(
+        during.after <= READ_ANSWERED,
+        "the list was answered after {:.2?}, past {READ_ANSWERED:?}: {}",
+        during.after,
+        during.said()
+    );
+    assert_eq!(
+        presented,
+        (0, 1),
+        "the first list opened a link that presents as a proxy and as no authority"
+    );
+}
+
+/// N6: the same for a show, which also says that the worker answered it while it held its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_show_while_the_workers_close_stands_still_says_closing_and_does_not_wait_for_it() {
+    let rig = Rig::start().await;
+    let control = show_at_the_daemon(&rig).await;
+    let shown = control
+        .answer
+        .as_ref()
+        .and_then(|answer| answer.as_ref().ok());
+    assert!(
+        shown.is_some_and(|read| read.session.state == SessionState::Live
+            && !read.held
+            && read.launch_profile.0.is_some()),
+        "control: nothing stands still and the show gives the session whole: {}",
+        control.said()
+    );
+    let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
+    let during = show_at_the_daemon(&rig).await;
+    let_the_close_go(release, &closing).await;
+    let shown = during
+        .answer
+        .as_ref()
+        .and_then(|answer| answer.as_ref().ok());
+    eprintln!(
+        "RESULT show during the close's stall: {}; state {:?}; held {:?}",
+        during.said(),
+        shown.map(|read| read.session.state),
+        shown.map(|read| read.held)
+    );
+    assert!(
+        shown.is_some(),
+        "the show gave no session: {}",
+        during.said()
+    );
+    let shown = shown.expect("a session was shown");
+    assert_eq!(
+        shown.session.state,
+        SessionState::Closing,
+        "the show says what the worker says of its session"
+    );
+    assert!(
+        shown.held,
+        "the show says that the worker answered it while it held its session"
+    );
+    assert!(
+        shown.launch_profile.0.is_none(),
+        "a session that the worker holds is given with no content"
+    );
+    assert!(
+        during.after <= READ_ANSWERED,
+        "the show was answered after {:.2?}, past {READ_ANSWERED:?}: {}",
+        during.after,
+        during.said()
+    );
+}
+
+/// N5, for a list whose link opens during the stall: the worker decides a presentation at its
+/// dispatch boundary, which the close holds, so the link cannot open until the stall goes. The list
+/// gives the link up at the daemon's bound and does not wait for the stall. What it says of the
+/// session then is not asserted: that it says closing comes with the worker's proof that needs no
+/// boundary (L4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_list_whose_link_opens_during_the_stall_gives_the_link_up_at_its_bound() {
+    let rig = Rig::start().await;
+    let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
+    let during = list_at_the_daemon(&rig).await;
+    let_the_close_go(release, &closing).await;
+    eprintln!(
+        "RESULT list on a link that opens during the stall: {}",
+        during.said()
+    );
+    assert!(
+        during.answer.is_some(),
+        "the list was neither answered nor refused: {}",
+        during.said()
+    );
+    assert!(
+        during.after <= READ_LINK_GIVEN_UP,
+        "the list gave its link up after {:.2?}, past {READ_LINK_GIVEN_UP:?}: {}",
+        during.after,
+        during.said()
+    );
+}
+
+/// N6, for a show whose link opens during the stall: it is refused or answered at the same bound,
+/// and does not wait for the whole stall.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_show_whose_link_opens_during_the_stall_gives_the_link_up_at_its_bound() {
+    let rig = Rig::start().await;
+    let (release, closing) = a_close_that_stands_in_the_worker(&rig).await;
+    let during = show_at_the_daemon(&rig).await;
+    let_the_close_go(release, &closing).await;
+    eprintln!(
+        "RESULT show on a link that opens during the stall: {}",
+        during.said()
+    );
+    assert!(
+        during.answer.is_some(),
+        "the show was neither answered nor refused: {}",
+        during.said()
+    );
+    assert!(
+        during.after <= READ_LINK_GIVEN_UP,
+        "the show gave its link up after {:.2?}, past {READ_LINK_GIVEN_UP:?}: {}",
+        during.after,
+        during.said()
+    );
+}
