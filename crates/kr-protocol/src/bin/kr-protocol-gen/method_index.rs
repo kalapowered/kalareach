@@ -209,6 +209,7 @@ pub(crate) const fn described_in(method: Method) -> Section {
         }
         Method::SessionCreate => at(HOST, "Creating a session"),
         Method::SessionClose => at(HOST, "Closure"),
+        Method::SessionExternalStart => at(METHOD_REFERENCE, "Starting an external resource"),
         Method::SessionDescribe | Method::SessionRename => {
             at(HOST, "Session names and descriptions")
         }
