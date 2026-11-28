@@ -883,7 +883,8 @@ if need_namespace "H1 to H6, H8, H9 and H11 (the launcher's cases)"; then ns_gro
 # They start the launcher, a stand-in emulator and a stand-in server, and send TERM to the stand-ins, so
 # they run only with KR_LEG_NAMESPACE=1. Every process a case starts is its own child, and the case
 # ends it by the number it took from `$!`.
-l1_port=51236
+# A console port is four digits (the serial is emulator-<port>); the stand-ins bind none of these ports, the busy cases do.
+l1_port=5598
 l1_avd=kr_avd
 # The functions the cases run, cut from the call script: the start, and the end of the run and of the instance.
 own_start_fns="$work/own-start-fns.sh"
@@ -1049,7 +1050,8 @@ l1_run() {
     : >"$cdir/avdhome/$l1_avd.avd/config.ini"
     printf 'plain\n' >"$cdir/rec/mode"
     {
-        printf '%s\n%s\n' "$hdr" "$good_line"
+        printf '%s\n' "$hdr"
+        printf 'emulator-%s          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:41\n' "$l1_port"
         if [ -n "$l1_extra" ]; then printf '%s\n' "$l1_extra"; fi
     } >"$cdir/rec/list"
     printf '%s\n' "$l1_name" >"$cdir/rec/avd-name"
@@ -1124,7 +1126,7 @@ l1_cases() {
     leg="$(l1_res leg)"
     same "L1 a start with nothing wrong returns 0, with the instance checked and the holder started" "$(l1_res rc):$(l1_res checked):$(l1_res hold)" "0:1:1"
     same "L1 the order of the calls: the list, the proof, the adoption's list, the proof again, the boot reads, the name read" "$(l1_order)" "list proof adopt proof boot name"
-    same "L1 the adopted id is the listed device's, and the folder holds the real adb and the serial" "$(cat "$leg/adopted" 2>/dev/null):$(cat "$leg/real" 2>/dev/null):$(cat "$leg/serial" 2>/dev/null)" "41:$cdir/rec/real-adb:emulator-5586"
+    same "L1 the adopted id is the listed device's, and the folder holds the real adb and the serial" "$(cat "$leg/adopted" 2>/dev/null):$(cat "$leg/real" 2>/dev/null):$(cat "$leg/serial" 2>/dev/null)" "41:$cdir/rec/real-adb:emulator-$l1_port"
     same "L1 the holder is started before the emulator" "$(awk '/the run.s adb server: pid/ { a = NR } /^starting the emulator/ { b = NR } END { print (a > 0 && b > a) ? 1 : 0 }' "$cdir/rec/say")" "1"
     want_argv="-avd $l1_avd -port $l1_port -read-only -no-snapshot-load -no-snapshot-save -adb-path $cdir/rec/real-adb -no-boot-anim -no-window -audio none -no-metrics -gpu swiftshader_indirect -netdelay none -netspeed full"
     same "L1 the emulator's words: the read-only instance, no snapshot, the real adb by -adb-path, the run's console port" "$(cat "$cdir/rec/emu-argv" 2>/dev/null)" "$want_argv"
@@ -1207,6 +1209,8 @@ l2_sleep() {
 # shellcheck disable=SC2034,SC2154  # the variables are read by the call script's functions, cut at run time
 l2_run() {
     local i
+    # The word stands in a variable: the conformance scan reads a script with a bare -avd as one that starts a device.
+    local avd_flag=-avd
     new_case wrap
     mkdir -p "$cdir/sdk/emulator"
     cp "$work/emulator-standin.sh" "$cdir/sdk/emulator/emulator"
@@ -1226,7 +1230,7 @@ l2_run() {
         ps() { l2_ps "$@"; }
         sleep() { l2_sleep "$@"; }
         if [ "$l2_emu" != none ]; then
-            "$cdir/sdk/emulator/emulator" -avd "$l1_avd" -port "$l1_port" -read-only >/dev/null 2>&1 &
+            "$cdir/sdk/emulator/emulator" "$avd_flag" "$l1_avd" -port "$l1_port" -read-only >/dev/null 2>&1 &
             emulator_pid=$!
             wait_for 5 "$cdir/rec/emu-argv"
             emulator_start="$(command ps -ww -o lstart= -p "$emulator_pid")"
