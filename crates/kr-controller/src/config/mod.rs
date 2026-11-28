@@ -883,6 +883,7 @@ pub fn effective(
     accepted: &Accepted,
     limits: HardLimits,
     platform_profile: WorkerProfile,
+    followed: &platform_proxy::Followed,
 ) -> EffectiveConfiguration {
     let resolver = &accepted.resolver;
     let ceilings = resolver.ceilings();
@@ -934,6 +935,15 @@ pub fn effective(
         resolver.loaded().document.as_ref(),
         &resolver.document().display().to_string(),
     ));
+    // The proxy this host follows from its machine's settings, as it read them when it started.
+    // Nothing in it comes from the document as it stands now, so it stays what is in force until
+    // the next start whatever the document says.
+    if let platform_proxy::Followed::Through(proxy, _, source) = followed {
+        values.push(configuration::platform_proxy_origin_row(
+            &proxy.to_string(),
+            source.label(),
+        ));
+    }
     // The owner's two settings for descriptions, read by the daemon through the same resolver, and
     // applied as soon as they are written.
     values.extend(configuration::descriptions_rows(

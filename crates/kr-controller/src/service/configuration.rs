@@ -65,6 +65,7 @@ impl Controller {
             accepted,
             self.hard_limits(),
             crate::desktop::default_profile(&self.desktop().await.0),
+            &self.started.followed,
         )
     }
 

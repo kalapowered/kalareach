@@ -6242,6 +6242,31 @@ pub mod configuration {
     /// The key of the row [`ignored_row`] contributes.
     pub const IGNORED_MEMBERS_KEY: &str = "configuration.ignored_members";
 
+    /// The row of the proxy this host follows from its machine's own settings, as it read them
+    /// when it started.
+    ///
+    /// It is derived: the document has no such member, and nothing in the document decides the
+    /// row's value after the start. `proxy` is the address in force and `from` the words that say
+    /// where it came from, which the row carries as its origin. The address is a location, so the
+    /// owner reading their own report sees it and an export carries its class and length.
+    #[must_use]
+    pub fn platform_proxy_origin_row(proxy: &str, from: &str) -> super::EffectiveValue {
+        super::EffectiveValue::new(
+            PLATFORM_PROXY_ORIGIN_KEY,
+            "the proxy this host follows from this machine's own settings, as read when this host \
+             started, so the one in force; this row is derived from those settings, and the \
+             configuration document has no such member",
+            &super::export::Declared::location(proxy),
+            ValueSource::HostConfiguration,
+            Nullable::some(from.to_owned()),
+            Nullable::null(),
+            Selection::EFFECT,
+        )
+    }
+
+    /// The key of the row [`platform_proxy_origin_row`] contributes.
+    pub const PLATFORM_PROXY_ORIGIN_KEY: &str = "network.platform_proxy.origin";
+
     // ---------------------------------------------------------------------------------------
     // The environment
     // ---------------------------------------------------------------------------------------
@@ -6501,6 +6526,7 @@ pub mod configuration {
             || value == DESCRIPTION_PROCESS_MEMORY_KEY
             || value == DESCRIPTION_RESERVE_KEY
             || value == IGNORED_MEMBERS_KEY
+            || value == PLATFORM_PROXY_ORIGIN_KEY
             || SELECTION_WORDS.contains(&value)
             || CEILINGS.contains(&value)
             || BUDGETS.contains(&value)
