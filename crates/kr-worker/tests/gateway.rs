@@ -1337,7 +1337,7 @@ async fn kr_req_12_09_an_admitted_answer_records_the_provenance_it_reached_the_u
         ActionProvenance::UpstreamTypedRpc,
         "an answer admitted on the gateway's typed connection is recorded as a typed answer"
     );
-    drop(admission);
+    broker.abandon(&admission);
 
     let resource = approval(&broker, "1", 6).expect("the second interpretation is accepted");
     let applied = answer(&broker, resource.resource_id, "allow", 8)
