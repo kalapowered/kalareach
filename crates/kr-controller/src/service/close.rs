@@ -829,7 +829,7 @@ impl Controller {
     /// A worker that has not ended after [`CLOSURE_WATCH_TIMEOUT`] is not given up: a close whose
     /// worker waits on a stalled store can take longer than that to end, and a closure that nobody
     /// looks for after it would be recorded only at the next start. The watch goes on, looking
-    /// every [`SLOW_CLOSURE_LOOK`], until the closure is recorded or this daemon has gone. It
+    /// every `SLOW_CLOSURE_LOOK`, until the closure is recorded or this daemon has gone. It
     /// holds the daemon only weakly from there, so that it keeps no daemon alive for a worker that
     /// never ends, and it is the one watcher a session has in that phase: a second watch of the
     /// session ends at its own [`CLOSURE_WATCH_TIMEOUT`], as a watch ended before.

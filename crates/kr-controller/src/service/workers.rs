@@ -586,9 +586,13 @@ impl Controller {
         Ok(slot)
     }
 
-    /// Opens this daemon's read link to a worker, and one more where the worker says that a later
-    /// connection of the same role holds its place: two reads that open a link at once are decided
-    /// in the order the worker answered their hellos, and the earlier is refused.
+    /// Opens this daemon's read link to a worker.
+    ///
+    /// The one retry below, for a worker that says a later connection of the role holds its
+    /// place, as `open_worker_displaced_once` does for the authority link, cannot run today. The
+    /// worker keeps no order record for the proxy role, so it never answers a proxy's presentation
+    /// with that text, and two reads never open this link at once, because a read holds the slot
+    /// across the open.
     async fn open_read_link(self: &Arc<Self>, worker: &KnownWorker) -> Result<BoundLink> {
         match WorkerProxy::open_read_link(self, worker).await {
             Err(error) if is_displaced_by_a_later_connection(&error) => {
