@@ -300,15 +300,21 @@ fn a_marker_that_cannot_be_written_does_not_fail_the_prompt() {
         let created = draft(&harness);
         let (_, file) = bind(&harness, &created, "photo.png");
         harness.clock.set(START_MS + 10);
-        assert_eq!(
-            prompt(&harness, created.draft_id, 1).expect("the prompt is recorded"),
-            1,
+        assert!(
+            matches!(prompt(&harness, created.draft_id, 1), Ok(1)),
             "{damage}: a closed store does not fail the prompt"
         );
         assert_eq!(
             prompt_rows(&harness),
             1,
             "{damage}: the journal's record exists"
+        );
+        assert!(
+            Connection::open(side_path(&harness)).is_ok_and(|connection| connection
+                .query_row("SELECT COUNT(*) FROM prompt_markers", [], |row| row
+                    .get::<_, i64>(0))
+                .is_err()),
+            "{damage}: the file was left as it was, closed, with no marker table made"
         );
         if damage == "version" {
             // The file is made again at version 1 at the next start, and the same draft is
@@ -338,38 +344,26 @@ fn a_marker_that_cannot_be_written_does_not_fail_the_prompt() {
                 written[0].carried_at_ms,
                 i64::try_from(START_MS + 99).expect("fits")
             );
-        } else {
-            assert!(
-                Connection::open(side_path(&harness)).is_ok_and(|connection| connection
-                    .query_row("SELECT COUNT(*) FROM prompt_markers", [], |row| row
-                        .get::<_, i64>(0))
-                    .is_err()),
-                "the unreadable file was left as it was, closed"
-            );
         }
     }
 }
 
 /// The markers of one prompt are written in one transaction: a row that the store refuses leaves
-/// none of the prompt's markers, and the prompt is still recorded.
+/// none of the prompt's markers, and the prompt is still recorded. The store refuses every insert
+/// that comes after the first, so the first row is written and then abandoned in whichever order
+/// the files are read.
 #[test]
 fn the_markers_of_a_prompt_are_written_together_or_not_at_all() {
     let harness = Harness::create();
     let created = draft(&harness);
     let (current, _) = bind(&harness, &created, "one.png");
-    let (_, second) = bind(&harness, &current, "two.png");
+    bind(&harness, &current, "two.png");
     Connection::open(side_path(&harness))
         .expect("opens the store")
         .execute_batch(
-            &"CREATE TRIGGER refuse_the_second BEFORE INSERT ON prompt_markers
-             WHEN NEW.transfer_id = x'HEX' BEGIN SELECT RAISE(ABORT, 'refused'); END"
-                .replace(
-                    "HEX",
-                    &bytes(second)
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>(),
-                ),
+            "CREATE TRIGGER refuse_the_second BEFORE INSERT ON prompt_markers
+             WHEN (SELECT COUNT(*) FROM prompt_markers) >= 1
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
         )
         .expect("makes the trigger");
     assert_eq!(prompt(&harness, created.draft_id, 2).expect("records"), 2);
