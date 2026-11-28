@@ -147,9 +147,13 @@ They use no other folder and never skip.
 
 The change set suite (`kr-changeset`) and the controller's `automation` suite make their copies of
 a project under `TMPDIR`, and the host attests no version for a copy on tmpfs, which keeps no change
-time for a store through a shared mapping. On a Linux host where `/tmp` is a tmpfs, set `TMPDIR` to
-a writable folder on a disk filesystem for these suites, or every case that expects an attestation
-fails.
+time for a store through a shared mapping whose page was first read through the mapping. It attests
+none on any filesystem outside its list either (ext2 to ext4, XFS, Btrfs, overlayfs, F2FS and ZFS on
+Linux; APFS on macOS). The check above gives each of its steps a short folder under `/tmp`, whatever
+`TMPDIR` names, so on a Linux host where `/tmp` is a tmpfs its `cargo test` step fails the cases
+that expect an attestation. Outside the check, set `TMPDIR` for these suites to a short, writable
+folder on a filesystem in that list. The tests make Unix sockets under it, and a socket address is
+at most 104 bytes on macOS and 108 on Linux.
 
 The cases that drive a managed shell package are left out of an ordinary test run, because they
 need the packages the setup built. This group runs them, then qualifies the packages against the

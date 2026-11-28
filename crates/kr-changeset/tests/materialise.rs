@@ -1100,12 +1100,14 @@ fn map_shared(file: &Path, mode: &str) {
     assert!(status.success(), "the mapping program ends well");
 }
 
-/// KR-REQ-14.34: a run that wrote through a shared mapping and put the byte back leaves a copy that
-/// reads as the version, and its result attests nothing, because the platform moved the file's
-/// change time when it recorded the write. On macOS the change time is the only thing that moves
-/// (the write does not touch the instant the file was last modified); Linux moves both. A run that
-/// mapped the same file and only read it is attested. A mapping a process still holds when the
-/// result is recorded is not shown, which the automation document says.
+/// KR-REQ-14.34: a run that wrote through a shared mapping and put the byte back leaves a copy with
+/// the version's own bytes, and its result attests nothing, because the platform moved the file's
+/// times when it recorded the write. On macOS the change time is the only thing that moves (the
+/// write does not touch the instant the file was last modified), so the copy reads as the version
+/// and the record shows the write. Linux moves both, so the reading of the copy finds the file
+/// changed and records a derived version. A run that mapped the same file and only read it is
+/// attested. A mapping a process still holds when the result is recorded is not shown, which the
+/// automation document says.
 #[test]
 fn a_run_that_wrote_through_a_shared_mapping_and_put_the_byte_back_attests_nothing() {
     let fixture = Fixture::create();
@@ -1125,11 +1127,14 @@ fn a_run_that_wrote_through_a_shared_mapping_and_put_the_byte_back_attests_nothi
 }
 
 /// KR-REQ-14.34: a run that read a page through a shared writable mapping first, and then stored
-/// through it and put the byte back, leaves a copy that reads as the version. On the disk
+/// through it and put the byte back, leaves a copy with the version's own bytes. On the disk
 /// filesystems this host trusts the store is recorded when the page is first written, and on macOS
-/// when the mapping is released, so the result attests nothing there too. This is the control of
-/// the same program on tmpfs. It asserts the words of a seen write, so on a copy in memory it
-/// fails and does not pass by the refusal.
+/// when the mapping is released, so the result attests nothing there too: on macOS the copy reads
+/// as the version and the record shows the write, on Linux the store also moves the instant the
+/// file was last written, so the reading of the copy finds the file changed and records a derived
+/// version. This is the control of the same program on tmpfs. It asserts the words of a seen
+/// write, so on a copy in memory, where the store moves no time, it fails and does not pass by the
+/// refusal.
 #[test]
 fn a_run_that_read_a_page_through_a_shared_mapping_and_then_stored_attests_nothing() {
     let fixture = Fixture::create();
@@ -1143,10 +1148,13 @@ fn a_run_that_read_a_page_through_a_shared_mapping_and_then_stored_attests_nothi
         result.attestation
     );
     assert!(result.tested_version.0.is_none(), "it attests no version");
-    // The words of a refused filesystem say that the host could not establish that nothing "was
-    // written in it" too, so only the words of a seen store show that the copy was not refused.
-    // Linux moves the instant the file was last written as well, so the reading of the copy finds
-    // the file changed; macOS moves only the change time, which the record shows.
+    // On macOS only the change time moves, which the record shows. The words of a refused
+    // filesystem say that the host could not establish that nothing "was written in it" too, so
+    // there only the words of a seen store show that the copy was not refused. On Linux the store
+    // moves the instant the file was last written as well, so the reading of the copy finds the
+    // file changed and never asks the record: this arm tells a disk copy, where the store moves
+    // that instant, from tmpfs, where it does not, and it passes on a refused disk copy too. The
+    // case that moves the copy away and back is the one that fails for a refused disk copy.
     let seen = if cfg!(target_os = "linux") {
         result
             .attestation

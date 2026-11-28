@@ -39,13 +39,16 @@
 //! that changed a file, tested the change and put the file back leaves a change time later than
 //! the one recorded, and its result attests nothing. That record is what the platform keeps and
 //! reports, and the host does not look for what it leaves out; the module documentation of
-//! [`crate::binding`] lists those limits. A copy that differs in what a version holds, outside the
-//! declared outputs, and that is read completely is recorded as a derived version by what it holds,
-//! and neither the record nor a watcher decides that. The exceptions are the file dated after the
-//! end of the run and the copy that cannot be read completely, which record none, and a derived
-//! version that cannot be stored, which leaves the result unrecorded; a difference that a version
-//! cannot hold, such as a mode bit other than the executable bit or an extended attribute, shows
-//! only in the record. What is still not established is what the command read: a command can read
+//! [`crate::binding`] lists those limits. A copy that differs from the version outside the
+//! declared outputs, in its paths, its content or an executable bit, or in which a file is no
+//! longer the object this host wrote or has another length or another instant of last write (a
+//! file written again with the same bytes is one), and that is read completely, is recorded as a
+//! derived version by what it holds, which can be the version's own content, and neither the
+//! record nor a watcher decides that. The exceptions are the file dated after the end of the run
+//! and the copy that cannot be read completely, which record none, and a derived version that
+//! cannot be stored, which leaves the result unrecorded. A difference that neither comparison
+//! reads, such as another mode bit, an extended attribute or an added empty directory, shows only
+//! in the record. What is still not established is what the command read: a command can read
 //! anything on the machine, and the copy holds the version's source and nothing else.
 //!
 //! The grant and the secret rules apply to the re-read as well as to the capture: a run that wrote

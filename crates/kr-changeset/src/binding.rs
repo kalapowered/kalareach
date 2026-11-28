@@ -99,16 +99,18 @@
 //!
 //! It shows what the platform records and reports of the copy while the command ran, outside the
 //! declared outputs, and the host does not look for what that leaves out. The reading of the copy
-//! when the result is recorded is separate and does not depend on it: a copy that differs in what a
-//! version holds, outside the declared outputs, and that is read completely, is recorded as a
-//! derived version by what it holds, whatever this record or the watcher showed. The exceptions
-//! are a file dated after the end of the run and a copy that cannot be read completely, which
-//! record no version, and a derived version that cannot be stored, which leaves the result
-//! unrecorded; a difference that a version cannot hold, such as a mode bit other than the
-//! executable bit or an extended attribute, shows only in this record. The record decides a copy
-//! that reads as the version, and a change that was put back leaves the same bytes at every moment
-//! the host reads, so no digest taken then shows it. These limits count, each as far as it is
-//! stated here:
+//! when the result is recorded is separate and does not depend on it: a copy that differs from the
+//! version outside the declared outputs, in its paths, its content or an executable bit, or in
+//! which a file is no longer the object this host wrote or has another length or another instant
+//! of last write (a file written again with the same bytes is one), and that is read completely,
+//! is recorded as a derived version by what it holds, which can be the version's own content,
+//! whatever this record or the watcher showed. The exceptions are a file dated after the end of
+//! the run and a copy that cannot be read completely, which record no version, and a derived
+//! version that cannot be stored, which leaves the result unrecorded. A difference that neither
+//! comparison reads, such as another mode bit, an extended attribute or an added empty directory,
+//! shows only in this record. The record decides a copy that reads as the version, and a change
+//! that was put back leaves the same bytes at every moment the host reads, so no digest taken then
+//! shows it. These limits count, each as far as it is stated here:
 //!
 //! * What the command read. The copy holds the version, and a command can read anything else on
 //!   the machine, or copy the tree elsewhere, change the copy and test that.

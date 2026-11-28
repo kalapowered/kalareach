@@ -565,11 +565,14 @@ pub enum TestedSource {
     /// This host could not establish what was tested, so the result attests nothing.
     ///
     /// A result must not say the unmodified version passed when the tested source was changed or
-    /// cannot be established. This is what it says instead. When the directory held something
-    /// else, was read completely and holds no file dated after the end of the run, what it held is
-    /// recorded beside the result as a derived output version; in every other case, a directory
-    /// that read as the version after something was written in it among them, no version is
-    /// recorded.
+    /// cannot be established. This is what it says instead. When the directory differs from the
+    /// version in what a version holds (its paths, its content, an executable bit, or a file that
+    /// is no longer the object this host wrote, of the same length, last written at the same
+    /// instant), was read completely and holds no file dated after the end of the run, what it
+    /// held is recorded beside the result as a derived output version, which can hold the
+    /// version's own content; in every other case, a directory that read as the version after
+    /// something was written in it, or that differs only in what a version cannot hold, among
+    /// them, no version is recorded.
     Indeterminate,
 }
 

@@ -40759,7 +40759,7 @@
         },
         {
           "const": "indeterminate",
-          "description": "This host could not establish what was tested, so the result attests nothing.\n\nA result must not say the unmodified version passed when the tested source was changed or\ncannot be established. This is what it says instead. When the directory held something\nelse, was read completely and holds no file dated after the end of the run, what it held is\nrecorded beside the result as a derived output version; in every other case, a directory\nthat read as the version after something was written in it among them, no version is\nrecorded.",
+          "description": "This host could not establish what was tested, so the result attests nothing.\n\nA result must not say the unmodified version passed when the tested source was changed or\ncannot be established. This is what it says instead. When the directory differs from the\nversion in what a version holds (its paths, its content, an executable bit, or a file that\nis no longer the object this host wrote, of the same length, last written at the same\ninstant), was read completely and holds no file dated after the end of the run, what it\nheld is recorded beside the result as a derived output version, which can hold the\nversion's own content; in every other case, a directory that read as the version after\nsomething was written in it, or that differs only in what a version cannot hold, among\nthem, no version is recorded.",
           "type": "string"
         }
       ]
