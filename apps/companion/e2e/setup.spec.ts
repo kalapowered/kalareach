@@ -1126,6 +1126,33 @@ test.describe('the first-start assistant', () => {
   /** A box that a probe hides keeps its room, so nothing moves when the page's content is hidden. */
   const PROBE_HIDDEN = '[data-probe-hidden] { visibility: hidden !important; }'
 
+  /**
+   * States that the window is not in reduced transparency, whatever the machine's own setting says.
+   * Chromium on a Mac reads that preference from the system when none is given, and a hosted runner
+   * can have it on: the page then draws a line along the bar's top in place of the soft edge, and the
+   * room that the edge covers is not there. The cases that measure the soft edge and the room above
+   * it ask for the window they measure. The other engines have no such feature and draw the soft
+   * edge. Chromium takes the setting through its protocol, a call that replaces the whole list that
+   * `emulateMedia` sent, so the other preferences are repeated at the values Playwright gives them.
+   */
+  async function keepTransparency(page: Page): Promise<void> {
+    if (page.context().browser()?.browserType().name() !== 'chromium') return
+    const session = await page.context().newCDPSession(page)
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'prefers-color-scheme', value: 'light' },
+        { name: 'prefers-reduced-motion', value: 'no-preference' },
+        { name: 'forced-colors', value: 'none' },
+        { name: 'prefers-contrast', value: 'no-preference' },
+        { name: 'prefers-reduced-transparency', value: 'no-preference' }
+      ]
+    })
+    expect(
+      await page.evaluate(() => window.matchMedia('(prefers-reduced-transparency: reduce)').matches),
+      'the window is not in reduced transparency'
+    ).toBe(false)
+  }
+
   /** Opens a step of the setup view at a window and a text size, with the pointer out of the way. */
   async function openForBar(
     page: Page,
@@ -1134,6 +1161,7 @@ test.describe('the first-start assistant', () => {
     height: number,
     ratio: number
   ): Promise<void> {
+    await keepTransparency(page)
     // The setup view is opened from the desktop layout, whatever window an earlier read left.
     await page.setViewportSize({ width: 1280, height: 720 })
     await openSetup(page)
