@@ -110,7 +110,9 @@ pub fn current() -> Reading {
 /// A `desktop_bound` worker takes the login session it was started in. A `headless_user` worker
 /// takes none of it: it is bound to no desktop, it is given none of a desktop's variables, and it
 /// must keep working after a graphical login ends. Where the platform can place such a worker
-/// outside the graphical login it is placed there. On Windows the task's starter creates it in the
+/// outside the graphical login it is placed there: on macOS a shipped build starts it in launchd's
+/// background domain, and starts nothing where launchd confirmed no domain, never as an ordinary
+/// child of the daemon. On Windows the task's starter creates it in the
 /// logon session of the user, on a desktop of its own, so it inherits no access to the interactive
 /// one; that is not a boundary against a process of the same account.
 #[must_use]

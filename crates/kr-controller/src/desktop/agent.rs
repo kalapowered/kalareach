@@ -208,8 +208,8 @@ mod platform {
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    /// macOS and Windows place a per-user job in the login session that started it, so there is
-    /// nothing to carry across.
+    /// macOS places a per-user job in the domain its profile names, and Windows in the logon
+    /// session of the user the task logs on as, so there is nothing to carry across.
     pub(super) const fn desktop_environment(_session: &str) -> Vec<(String, String)> {
         Vec::new()
     }

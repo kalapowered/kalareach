@@ -131,46 +131,70 @@ pub fn headless_persistence(supervisor: &'static str) -> ProfilePersistence {
 mod platform {
     use kr_protocol::desktop::LogoutPersistence;
 
-    /// macOS puts a headless worker in the user's background domain, and does not say how long
-    /// that domain lasts.
-    ///
-    /// A job in the graphical domain goes with the graphical login: that much this host arranges
-    /// and observes. The background domain outlives that login, and how long it lasts after the
-    /// user's last session is the platform's own business: a user domain can be loaded without a
-    /// logged-in user at all, and nothing this host can read says which applies here.
-    ///
-    /// So the answer names the mechanism and says the lifetime is not established. A definite
-    /// answer this host has not established would be worse than none, because somebody would plan
-    /// around it.
-    ///
-    /// A daemon that found no graphical domain to put a job in when it started is served by the
-    /// detached supervisor, and the answer says so rather than naming a mechanism this host did not
-    /// select. launchd is still there on such a Mac, so the answer is not that the host has no
-    /// service manager to ask: what a logout does to a detached process is not established either.
     pub(super) fn headless_persistence(
         supervisor: &str,
     ) -> (LogoutPersistence, &'static str, &'static str) {
-        if supervisor == crate::supervision::DETACHED_DESCRIPTION {
-            return (
-                LogoutPersistence::NotEstablished,
-                "a detached process, reparented to the system's first process",
-                "This daemon starts a session's worker as a detached process: it found no \
-                 graphical domain to put a launchd job in when it selected its supervisor. What a \
-                 logout does to that process is the platform's own behaviour and this host does \
-                 not claim to know it, so it is not established.",
-            );
-        }
-        (
-            LogoutPersistence::NotEstablished,
-            "launchd, a per-user job in the background domain",
-            "A headless session's job is loaded into this user's background domain, which outlives \
-             the graphical login. How long that domain lasts after the user's last session is the \
-             platform's own behaviour and this host does not read it, so what a logout does to a \
-             headless session here is not established. Work that must outlive a logout with \
-             certainty needs a service in the system's own domain, which is a separate execution \
-             context and an installation step this host does not take.",
-        )
+        super::macos_headless_words(supervisor)
     }
+}
+
+/// What a macOS daemon says of a headless worker's logout, for the supervisor it selected.
+///
+/// A Mac has three, and the answer names the one that is there rather than another:
+///
+/// - launchd, which puts a headless worker in the user's background domain. That domain holds no
+///   graphical login's session and outlives that login, and how long it lasts after the user's
+///   last session is the platform's own business: a user domain can be loaded without a logged-in
+///   user at all, and nothing this host can read says which applies here. This host does not
+///   establish that a process of the same account cannot still ask launchd for the graphical
+///   domain either, so the answer says the lifetime is not established. A definite answer this
+///   host has not established would be worse than none, because somebody would plan around it.
+/// - The refusing supervisor of a daemon for which launchd confirmed no domain when it started.
+///   It starts no worker, so there is no headless session whose logout could be reported, and the
+///   answer says so and points at the doctor's `supervisor` check.
+/// - The detached process of a build made for tests. It keeps this daemon's launch context, and
+///   what a logout does to it is the platform's own behaviour, so it is not established either. No
+///   shipped build selects it.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+fn macos_headless_words(
+    supervisor: &str,
+) -> (
+    kr_protocol::desktop::LogoutPersistence,
+    &'static str,
+    &'static str,
+) {
+    use kr_protocol::desktop::LogoutPersistence;
+
+    if supervisor == crate::supervision::DETACHED_DESCRIPTION {
+        return (
+            LogoutPersistence::NotEstablished,
+            "a detached process, reparented to the system's first process",
+            "This daemon starts a session's worker as a detached process, which keeps this \
+             daemon's launch context. What a logout does to that process is the platform's own \
+             behaviour and this host does not claim to know it, so it is not established.",
+        );
+    }
+    if supervisor == crate::supervision::domains::NO_DOMAIN_DESCRIPTION {
+        return (
+            LogoutPersistence::NotEstablished,
+            "nothing, because this daemon starts no worker",
+            "launchd did not confirm a domain for this user when this daemon started, so it \
+             starts no worker, and no headless session exists whose logout could be reported. \
+             The doctor's supervisor check says what was found and names kr host restart.",
+        );
+    }
+    (
+        LogoutPersistence::NotEstablished,
+        "launchd, a per-user job in the background domain",
+        "A headless session's job is loaded into this user's background domain, which holds no \
+         graphical login's session and outlives that login. This host does not establish that a \
+         process of the same account cannot still ask launchd for the graphical domain, and how \
+         long the background domain lasts after the user's last session is the platform's own \
+         behaviour, which this host does not read, so what a logout does to a headless session \
+         here is not established. Work that must outlive a logout with certainty needs a service \
+         in the system's own domain, which is a separate execution context and an installation \
+         step this host does not take.",
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -364,6 +388,46 @@ mod tests {
             "{}",
             own.mechanism()
         );
+    }
+
+    /// KR-REQ-03.24: a Mac's headless answer is about the one of its three supervisors the daemon
+    /// selected. It names that one and not another, it claims no lifetime, and launchd's words say
+    /// what this host does not establish about a process of the same account.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_macs_headless_answer_names_the_supervisor_of_the_three_it_selected() {
+        use crate::supervision::DETACHED_DESCRIPTION;
+        use crate::supervision::domains::NO_DOMAIN_DESCRIPTION;
+
+        let mechanisms = ["launchd", "detached", "nothing"];
+        for (supervisor, own, claims) in [
+            (
+                "launchd, one bootstrapped job per session",
+                "launchd",
+                "does not establish that a process of the same account cannot still ask launchd \
+                 for the graphical domain",
+            ),
+            (
+                DETACHED_DESCRIPTION,
+                "detached",
+                "keeps this daemon's launch context",
+            ),
+            (NO_DOMAIN_DESCRIPTION, "nothing", "starts no worker"),
+        ] {
+            let (persistence, mechanism, detail) = macos_headless_words(supervisor);
+            assert_eq!(persistence, LogoutPersistence::NotEstablished, "{own}");
+            for other in mechanisms {
+                assert_eq!(
+                    mechanism.contains(other),
+                    other == own,
+                    "{own}: {mechanism}"
+                );
+            }
+            assert!(detail.contains(claims), "{own}: {detail}");
+            // A daemon that held a detached process did not look for a domain, and one whose
+            // question went unanswered did not find that there was none.
+            assert!(!detail.contains("found no"), "{own}: {detail}");
+        }
     }
 
     #[test]

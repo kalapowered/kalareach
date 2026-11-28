@@ -53,6 +53,10 @@ struct Reports {
     doctor: (String, String),
     /// The two profiles as `environment.capabilities` lists them.
     capabilities: Vec<ProfilePersistence>,
+    /// The `host.doctor` check about whether this daemon can start a worker: its status, what it
+    /// found and what it says to do. Read by the case of a Mac daemon that started no worker.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    supervisor: (kr_protocol::hostinfo::DoctorStatus, String, Option<String>),
 }
 
 /// Starts a daemon that selected `supervisor`, and reads both of its reports at its own socket.
@@ -111,6 +115,18 @@ async fn reports_of(supervisor: Box<dyn WorkerSupervisor>) -> Reports {
             .detail()
             .to_owned()
     };
+    let supervisor = doctor
+        .checks
+        .iter()
+        .find(|check| check.id() == "supervisor")
+        .map(|check| {
+            (
+                check.status,
+                check.detail().to_owned(),
+                check.remedy().map(str::to_owned),
+            )
+        })
+        .expect("host.doctor has a supervisor check");
     let doctor = (
         detail("logout-desktop_bound"),
         detail("logout-headless_user"),
@@ -131,7 +147,50 @@ async fn reports_of(supervisor: Box<dyn WorkerSupervisor>) -> Reports {
     Reports {
         doctor,
         capabilities: capabilities.persistence,
+        supervisor,
     }
+}
+
+/// KR-REQ-03.24: a Mac daemon for which launchd confirmed no domain reports that it starts no
+/// worker, in both reports and in the doctor's `supervisor` check, which fails and names the
+/// command; and what it says is about that supervisor and neither launchd's job nor a detached
+/// process.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_that_found_no_domain_reports_that_it_starts_no_worker() {
+    use kr_controller::supervision::{
+        NO_DOMAIN_DESCRIPTION, NO_DOMAIN_REMEDY, NO_DOMAIN_UNANSWERED, NoLaunchdDomain,
+    };
+    use kr_protocol::hostinfo::DoctorStatus;
+
+    let reports = reports_of(Box::new(NoLaunchdDomain::new(NO_DOMAIN_UNANSWERED))).await;
+
+    let (status, found, remedy) = &reports.supervisor;
+    assert_eq!(*status, DoctorStatus::Failed, "{found}");
+    assert_eq!(found, NO_DOMAIN_UNANSWERED);
+    assert_eq!(remedy.as_deref(), Some(NO_DOMAIN_REMEDY));
+
+    let (bound, headless) = &reports.doctor;
+    assert!(
+        bound.contains(NO_DOMAIN_DESCRIPTION),
+        "host.doctor names the daemon's supervisor for a desktop-bound session: {bound}"
+    );
+    assert!(
+        headless.contains("starts no worker") && !headless.contains("launchd, a per-user job"),
+        "host.doctor's headless answer is about the daemon's supervisor: {headless}"
+    );
+
+    let [bound, headless] = &reports.capabilities[..] else {
+        panic!("both profiles are reported: {}", reports.capabilities.len());
+    };
+    assert_eq!(bound.mechanism().as_str(), NO_DOMAIN_DESCRIPTION);
+    assert!(
+        headless.mechanism().as_str().contains("nothing")
+            && !headless.mechanism().as_str().contains("detached")
+            && !headless.mechanism().as_str().contains("launchd"),
+        "environment.capabilities' headless answer is about the daemon's supervisor: {}",
+        headless.mechanism()
+    );
 }
 
 /// KR-REQ-03.24: a daemon that selected a detached process reports that for a headless worker in

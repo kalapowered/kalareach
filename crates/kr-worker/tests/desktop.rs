@@ -2036,12 +2036,14 @@ fn per_user_startup_names_the_platform_service_mechanism_and_reports_what_a_logo
             persistence.detail()
         );
     }
-    // The report is about the mechanism this host selected, and neither names the other. A Mac has
-    // launchd whichever its daemon chose, so both answers leave what a logout does to a headless
-    // worker not established.
+    // The report is about the mechanism this host selected, and none names another: launchd, the
+    // refusing supervisor of a daemon for which launchd confirmed no domain, or the detached
+    // process of a build made for tests. A Mac has launchd whichever its daemon chose, so every
+    // answer leaves what a logout does to a headless worker not established.
     #[cfg(target_os = "macos")]
     {
         let detached = described == kr_controller::supervision::DETACHED_DESCRIPTION;
+        let none = described == kr_controller::supervision::NO_DOMAIN_DESCRIPTION;
         assert_eq!(
             persistence.mechanism().as_str().contains("detached"),
             detached,
@@ -2049,8 +2051,14 @@ fn per_user_startup_names_the_platform_service_mechanism_and_reports_what_a_logo
             persistence.mechanism()
         );
         assert_eq!(
+            persistence.mechanism().as_str().contains("nothing"),
+            none,
+            "{}",
+            persistence.mechanism()
+        );
+        assert_eq!(
             persistence.mechanism().as_str().contains("launchd"),
-            !detached,
+            !detached && !none,
             "{}",
             persistence.mechanism()
         );

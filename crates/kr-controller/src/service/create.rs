@@ -931,10 +931,12 @@ impl Controller {
             state_directory: self.paths.state_root().to_path_buf(),
             jobs_directory: self.paths.jobs_dir(),
             working_directory,
-            // The desktop the worker is started in. Two platforms place a per-user job in the
-            // login session that started it and need nothing here; Linux publishes the session's
-            // display, compositor and message bus into the user manager, and that is what was
-            // collected above.
+            // The desktop the worker is started in. macOS places a per-user job in the domain its
+            // profile names (the graphical login for a desktop-bound worker, the background domain
+            // for a headless one) and Windows in the logon session of the user the task logs on
+            // as, so neither needs anything here; Linux publishes the session's display,
+            // compositor and message bus into the user manager, and that is what was collected
+            // above.
             desktop_environment,
             // Which login context the worker is started in at all, which its environment alone
             // does not decide.

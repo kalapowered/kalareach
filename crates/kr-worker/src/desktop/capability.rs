@@ -336,7 +336,22 @@ fn context_refusal(capability: &str, desktop: &DesktopContext) -> Option<Answer>
              the same account can open the interactive desktop by name, so nothing here \
              establishes that the desktop cannot be reached",
         ));
-        #[cfg(not(windows))]
+        // On a Mac the state stays what it was: a headless worker is started in launchd's
+        // background domain, which holds no graphical login's session, and this host does not
+        // establish that a process of the same account cannot still ask launchd for the graphical
+        // domain. A test build that holds a detached process keeps its daemon's launch context
+        // instead, so the sentence names the shipped build.
+        #[cfg(target_os = "macos")]
+        return Some(Answer::refused(
+            CapabilityState::TemporarilyUnavailable,
+            CapabilityEvidenceSource::PlatformQuery,
+            "this execution context has no graphical login session's access, which is what the \
+             headless profile means: on a shipped build, a headless worker is started in \
+             launchd's background domain, which holds no graphical login's session, and this host \
+             does not establish that a process of the same account cannot still ask launchd for \
+             the graphical domain",
+        ));
+        #[cfg(not(any(windows, target_os = "macos")))]
         return Some(Answer::refused(
             CapabilityState::TemporarilyUnavailable,
             CapabilityEvidenceSource::PlatformQuery,
@@ -1492,6 +1507,43 @@ mod tests {
                 record.state
             );
             assert!(record.disabled_reason.is_present());
+        }
+    }
+
+    /// KR-REQ-03.24: on a Mac a headless record keeps its state, and its reason says where a
+    /// shipped build starts the worker and what this host does not establish about a process of
+    /// the same account, as the Windows record does for its own desktop.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_headless_record_on_a_mac_says_what_the_background_domain_does_not_establish() {
+        let report = report(environment(), None, headless(), CapabilityRevision::new(3));
+        let hedged: Vec<_> = report
+            .records
+            .iter()
+            .filter_map(|record| record.disabled_reason.as_ref())
+            .filter(|reason| reason.as_str().contains("headless profile"))
+            .collect();
+        assert!(!hedged.is_empty(), "a headless record names its profile");
+        for reason in hedged {
+            let reason = reason.as_str();
+            assert!(
+                reason.contains("on a shipped build, a headless worker is started in launchd's background domain"),
+                "{reason}"
+            );
+            assert!(
+                reason.contains(
+                    "does not establish that a process of the same account cannot still ask launchd for the graphical domain"
+                ),
+                "{reason}"
+            );
+        }
+        for record in &report.records {
+            assert_eq!(
+                record.state,
+                CapabilityState::TemporarilyUnavailable,
+                "{}: the state stays what it was",
+                record.capability
+            );
         }
     }
 
