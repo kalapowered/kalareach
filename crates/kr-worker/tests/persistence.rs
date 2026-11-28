@@ -985,6 +985,112 @@ fn an_identity_with_two_accepted_events_reads_each_row_through_the_newest_one_be
     std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
 }
 
+/// Opens a journal that a build of schema version 3 left, and so migrates it: the tables that
+/// version did not have are dropped, the recorded version is set back to 3, and `Journal::open`
+/// runs the ladder from there. The outbox that the migration then creates is empty and counts from
+/// 1, while `receipt_events` keeps the sequence its earlier life allocated: with `allocated` above
+/// 0, an event is written at that sequence and removed, as a version-3 prune left the table, and
+/// the first event of the migrated journal takes the sequence after it.
+fn journal_migrated_from_three(name: &str, allocated: u64) -> (std::path::PathBuf, Journal) {
+    let path = journal_path(name);
+    drop(Journal::open(&path).expect("creates"));
+    {
+        let store = rusqlite::Connection::open(&path).expect("the same database");
+        store
+            .execute_batch(
+                "DROP TABLE outbox; DROP TABLE outbox_cursors; DROP TABLE journal_gaps;
+                 DROP TABLE privacy; DROP TABLE owned_processes;
+                 UPDATE schema_version SET version = 3;",
+            )
+            .expect("leaves the tables of version 3");
+        if allocated > 0 {
+            store
+                .execute(
+                    "INSERT INTO receipt_events
+                         (sequence, actor_id, action_id, revision, state, recorded_at_ms)
+                     VALUES (?1, 'local:0', randomblob(16), 1, 'accepted', 1000)",
+                    [i64::try_from(allocated).expect("a small sequence")],
+                )
+                .expect("allocates a sequence");
+            store
+                .execute("DELETE FROM receipt_events", [])
+                .expect("empties the table");
+        }
+    }
+    let journal = Journal::open(&path).expect("migrates");
+    assert_eq!(
+        Journal::recorded_schema_version(&path).expect("reads the version"),
+        kr_worker::journal::SCHEMA_VERSION,
+        "the ladder ran to the end"
+    );
+    (path, journal)
+}
+
+#[test]
+fn a_journal_migrated_with_no_event_sequence_ever_allocated_reads_every_row_as_aligned() {
+    // KR-REQ-24.20: a version-3 journal whose `receipt_events` never allocated a sequence is
+    // migrated into an outbox that counts from the same start, so each row's event lies at its own
+    // cursor and every row is proved.
+    let (path, mut journal) = journal_migrated_from_three("migrated-aligned", 0);
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    left_unknown(&mut journal, 1);
+    left_at_a_channel_end(&mut journal, 2);
+    assert_eq!(
+        count_of(
+            &store,
+            "SELECT COUNT(*) FROM outbox AS o JOIN receipt_events AS e ON e.sequence = o.cursor"
+        ),
+        6,
+        "each of the six rows has the event of its own transition at its cursor"
+    );
+    let (stated, records) = read_through(&journal);
+    assert!(stated.is_empty(), "nothing is missing: {stated:?}");
+    let read: Vec<(u64, u64, bool)> = records
+        .iter()
+        .map(|record| {
+            (
+                record.cursor.get(),
+                record.occurrence.get(),
+                record.channel_end,
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        vec![(3, 1, false), (6, 4, true)],
+        "both result rows are read, each with its own occurrence"
+    );
+    drop(store);
+    drop(journal);
+    std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+}
+
+#[test]
+fn a_journal_migrated_over_an_emptied_event_table_states_each_misaligned_row_as_missing() {
+    // KR-REQ-24.20: a version-3 prune emptied `receipt_events` and its sequence kept the mark, so
+    // the migrated journal's events lie ahead of the outbox's cursors. Where the event at a row's
+    // cursor is another transition's, even another action's `unknown`, the row is not joined to
+    // it: each result row is a range in `missing`, never a record read through the wrong receipt.
+    for allocated in [1_u64, 2, 3, 5] {
+        let (path, mut journal) =
+            journal_migrated_from_three(&format!("migrated-ahead-{allocated}"), allocated);
+        left_unknown(&mut journal, 1);
+        left_unknown(&mut journal, 2);
+        let (stated, records) = read_through(&journal);
+        assert!(
+            records.is_empty(),
+            "a mark of {allocated}: no row is read through an event that is not its own: {records:?}"
+        );
+        assert_eq!(
+            stated,
+            vec![(3, 4), (6, 7)],
+            "a mark of {allocated}: each `unknown` row is stated as missing"
+        );
+        drop(journal);
+        std::fs::remove_dir_all(path.parent().expect("a parent")).ok();
+    }
+}
+
 /// Writes `count` rows that tell of an `unknown` result and have no receipt, each beside an event
 /// of its own, so that the journal's two orders stay aligned for the rows that follow.
 fn unreadable_rows(store: &rusqlite::Connection, count: u32) {
