@@ -44,7 +44,7 @@
 //! | `listed` | `want-listed.txt` names a host (`1` or `2`) | `listed-<host>.txt`: the display numbers of the sessions that host lists to its own owner |
 //! | `received` | `want-received.txt` names a host and a session (`1:1`, `1:2`, `2:1`), or those and `line` | `received-<host>-<session>.txt`: how many prompts each of the three agents was sent, and the text the named one was last sent; with `line`, `screen-<host>-<session>.txt`: how many lines of each session's screen hold the typed line |
 //! | `chosen` | `want-chosen.txt` names a host | `chosen-<host>.txt`: how many connections of the phone each host is serving |
-//! | `uploaded` | `want-uploaded.txt` names the first host (`1`) | `uploaded-1.txt`: one line for each file the phone sent that host (`upload`: its name, size, the digest the host verified and the one the phone declared, media type, state and the session it was begun for) and one for each file the host's drafts of the phone hold (`draft`: the session the draft is for, the draft's state, the file's name and the binding's state), each read from the host's own transfer journal; the leg's script compares them with the file it made |
+//! | `uploaded` | `want-uploaded.txt` names the first host (`1`) | `uploaded-1.txt`: one line for each file the phone sent that host (`upload`: its name, size, the digest the host verified and the one the phone declared, media type, state, the session it belongs to and, last, its transfer identifier as `id=`) and one for each file the host's drafts of the phone hold (`draft`: the session the draft is for, the draft's state, the file's name, the binding's state and, last, the identifier of the upload it holds as `id=`), each read from the host's own transfer journal; the leg's script compares them with the file it made and finds a file's draft by that identifier |
 //!
 //! `KR_HARNESS_PEER` is the name the phone reaches this machine by: `127.0.0.1` for a simulator,
 //! which shares the machine's network, and `10.0.2.2` for an emulator. `KR_HARNESS_SERVICE_PEER` is
@@ -848,8 +848,8 @@ impl Run {
         let mut uploads = journal
             .prepare(
                 "SELECT original_file_name, declared_byte_len, content_digest, declared_digest, \
-                 declared_media_type, state, session_id FROM uploads WHERE actor_id = ?1 \
-                 ORDER BY created_at_ms",
+                 declared_media_type, state, session_id, transfer_id FROM uploads \
+                 WHERE actor_id = ?1 ORDER BY created_at_ms",
             )
             .expect("the uploads are read");
         let rows = uploads
@@ -862,22 +862,24 @@ impl Run {
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, Option<Vec<u8>>>(6)?,
+                    row.get::<_, Vec<u8>>(7)?,
                 ))
             })
             .expect("the uploads are listed");
         for row in rows {
-            let (name, bytes, verified, declared, media, state, session) = row.expect("a row");
+            let (name, bytes, verified, declared, media, state, session, id) = row.expect("a row");
             text.push_str(&format!(
-                "upload name={name} bytes={bytes} verified={} declared={} media={media} state={state} session={}\n",
+                "upload name={name} bytes={bytes} verified={} declared={} media={media} state={state} session={} id={}\n",
                 verified.as_deref().map_or_else(|| "none".to_owned(), &hex),
                 hex(&declared),
                 number_of(session),
+                hex(&id),
             ));
         }
         let mut drafts = journal
             .prepare(
                 "SELECT drafts.session_id, drafts.state, uploads.original_file_name, \
-                 draft_attachments.state FROM drafts \
+                 draft_attachments.state, uploads.transfer_id FROM drafts \
                  JOIN draft_attachments ON draft_attachments.draft_id = drafts.draft_id \
                  JOIN uploads ON uploads.transfer_id = draft_attachments.transfer_id \
                  WHERE drafts.actor_id = ?1 ORDER BY draft_attachments.bound_at_ms",
@@ -890,14 +892,16 @@ impl Run {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
                 ))
             })
             .expect("the drafts are listed");
         for row in rows {
-            let (session, draft_state, name, binding) = row.expect("a row");
+            let (session, draft_state, name, binding, id) = row.expect("a row");
             text.push_str(&format!(
-                "draft session={} state={draft_state} name={name} binding={binding}\n",
+                "draft session={} state={draft_state} name={name} binding={binding} id={}\n",
                 number_of(session),
+                hex(&id),
             ));
         }
         self.say("uploaded-1.txt", &text);

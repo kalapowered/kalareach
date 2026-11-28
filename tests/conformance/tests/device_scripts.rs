@@ -1593,3 +1593,494 @@ fn a_command_that_ended_and_left_something_holding_its_output_fails_the_case() {
         "{said}"
     );
 }
+
+// ---- The files leg's judge ----------------------------------------------------------------------
+//
+// The judge decides whether the phone's pick of a picture and a file passed, from what the driver
+// said and from what the host's own transfer journal holds (`uploaded-1.txt`). Each case writes the
+// records of a run into a folder, sources the judge as the script does and reads its verdict: the
+// code it returns and the checks it did not pass.
+
+const PICTURE_NAME: &str = "leg-test-picture.png";
+const FILE_NAME: &str = "leg-test-file.txt";
+const PICTURE_DIGEST: &str = "cf6715f5da7416758321288ec56a01d51c011f35561dc73e651339200537b48e";
+const FILE_DIGEST: &str = "18ea16aff029e8f71bba24a5f7145448561391bb7f57d2c5702d1bb7fc303fe4";
+const PICTURE_ID: &str = "0f0e0d0c0b0a09080706050403020100";
+const FILE_ID: &str = "1f1e1d1c1b1a19181716151413121110";
+/// What `scripts/lib/pairing-files.py` writes for the leg's own picture and file.
+const TEST_FILES: &str = "picture leg-test-picture.png 27817 cf6715f5da7416758321288ec56a01d51c011f35561dc73e651339200537b48e\n\
+                          file leg-test-file.txt 1720 18ea16aff029e8f71bba24a5f7145448561391bb7f57d2c5702d1bb7fc303fe4\n";
+
+/// The checks the judge names, as far as a case reads them.
+const VERIFIED_PICTURE: &str = "the host verified the picture whole";
+const VERIFIED_FILE: &str = "the host verified the file whole";
+const PICTURE_NAMED: &str = "the host holds the picture under the name the leg gave it";
+const PICTURE_PUBLISHED: &str =
+    "the upload of the picture is published and is recorded in the first host's session 2";
+const PICTURE_DRAFT: &str = "the draft of the first host's session 2 holds the picture";
+const PICTURE_DRAFT_STATES: &str =
+    "the draft that holds the picture is open and its binding is recorded";
+const FILE_NAMED: &str = "the host holds the file under the name the leg gave it";
+const FILE_PUBLISHED: &str =
+    "the upload of the file is published and is recorded in the first host's session 2";
+const FILE_DRAFT: &str = "the draft of the first host's session 2 holds the file";
+const FILE_DRAFT_STATES: &str = "the draft that holds the file is open and its binding is recorded";
+const FILE_NOT_RUN: &str =
+    "the file chosen in Files arrived whole in the first host's second session";
+const ONLY_THE_LEGS_UPLOADS: &str = "the host holds no upload of the phone but the leg's own";
+const NO_OTHER_SESSION: &str =
+    "no draft attachment of the phone in the host's record belongs to a draft in another session";
+const NO_RECORD: &str = "the host's transfer journal holds the phone's uploads";
+
+fn upload_line(
+    name: &str,
+    bytes: u64,
+    digest: &str,
+    media: &str,
+    session: &str,
+    id: &str,
+) -> String {
+    format!(
+        "upload name={name} bytes={bytes} verified={digest} declared={digest} media={media} state=published session={session} id={id}\n"
+    )
+}
+
+fn draft_line(session: &str, state: &str, name: &str, binding: &str, id: &str) -> String {
+    format!("draft session={session} state={state} name={name} binding={binding} id={id}\n")
+}
+
+fn picture_upload(session: &str) -> String {
+    upload_line(
+        PICTURE_NAME,
+        27817,
+        PICTURE_DIGEST,
+        "image/png",
+        session,
+        PICTURE_ID,
+    )
+}
+
+fn file_upload(session: &str) -> String {
+    upload_line(FILE_NAME, 1720, FILE_DIGEST, "text/plain", session, FILE_ID)
+}
+
+fn picture_draft(session: &str, state: &str, binding: &str) -> String {
+    draft_line(session, state, PICTURE_NAME, binding, PICTURE_ID)
+}
+
+fn file_draft(session: &str, state: &str, binding: &str) -> String {
+    draft_line(session, state, FILE_NAME, binding, FILE_ID)
+}
+
+/// The host's record of a run in which both files were sent and bound to a draft of the second session.
+fn whole_record() -> String {
+    [
+        picture_upload("2"),
+        file_upload("2"),
+        picture_draft("2", "open", "recorded"),
+        file_draft("2", "open", "recorded"),
+    ]
+    .concat()
+}
+
+/// The lines the driver of `platform` prints for a run in which every step ran. On the iOS Simulator the
+/// Files pick may be left out (`files_reached` false), and the driver then says why it did not run.
+fn driver_says(platform: &str, files_reached: bool) -> String {
+    let mut says = Vec::new();
+    if platform == "android" {
+        says.push("the library holds the leg's own picture and file and no other row that a picker lists (2 rows: leg-test-picture.png, leg-test-file.txt)");
+    }
+    says.extend([
+        "the phone is paired with the first host as an owner device",
+        "the phone opened the first host's second session",
+    ]);
+    if platform == "android" {
+        says.extend([
+            "the system's photo picker listed one picture, the leg's own",
+            "the page shows the picture as added to this draft (Added to this draft)",
+            "the system's file picker listed the leg's own picture and file and no other",
+            "the page shows the file as added to this draft (Added to this draft)",
+            "the host wrote what its transfer journal holds of the phone's two files",
+        ]);
+    } else {
+        says.extend([
+            "the phone chose the newest picture of the system's photo picker, the one the leg added last",
+            "the page shows the picture as added to this draft",
+        ]);
+        if files_reached {
+            says.extend([
+                "the system's file picker listed the leg's own file, and the phone chose it",
+                "the page shows the file as added to this draft",
+            ]);
+        }
+        says.push("the host wrote what its transfer journal holds of the phone's files");
+    }
+    let mut text: String = says
+        .iter()
+        .map(|each| format!("PAIRING {each}\n"))
+        .collect();
+    if platform == "ios" && !files_reached {
+        text.push_str(
+            "PAIRING-NOT-RUN the Files pick: the Files picker offers no Open once leg-test-file.txt is selected\n",
+        );
+    }
+    text
+}
+
+/// What the judge said of a run: the code it returned, and each check's name and verdict.
+struct Judged {
+    code: Option<i32>,
+    checks: Vec<(String, String)>,
+    output: String,
+}
+
+impl Judged {
+    /// The names of the checks that did not pass (a failure or a pick that did not run), in the judge's order.
+    fn not_passed(&self) -> Vec<&str> {
+        self.checks
+            .iter()
+            .filter(|(_, verdict)| verdict != "1")
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    fn verdict_of(&self, prefix: &str) -> Option<&str> {
+        self.checks
+            .iter()
+            .find(|(name, _)| name.starts_with(prefix))
+            .map(|(_, verdict)| verdict.as_str())
+    }
+
+    /// Fails unless the judge returned 1 and the checks that did not pass are exactly those that start with
+    /// `expected`, in order.
+    fn assert_fails_only(&self, expected: &[&str]) {
+        let not_passed = self.not_passed();
+        assert_eq!(self.code, Some(1), "{}", self.output);
+        assert_eq!(
+            not_passed.len(),
+            expected.len(),
+            "not passed: {not_passed:?}\n{}",
+            self.output
+        );
+        for (found, wanted) in not_passed.iter().zip(expected) {
+            assert!(
+                found.starts_with(wanted),
+                "{found:?} is not {wanted:?}\n{}",
+                self.output
+            );
+        }
+    }
+}
+
+/// Runs the files leg's judge, sourced from a copy of the tree as the script sources it, over the records of
+/// a run: `uploaded` is the host's record (none when the host wrote none), and `driver` what the driver said.
+fn judged(platform: &str, driver: &str, uploaded: Option<&str>) -> Judged {
+    let directory = TempDir::new().expect("a directory");
+    let root = directory.path();
+    let tree = root.join("tree");
+    copy_into(&tree, "scripts/lib/pairing-judge.sh");
+    let harness = root.join("harness");
+    fs::create_dir_all(harness.join("pick")).expect("a directory");
+    fs::write(harness.join("host-value.txt"), "123456\n").expect("a record");
+    fs::write(harness.join("paired.txt"), "1\n").expect("a record");
+    fs::write(harness.join("pick/test-files.txt"), TEST_FILES).expect("a record");
+    if let Some(text) = uploaded {
+        fs::write(harness.join("uploaded-1.txt"), text).expect("a record");
+    }
+    let said = root.join("driver.txt");
+    fs::write(&said, driver).expect("a record");
+    let mut command = Command::new("/bin/bash");
+    command
+        .args([
+            "-c",
+            // As the script defines them: `say` prints a line; the log search found nothing and read a log.
+            "set -uo pipefail\n\
+             say() { printf '== [pairing-device] %s\\n' \"$*\"; }\n\
+             logs_searched=1; logs_found=0; log_problem=''; logs_kept=''\n\
+             tree=$1; harness=$2; platform=$3\n\
+             . \"$tree/scripts/lib/pairing-judge.sh\"\n\
+             judge_files \"$4\"\n\
+             echo \"== judge returned $?\"",
+            "program",
+        ])
+        .arg(&tree)
+        .arg(&harness)
+        .arg(platform)
+        .arg(&said)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin");
+    let output = to_its_end(command, SCRIPT_ENDS_WITHIN);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    let code = text
+        .lines()
+        .find_map(|line| line.strip_prefix("== judge returned "))
+        .and_then(|code| code.parse().ok());
+    let checks = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("== [pairing-device] check="))
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(" ok=")?;
+            let verdict = rest.split(' ').next()?;
+            Some((name.to_owned(), verdict.to_owned()))
+        })
+        .collect();
+    Judged {
+        code,
+        checks,
+        output: text,
+    }
+}
+
+/// The record the maker writes is the one the cases read the host's record against, and a run that did
+/// every step passes on each system.
+#[test]
+fn the_files_leg_passes_a_run_whose_records_all_hold() {
+    let made = TempDir::new().expect("a directory");
+    let output = Command::new("python3")
+        .args(["-I"])
+        .arg(repository().join("scripts/lib/pairing-files.py"))
+        .arg(made.path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("the maker runs");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(made.path().join("test-files.txt")).expect("the record"),
+        TEST_FILES
+    );
+    for platform in ["android", "ios"] {
+        let judged = judged(
+            platform,
+            &driver_says(platform, true),
+            Some(&whole_record()),
+        );
+        assert_eq!(judged.code, Some(0), "{platform}: {}", judged.output);
+        assert_eq!(judged.not_passed(), Vec::<&str>::new(), "{platform}");
+        assert!(judged.checks.len() >= 15, "{platform}: {}", judged.output);
+    }
+}
+
+/// A pick the driver could not make is said so with its reason, and it is not a pass: the leg returns a
+/// failing code, with the Files pick's line kept as `not-run`.
+#[test]
+fn the_files_leg_does_not_pass_when_the_files_pick_did_not_run() {
+    let record = [picture_upload("2"), picture_draft("2", "open", "recorded")].concat();
+    let judged = judged("ios", &driver_says("ios", false), Some(&record));
+    assert_eq!(
+        judged.verdict_of(FILE_NOT_RUN),
+        Some("not-run"),
+        "{}",
+        judged.output
+    );
+    judged.assert_fails_only(&[FILE_NOT_RUN]);
+}
+
+/// The host's record is the evidence: none, or one that holds neither file, fails the leg by the checks that
+/// read it, however much the phone said it did.
+#[test]
+fn the_files_leg_fails_when_the_hosts_record_is_missing_or_empty() {
+    let driver = driver_says("android", true);
+    let missing = judged("android", &driver, None);
+    missing.assert_fails_only(&[NO_RECORD]);
+
+    let empty = judged("android", &driver, Some(""));
+    empty.assert_fails_only(&[
+        VERIFIED_PICTURE,
+        PICTURE_PUBLISHED,
+        PICTURE_DRAFT,
+        PICTURE_DRAFT_STATES,
+        VERIFIED_FILE,
+        FILE_NAMED,
+        FILE_PUBLISHED,
+        FILE_DRAFT,
+        FILE_DRAFT_STATES,
+        ONLY_THE_LEGS_UPLOADS,
+    ]);
+}
+
+/// A file whose size or digest is not the leg's own was not the file the leg made, whatever its name says.
+#[test]
+fn the_files_leg_fails_a_file_whose_size_or_digest_is_not_the_legs_own() {
+    let driver = driver_says("android", true);
+    let wrong_size = [
+        upload_line(
+            PICTURE_NAME,
+            27816,
+            PICTURE_DIGEST,
+            "image/png",
+            "2",
+            PICTURE_ID,
+        ),
+        file_upload("2"),
+        picture_draft("2", "open", "recorded"),
+        file_draft("2", "open", "recorded"),
+    ]
+    .concat();
+    judged("android", &driver, Some(&wrong_size)).assert_fails_only(&[VERIFIED_PICTURE]);
+
+    // A digest the host verified that is another's: no upload of the picture is found, so the checks that
+    // follow it by its upload fail with it.
+    let other = "0".repeat(64);
+    let wrong_digest = [
+        upload_line(PICTURE_NAME, 27817, &other, "image/png", "2", PICTURE_ID),
+        file_upload("2"),
+        picture_draft("2", "open", "recorded"),
+        file_draft("2", "open", "recorded"),
+    ]
+    .concat();
+    judged("android", &driver, Some(&wrong_digest)).assert_fails_only(&[
+        VERIFIED_PICTURE,
+        PICTURE_PUBLISHED,
+        PICTURE_DRAFT,
+        PICTURE_DRAFT_STATES,
+    ]);
+
+    // The digest the host verified and the one the phone declared must both be the leg's own.
+    let declared_differs = whole_record().replacen(
+        &format!("declared={PICTURE_DIGEST}"),
+        &format!("declared={other}"),
+        1,
+    );
+    judged("android", &driver, Some(&declared_differs)).assert_fails_only(&[VERIFIED_PICTURE]);
+}
+
+/// An upload that is in another session, or a draft that is, is not the leg's own: the first host's second
+/// session is where the phone was.
+#[test]
+fn the_files_leg_fails_an_upload_or_a_draft_in_the_wrong_session() {
+    let driver = driver_says("android", true);
+    let upload_elsewhere = [
+        picture_upload("1"),
+        file_upload("2"),
+        picture_draft("2", "open", "recorded"),
+        file_draft("2", "open", "recorded"),
+    ]
+    .concat();
+    judged("android", &driver, Some(&upload_elsewhere)).assert_fails_only(&[PICTURE_PUBLISHED]);
+
+    let draft_elsewhere = [
+        picture_upload("2"),
+        file_upload("2"),
+        picture_draft("1", "open", "recorded"),
+        file_draft("2", "open", "recorded"),
+    ]
+    .concat();
+    judged("android", &driver, Some(&draft_elsewhere))
+        .assert_fails_only(&[PICTURE_DRAFT, NO_OTHER_SESSION]);
+
+    // A session the host's open list does not hold is written as none, which is no session of the leg's.
+    let unlisted = [
+        picture_upload("none"),
+        file_upload("2"),
+        picture_draft("2", "open", "recorded"),
+        file_draft("2", "open", "recorded"),
+    ]
+    .concat();
+    judged("android", &driver, Some(&unlisted)).assert_fails_only(&[PICTURE_PUBLISHED]);
+}
+
+/// A draft is the leg's own only when it is open and its binding is recorded. The leg sends no prompt, so no
+/// worker has claimed a binding and no agent has been offered the file: a conflicted or orphaned draft, and a
+/// binding that is failed, unknown or being offered, is not what a pick leaves.
+#[test]
+fn the_files_leg_fails_a_draft_or_a_binding_in_any_state_but_open_and_recorded() {
+    for (draft_state, binding) in [
+        ("conflicted", "recorded"),
+        ("orphaned", "recorded"),
+        ("open", "failed"),
+        ("open", "unknown"),
+        ("open", "inserting"),
+        ("open", "accepted_by_agent"),
+    ] {
+        for platform in ["android", "ios"] {
+            let record = [
+                picture_upload("2"),
+                file_upload("2"),
+                picture_draft("2", draft_state, binding),
+                file_draft("2", "open", "recorded"),
+            ]
+            .concat();
+            let judged = judged(platform, &driver_says(platform, true), Some(&record));
+            assert_eq!(
+                judged.verdict_of(PICTURE_DRAFT_STATES),
+                Some("0"),
+                "{platform} {draft_state} {binding}: {}",
+                judged.output
+            );
+            judged.assert_fails_only(&[PICTURE_DRAFT_STATES]);
+        }
+    }
+    // The file's own draft is read the same way.
+    let record = [
+        picture_upload("2"),
+        file_upload("2"),
+        picture_draft("2", "open", "recorded"),
+        file_draft("2", "open", "failed"),
+    ]
+    .concat();
+    judged("ios", &driver_says("ios", true), Some(&record)).assert_fails_only(&[FILE_DRAFT_STATES]);
+}
+
+/// A draft holds the file it was made for: it is found by the upload's own identifier, so a draft that
+/// holds another upload of the same name does not stand for it.
+#[test]
+fn the_files_leg_finds_a_files_draft_by_the_uploads_identifier() {
+    let record = [
+        picture_upload("2"),
+        file_upload("2"),
+        draft_line(
+            "2",
+            "open",
+            PICTURE_NAME,
+            "recorded",
+            "ffffffffffffffffffffffffffffffff",
+        ),
+        file_draft("2", "open", "recorded"),
+    ]
+    .concat();
+    judged("android", &driver_says("android", true), Some(&record))
+        .assert_fails_only(&[PICTURE_DRAFT, PICTURE_DRAFT_STATES]);
+}
+
+/// The host holds the leg's two uploads and no other of the phone.
+#[test]
+fn the_files_leg_fails_an_upload_of_the_phone_that_is_not_the_legs() {
+    let extra = upload_line(
+        "another.txt",
+        10,
+        &"1".repeat(64),
+        "text/plain",
+        "2",
+        "2f2e2d2c2b2a29282726252423222120",
+    );
+    let record = [whole_record(), extra].concat();
+    let judged = judged("android", &driver_says("android", true), Some(&record));
+    judged.assert_fails_only(&[ONLY_THE_LEGS_UPLOADS]);
+    assert!(
+        judged.output.contains("3 uploads, expected 2"),
+        "{}",
+        judged.output
+    );
+}
+
+/// The iOS picker keeps a picture's own name, so the host's name for it is compared there. Android's photo
+/// picker names a picture by its media id, so on Android the name is shown and not compared.
+#[test]
+fn the_files_leg_compares_a_pictures_name_on_ios_and_not_on_android() {
+    let renamed = whole_record().replacen(
+        &format!("upload name={PICTURE_NAME}"),
+        "upload name=29.png",
+        1,
+    );
+    judged("ios", &driver_says("ios", true), Some(&renamed)).assert_fails_only(&[PICTURE_NAMED]);
+    let android = judged("android", &driver_says("android", true), Some(&renamed));
+    assert_eq!(android.code, Some(0), "{}", android.output);
+    assert_eq!(
+        android.verdict_of(PICTURE_NAMED),
+        None,
+        "{}",
+        android.output
+    );
+}
