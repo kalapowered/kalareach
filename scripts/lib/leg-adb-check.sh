@@ -57,6 +57,12 @@ same() {
 exists() { if [ -e "$1" ]; then echo 1; else echo 0; fi; }
 # The number of lines of a file, 0 when there is none.
 lines_of() { if [ -f "$1" ]; then wc -l <"$1" | tr -d ' '; else echo 0; fi; }
+# KR_LEG_ONLY, a comma list of H, H10, L1 and L2, limits a run in the namespace to those groups of cases (the
+# mutant runs use it to run only the group a row names); with it unset every group runs.
+ns_group() { # <group>: 0 when the group runs
+    if [ -z "${KR_LEG_ONLY:-}" ]; then return 0; fi
+    case ",$KR_LEG_ONLY," in *",$1,"*) return 0 ;; *) return 1 ;; esac
+}
 need_namespace() { # <case name>: 0 when the case may run
     if [ "$namespace" = 1 ]; then return 0; fi
     printf 'skip %s: it starts the launcher and signals, so it runs only with KR_LEG_NAMESPACE=1\n' "$1"
@@ -871,7 +877,7 @@ hold_cases() {
     hold_isolation
 }
 
-if need_namespace "H1 to H6, H8, H9 and H11 (the launcher's cases)"; then hold_cases; fi
+if need_namespace "H1 to H6, H8, H9 and H11 (the launcher's cases)"; then ns_group H && hold_cases; fi
 
 # ---- H10, L1 and L2: the call script's own start and end, run as the script has them ----
 # They start the launcher, a stand-in emulator and a stand-in server, and send TERM to the stand-ins, so
@@ -1283,9 +1289,9 @@ an emulator not confirmed and a holder that reports late: both ends run, status 
 LIST
 }
 if need_namespace "H10, L1 and L2 (the call script's start and end)"; then
-    h10_cases
-    l1_cases
-    l2_cases
+    ns_group H10 && h10_cases
+    ns_group L1 && l1_cases
+    ns_group L2 && l2_cases
 fi
 
 printf 'leg-adb-check: %s checks, %s failed, %s skipped\n' "$ran" "$failures" "$skipped"
