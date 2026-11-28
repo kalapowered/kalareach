@@ -60,7 +60,7 @@
 mod source_scan;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use source_scan::{Kind, ModDecl, Reading, Token, functions, parsed};
@@ -188,18 +188,19 @@ struct Root {
     package: PathBuf,
     /// The root file of the target.
     file: PathBuf,
+    /// The root file as the metadata writes it, before it is made canonical.
+    written: PathBuf,
     /// Whether the target is a build script, which is read as that one file.
     build_script: bool,
 }
 
 /// The kinds of target that are compiled into a program or a library of the product.
-const PRODUCT_KINDS: [&str; 8] = [
+const PRODUCT_KINDS: [&str; 7] = [
     "lib",
     "rlib",
     "dylib",
     "cdylib",
     "staticlib",
-    "proc-macro",
     "bin",
     "custom-build",
 ];
@@ -265,16 +266,22 @@ fn roots_from(
             if kinds.iter().any(|kind| TEST_KINDS.contains(kind)) {
                 continue;
             }
+            if kinds.contains(&"proc-macro") {
+                return Err(format!(
+                    "the member {id} has a procedural-macro target, whose output the scan does not read"
+                ));
+            }
             if kinds.is_empty() || !kinds.iter().all(|kind| PRODUCT_KINDS.contains(kind)) {
                 return Err(format!(
                     "a target of {id} has a kind that the scan does not know: {kinds:?}"
                 ));
             }
-            let file = canonical(Path::new(
+            let written = PathBuf::from(
                 target["src_path"]
                     .as_str()
                     .ok_or_else(|| format!("a target of {id} has no `src_path`"))?,
-            ))?;
+            );
+            let file = canonical(&written)?;
             let build_script = kinds == ["custom-build"];
             if !build_script && file.parent() == Some(directory.as_path()) {
                 return Err(format!(
@@ -285,6 +292,7 @@ fn roots_from(
             found.push(Root {
                 package: directory.clone(),
                 file,
+                written,
                 build_script,
             });
         }
@@ -306,6 +314,10 @@ struct Reach {
     scripts: Vec<PathBuf>,
     /// Every root file of the product's targets, build scripts among them, whatever its ending.
     roots: Vec<PathBuf>,
+    /// The root files as the metadata writes them (before they are made canonical), each once.
+    written: Vec<PathBuf>,
+    /// The directory of every member that has a product target.
+    members: Vec<PathBuf>,
 }
 
 fn reach_from(roots: &[Root]) -> Reach {
@@ -330,10 +342,18 @@ fn reach_from(roots: &[Root]) -> Reach {
     });
     scripts.sort();
     scripts.dedup();
+    let mut written: Vec<PathBuf> = roots.iter().map(|root| root.written.clone()).collect();
+    written.sort();
+    written.dedup();
+    let mut members: Vec<PathBuf> = roots.iter().map(|root| root.package.clone()).collect();
+    members.sort();
+    members.dedup();
     Reach {
         directories,
         scripts,
         roots: files,
+        written,
+        members,
     }
 }
 
@@ -371,6 +391,71 @@ fn metadata_of(root: &Path) -> Result<String, String> {
 fn canonicalised(path: &Path) -> Result<PathBuf, String> {
     path.canonicalize()
         .map_err(|error| format!("{} does not resolve: {error}", path.display()))
+}
+
+/// The first component of `written` that stands below the checkout `root` and is a symbolic link,
+/// or none. Each component is looked at with `symlink_metadata`, which does not follow a link, in
+/// the order of the text and BEFORE a later `..` is applied, so a link that a `..` would remove
+/// from a reduced path is found: the route `shared/hop/../entry.inc` passes through `shared/hop`
+/// when `hop` is a link, whatever `shared/entry.inc` is. A component that does not read counts as
+/// no link. `root` is canonical and `written` starts with it; a part of the route outside it is not
+/// looked at.
+fn linked(root: &Path, written: &Path) -> Option<PathBuf> {
+    let mut current = PathBuf::new();
+    for component in written.components() {
+        match component {
+            Component::ParentDir => {
+                current.pop();
+            }
+            Component::CurDir => {}
+            other => {
+                current.push(other.as_os_str());
+                let below = current.starts_with(root) && current != root;
+                if below
+                    && std::fs::symlink_metadata(&current)
+                        .is_ok_and(|found| found.file_type().is_symlink())
+                {
+                    return Some(current);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The message for a link that `linked` found on a route.
+fn link_on_route(found: &Path) -> String {
+    format!("a symbolic link on a source route: {}", found.display())
+}
+
+/// Every symbolic link inside `folder`, a member's directory, by path. A link is never followed
+/// (`DirEntry::file_type` reports the entry itself), and the folders of built output are not
+/// entered, by their names: a link under one of them is no source.
+fn links_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let entries = std::fs::read_dir(&next)
+            .map_err(|error| format!("the directory {} does not read: {error}", next.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!("an entry of {} does not read: {error}", next.display())
+            })?;
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("{} does not read: {error}", entry.path().display()))?;
+            if kind.is_symlink() {
+                found.push(entry.path());
+            } else if kind.is_dir()
+                && !["target", "node_modules", "dist", "dist-harness", ".git"]
+                    .contains(&entry.file_name().to_string_lossy().as_ref())
+            {
+                pending.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// What the scan reads of the workspace at `root`, a canonical path.
@@ -476,12 +561,28 @@ fn product_set(roots: &[PathBuf], files: &BTreeSet<PathBuf>, edges: &[Edge]) -> 
     product
 }
 
+/// What the scan read: each file with whether only a test build reads it, and the symbolic links
+/// that it found on a route to a file (the files are still read, so a comparison can go on and
+/// assert the links apart).
+struct Scan {
+    files: Vec<(PathBuf, bool)>,
+    links: Vec<String>,
+}
+
 /// Every file that the scan reads, each with whether only a test build reads it: each `.rs` file
 /// under the directories read whole, each root (whatever its ending), and each file that a module
 /// declaration of a read file names (whatever its ending, and wherever it stands). A plain module
 /// is looked up by the compiler's rule from the way its file was reached, a file reached by two
 /// routes that declares a plain module is an error, and so is a module that resolves to no file.
-fn scanned_files(reach: &Reach) -> Result<Vec<(PathBuf, bool)>, String> {
+/// Every route, as written, is checked for a symbolic link below the checkout `root` before it is
+/// made canonical, in every slice (a module that only another platform builds is read too): a
+/// root's `src_path`, a `path` attribute joined to its declaring file's folder, and the file of a
+/// plain module.
+fn scanned_files(root: &Path, reach: &Reach) -> Result<Scan, String> {
+    let mut links: Vec<String> = Vec::new();
+    for written in &reach.written {
+        links.extend(linked(root, written).map(|found| link_on_route(&found)));
+    }
     let mut pending: Vec<PathBuf> = Vec::new();
     for directory in &reach.directories {
         pending.extend(source_scan::rust_files(directory)?);
@@ -503,6 +604,9 @@ fn scanned_files(reach: &Reach) -> Result<Vec<(PathBuf, bool)>, String> {
             let directory = file.parent().ok_or("a source file has no directory")?;
             for declaration in modules_of(&file, &reading)? {
                 if let Some(relative) = &declaration.path {
+                    links.extend(
+                        linked(root, &directory.join(relative)).map(|found| link_on_route(&found)),
+                    );
                     let named = canonicalised(&directory.join(relative))?;
                     by_path.insert(named.clone());
                     edges.push(Edge {
@@ -530,7 +634,9 @@ fn scanned_files(reach: &Reach) -> Result<Vec<(PathBuf, bool)>, String> {
                 .iter()
                 .filter(|declaration| declaration.path.is_none())
             {
-                let named = canonicalised(&resolve(&file, &folder, declaration)?)?;
+                let found = resolve(&file, &folder, declaration)?;
+                links.extend(linked(root, &found).map(|found| link_on_route(&found)));
+                let named = canonicalised(&found)?;
                 edges.push(Edge {
                     from: file.clone(),
                     to: named.clone(),
@@ -577,13 +683,18 @@ fn scanned_files(reach: &Reach) -> Result<Vec<(PathBuf, bool)>, String> {
     }
     let files: BTreeSet<PathBuf> = readings.keys().cloned().collect();
     let product = product_set(&reach.roots, &files, &edges);
-    Ok(files
-        .into_iter()
-        .map(|file| {
-            let only = !product.contains(&file);
-            (file, only)
-        })
-        .collect())
+    links.sort();
+    links.dedup();
+    Ok(Scan {
+        files: files
+            .into_iter()
+            .map(|file| {
+                let only = !product.contains(&file);
+                (file, only)
+            })
+            .collect(),
+        links,
+    })
 }
 
 /// Every site in the product's source under `root`, a canonical path.
@@ -591,7 +702,9 @@ fn sites_of(root: &Path) -> BTreeMap<Site, Seen> {
     let root = &canonicalised(root).expect("the root resolves");
     let reach = reach_of(root).expect("the members are read");
     let mut found = BTreeMap::new();
-    for (path, test_only) in scanned_files(&reach).expect("the files are read") {
+    let scan = scanned_files(root, &reach).expect("the files are read");
+    assert!(scan.links.is_empty(), "{}", scan.links.join("\n"));
+    for (path, test_only) in scan.files {
         let file = path
             .strip_prefix(root)
             .expect("a file under the root")
@@ -888,7 +1001,21 @@ fn the_scan_reads_every_workspace_member_outside_tests() {
             "{script} is read: {scripts:?}"
         );
     }
-    let files = scanned_files(&reach).expect("the files are read");
+    let scan = scanned_files(&root, &reach).expect("the files are read");
+    assert!(scan.links.is_empty(), "{}", scan.links.join("\n"));
+    let files = scan.files;
+    let inside: Vec<String> = reach
+        .members
+        .iter()
+        .flat_map(|member| links_in(member).expect("a member's folder reads"))
+        .map(|found| {
+            format!(
+                "a symbolic link inside a member's folder: {}",
+                found.display()
+            )
+        })
+        .collect();
+    assert!(inside.is_empty(), "{}", inside.join("\n"));
     let scanned: BTreeSet<String> = files.iter().map(|(path, _)| relative(path)).collect();
     let walked: BTreeSet<String> = walked_sources(&root).iter().map(relative).collect();
     let missing: Vec<&String> = walked.difference(&scanned).collect();
@@ -1016,6 +1143,13 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
                 PathBuf::from("/r/crates/a/src/lib.rs"),
                 PathBuf::from("/r/crates/a/tools/t.rs"),
             ],
+            written: vec![
+                PathBuf::from("/r/crates/a/build.rs"),
+                PathBuf::from("/r/crates/a/src/bin/x.rs"),
+                PathBuf::from("/r/crates/a/src/lib.rs"),
+                PathBuf::from("/r/crates/a/tools/t.rs"),
+            ],
+            members: vec![PathBuf::from("/r/crates/a")],
         }
     );
     let refused = |members: &str, packages: &str| {
@@ -1032,6 +1166,22 @@ fn each_form_of_the_metadata_and_the_module_declarations_is_read_on_a_sample() {
         .contains("a kind that the scan does not know")
     );
     assert!(refused("\"a\"", &lib(&format!("{a}/lib.rs"))).contains("sits in the directory"));
+    // A member's procedural macro is refused by the kind of its target, since its output is no file
+    // that the scan reads; the same target in a member under `tests` is left out like the rest.
+    let macros = |directory: &str| {
+        package(
+            if directory == a { "a" } else { "t" },
+            directory,
+            &target("\"proc-macro\"", &format!("{directory}/src/lib.rs")),
+        )
+    };
+    assert!(refused("\"a\"", &macros(a)).contains("a procedural-macro target"));
+    let both = [lib(&format!("{a}/src/lib.rs")), macros("/r/tests/t")].join(",");
+    assert_eq!(
+        roots_from(&metadata("\"a\",\"t\"", &both), root, &same).map(|found| found.len()),
+        Ok(1),
+        "a procedural macro of a member under tests is skipped"
+    );
     assert!(
         refused(
             "\"t\"",
@@ -1204,14 +1354,21 @@ fn read_tree(
         directories: directories.iter().map(|name| folder.join(name)).collect(),
         scripts: Vec::new(),
         roots: roots.iter().map(|name| folder.join(name)).collect(),
+        written: roots.iter().map(|name| folder.join(name)).collect(),
+        members: Vec::new(),
     };
-    scanned_files(&reach).map(|read| {
-        read.into_iter()
+    scanned_files(&folder, &reach).and_then(|read| {
+        if let Some(link) = read.links.first() {
+            return Err(link.clone());
+        }
+        Ok(read
+            .files
+            .into_iter()
             .map(|(path, only)| {
                 let name = path.strip_prefix(&folder).expect("a file of the tree");
                 (name.to_string_lossy().into_owned(), only)
             })
-            .collect()
+            .collect())
     })
 }
 
@@ -1225,6 +1382,195 @@ fn class(
     read.as_ref()
         .map(|files| files.get(name).copied())
         .map_err(Clone::clone)
+}
+
+/// A tree of `files` and of symbolic links (a path from the tree and the text of the link's target),
+/// and what `scanned_files` makes of it for `written` (the roots as the metadata writes them), the
+/// canonical `roots` and the `directories` read whole, all by their path from the tree: the links
+/// that it reports on a route (the folder's own name left out) and the files that it read.
+#[cfg(unix)]
+fn route_links(
+    files: &[(&str, &str)],
+    links: &[(&str, &str)],
+    written: &[&str],
+    roots: &[&str],
+    directories: &[&str],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let (_scratch, folder) = tree(files);
+    for (name, target) in links {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        std::os::unix::fs::symlink(target, &path).expect("a link");
+    }
+    let reach = Reach {
+        directories: directories.iter().map(|name| folder.join(name)).collect(),
+        scripts: Vec::new(),
+        roots: roots.iter().map(|name| folder.join(name)).collect(),
+        written: written.iter().map(|name| folder.join(name)).collect(),
+        members: Vec::new(),
+    };
+    let shown = folder.display().to_string();
+    scanned_files(&folder, &reach).map(|scan| {
+        let read = scan
+            .files
+            .iter()
+            .map(|(path, _)| {
+                let name = path.strip_prefix(&folder).expect("a file of the tree");
+                name.to_string_lossy().into_owned()
+            })
+            .collect();
+        (
+            scan.links
+                .iter()
+                .map(|link| link.replace(&shown, ""))
+                .collect(),
+            read,
+        )
+    })
+}
+
+/// A symbolic link on a route to a file is reported by its route, in every slice: the scan goes on
+/// reading, so a comparison still gets its files, and the production scan fails on the report.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_on_a_source_route_is_reported_by_its_route() {
+    let on = |path: &str| vec![format!("a symbolic link on a source route: {path}")];
+    let reported = |files: &[(&str, &str)],
+                    links: &[(&str, &str)],
+                    written: &[&str],
+                    roots: &[&str],
+                    directories: &[&str]| {
+        route_links(files, links, written, roots, directories).map(|(found, _)| found)
+    };
+    // (a) A `path` route from a module that only macOS builds, out of every member's folder, to a
+    // file that is a link.
+    assert_eq!(
+        reported(
+            &[
+                (
+                    "src/lib.rs",
+                    "#[cfg(target_os = \"macos\")]\n#[path = \"../shared/alias/entry.inc\"]\nmod entry;\n"
+                ),
+                ("shared/real/entry.inc", ""),
+            ],
+            &[("shared/alias/entry.inc", "../real/entry.inc")],
+            &["src/lib.rs"],
+            &["src/lib.rs"],
+            &["src"],
+        ),
+        Ok(on("/shared/alias/entry.inc"))
+    );
+    // (b) A link as a prefix of a root's written path.
+    assert_eq!(
+        reported(
+            &[("real/lib.rs", "")],
+            &[("alias", "real")],
+            &["alias/lib.rs"],
+            &["real/lib.rs"],
+            &[],
+        ),
+        Ok(on("/alias"))
+    );
+    // (c) A route through a folder that the walk skips by its name, with a link inside it.
+    assert_eq!(
+        reported(
+            &[
+                (
+                    "src/lib.rs",
+                    "#[path = \"../target/x/entry.inc\"] mod entry;"
+                ),
+                ("real/entry.inc", ""),
+            ],
+            &[("target/x/entry.inc", "../../real/entry.inc")],
+            &["src/lib.rs"],
+            &["src/lib.rs"],
+            &["src"],
+        ),
+        Ok(on("/target/x/entry.inc"))
+    );
+    // (g) The file of a plain module, in the folder of a file that a `path` route names, is a link.
+    assert_eq!(
+        reported(
+            &[
+                ("src/lib.rs", "#[path = \"../shared/entry.inc\"] mod entry;"),
+                ("shared/entry.inc", "mod live;"),
+                ("real/live.rs", ""),
+            ],
+            &[("shared/live.rs", "../real/live.rs")],
+            &["src/lib.rs"],
+            &["src/lib.rs"],
+            &["src"],
+        ),
+        Ok(on("/shared/live.rs"))
+    );
+    // (h) The written route `shared/hop/../entry.inc`: reduced by hand it is the regular decoy
+    // `shared/entry.inc`, but the folder `hop` is a link, and the file system takes the route
+    // through `other/nested` and the link `other/entry.inc` to `real/entry.inc`.
+    assert_eq!(
+        reported(
+            &[
+                (
+                    "src/lib.rs",
+                    "#[path = \"../shared/hop/../entry.inc\"] mod entry;"
+                ),
+                ("other/nested/keep", ""),
+                ("real/entry.inc", ""),
+                ("shared/entry.inc", ""),
+            ],
+            &[
+                ("shared/hop", "../other/nested"),
+                ("other/entry.inc", "../real/entry.inc")
+            ],
+            &["src/lib.rs"],
+            &["src/lib.rs"],
+            &["src"],
+        ),
+        Ok(on("/shared/hop"))
+    );
+    // (f) No link, no report; and the files are read all the same when there is one.
+    assert_eq!(
+        route_links(
+            &[("src/lib.rs", "mod a;"), ("src/a.rs", "")],
+            &[],
+            &["src/lib.rs"],
+            &["src/lib.rs"],
+            &["src"],
+        ),
+        Ok((vec![], vec!["src/a.rs".to_owned(), "src/lib.rs".to_owned()]))
+    );
+    let (found, read) = route_links(
+        &[("real/lib.rs", "mod a;"), ("real/a.rs", "")],
+        &[("alias", "real")],
+        &["alias/lib.rs"],
+        &["real/lib.rs"],
+        &[],
+    )
+    .expect("a link is reported, not an error");
+    assert_eq!(found, on("/alias"));
+    assert_eq!(read, ["real/a.rs", "real/lib.rs"]);
+    // (d, e) The member walk reports a file link and a folder link (to a sibling folder, never an
+    // ancestor) inside a member's folder, and skips the folders of built output by their names.
+    let (_scratch, folder) = tree(&[
+        ("m/src/lib.rs", ""),
+        ("m/real/x.rs", ""),
+        ("m/target/y.rs", ""),
+    ]);
+    for (name, target) in [
+        ("m/src/file.rs", "lib.rs"),
+        ("m/sibling", "real"),
+        ("m/target/link", "../src"),
+    ] {
+        std::os::unix::fs::symlink(target, folder.join(name)).expect("a link");
+    }
+    let names: Vec<String> = links_in(&folder.join("m"))
+        .expect("the folder reads")
+        .iter()
+        .map(|path| {
+            let name = path.strip_prefix(&folder).expect("a path of the tree");
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    assert_eq!(names, ["m/sibling", "m/src/file.rs"]);
 }
 
 /// A plain module is looked up by the compiler's rule and in no other place: a root and a file that a
