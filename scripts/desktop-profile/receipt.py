@@ -23,12 +23,12 @@ def main(argv):
         print("NO RECEIPT: the list holds no sessions field")
         return 1
     found = [s for s in sessions if isinstance(s, dict) and s.get("session_id") == argv[1]]
-    pass
+    if len(found) != 1: print("NO RECEIPT: the session is not listed exactly once"); return 1  # guard:receipt-listed
     session = found[0]
-    pass
+    if session.get("worker_profile") != "desktop_bound": print("NO RECEIPT: the session is not desktop_bound"); return 1  # guard:receipt-bound
     desktop = session.get("desktop")
     desktop_id = desktop.get("desktop_session_id") if isinstance(desktop, dict) else None
-    pass
+    if not isinstance(desktop_id, str) or not desktop_id: print("NO RECEIPT: the session has no desktop session identifier"); return 1  # guard:receipt-desktop-id
     print("OK %s %s %s" % (argv[1], session.get("display_number"), desktop_id))
     return 0
 

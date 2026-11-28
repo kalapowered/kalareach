@@ -15,8 +15,8 @@ def main():
         return 1
     data = document.get("data") if isinstance(document, dict) else None
     windows = data.get("windows") if isinstance(data, dict) else None
-    pass
-    pass
+    if not isinstance(windows, list): print("NO WINDOW: the window list holds no windows field"); return 1  # guard:window-list-form
+    if not windows: print("NO WINDOW: the list is empty"); return 1  # guard:window-listed
     print("WINDOWS %d" % len(windows))
     return 0
 

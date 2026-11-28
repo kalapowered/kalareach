@@ -18,7 +18,7 @@ def main():
         print("PEEKABOO GRANT MISSING: the permissions report cannot be read")
         return 1
     missing = [name for name in REQUIRED if granted.get(name) is not True]
-    pass
+    if missing: print("PEEKABOO GRANT MISSING: " + ", ".join(missing)); return 1  # guard:peekaboo-grant-missing
     print("GRANTED")
     return 0
 
