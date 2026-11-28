@@ -21,7 +21,10 @@
 //! KILL, which does not, with a stand-in measurement that stops after it has recorded. A check that
 //! ends a run signals the process group of the script it started, by the script's own process
 //! number from its handle, so it runs where no other process of the machine is in reach: on the
-//! build host, in a process namespace of its own.
+//! build host, in a process namespace of its own. Every check starts the script with INT and HUP at
+//! their default dispositions, so that it does not depend on what the runner that runs it ignores:
+//! a runner can hand its steps those two signals as ignored, and bash cannot trap a signal that was
+//! ignored when it started.
 //!
 //! Unix only: the script is a Unix shell script.
 
@@ -99,8 +102,15 @@ fn script(temporary: &Path, evidence: Option<&Path>) -> Command {
     let bin = temporary.join("bin");
     std::fs::create_dir_all(&bin).expect("a directory for the stand-in");
     kr_ipc::testing::place_script(&bin.join("cargo"), CARGO);
-    let mut command = Command::new("/bin/bash");
+    // Perl puts INT and HUP back to their defaults and then takes bash's place, so the script keeps
+    // the process number and the process group of the child that the check holds.
+    let mut command = Command::new("/usr/bin/perl");
     command
+        .args([
+            "-e",
+            r#"$SIG{INT} = "DEFAULT"; $SIG{HUP} = "DEFAULT"; exec @ARGV"#,
+            "/bin/bash",
+        ])
         .arg(repository().join("scripts/performance.sh"))
         .env(
             "PATH",
