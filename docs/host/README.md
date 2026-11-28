@@ -253,8 +253,8 @@ the description the service publishes of itself and writes the eight settings a 
 origins of the authority feed, the mailbox and the relay lease service) as one validated revision
 of this document, at the level the sections then need; `kr host network --clear` takes them out. It
 leaves `network.bind_address`, `network.relay_trust_anchors`, `network.relay_only`,
-`network.local_discovery`, `network.mainline_dht` and `network.proxy_url` and every other section as
-they are, because those are the machine's own, and it does not replace a value the document holds
+`network.local_discovery`, `network.mainline_dht`, `network.proxy_url` and
+`network.platform_proxy` and every other section as they are, because those are the machine's own, and it does not replace a value the document holds
 without `--replace`. No relay or discovery address is compiled into the release, which pins only the
 managed service's origin and the key it signs its description with: a relay added to the service
 reaches a host when its person joins again with `--replace`, and the daemon never rewrites the
@@ -290,7 +290,8 @@ document. The fields below remain the whole contract for a document written by h
 | `network.local_discovery` | discovery of peers on the local network | `true` or `false` |
 | `network.mainline_dht` | the public Mainline DHT, which carries no KalaReach service guarantee | `true` or `false` |
 | `network.proxy_url` | the HTTP proxy this host's connections to services go through: the endpoint's relay connection, relay latency probe, captive-portal check and Pkarr servers, the rendezvous, delivery and webhooks, mail submission, the managed voice broker and account service, backups to the managed storage service, the authority feed, the mailbox service, the relay lease service, the model's files, and plugin repositories; the host's own name lookups do not use it, and absent everything goes directly | an absolute `http` or `https` origin, with no user information, no path and no trailing slash |
-| `voice.broker_origin` | the managed broker this host starts a device's voice session at, through the proxy `network.proxy_url` selects | an absolute `https` origin, or an `http` origin on `localhost`, `127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path and no port its scheme already implies; a plain-HTTP origin cannot be combined with `network.proxy_url`, because the proxy would carry the account token in clear text |
+| `network.platform_proxy` | whether this host follows the proxy this machine's own settings name when `network.proxy_url` names none: on macOS the network settings, on Windows the user's Internet settings; it governs the same routes as `network.proxy_url`, and this host reads no proxy setting on Linux, where a proxy is named in `network.proxy_url`; absent means `false` | `true` or `false` |
+| `voice.broker_origin` | the managed broker this host starts a device's voice session at, through the proxy `network.proxy_url` selects | an absolute `https` origin, or an `http` origin on `localhost`, `127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path and no port its scheme already implies; a plain-HTTP origin cannot be combined with `network.proxy_url` or with `network.platform_proxy` set to `true`, because the proxy would carry the account token in clear text |
 | `own_voice.provider` | the provider whose account this host's own voice calls run on, with the key its owner holds in the host's secret store, in place of the managed broker; a section of level 9, so a release that reads level 8 ignores it and builds the broker the document also names, and a document that names both a provider here and `voice.broker_origin` is refused by a release at level 9 | `openai_live`, or null or absent for no provider |
 | `storage.origin` | the managed storage service this host uploads its backups to | an `https` origin, or an `http` origin on a loopback address, in the spelling a gateway origin has, with no path and no trailing slash; the daemon refuses to start unless it is the managed account service |
 | `authority.origin` | the authority feed this host reads its remote revocations from, and where it reads its own mailbox, in which a remote owner announces a change to the feed; a section of level 2: a release that reads level 1 ignores it, and its host takes a device's revocation only from the owner at the machine | an `https` origin, or an `http` origin on a loopback address, in the spelling a gateway origin has, with no path and no trailing slash |
@@ -367,6 +368,19 @@ edit applies at the next start. A document that spells out what the section woul
 What only the start can find out, a trust anchor file that is missing or empty or a bind address
 somebody else holds, stops the start with the key named, rather than leaving a host that appears to
 run and cannot be reached.
+
+### The platform's proxy
+
+`network.platform_proxy` set to `true` makes this host follow, once, when it starts, the proxy that
+this machine's own settings name: the network settings on macOS and the Internet settings of the
+user the daemon runs as on Windows. `network.proxy_url` comes first: when the document names a
+proxy, the platform is not consulted. With the key absent or `false` the platform is not read for
+the route. No proxy environment variable is read in any case, and this host reads no proxy setting
+on Linux, where a proxy is named in `network.proxy_url`. The key is this machine's own choice: no
+invitation or host bundle carries it, and a change applies when the daemon starts again.
+
+A plain-HTTP `voice.broker_origin` is refused while the key is `true`, because the proxy this
+machine names would carry the account token in clear text.
 
 ### The proxy login
 

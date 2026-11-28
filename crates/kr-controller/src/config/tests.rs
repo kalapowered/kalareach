@@ -1662,6 +1662,7 @@ fn a_document_that_spells_out_a_default_it_left_unsaid_selects_nothing_new() {
     spelled.network.relay_only = Nullable::some(false);
     spelled.network.local_discovery = Nullable::some(false);
     spelled.network.mainline_dht = Nullable::some(false);
+    spelled.network.platform_proxy = Nullable::some(false);
     spelled.network.relay_urls = Nullable::some(Vec::new());
     spelled.network.relay_trust_anchors = Nullable::some(Vec::new());
     let check = network_check(&started, &read(&spelled), running);
@@ -1672,6 +1673,12 @@ fn a_document_that_spells_out_a_default_it_left_unsaid_selects_nothing_new() {
     let mut proxied = spelled.clone();
     proxied.network.proxy_url = Nullable::some("http://127.0.0.1:3128".to_owned());
     let check = network_check(&started, &read(&proxied), running);
+    assert_eq!(check.status, DoctorStatus::Warning, "{check:?}");
+
+    // So is following the platform's proxy: turning the key on changes what the next start does.
+    let mut following = spelled.clone();
+    following.network.platform_proxy = Nullable::some(true);
+    let check = network_check(&started, &read(&following), running);
     assert_eq!(check.status, DoctorStatus::Warning, "{check:?}");
 }
 

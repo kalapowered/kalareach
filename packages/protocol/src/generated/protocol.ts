@@ -14132,6 +14132,15 @@ export interface NetworkSelection {
    */
   pkarr_resolver_url?: string | null
   /**
+   * Whether this host follows the proxy this machine's own settings name when
+   * `network.proxy_url` names none: on macOS the network settings, on Windows the user's
+   * Internet settings. It governs the same routes as `network.proxy_url`. This host reads no
+   * proxy setting on Linux, where a proxy is named in `network.proxy_url`. Absent means
+   * false, and an absent key is not written. It is this machine's own choice: no invitation
+   * or host bundle carries it.
+   */
+  platform_proxy?: boolean | null
+  /**
    * The HTTP proxy this host's connections to services go through, as an absolute `http` or
    * `https` origin such as `http://proxy.example.com:3128`: the network endpoint's relay
    * connection, relay latency probe, captive-portal check (not sent while this host holds a
@@ -14396,7 +14405,8 @@ export interface VoiceSelection {
    * The broker's origin: an absolute `https` address, or an `http` one on `localhost`,
    * `127.0.0.1` or `[::1]`, of at most 128 bytes, in lower case, with no path, no trailing
    * slash and no port its scheme already implies. An `http` origin cannot be combined with
-   * `network.proxy_url`, because a proxy would carry the account token in clear text.
+   * `network.proxy_url` or with `network.platform_proxy` set to true, because a proxy would
+   * carry the account token in clear text.
    */
   broker_origin?: string | null
 }
