@@ -3843,7 +3843,13 @@ const LIST: &[Listed] = &[
     // script then appends to the directory that the caller named.
     lines(
         "scripts/performance.sh",
-        &[(r#"export KR_TEST_ARTIFACTS_DIR="$run_evidence""#, 1)],
+        &[
+            (
+                r#"run_root="$(unset KR_TEST_ARTIFACTS_DIR; kr_artifacts_dir && printf '%s' "$kr_artifacts")" || exit 1"#,
+                1,
+            ),
+            (r#"export KR_TEST_ARTIFACTS_DIR="$run_evidence""#, 1),
+        ],
     ),
     // A comment that says where the evidence directory is.
     lines(
