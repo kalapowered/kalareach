@@ -326,7 +326,10 @@ pub(crate) use platform::end_process;
 #[cfg(all(windows, feature = "testing"))]
 pub use platform::seams;
 #[cfg(windows)]
-pub use platform::{Child, Spec, StdinPipe, Stdio, available, start, start_within};
+pub use platform::{
+    Child, Outside, OutsideSpec, Spec, StdinPipe, Stdio, available, start, start_outside,
+    start_within,
+};
 
 /// The calls with no safe form, and the handles they own.
 #[cfg(windows)]
@@ -1593,6 +1596,231 @@ mod platform {
             overlapped_stdout,
             overlapped_stderr,
         })
+    }
+
+    /// What to start outside every job of the session, and where.
+    #[derive(Debug)]
+    pub struct OutsideSpec<'a> {
+        /// The program: an absolute path to an `.exe` or a `.com`.
+        pub program: &'a Path,
+        /// The arguments after the program's own name.
+        pub arguments: &'a [String],
+        /// The directory it starts in.
+        pub directory: &'a Path,
+        /// The whole environment the process starts with.
+        pub environment: &'a Environment,
+        /// The session's job, which must not hold the process: the kernel is asked before the
+        /// process runs, and a process the job holds is ended and never runs.
+        pub session: &'a SessionJob,
+    }
+
+    /// A program started outside the session's job: the process and the handle this host holds on
+    /// it. Dropping it lets go of the handle and does not end the program.
+    #[derive(Debug)]
+    pub struct Outside {
+        process: OwnedHandle,
+        id: u32,
+    }
+
+    impl Outside {
+        /// Returns the process's identifier.
+        #[must_use]
+        pub const fn id(&self) -> u32 {
+            self.id
+        }
+
+        /// Ends the program by the handle this host holds, for a caller that started it for a test
+        /// or has to take it back after a failure.
+        ///
+        /// # Errors
+        ///
+        /// Returns why the process could not be ended.
+        pub fn end(&self) -> std::io::Result<()> {
+            end_process(&self.process)
+        }
+
+        /// Returns the handle the process is held by, for as long as this value lives.
+        #[must_use]
+        pub fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+            self.process.as_raw_handle()
+        }
+    }
+
+    /// Starts a program in no job of this host's: the standard streams are the null device, the
+    /// only handles it inherits are those three, and it is created suspended.
+    ///
+    /// The kernel is asked whether the session's job holds the process. `before_it_runs` is then
+    /// called with the process, still suspended, and the program runs only if it returns `Ok`: a
+    /// caller that has to write a record before the program exists to anyone else does it there.
+    /// A process that is held by the job, or that `before_it_runs` refuses, is ended and never
+    /// runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns why nothing was started, as [`start`] does, and why `before_it_runs` refused.
+    pub fn start_outside<F>(spec: &OutsideSpec<'_>, before_it_runs: F) -> std::io::Result<Outside>
+    where
+        F: FnOnce(&Outside) -> Result<(), String>,
+    {
+        let patience = std::time::Duration::from_millis(u64::from(END_WAIT_MS));
+        refuse_program(spec.program).map_err(std::io::Error::other)?;
+        let mut line = command_line(spec.program, spec.arguments).map_err(std::io::Error::other)?;
+        let environment = spec.environment.block();
+        let program = wide(spec.program);
+        let directory = wide(spec.directory);
+
+        let given = [null_device(true)?, null_device(false)?, null_device(false)?];
+        let handles: Vec<HANDLE> = distinct(
+            &given
+                .iter()
+                .map(|handle| handle.as_raw_handle() as usize)
+                .collect::<Vec<_>>(),
+        )
+        .into_iter()
+        .map(|value| value as HANDLE)
+        .collect();
+
+        let mut bytes = 0_usize;
+        // SAFETY: the count is a local this thread owns, and a null list is what asks for the size;
+        // the call reports failure for it, which is the answer.
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut bytes) };
+        let mut list = vec![0_usize; bytes.div_ceil(std::mem::size_of::<usize>())];
+        let attributes: LPPROC_THREAD_ATTRIBUTE_LIST = list.as_mut_ptr().cast();
+        // SAFETY: the buffer is at least the size the call above asked for and outlives every use.
+        if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &raw mut bytes) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // No job list is given, so the process is placed in no job this host made. Only the handles
+        // named here are inherited.
+        // SAFETY: the list is initialised, the array outlives the creation, and the size is that
+        // array's own.
+        let listed = unsafe {
+            UpdateProcThreadAttribute(
+                attributes,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                std::mem::size_of_val(handles.as_slice()),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if listed == 0 {
+            let failure = std::io::Error::last_os_error();
+            // SAFETY: the list was initialised above and nothing else holds it.
+            unsafe { DeleteProcThreadAttributeList(attributes) };
+            return Err(failure);
+        }
+
+        // SAFETY: all zeroes is the documented starting state of a structure of integers, pointers
+        // and handles.
+        let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        startup.StartupInfo.cb = u32::try_from(std::mem::size_of::<STARTUPINFOEXW>()).unwrap_or(0);
+        startup.lpAttributeList = attributes;
+        startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = given[0].as_raw_handle().cast();
+        startup.StartupInfo.hStdOutput = given[1].as_raw_handle().cast();
+        startup.StartupInfo.hStdError = given[2].as_raw_handle().cast();
+        // SAFETY: all zeroes is a structure of integers that the call fills in.
+        let mut started: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+        let created = {
+            // Held for the call that creates the process and not a moment longer: while the ends
+            // are inheritable, no other start this worker makes may run.
+            let _inheriting = inheriting();
+            let made_inheritable = given.iter().try_for_each(|end| set_inheritable(end, true));
+            let outcome = made_inheritable.and_then(|()| {
+                // SAFETY: every pointer is to a local that outlives the call. The command line is
+                // mutable because the call may write into it. The handles inherited are the ones
+                // the list names and no others. A window is wanted, so the process is not created
+                // without one.
+                let spawned = unsafe {
+                    CreateProcessW(
+                        program.as_ptr(),
+                        line.as_mut_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        1,
+                        EXTENDED_STARTUPINFO_PRESENT
+                            | CREATE_UNICODE_ENVIRONMENT
+                            | CREATE_SUSPENDED,
+                        environment.as_ptr().cast::<std::ffi::c_void>().cast_mut(),
+                        directory.as_ptr(),
+                        std::ptr::from_mut(&mut startup).cast(),
+                        &raw mut started,
+                    )
+                };
+                if spawned == 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+            // Private again whatever happened: a handle left inheritable would reach every start
+            // that follows.
+            let cleared = given
+                .iter()
+                .map(|end| set_inheritable(end, false))
+                .collect::<Result<Vec<()>, _>>();
+            (outcome, cleared)
+        };
+        // SAFETY: the list was initialised above, the creation no longer needs it, and nothing else
+        // holds it.
+        unsafe { DeleteProcThreadAttributeList(attributes) };
+        let (outcome, cleared) = created;
+        outcome?;
+        // SAFETY: the call reported both handles, and each is this process's own with nothing else
+        // holding it.
+        let process = unsafe { OwnedHandle::from_raw_handle(started.hProcess.cast()) };
+        // SAFETY: as above.
+        let thread = unsafe { OwnedHandle::from_raw_handle(started.hThread.cast()) };
+        if let Err(failure) = cleared {
+            return Err(end_unstarted(
+                &process,
+                &format!("a stream end could not be made private again: {failure}"),
+                patience,
+            ));
+        }
+        drop(given);
+
+        // Suspended, so nothing has run yet. The kernel is asked whether the session's job holds
+        // it rather than the creation being taken at its word.
+        match spec.session.holds(&process) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(end_unstarted(
+                    &process,
+                    "the session's job holds it, so it would end with the session",
+                    patience,
+                ));
+            }
+            Err(failure) => {
+                return Err(end_unstarted(
+                    &process,
+                    &format!("the session's job would not say whether it holds it: {failure}"),
+                    patience,
+                ));
+            }
+        }
+        let outside = Outside {
+            process,
+            id: started.dwProcessId,
+        };
+        if let Err(refusal) = before_it_runs(&outside) {
+            return Err(end_unstarted(&outside.process, &refusal, patience));
+        }
+        // SAFETY: the thread is the one the call above created, suspended, and this handle is the
+        // only one for it.
+        if unsafe { ResumeThread(thread.as_raw_handle().cast()) } == u32::MAX {
+            let failure = std::io::Error::last_os_error();
+            return Err(end_unstarted(
+                &outside.process,
+                &format!("its thread would not resume: {failure}"),
+                patience,
+            ));
+        }
+        drop(thread);
+        Ok(outside)
     }
 
     /// The moment in which a process refuses to be ended and shows no sign of ending, which is

@@ -58,6 +58,7 @@ use kr_protocol::scalars::{AuthorisationKey, CanonicalSet, Nonce256, Nullable, U
 use kr_protocol::session::{
     ClosureReason, SessionCloseResult, SessionReadParams, SessionReadResult,
 };
+use kr_protocol::session_external::SessionExternalStartParams;
 use kr_protocol::worker::GenerationChallenge;
 use kr_protocol::worker_surface;
 use kr_transport::clock::{ContinuousClock, ContinuousInstant, SystemContinuousClock};
@@ -10297,6 +10298,15 @@ impl WorkerService {
                 let params: kr_protocol::session::SessionCloseParams = parse(&mutation.params)?;
                 Self::check_session(session, params.session_id)
             }
+            // A program that outlives the session is the person's to ask for at this machine. The
+            // kernel's reading of who is calling was taken before the dispatch, and a caller inside
+            // the session, or one the kernel would not place, is refused here, before anything is
+            // written.
+            Method::SessionExternalStart => {
+                let params: SessionExternalStartParams = parse(&mutation.params)?;
+                Self::check_session(session, params.session_id)?;
+                crate::external::admit_caller(state.binding.as_ref())
+            }
             Method::AttachmentConfigure => {
                 let params: AttachmentConfigureParams = parse(&mutation.params)?;
                 Self::check_attachment(&state.facts, params.attachment_id)?;
@@ -10604,6 +10614,14 @@ impl WorkerService {
                 // semantic attachment claiming geometry, a terminal attachment with no dimensions,
                 // and dimensions this host does not serve.
                 session.attachable(&params).map(|()| None)
+            }
+            // Whether this worker can hold a program outside the session's job where it runs, and
+            // whether what was asked is within the bounds.
+            Method::SessionExternalStart => {
+                let params: SessionExternalStartParams = parse(&mutation.params)?;
+                session.require_live()?;
+                crate::external::admit_request(&params, session.worker_profile())?;
+                Ok(None)
             }
             Method::AttachmentConfigure => {
                 let params: AttachmentConfigureParams = parse(&mutation.params)?;
@@ -12374,7 +12392,10 @@ impl WorkerService {
     const fn binds_its_caller(method: Method) -> bool {
         matches!(
             method,
-            Method::QuestionCreate | Method::QuestionCancelOwn | Method::AlertCreate
+            Method::QuestionCreate
+                | Method::QuestionCancelOwn
+                | Method::AlertCreate
+                | Method::SessionExternalStart
         )
     }
 
@@ -12702,6 +12723,11 @@ impl WorkerService {
                 // The gate is held until the acceptance has been written. The requester is often a
                 // command running inside the process group this closure is about to stop.
                 Ok((reply, AfterEffect::Close(gate)))
+            }
+            Method::SessionExternalStart => {
+                let params: SessionExternalStartParams = parse(params)?;
+                let started = crate::external::start(session, &params)?;
+                Ok((encode(&started)?, AfterEffect::None))
             }
             Method::AttachmentConfigure => {
                 let params: AttachmentConfigureParams = parse(params)?;
