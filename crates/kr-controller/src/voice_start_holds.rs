@@ -35,8 +35,15 @@ pub const OLDEST_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 ///
 /// The managed service refuses a longer request and fixes a call's end from the moment it first
 /// reads the request, so a call this host's start made ends within this many seconds of that
-/// reading. It is the managed service's limit: a path to a provider of the person's own would state
-/// its own limit and its own test beside this one.
+/// reading. It is the managed service's limit.
+///
+/// A start on the person's own key is held by these same figures, and they cover it. Its longest
+/// call is the same 1,800 seconds, and the whole of its start, from the row being written to the
+/// answer to the offer, is bounded at 30 seconds, inside the send limit and the exchange allowed
+/// below. The own-key registry also refuses every later own-key start for as long as an earlier
+/// call is not confirmed closed, with no time limit, so no start on the key is admitted at the
+/// hold's end while a call may still run. An own-key figure that grows past these needs its own
+/// limit and its own test beside this one.
 pub const VOICE_CALL_LIMIT_SECONDS: u64 = 1_800;
 
 /// How long a start may wait before its request is written, in milliseconds: the limit the broker
