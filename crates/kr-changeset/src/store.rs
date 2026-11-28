@@ -541,7 +541,7 @@ impl Store {
                 return Err(ChangeSetError::StoreUnavailable {
                     detail: format!(
                         "this change-set store was written at schema version {version} and this \
-                         build reads {SCHEMA_VERSION}"
+                         build reads {OLDEST_SCHEMA_VERSION} to {SCHEMA_VERSION}"
                     )
                     .into(),
                 });
@@ -3386,9 +3386,17 @@ mod tests {
             .expect("the fixture moves it forward");
         drop(connection);
         let failure = Store::open(&path, environment_id).expect_err("a later store is refused");
+        let said = failure.to_string();
         assert!(
-            failure.to_string().contains("schema version"),
-            "the refusal says why: {failure}"
+            said.contains(&format!("schema version {}", SCHEMA_VERSION + 1)),
+            "the refusal says why: {said}"
+        );
+        // The same range an earlier format's refusal names, so that the two refusals agree.
+        assert!(
+            said.contains(&format!(
+                "this build reads {OLDEST_SCHEMA_VERSION} to {SCHEMA_VERSION}"
+            )),
+            "the refusal names every version this build reads: {said}"
         );
     }
 
