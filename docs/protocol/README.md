@@ -18,8 +18,10 @@ Four pieces make it up:
   backup-manifest and storage methods are JSON documents that `crates/kr-client/src/services` builds
   and that the managed service reads; [the service credential](#the-service-credential) says how
   they are signed.
-- `packages/protocol` is the TypeScript package: the types generated from the schema, and a codec
-  that produces the same bytes.
+- `packages/protocol` is the TypeScript package: the types generated from the schema, a codec that
+  produces the same bytes, the JSON representation adapter, and hand-written builders of the exact
+  bytes that the relay, account, service-credential and push objects of a managed service sign or
+  digest.
 - `fixtures/` holds the vectors both languages are tested against.
 
 Rust is canonical. The JSON Schema comes from the Rust types, and the TypeScript types come from the
@@ -344,11 +346,13 @@ that block is a diagnostic rendering, and section 4's exactness rule is what thi
 An enum on the wire is externally tagged unless its schema names a tag member: a variant with fields
 is a single-entry map whose key names the variant, and a variant without fields is that name as a
 text string. Other enums are internally tagged: a map with a tag member beside the variant's fields.
-The tag member is `kind` (`QuestionAnswer`, `NodeOutput`, `DestinationSecret`), `state`
-(`SessionOpenResult`, `AccountState`, `PrivacyCompletion`, the catalogue, backup setup and bundle
-states), `read` (`BackupReadParams` and `BackupReadResult`), `operation` (`ChangeOperation` of the
-contact skill), `outcome` (`ReportedOutcome`, what an offer to an agent came to) or `type` (the
-rendezvous frames), and the schema of each type names it. A sender that writes `{"input": {...}}` where the schema says
+The tag member is `kind` (for example `QuestionAnswer`, `NodeOutput`, `DestinationSecret`), `state`
+(for example `SessionOpenResult`, `AccountState`, `PrivacyCompletion`, the catalogue, backup setup
+and bundle states), `read` (for example `BackupReadParams` and `BackupReadResult`), `operation`
+(`ChangeOperation` of the contact skill) or `outcome` (`ReportedOutcome`, what an offer to an agent
+came to), and the schema of each type names it; the lists give examples, not every type. The
+rendezvous frames use a `type` member too, but they are not in the schema, so only
+`crates/kr-protocol/src/rendezvous.rs` names it. A sender that writes `{"input": {...}}` where the schema says
 `{"kind": "input", ...}` is refused. The externally tagged form is kept for the rest because an
 internally tagged variant buffers its content, which hides unknown fields on a variant that carries
 none and changes the representation of the scalars inside it.
@@ -653,8 +657,9 @@ Each entry states:
 Reading the fields:
 
 - An empty `required_rights` list is not "no check". It means scoped read authority and nothing
-  more: a valid, unexpired, unrevoked grant covering the named environment and the named resource.
-  Only ten reads use it: `host.info`, `environment.list`, `environment.capabilities`,
+  more: for a paired device, a valid, unexpired, unrevoked grant covering the named environment and
+  the named resource. A local IPC caller holds no grant and is authorised by its operating-system
+  identity; `environment.inventory` is reachable over local IPC only. Only ten reads use it: `host.info`, `environment.list`, `environment.capabilities`,
   `host.doctor`, `environment.inventory`, `plugin.list`, `plugin.capabilities`, `transfer.streams`,
   `project.read` and `workspace.read`. It is not a universal prerequisite:
   pairing presents a transcript proof, a service method presents a service credential, and a
@@ -1187,7 +1192,8 @@ be sent, so the host can record the suppression locally and keep the pending dec
 ## Fixtures
 
 `fixtures/cbor/`, `fixtures/protocol/`, `fixtures/relay/`, `fixtures/accounts/`, `fixtures/service/`,
-`fixtures/push/` and `fixtures/metrics/` hold the vectors both languages run against. The Rust tests
+`fixtures/push/`, `fixtures/metrics/` and `fixtures/shell-launch/` hold the vectors both languages
+run against. The Rust tests
 read them from `crates/*/tests/`, and the vitest suites read the same files, with the exceptions
 below. The signature vectors are in `fixtures/crypto/`, and the pairing vectors are in
 `fixtures/pairing/` ([the pairing reference](../pairing/README.md)).
@@ -1245,6 +1251,7 @@ ordering cases test what they claim to test.
 | `service/requests.json` | Signed service requests by an installation and by a host, one payload under the two domains, and the accepted origins and freshness window |
 | `push/push.json` | The six fixed alert sentences, the signing input and digests of the push objects, the rate policy and the request methods |
 | `metrics/host.json` | The closed labels of the host's own metrics; the Rust metrics tests hold it |
+| `shell-launch/answers.json` | The seven `shell.launch.surface` answers a worker recorded, one for each state a companion can meet; the worker's fence test fails when it gives another answer, and the companion's test host serves them |
 | `service/*-answers.json` | Answers recorded from the managed service, as listed above |
 
 An invalid case names its rule with the same string in both languages, for example
