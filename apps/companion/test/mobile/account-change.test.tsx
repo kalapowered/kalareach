@@ -119,6 +119,102 @@ describe('a file being read when the account changes', () => {
   })
 })
 
+describe('files picked on the phone, when the account changes before their turn', () => {
+  const app: { uploads: ReturnType<typeof useApp>['uploads'] | null } = { uploads: null }
+  /** Gives the case the store the screens share. */
+  function Probe(): null {
+    const { uploads } = useApp()
+    useEffect(() => {
+      app.uploads = uploads
+    }, [uploads])
+    return null
+  }
+
+  /** A session screen of a phone whose account has been read once, so that what follows is a change. */
+  async function opened() {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: RIGHTS, organisation: true })
+    const status = vi.spyOn(port, 'accountStatus')
+    render(
+      <AppProvider port={port} uploadPollMs={10}>
+        <Probe />
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    const person = userEvent.setup({ applyAccept: false })
+    await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
+    await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+    await screen.findByRole('group', { name: 'Add an attachment' })
+    await waitFor(() => {
+      expect(status).toHaveBeenCalled()
+    })
+    await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
+    const group = screen.getByRole('group', { name: 'Add an attachment' })
+    const input = [...(group.parentElement?.querySelectorAll<HTMLInputElement>('input[type="file"]') ?? [])].find(
+      (each) => each.getAttribute('accept') === '*/*'
+    )
+    if (input === undefined) throw new Error('no file input')
+    const uploads = app.uploads
+    if (uploads === null) throw new Error('the store was not read')
+    return { controls, person, input, uploads }
+  }
+
+  it('shows nothing of a file whose read failed after the account changed: no row, no name, no announcement', async () => {
+    const { controls, person, input, uploads } = await opened()
+    let fail: () => void = () => undefined
+    const read = new Promise<ArrayBuffer>((_, reject) => {
+      fail = () => {
+        reject(new Error('EFAULT'))
+      }
+    })
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(() => read)
+    try {
+      await person.upload(input, new File([new Uint8Array(12)], 'photo.jpg', { type: 'image/jpeg' }))
+      expect(screen.getByText('photo.jpg')).toBeInTheDocument()
+      controls.account.set(signedIn('aa'))
+      expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
+      await waitFor(() => {
+        expect(screen.queryByTestId('m-upload')).toBeNull()
+      })
+
+      fail()
+      // Long enough for the failure to reach the hand-over and, were it to show anything, to show it.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(uploads.snapshot().size).toBe(0)
+      expect(screen.queryByText(/photo\.jpg/)).toBeNull()
+      expect(controls.pairedUploads.started).toHaveLength(0)
+    } finally {
+      reading.mockRestore()
+    }
+  })
+
+  it('reads no file that waited for another when the account changed: it is the earlier sign-in’s', async () => {
+    const { controls, person, input } = await opened()
+    const reading = vi.spyOn(File.prototype, 'arrayBuffer')
+    try {
+      await person.upload(input, [
+        new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }),
+        new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' })
+      ])
+      await waitFor(() => {
+        expect(controls.pairedUploads.started).toHaveLength(1)
+      })
+      const first = controls.pairedUploads.started[0]?.key ?? ''
+      controls.account.set(signedIn('aa'))
+      expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
+      act(() => {
+        controls.pairedUploads.finish(first)
+      })
+      // Long enough for the second file's turn to come and, were it to be read, for the read to begin.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(reading.mock.contexts.map((file) => (file as File).name)).toEqual(['one.pdf'])
+      expect(controls.pairedUploads.started).toHaveLength(1)
+    } finally {
+      reading.mockRestore()
+    }
+  })
+})
+
 describe('a card the device kept for an earlier sign-in', () => {
   const card = (id: string): DraftAttachment => ({
     localId: `file-${id}`,

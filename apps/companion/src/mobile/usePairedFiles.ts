@@ -249,8 +249,18 @@ export function usePairedFiles({
       // A reset while the file is read or the session is named sends nothing: the file is the earlier
       // sign-in's, and its card is already off the composer.
       const still = uploads.guard()
+      const moved = (): boolean => {
+        try {
+          still()
+          return false
+        } catch {
+          return true
+        }
+      }
       if (uploads.handing) uploads.queue({ key, sessionId, name: picked.name, byteLen: picked.byteLen })
       const work = (): Promise<void> => {
+        // The account changed while the file waited: it is the earlier sign-in's, and is never read.
+        if (moved()) return Promise.resolve()
         // The person cancelled it while it waited: it is never read.
         if (uploads.takeEarlyCancel(key)) {
           settle({ upload: 'failed' })
@@ -279,7 +289,9 @@ export function usePairedFiles({
           else if (row !== undefined) say(`${handle.original_file_name}: ${lineOf(row.phase).text}`, 'danger')
         })
         .catch((failure: unknown) => {
-          if (isReset(failure)) return
+          // Whatever the failure, once the account changed the earlier sign-in's file shows nothing:
+          // not its row, its name or its size, and no announcement.
+          if (isReset(failure) || moved()) return
           settle({ upload: 'failed' })
           if (removed.current.has(key)) return
           // The web view would not give the file up: nothing was handed over, and the card says so
