@@ -1144,16 +1144,20 @@ fn a_run_that_read_a_page_through_a_shared_mapping_and_then_stored_attests_nothi
     );
     assert!(result.tested_version.0.is_none(), "it attests no version");
     // The words of a refused filesystem say that the host could not establish that nothing "was
-    // written in it" too, so only these words show that the host saw the write and the copy was
-    // not refused.
-    assert!(
+    // written in it" too, so only the words of a seen store show that the copy was not refused.
+    // Linux moves the instant the file was last written as well, so the reading of the copy finds
+    // the file changed; macOS moves only the change time, which the record shows.
+    let seen = if cfg!(target_os = "linux") {
+        result
+            .attestation
+            .contains("was changed while it was in use")
+    } else {
         result
             .attestation
             .contains("something was written in it while the command ran")
-            && result.attestation.contains("README.md"),
-        "the host saw the store in README.md: {}",
-        result.attestation
-    );
+            && result.attestation.contains("README.md")
+    };
+    assert!(seen, "the host saw the store: {}", result.attestation);
 }
 
 /// Whether the change set `of` names has a version newer than it.
