@@ -556,6 +556,8 @@ the library's cases and the matching script on the hosted runner: in an x86_64 A
 (Android 16 with Google Play and 16 KB pages, with 4 GB of memory) and in an arm64 iPhone
 simulator. They keep the screenshots with the run's evidence (`test-evidence-android`,
 `test-evidence-ios`), and the `ios` job builds with no signing identity, certificate or profile.
+The `android-app` job also runs the Kotlin unit tests (`scripts/android-unit-tests.sh`) on the
+runner's JDK and keeps their JUnit files in `test-evidence-android`.
 The `android` job and the `ios` job compile and lint the phone's other architectures and do not
 run them; the emulator exercises libsodium's x86_64 code paths.
 
