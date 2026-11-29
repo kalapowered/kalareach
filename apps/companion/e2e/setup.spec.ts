@@ -1953,7 +1953,7 @@ test.describe('the first-start assistant', () => {
           continue
         }
         const named = tallerThanTheRoom[stop.label]?.[direction]
-        const rule =named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
+        const rule = named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
         if (withRing <= room + 0.5) {
           if (named !== undefined) found.push(`${where}: now fits the room, so it is off the list of controls that cannot (${sizes})`)
           if (stop.top < stop.lineTop - 0.5) {
