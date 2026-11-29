@@ -212,6 +212,9 @@ impl Drop for Proxy {
 /// How long the host's firewall tool is given for one question.
 const FIREWALL_BOUND: Duration = Duration::from_secs(20);
 
+/// How long PowerShell is given to read the active policy: it starts a runtime and a CIM session.
+const POLICY_BOUND: Duration = Duration::from_secs(60);
+
 /// How long a process that was told to end is given to do so.
 const END_GRACE: Duration = Duration::from_secs(5);
 
@@ -480,6 +483,127 @@ pub fn judge_rule(listing: &str, rule: &str, program: &Path) -> Result<(), Strin
     }
 }
 
+/// Whether `listing`, the active policy as `policy_in_place` asks for it, shows every profile on
+/// and not dropping the rules made on this host, and shows the one rule named `rule` as an
+/// enabled outbound block of `program`. A profile that is on does not apply a rule made here when
+/// its policy turns the merge of local rules off, and a rule the active policy does not hold
+/// blocks nothing.
+///
+/// # Errors
+///
+/// Returns why the rule cannot be shown to be in force.
+pub fn judge_policy(listing: &str, rule: &str, program: &Path) -> Result<String, String> {
+    let words = |line: &str| {
+        line.split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let mut profiles: Vec<(String, bool)> = Vec::new();
+    let mut rules: Vec<Vec<String>> = Vec::new();
+    for line in listing.lines().map(words) {
+        match line.as_slice() {
+            [kind, name, on_key, on, local_key, local]
+                if kind == "profile" && on_key == "enabled" && local_key == "local-rules" =>
+            {
+                let applies = on == "True" && (local == "True" || local == "NotConfigured");
+                profiles.push((name.clone(), applies));
+            }
+            [kind, ..] if kind == "active-rule" => rules.push(line),
+            _ => {}
+        }
+    }
+    let every_profile = ["Domain", "Private", "Public"].into_iter().all(|name| {
+        profiles
+            .iter()
+            .filter(|(profile, _)| profile == name)
+            .map(|(_, applies)| *applies)
+            .eq([true])
+    }) && profiles.len() == 3;
+    let named = program.to_string_lossy();
+    let the_rule = matches!(
+        rules.as_slice(),
+        [one] if one.len() >= 10
+            && one[1] == rule
+            && one[2] == "enabled" && one[3] == "True"
+            && one[4] == "action" && one[5] == "Block"
+            && one[6] == "direction" && one[7] == "Outbound"
+            && one[8] == "program" && one[9..].join(" ").eq_ignore_ascii_case(&named)
+    );
+    if every_profile && the_rule {
+        Ok(format!(
+            "the active policy applies local rules on Domain, Private and Public and holds `{rule}`"
+        ))
+    } else {
+        Err(format!(
+            "the active policy is not shown to apply the rule `{rule}` to `{named}`: {}",
+            listing.lines().take(8).collect::<Vec<_>>().join(" | ")
+        ))
+    }
+}
+
+/// What the host's active policy says: for each profile whether it is on and applies the rules
+/// made on this host, and the rule named `rule` as the active policy holds it.
+///
+/// # Errors
+///
+/// Returns why the rule cannot be shown to be in force: a run that cannot check it does not start
+/// the program.
+pub fn policy_in_place(rule: &str, program: &Path) -> Result<String, String> {
+    assert!(
+        rule.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+        "the rule's name is letters, digits, dot, dash and underscore"
+    );
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore)) {{ 'profile ' + $p.Name + ' enabled ' + $p.Enabled + ' local-rules ' + $p.AllowLocalFirewallRules }}; \
+         foreach ($r in @(Get-NetFirewallRule -PolicyStore ActiveStore -Name '{rule}' -ErrorAction SilentlyContinue)) {{ \
+           $f = $r | Get-NetFirewallApplicationFilter -PolicyStore ActiveStore; \
+           'active-rule ' + $r.Name + ' enabled ' + $r.Enabled + ' action ' + $r.Action + ' direction ' + $r.Direction + ' program ' + $f.Program }}"
+    );
+    let mut command = Command::new("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    let text = run_bounded(command, POLICY_BOUND)
+        .map_err(|why| format!("the active policy could not be read: {why}"))?;
+    judge_policy(&text, rule, program)
+        .map(|said| format!("{said} | {}", text.lines().collect::<Vec<_>>().join(" | ")))
+}
+
+/// Whether `folder`, where the host writes its answers, is one this account cannot write in: a
+/// file made there is refused. The folder is made and protected by the host for this run.
+///
+/// # Errors
+///
+/// Returns why the folder is not shown to be protected.
+pub fn gates_protected(folder: &Path) -> Result<String, String> {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err(format!(
+            "{} is not the full path of an existing folder",
+            folder.display()
+        ));
+    }
+    let probe = folder.join(format!("probe-{}.tmp", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let removed = std::fs::remove_file(&probe);
+            Err(format!(
+                "this account can write in {} (the probe file was removed: {})",
+                folder.display(),
+                removed.is_ok()
+            ))
+        }
+        Err(why) => Ok(format!(
+            "this account cannot write in {} ({why})",
+            folder.display()
+        )),
+    }
+}
+
 /// What the host's firewall says about `rule`: all three profiles are on, and the rule is the one
 /// rule of that name, enabled, blocking outbound traffic, and naming `program` as the program it
 /// applies to. The text returned is the profiles' states and the rule's listing.
@@ -561,6 +685,16 @@ impl Isolation {
                     .join(" | ")
             )),
             Err(why) => panic!("STOP: the firewall guard is not in place for this run: {why}"),
+        }
+        match policy_in_place(firewall_rule, program) {
+            Ok(text) => evidence.note(format!("active policy: {text}")),
+            Err(why) => panic!("STOP: the active policy is not shown to enforce the guard: {why}"),
+        }
+        if let Some(folder) = std::env::var_os("KR_CODEX_GATES") {
+            match gates_protected(Path::new(&folder)) {
+                Ok(text) => evidence.note(format!("gate folder: {text}")),
+                Err(why) => panic!("STOP: the gate folder is not protected: {why}"),
+            }
         }
         let bytes = std::fs::read(program).expect("the program is read");
         let digest = Digest256::from_bytes(Sha256::digest(&bytes).into());
@@ -712,14 +846,28 @@ impl Isolation {
     }
 
     /// A point at which the host may read something of the run's folder. With `KR_CODEX_GATES`
-    /// set, the run says the gate's name and the folder and waits up to a bound for the host to
-    /// write `gate-<name>.go` in the folder; without it, the gate is only noted.
+    /// set to the folder the host made and protected for its answers, the run says the gate's
+    /// name and its own folder and waits up to a bound for the host to write `gate-<name>.go` in
+    /// that folder, where this account cannot write; without it, the gate is only noted.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the host's answer is there before the gate was reached.
     pub fn gate(&self, name: &str) {
-        if std::env::var_os("KR_CODEX_GATES").is_none() {
+        let Some(folder) = std::env::var_os("KR_CODEX_GATES") else {
             self.evidence.note(format!("gate {name}: not requested"));
             return;
-        }
-        let go = self.folder().join(format!("gate-{name}.go"));
+        };
+        let go = PathBuf::from(folder).join(format!("gate-{name}.go"));
+        assert!(
+            !go.exists(),
+            "STOP: the host's answer {} is there before gate {name}",
+            go.display()
+        );
+        self.evidence.note(format!(
+            "gate {name} run folder {}",
+            self.folder().display()
+        ));
         self.evidence
             .note(format!("gate {name} waits for {}", go.display()));
         let started = Instant::now();

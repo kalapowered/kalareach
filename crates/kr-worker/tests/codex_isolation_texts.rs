@@ -103,6 +103,60 @@ fn a_call_that_does_not_end_with_success_is_refused_and_one_that_does_is_read() 
     assert_eq!(said.trim(), "said");
 }
 
+const POLICY: &str = "profile Domain enabled True local-rules True\nprofile Private enabled True local-rules NotConfigured\nprofile Public enabled True local-rules True\nactive-rule kr-codex-block enabled True action Block direction Outbound program C:\\kala\\codex\\0.155.1\\codex.exe\n";
+
+#[test]
+fn a_policy_that_applies_the_local_rule_is_accepted() {
+    let said =
+        support::judge_policy(POLICY, "kr-codex-block", Path::new(PROGRAM)).expect("in force");
+    assert!(
+        said.contains("Domain") && said.contains("kr-codex-block"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_policy_that_keeps_the_rule_from_applying_is_refused() {
+    let program = Path::new(PROGRAM);
+    let off = POLICY.replace(
+        "Public enabled True local-rules True",
+        "Public enabled True local-rules False",
+    );
+    let missing_profile = POLICY.replace(
+        "profile Private enabled True local-rules NotConfigured\n",
+        "",
+    );
+    let profile_off = POLICY.replace("Domain enabled True", "Domain enabled False");
+    let no_rule = POLICY.lines().take(3).collect::<Vec<_>>().join("\n");
+    let twice = format!("{POLICY}{}\n", POLICY.lines().last().expect("a rule line"));
+    for (what, text) in [
+        ("a profile that drops the local rules", off),
+        ("a profile that is not shown", missing_profile),
+        ("a profile that is off", profile_off),
+        ("a rule the active policy does not hold", no_rule),
+        ("two rules of the name", twice),
+        (
+            "a rule that allows",
+            POLICY.replace("action Block", "action Allow"),
+        ),
+        (
+            "a rule that is disabled",
+            POLICY.replace(
+                "active-rule kr-codex-block enabled True",
+                "active-rule kr-codex-block enabled False",
+            ),
+        ),
+        (
+            "another rule's name",
+            POLICY.replace("active-rule kr-codex-block", "active-rule other"),
+        ),
+        ("another program", POLICY.replace("0.155.1", "0.1.0")),
+        ("nothing", String::new()),
+    ] {
+        support::judge_policy(&text, "kr-codex-block", program).expect_err(what);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_process_that_ends_but_leaves_a_child_holding_its_output_is_refused_within_the_bound() {
@@ -223,4 +277,26 @@ fn a_child_that_outlasts_its_bound_is_told_to_end_once() {
         "{why}"
     );
     assert_eq!(child.kills, 1);
+}
+
+#[test]
+fn the_gate_folder_is_protected_only_when_this_account_cannot_write_in_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        support::gates_protected(folder.path()).expect_err("this account can write here");
+        assert_eq!(
+            std::fs::read_dir(folder.path()).expect("listed").count(),
+            0,
+            "the probe file was left"
+        );
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o555))
+            .expect("made read-only");
+        let said = support::gates_protected(folder.path());
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("restored");
+        said.expect("this account cannot write here");
+    }
+    support::gates_protected(&folder.path().join("absent")).expect_err("no such folder");
 }
