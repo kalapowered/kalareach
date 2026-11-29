@@ -295,6 +295,85 @@ async fn kr_req_07_64_an_exited_server_root_with_a_running_grandchild_survives_r
     assert!(!wired.owned().is_backend(server.identity()));
 }
 
+/// A server whose process ended, with the record having read it ended, is retired while a copy
+/// of the record that read a program below it is out, and the program survives: the record keeps
+/// the server's row through a trim that fills it, for as long as the program runs, and drops the
+/// row with the program at the first trim after the program ends. The reads are made in this order
+/// because the record is trimmed on each: the fillers are added while the program runs and the
+/// program ends before any later read, so the next trim is the one that finds nothing below the
+/// server. The program that fills the next read is in the session's job and not the server's,
+/// since the retirement lets the record read no job of the server.
+#[tokio::test]
+async fn kr_req_07_64_a_server_retired_while_a_copy_is_out_keeps_its_row_for_what_runs_below_it() {
+    let (stand_in, session) = (stand_in(), session());
+    let server = start_server(&stand_in, &session).await;
+    let wired = Wired::of(&session, &server, true);
+    let identity = server.identity().clone();
+    let job = Arc::clone(server.job());
+    let in_the_record = |process: &ProcessStartIdentity| {
+        wired
+            .owned()
+            .terminated()
+            .iter()
+            .any(|recorded| recorded.identity == *process)
+    };
+
+    // The server's process ends and the record reads it, so its entry for the walk goes. A copy
+    // reads a program below it; the server is retired and the program survives; the copy is put
+    // back.
+    end_root(&server);
+    wired.owned().observe();
+    let mut copy = wired.owned().begin_observation();
+    let below = waiting_in(&job, Some(&session));
+    copy.read();
+    job.refuse_to_end(true);
+    let retirement = server.retire(&*wired, tokio::time::Instant::now()).await;
+    assert_eq!(retirement.emptiness, Emptiness::Nonempty);
+    wired.owned().finish_observation(copy);
+    assert!(!wired.owned().is_backend(&identity));
+    assert!(
+        running(&below),
+        "nothing ended the program the retirement could not"
+    );
+
+    // The record holds more rows than its bound, all added while the program runs, so that each
+    // trim finds the server with a program running below it. The fillers are retired after.
+    {
+        let mut owned = wired.owned();
+        let fillers: Vec<_> = (0..u32::try_from(MAX_RECORDED_PROCESSES).expect("a count"))
+            .map(|number| ended_process_identity(FILLERS + 4 * number))
+            .collect();
+        for filler in &fillers {
+            owned.add_backend(filler.clone(), true, None);
+        }
+        for filler in &fillers {
+            owned.retire_backend(filler, Emptiness::Empty);
+        }
+    }
+    assert!(
+        in_the_record(&identity),
+        "the record dropped the server's row while a program ran below it"
+    );
+
+    // The program ends and nothing reads it yet. The next read is of a program of the session's
+    // job, and its trim is the first after the program below the server ended.
+    job.refuse_to_end(false);
+    let _ = job.terminate(1);
+    eventually("the program below the server ended", || !running(&below));
+    let other = AgentJob::create().expect("a job of the case's own");
+    let later = waiting_in(&other, Some(&session));
+    wired.owned().observe();
+    assert!(
+        !in_the_record(&identity) && !in_the_record(&below),
+        "the rows of the server and of the program that ended were kept"
+    );
+
+    // The case ends what it made.
+    let _ = other.terminate(1);
+    eventually("the later program ended", || !running(&later));
+    kr_worker::windows::job::release_agent(&identity);
+}
+
 /// A retirement that found the job empty leaves a record that reads complete at the closure: no
 /// "no job kept" note, no survivor, and the registry has let the job go.
 #[tokio::test]
