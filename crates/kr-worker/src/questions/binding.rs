@@ -2259,7 +2259,7 @@ mod tests {
 
     /// An entry that ended since the listing has no file and is passed over, a name of the
     /// process table that is no number is not an entry, and the others are read by the group at
-    /// the fourth field after the command's name, whatever that name holds.
+    /// the third field after the command's name, whatever that name holds.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_members_of_a_group_are_read_from_the_table_by_their_group() {
