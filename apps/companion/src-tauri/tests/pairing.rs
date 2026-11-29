@@ -2121,21 +2121,13 @@ async fn dials(control: &support::LinkControl) {
     .expect("the device dials its host");
 }
 
-/// Asserts what a launch that ends a marked stop leaves: the screen at its start, the marked file
-/// gone, and no dial to any host.
-fn assert_ended_without_connecting(
-    second: &Device,
-    first: &Device,
-    control: &support::LinkControl,
-) {
+/// Asserts what a launch that ends a marked stop leaves besides the file, which each case asserts
+/// in its own body: the screen at its start and no dial to any host.
+fn assert_ended_without_connecting(second: &Device, control: &support::LinkControl) {
     let state = second.view().state;
     assert!(
         matches!(state, AttemptState::Idle),
         "the launch took nothing up: {state:?}"
-    );
-    assert!(
-        matches!(first.pairing().hosts.waiting_attempt(), Ok(None)),
-        "the launch removed the marked file"
     );
     assert_eq!(
         control.dialled() + control.asked(),
@@ -2171,7 +2163,11 @@ async fn a_launch_after_the_stops_mark_ends_the_stop_and_connects_to_nothing() {
 
     let (second, control) = relaunched(data.path(), &real);
     tokio::time::sleep(SETTLE).await;
-    assert_ended_without_connecting(&second, device, &control);
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the launch removed the marked file"
+    );
+    assert_ended_without_connecting(&second, &control);
 
     held.release();
     assert_eq!(ended(&mut stop).await, Ok(()));
@@ -2230,7 +2226,11 @@ async fn a_launch_after_a_refused_clear_ends_the_marked_stop() {
 
     let (second, control) = relaunched(data.path(), &real);
     tokio::time::sleep(SETTLE).await;
-    assert_ended_without_connecting(&second, device, &control);
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the launch removed the marked file"
+    );
+    assert_ended_without_connecting(&second, &control);
     drop(fault);
 }
 
@@ -2256,7 +2256,11 @@ async fn a_launch_after_a_clear_that_panicked_ends_the_marked_stop() {
 
     let (second, control) = relaunched(data.path(), &real);
     tokio::time::sleep(SETTLE).await;
-    assert_ended_without_connecting(&second, device, &control);
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the launch removed the marked file"
+    );
+    assert_ended_without_connecting(&second, &control);
 }
 
 /// A late answer of a stopped attempt records nothing: its first write meets the mark, the owner
@@ -2308,7 +2312,11 @@ async fn a_launch_finds_a_marked_file_and_ends_it_without_connecting() {
     let (second, control) = relaunched(data.path(), &real);
     released(&second).await;
     tokio::time::sleep(SETTLE).await;
-    assert_ended_without_connecting(&second, &real.device, &control);
+    assert!(
+        matches!(real.device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the launch removed the marked file"
+    );
+    assert_ended_without_connecting(&second, &control);
     stopped(&real.device)
         .await
         .expect("the stop ends the first attempt");
