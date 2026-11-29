@@ -300,6 +300,23 @@ the destination no longer holds what the node expects. It reads unknown when the
 what the apply came to. A node that succeeds starts the workflows that trigger on `diff.applied`.
 On Windows the kind is refused by name, as the command kinds are.
 
+A journal that holds an enabled revision with an `apply_diff` node when a daemon of this release
+first opens it has that revision paused, for every workflow that has one. The node was stored
+before the host could carry the kind out, so it applies only after the owner enables the revision
+with `workflow.enable`. A paired device cannot resume a paused revision that has an apply node,
+its own included: `workflow.enable` refuses it and says only the owner resumes it. A device can
+still pause one. Runs stay where the pause found them. A run waiting for a place waits until the
+owner enables the revision, and a run that was running ends paused and stays paused after the
+enable. A `workflow.run` of a paused revision is refused as paused.
+
+The pause does not put every apply behind a new act of the owner. A revision that was never
+paused applies when it is triggered, and a paired device whose grant covers the apply can install
+a copy of a revision and enable it under that grant. "The owner" means any program that runs as
+the host's account and reaches the local socket. On a host that only an organisation manages, the
+owner's `workflow.enable` needs a current membership lease. While the lease has lapsed nobody can
+resume a held revision until a lease is presented, and the organisation's paired devices cannot
+either.
+
 `request_review` and `attention_notice` are refused by name when a node of that kind
 is dispatched. A refusal is not an uncertain outcome: nothing was dispatched and nothing was made on
 the way to refusing it. Since no work is done, the node is failed, and any node depending on it will
@@ -514,7 +531,8 @@ each of them as it stood and two admissions that arrive together cannot both tak
 A limit exceeded, whether a full queue, a rate, a run deadline or an action's wait, pauses the
 workflow revision and records one attention item, in one transaction, so the workflow stops
 rather than being refused one request at a time. Enabling the revision again is what clears the
-pause. A revision is installed disabled: `workflow.enable` is what makes it runnable, and
+pause; for a revision with an `apply_diff` node only the owner at the host can do it. A revision is
+installed disabled: `workflow.enable` is what makes it runnable, and
 `workflow.pause` stops it.
 
 ## Durability, execution, and restart
