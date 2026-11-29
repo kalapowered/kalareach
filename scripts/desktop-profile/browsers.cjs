@@ -6,6 +6,7 @@
 //   shot-<name>    written by the leg when it has finished with that browser
 //   closed-<name>  written after the browser's context is closed
 // This script ends each browser only through Playwright's own close. It never signals a process.
+// It is a .cjs file because it uses require and the repository's package.json makes .js files modules.
 const fs = require('fs');
 const path = require('path');
 

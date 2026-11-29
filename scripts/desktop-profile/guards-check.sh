@@ -504,7 +504,7 @@ exit 0
 KR_STUB
     chmod +x "$DP_STUBS/daemon" "$DP_STUBS/kr"
     answer ps "$DP_STUBS/daemon --runtime-dir $RUN/r --state-dir $RUN/s"
-    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
+    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 DP_QUIET_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
     : >"$DP_STUB_DIR/stop"
     dpid=$(cat "$DP_STUB_DIR/daemon-pid" 2>/dev/null)
     check "a session that cannot be made ends the leg with status 4" test "$rc" = 4
@@ -611,7 +611,7 @@ KR_STUB
 c_leg_run_modes() {
     begin || return
     leg_fixture modes
-    out=$( umask 022; DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1 ); rc=$?
+    out=$( umask 022; DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 DP_QUIET_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1 ); rc=$?
     : >"$DP_STUB_DIR/stop"
     check "the leg got as far as the session" has "STOP session not created" "$out"
     me=$(id -un)
@@ -633,7 +633,7 @@ if [ "$1" = -m ]; then shift 2; fi
 exec /bin/mkdir "$@"
 WRAP
     chmod +x "$C/wrap/mkdir"
-    out=$( umask 022; PATH="$C/wrap:$PATH" DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1 ); rc=$?
+    out=$( umask 022; PATH="$C/wrap:$PATH" DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 DP_QUIET_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1 ); rc=$?
     : >"$DP_STUB_DIR/stop"
     me=$(id -u)
     check "folders that are not private end the leg with status 4" test "$rc" = 4
@@ -657,7 +657,7 @@ DAEMON_STUB
     chmod +x "$DP_STUBS/daemon"
     answer ps ""
     printf '%s\n' '{"code": "HOST_NOT_CONFIGURED", "message": "the doctor says: not configured"}' >"$DP_STUB_DIR/doctor-fails"
-    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_START_WAIT=2 DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
+    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_START_WAIT=2 DP_END_WAIT=1 DP_QUIET_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
     check "a daemon that refuses ends the leg with status 3" test "$rc" = 3
     check "the stop is named" has "STOP the daemon did not answer" "$out"
     check "the daemon had ended by itself" has "has ended already" "$out"
@@ -667,7 +667,7 @@ DAEMON_STUB
     # A daemon that stays silent: the command line's own message is the words.
     leg_fixture silent
     printf '%s\n' '{"code": "NO_DAEMON", "message": "the daemon is not listening"}' >"$DP_STUB_DIR/doctor-fails"
-    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_START_WAIT=2 DP_END_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
+    out=$(DP_RUN=$RUN DP_BIN=$BIN DP_START_WAIT=2 DP_END_WAIT=1 DP_QUIET_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
     : >"$DP_STUB_DIR/stop"
     check "a daemon that does not answer ends the leg with status 3" test "$rc" = 3
     check "the command line's message is in the stop" has "the daemon is not listening" "$out"
@@ -823,7 +823,7 @@ c_leg_run_own_awk() {
 CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_node_scripts_load c_leg_run_script_words c_leg_run_own_awk c_leg_run_worker_ends c_scan"
 
 # guard tag = the case that must notice its removal
-ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png private-dir-form=c_private_dir_form private-dir-owner=c_private_dir_owner private-dir-mode=c_private_dir_mode leg-private-dirs=c_leg_run_not_private"
+ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png private-dir-form=c_private_dir_form private-dir-owner=c_private_dir_owner private-dir-mode=c_private_dir_mode leg-private-dirs=c_leg_run_not_private page-failed-mark=c_leg_run_script_words script-ended=c_leg_run_script_words script-words=c_leg_run_script_words own-awk=c_leg_run_own_awk wait-for-workers=c_leg_run_worker_ends"
 
 # ---- drivers --------------------------------------------------------------------------------
 

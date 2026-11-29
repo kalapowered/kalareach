@@ -150,18 +150,61 @@ wait_file() { # wait_file <file> <seconds>
     [ -e "$1" ]
 }
 
-# Waits for the page of the browser called $1 to load: true at its ready mark, false after $2 seconds.
+# Waits for the page of the browser called $1 to load: true at its ready mark; false at the script's
+# mark for that browser, at the end of the script (it writes no mark after that) or after $2 seconds.
 wait_page() {
-    wait_file "$RUN/ready-$1" "$2"
+    local end=$((SECONDS + $2))
+    while [ "$SECONDS" -lt "$end" ]; do
+        [ ! -e "$RUN/ready-$1" ] || return 0
+        [ ! -e "$RUN/failed-$1" ] || return 1  # guard:page-failed-mark
+        [ ! -e "$RUN/browsers-done" ] || return 1  # guard:script-ended
+        sleep 1
+    done
+    [ -e "$RUN/ready-$1" ]
+}
+
+# The browsers script's words when it ended: its exit status and the first line of its log that names
+# an error (the first line, when none does).
+script_words() {
+    local first
+    first=$(grep -m 1 'Error' "$EVID/browsers.log" 2>/dev/null | head -c 300)
+    [ -n "$first" ] || first=$(head -n 1 "$EVID/browsers.log" 2>/dev/null | head -c 300)
+    echo "the browsers script ended with status $(cat "$EVID/browsers.status" 2>/dev/null): $first"
+}
+
+# Why the page of the browser called $1 did not load, in the script's own words: its mark for the
+# browser or for itself, or, when it has ended, its status and error line.
+page_words() {
+    local words
+    words=$(head -c 300 "$RUN/failed-$1" 2>/dev/null | tr '\n' ' ')
+    [ -z "${words// /}" ] || { echo "$words"; return 0; }
+    words=$(head -c 300 "$RUN/failed-script" 2>/dev/null | tr '\n' ' ')
+    [ -z "${words// /}" ] || { echo "$words"; return 0; }
+    [ ! -e "$RUN/browsers-done" ] || { script_words; return 0; }  # guard:script-words
+    echo "no page within ${DP_PAGE_WAIT:-600} seconds"
 }
 
 # The processes whose command line names $1: pid, parent, group and command, one per line.
+# The table is read once. A line of awk is dropped from it: the leg's own readers name the folders
+# in their arguments, and no browser or worker is an awk.
 naming_processes() {
-    "$PS" -axo pid=,ppid=,pgid=,command= | awk -v p="$1" 'index($0, p)'
+    local table
+    table=$("$PS" -axo pid=,ppid=,pgid=,command=)
+    table=$(printf '%s\n' "$table" | awk '$4 !~ /(^|\/)awk$/')  # guard:own-awk
+    printf '%s\n' "$table" | awk -v p="$1" 'index($0, p)'
+}
+
+# Reads the table until nothing names the run folder, or $1 seconds have passed. A worker ends once
+# its shell has ended (15 seconds at most) and every attachment has the closure (5 more), so the
+# bound is longer than the sum; the leg only reads.
+wait_quiet() {
+    local end=$((SECONDS + $1))
+    while [ "$SECONDS" -lt "$end" ] && [ -n "$(naming_processes "$RUN")" ]; do sleep 1; done  # guard:wait-for-workers
 }
 
 # After the daemon has ended: the processes that still name the run folder, read and not ended.
 list_run_processes() {
+    wait_quiet "${DP_QUIET_WAIT:-30}"
     naming_processes "$RUN" >"$EVID/processes-naming-the-run.txt" 2>&1
     echo "== processes that still name the run folder (read, not ended):"
     cat "$EVID/processes-naming-the-run.txt"
@@ -182,10 +225,11 @@ browser_main_pid() {
 
 # Reads and pictures for one browser, from outside the session. Writes its verdict to the evidence.
 capture() {
-    local name=$1 pid why="" verdict
+    local name=$1 pid why="" verdict loaded=no
     if ! wait_page "$name" "${DP_PAGE_WAIT:-600}"; then
-        why="the page did not load ($(head -c 200 "$RUN/failed-$name" 2>/dev/null | tr '\n' ' '))"
+        why="the page did not load: $(page_words "$name")"
     else
+        loaded=yes
         pid=$(browser_main_pid "$name")
         naming_processes "$RUN/profiles/$name" >"$EVID/$name-processes.txt"
         if [ -z "$pid" ]; then why="no process of the browser was found by its profile folder"; fi
@@ -203,7 +247,8 @@ capture() {
         fi
     fi
     : >"$RUN/shot-$name"
-    wait_file "$RUN/closed-$name" 120 || why="$why; the browser did not close"
+    # A browser that never started has nothing to close.
+    [ "$loaded" = no ] || wait_file "$RUN/closed-$name" 120 || why="$why; the browser did not close"
     if [ -z "$why" ]; then verdict="COMPLETE yes"; else verdict="COMPLETE no ($why)"; fi
     echo "$name: $verdict" | tee "$EVID/$name-verdict.txt"
     [ -z "$why" ]
