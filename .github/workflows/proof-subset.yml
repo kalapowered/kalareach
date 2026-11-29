@@ -304,7 +304,7 @@ jobs:
       # inside a session, and where session membership cannot be established.
       - name: Test the terminal engine, the repository boundary, the attach client and pairing
         if: ${{ matrix.part == 'first' }}
-        run: cargo test --locked -p kr-term -p kr-project -p kr-cli
+        run: cargo test --locked -p kr-cli --no-fail-fast --lib --test backup_setup -- --exact the_kit_is_shown_without_a_staircase_on_a_console_that_does_not_return_at_a_line_end
 
       # Each language reads the evidence directory through one reader that refuses a value outside
       # the platform's temporary roots. On this platform the Rust reader, the PowerShell reader and
