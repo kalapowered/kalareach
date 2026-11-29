@@ -124,10 +124,11 @@ pub const SCHEMA_VERSION: i64 = 13;
 /// Version 14 is version 13's tables with one more word among the rules an item's `rule` holds,
 /// `attention.automation_notice`, which this build knows and no code of it raises. A store that
 /// records 14 is opened as it is found: nothing is brought forward, no version is written, and it
-/// is refused, whole and unchanged, unless its tables and indexes are exactly version 13's, because
-/// opening rewrites every row and would lose what a column of a later schema holds. A row of a
-/// rule this build does not know is refused whole at 14 as at 13, so a store whose item names a
-/// later release's rule is not opened by a build that lacks it. A store at 15 is refused.
+/// is refused, with its tables and rows unchanged, unless its tables and indexes are exactly
+/// version 13's, because opening rewrites every row and would lose what a column of a later schema
+/// holds. A row of a rule this build does not know is refused whole at 14 as at 13, so a store
+/// whose item names a later release's rule is not opened by a build that lacks it. A store at 15
+/// is refused.
 ///
 /// The build that writes version 14 writes exactly version 13's tables. Any other change to what
 /// version 14 holds takes version 15, which a build before the one that writes it reads ahead.
@@ -1720,7 +1721,8 @@ impl Store {
     ///
     /// Returns [`Error::StoreAliased`] when the platform says more than one name reaches the file,
     /// [`Error::StoreUnavailable`] when the file cannot be opened or the schema cannot be created,
-    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know.
+    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know, or
+    /// one it reads through whose tables are not version 13's.
     pub(crate) fn beside(path: Option<&Path>) -> Result<Self> {
         match path {
             Some(path) => Self::open(path),

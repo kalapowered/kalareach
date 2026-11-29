@@ -45,7 +45,9 @@
 //! An item keeps a [`Text::Record`] naming the retained record its text comes from, and whoever
 //! serves the item reads the text from that record's owner at the moment it is served, under that
 //! session's privacy state then. Only the host's own words, about its own journal, are kept as
-//! [`Text::Host`].
+//! [`Text::Host`], with one exception that this build reads and never makes: a store at schema 14,
+//! which a later release writes, can hold the words a workflow's author wrote as [`Text::Host`] for
+//! the rule `attention.automation_notice`. They are served in the inbox and nowhere else.
 //!
 //! # What the engine will not do
 //!
@@ -86,7 +88,9 @@ pub enum Mode {
 /// Where an item's or a change's text comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Text {
-    /// The host's own words, about its own journal, kept here and served whole.
+    /// The host's own words, about its own journal, kept here and served whole. The exception is
+    /// the words of a workflow's notice, which a store at schema 14 can hold for the rule
+    /// `attention.automation_notice`: they are served in the inbox only.
     Host(String),
     /// A session's retained record, which the text is read from when it is served.
     Record(EventCursor),
