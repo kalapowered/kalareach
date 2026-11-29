@@ -2932,8 +2932,10 @@ impl TransferService {
     ///
     /// `carried` is what the door decided the read is held to, `after` is the position the page
     /// before this one ended at, and the page is filled while its whole encoding stays within
-    /// `size_budget` bytes. The door's decision is the authority: this checks nothing about the
-    /// caller. A session with no image is answered with an empty page and no cursor.
+    /// `size_budget` bytes, measured as it is sent: with the cursor of its last file when a file
+    /// follows it and with none when it ends the list. The door's decision is the authority: this
+    /// checks nothing about the caller. A session with no image is answered with an empty page and
+    /// no cursor.
     ///
     /// # Errors
     ///
@@ -2954,6 +2956,11 @@ impl TransferService {
         let mut images: Vec<SessionImage> = Vec::new();
         let mut next = Nullable::null();
         let mut at = after.map(|cursor| (cursor.sent_at_ms.get(), cursor.transfer_id.get()));
+        // The listed file the page has not taken yet. A file is placed once the one after it is
+        // known, so the page is measured as it will be sent: with a cursor when a file follows
+        // its last file, and with none when it is the end of the list.
+        let mut held: Option<SessionImage> = None;
+        let mut ended = false;
         'scan: loop {
             let batch = read
                 .batch(session_id.get(), carried, at, SESSION_IMAGES_BATCH)
@@ -2966,41 +2973,31 @@ impl TransferService {
                 else {
                     continue;
                 };
-                images.push(SessionImage {
+                let listed = SessionImage {
                     handle: handle_of(&row)?,
                     sent_at_ms: TimestampMs::new(candidate.carried_at_ms),
-                });
-                // The page ends at the first file that does not fit, and the cursor is the
-                // position of the file before it: a page is never left with a cursor and no file
-                // after it.
-                let ending = SessionImagesCursor {
-                    sent_at_ms: TimestampMs::new(candidate.carried_at_ms),
-                    transfer_id: TransferId::new(candidate.transfer_id),
                 };
-                let measured = SessionImagesResult {
-                    images: std::mem::take(&mut images),
-                    next: Nullable::some(ending),
-                };
-                let len = kr_cbor::to_canonical_vec(&measured)
-                    .map_err(TransferError::store)?
-                    .len() as u64;
-                images = measured.images;
-                if len > size_budget {
-                    images.pop();
-                    // A file that does not fit a page alone is never listed: a preview is held to
-                    // a size far below the budget, so no file of this host is one.
-                    if let Some(kept) = images.last() {
-                        next = Nullable::some(SessionImagesCursor {
-                            sent_at_ms: kept.sent_at_ms,
-                            transfer_id: kept.handle.transfer_id,
-                        });
-                        break 'scan;
-                    }
+                if let Some(taken) = held.replace(listed)
+                    && place(&mut images, taken, true, size_budget)? == Placed::PageFull
+                {
+                    ended = true;
+                    break 'scan;
                 }
             }
             if last_batch {
                 break;
             }
+        }
+        if !ended
+            && let Some(last) = held
+            && place(&mut images, last, false, size_budget)? == Placed::PageFull
+        {
+            ended = true;
+        }
+        if ended && let Some(kept) = images.last() {
+            // The page ends at the first file that does not fit, and the cursor is the position
+            // of the file before it: a page is never left with a cursor and no file after it.
+            next = Nullable::some(cursor_of(kept));
         }
         Ok(SessionImagesResult { images, next })
     }
@@ -4306,6 +4303,60 @@ fn check_targets(store: &Store, row: &DraftRow, session_id: SessionId) -> Result
         });
     }
     Ok(())
+}
+
+/// What became of a file offered to a page of the session image list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placed {
+    /// The file is on the page.
+    Kept,
+    /// The file does not fit a page of its own and is never listed: a preview is held to a size
+    /// far below the budget, so no file of this host is one.
+    TooLarge,
+    /// The page is full: it ends before the file.
+    PageFull,
+}
+
+/// Puts `image` at the end of `images` when the page then fits `size_budget` bytes in its whole
+/// canonical encoding. `more` is whether a listed file follows `image`: the page is measured with
+/// the cursor that names `image` when one does, and with no cursor when `image` ends the list.
+fn place(
+    images: &mut Vec<SessionImage>,
+    image: SessionImage,
+    more: bool,
+    size_budget: u64,
+) -> Result<Placed> {
+    let ending = cursor_of(&image);
+    images.push(image);
+    let measured = SessionImagesResult {
+        images: std::mem::take(images),
+        next: if more {
+            Nullable::some(ending)
+        } else {
+            Nullable::null()
+        },
+    };
+    let len = kr_cbor::to_canonical_vec(&measured)
+        .map_err(TransferError::store)?
+        .len() as u64;
+    *images = measured.images;
+    if len <= size_budget {
+        return Ok(Placed::Kept);
+    }
+    images.pop();
+    Ok(if images.is_empty() {
+        Placed::TooLarge
+    } else {
+        Placed::PageFull
+    })
+}
+
+/// The position of `image` in the session image list: where the page after it begins.
+fn cursor_of(image: &SessionImage) -> SessionImagesCursor {
+    SessionImagesCursor {
+        sent_at_ms: image.sent_at_ms,
+        transfer_id: image.handle.transfer_id,
+    }
 }
 
 /// What a draft holds, as a worker is told it.

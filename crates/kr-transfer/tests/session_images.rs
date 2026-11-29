@@ -12,21 +12,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use kr_protocol::broker::ActionProvenance;
+use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{
     ActionId, ApplicationInstanceId, DeviceId, DraftId, EnvironmentId, SessionId, TransferId,
 };
-use kr_protocol::insertion::ReportedOutcome;
+use kr_protocol::insertion::{InsertionBegin, ReportedOutcome};
 use kr_protocol::scalars::{Nullable, U64, Uuid};
 use kr_protocol::transfer::{
     AgentDraftAddAttachmentParams, AttachmentContribution, DraftCreateParams, DraftRecord,
-    InsertionMethod, MAX_TRANSFER_RESULT_BYTES, SessionImage, SessionImagesCursor,
+    InsertionMethod, InsertionState, MAX_TRANSFER_RESULT_BYTES, SessionImage, SessionImagesCursor,
     SessionImagesResult,
 };
 use kr_transfer::prompt_markers::{Carried, FILE_NAME};
 use kr_transfer::service::Admission;
 use kr_transfer::{ManualClock, SessionRetention, StagingArea, TransferError, TransferService};
 use rusqlite::Connection;
-use support::{Harness, START_MS};
+use support::{BOOT_NOW_MS, Harness, START_MS, boot_clock_at};
 
 fn session() -> SessionId {
     SessionId::new(Uuid::from_bytes([9; 16]))
@@ -194,6 +196,81 @@ fn ids(images: &[SessionImage]) -> Vec<TransferId> {
 
 fn moment(offset: u64) -> u64 {
     START_MS + offset
+}
+
+/// The cursor that names `image`'s position in the list.
+fn cursor_of(image: &SessionImage) -> SessionImagesCursor {
+    SessionImagesCursor {
+        sent_at_ms: image.sent_at_ms,
+        transfer_id: image.handle.transfer_id,
+    }
+}
+
+/// The whole canonical encoding of a page that holds `images` and ends with `next`.
+fn encoded(images: &[SessionImage], next: Option<SessionImagesCursor>) -> u64 {
+    kr_cbor::to_canonical_vec(&SessionImagesResult {
+        images: images.to_vec(),
+        next: Nullable(next),
+    })
+    .expect("encodes")
+    .len() as u64
+}
+
+/// The whole canonical encoding of `page`.
+fn encoded_page(page: &SessionImagesResult) -> u64 {
+    kr_cbor::to_canonical_vec(page).expect("encodes").len() as u64
+}
+
+/// The pages of the session's list under `size_budget`: each cursor past the one before it, and the
+/// list ends. A case asserts that every page is within the budget.
+fn pages_within(harness: &Harness, size_budget: u64) -> Vec<SessionImagesResult> {
+    let mut pages = Vec::new();
+    let mut after: Option<SessionImagesCursor> = None;
+    loop {
+        let page = harness
+            .service
+            .session_images(
+                harness.environment_id(),
+                session(),
+                Carried {
+                    generation: 2,
+                    floor_ms: 0,
+                },
+                after.as_ref(),
+                size_budget,
+            )
+            .expect("a page");
+        let next = page.next.0;
+        pages.push(page);
+        let Some(cursor) = next else {
+            return pages;
+        };
+        assert_ne!(Some(cursor), after, "the cursor moved past the one before");
+        assert!(
+            pages.len() < 12,
+            "the list ends: {} pages so far",
+            pages.len()
+        );
+        after = Some(cursor);
+    }
+}
+
+/// `count` files of the session, each a copy of one picture so that every file takes the same
+/// room in a page, prompted one moment apart, newest first.
+fn served_files(harness: &Harness, count: u64) -> Vec<TransferId> {
+    let mut files = Vec::new();
+    for number in 0..count {
+        harness.clock.set(moment(100 + number));
+        let created = draft(harness);
+        let file = harness
+            .publish(&support::png(4, 2), "image/png", "photo.png")
+            .transfer_id;
+        bind_file(harness, &created, file);
+        prompt(harness, created.draft_id, 2).expect("records");
+        files.push(file);
+    }
+    files.reverse();
+    files
 }
 
 /// A file prompted to the session, listed under generation 2 with a floor of 0: the served control
@@ -420,6 +497,115 @@ fn a_listed_file_stays_listed_whatever_happens_to_its_binding() {
         .end_session_insertions(&BTreeSet::from([session()]))
         .expect("ends the session");
     assert_eq!(list(&harness, 2, 0), before, "the end of the session");
+}
+
+/// KR-REQ-13.22: what happens to an offer after the prompt that carried its file changes nothing the
+/// list reads. The same settled report again is answered as it stands and writes no row of the
+/// journal or of the markers; a report that differs, one from another action, a claim, and a prompt
+/// while an offer is in flight are refused and write nothing either.
+#[test]
+fn an_offer_after_a_prompt_changes_nothing_the_list_reads() {
+    let harness = Harness::create();
+    let created = draft(&harness);
+    harness.clock.set(moment(100));
+    let (current, kept) = bind(&harness, &created, "kept.png");
+    let (_, offered) = bind(&harness, &current, "offered.png");
+    let owner = ActionId::new(Uuid::from_bytes([61; 16]));
+    harness
+        .claim(session(), created.draft_id, offered, owner)
+        .expect("claims the binding");
+    let begin = harness.begin_of(session(), created.draft_id, offered, owner);
+    let accepted = || ReportedOutcome::AcceptedByAgent {
+        provenance: ActionProvenance::UpstreamTypedRpc,
+        evidence: "the agent took it".to_owned(),
+    };
+    assert_eq!(
+        harness
+            .report(session(), &begin, accepted())
+            .expect("settles the offer"),
+        InsertionState::AcceptedByAgent
+    );
+    harness.clock.set(moment(200));
+    prompt(&harness, created.draft_id, 2).expect("records");
+    let before = list(&harness, 2, 0);
+    assert!(
+        ids(&before).contains(&kept),
+        "the file the offer did not name is listed"
+    );
+
+    let stands = |harness: &Harness| {
+        (
+            ["uploads", "drafts", "draft_attachments", "draft_prompts"]
+                .map(|table| rows(&journal_path(harness), table)),
+            rows(&side_path(harness), "prompt_markers"),
+        )
+    };
+    let recorded = stands(&harness);
+
+    assert_eq!(
+        harness
+            .report(session(), &begin, accepted())
+            .expect("the same report again"),
+        InsertionState::AcceptedByAgent
+    );
+    assert_eq!(stands(&harness), recorded, "the repeat wrote nothing");
+
+    let other = harness
+        .report(
+            session(),
+            &begin,
+            ReportedOutcome::Failed {
+                detail: "it did not go".to_owned(),
+            },
+        )
+        .expect_err("a report that differs");
+    assert_eq!(other.code(), ErrorCode::DraftConflict);
+    let mut stranger = begin.clone();
+    stranger.action_id = ActionId::new(Uuid::from_bytes([62; 16]));
+    let foreign = harness
+        .report(session(), &stranger, accepted())
+        .expect_err("a report from another action");
+    assert_eq!(foreign.code(), ErrorCode::DraftConflict);
+    let late = InsertionBegin {
+        action_id: ActionId::new(Uuid::from_bytes([63; 16])),
+        transfer_id: kept,
+        max_count: U64::new(4),
+        deadline_boot_ms: U64::new(BOOT_NOW_MS + 60_000),
+        ..begin.clone()
+    };
+    let claim = harness
+        .service
+        .insertion_begin(
+            &harness.actor,
+            session(),
+            &late,
+            &boot_clock_at(BOOT_NOW_MS),
+        )
+        .expect_err("a claim after the prompt");
+    assert_eq!(claim.code(), ErrorCode::DraftConflict);
+
+    // A prompt of a draft one of whose offers is in flight is refused, and lists nothing.
+    let busy = draft(&harness);
+    let (_, in_flight) = bind(&harness, &busy, "busy.png");
+    harness
+        .claim(
+            session(),
+            busy.draft_id,
+            in_flight,
+            ActionId::new(Uuid::from_bytes([64; 16])),
+        )
+        .expect("claims the binding");
+    let refused =
+        prompt(&harness, busy.draft_id, 2).expect_err("a prompt while an offer is in flight");
+    assert_eq!(refused.code(), ErrorCode::DraftConflict);
+
+    assert_eq!(list(&harness, 2, 0), before, "nothing the list reads moved");
+    assert!(!ids(&before).contains(&in_flight));
+    assert_eq!(
+        stands(&harness).1,
+        recorded.1,
+        "no marker was written by any of them"
+    );
 }
 
 /// KR-REQ-13.22: the first marker of a file decides its moment and whether it is listed, whichever
@@ -867,6 +1053,8 @@ fn pages_cover_every_file_once_within_the_budget() {
                     page.images.last().expect("a file").handle.transfer_id,
                     "the cursor is the position of the page's last file"
                 );
+                assert_ne!(Some(cursor), after, "the cursor moved past the one before");
+                assert!(pages < 12, "the list ends: {pages} pages so far");
                 after = Some(cursor);
             }
             None => break,
@@ -1061,4 +1249,125 @@ fn a_read_for_another_environment_is_refused() {
         "{refused:?}"
     );
     assert_eq!(ids(&list(&harness, 2, 0)), [served]);
+}
+
+/// KR-REQ-13.22: the page is measured as it is sent. A list that fits whole is one page with no
+/// cursor, though its last file with a cursor after it would not fit, and a budget one byte short
+/// of it splits the list without losing or repeating a file.
+#[test]
+fn a_list_that_fits_one_page_whole_is_not_split() {
+    let harness = Harness::create();
+    let files = served_files(&harness, 3);
+    let whole = page_of(&harness, session(), 2, 0).expect("reads");
+    assert_eq!(ids(&whole.images), files);
+    assert_eq!(whole.next, Nullable::null());
+    let exact = encoded(&whole.images, None);
+    assert!(
+        encoded(&whole.images, Some(cursor_of(&whole.images[2]))) > exact,
+        "a cursor after the last file takes the page over the budget"
+    );
+
+    let pages = pages_within(&harness, exact);
+    assert!(
+        pages.iter().all(|page| encoded_page(page) <= exact),
+        "every page is within the budget"
+    );
+    assert_eq!(pages.len(), 1, "a list that fits whole is one page");
+    assert_eq!(ids(&pages[0].images), files);
+    assert_eq!(pages[0].next, Nullable::null());
+
+    let short = exact - 1;
+    let pages = pages_within(&harness, short);
+    assert!(
+        pages.iter().all(|page| encoded_page(page) <= short),
+        "every page is within the budget"
+    );
+    assert!(pages.len() >= 2, "a list that does not fit whole is split");
+    let seen: Vec<_> = pages.iter().flat_map(|page| ids(&page.images)).collect();
+    assert_eq!(seen, files, "every file once, in order");
+}
+
+/// KR-REQ-13.22: one file that fits a page with no cursor is listed, not dropped as too large.
+#[test]
+fn a_single_file_that_fits_a_page_is_listed() {
+    let harness = Harness::create();
+    let file = a_served_file(&harness, "photo.png");
+    let whole = page_of(&harness, session(), 2, 0).expect("reads");
+    assert_eq!(ids(&whole.images), [file]);
+    let exact = encoded(&whole.images, None);
+    assert!(
+        encoded(&whole.images, Some(cursor_of(&whole.images[0]))) > exact,
+        "a cursor takes the page over the budget"
+    );
+
+    let pages = pages_within(&harness, exact);
+    assert!(
+        pages.iter().all(|page| encoded_page(page) <= exact),
+        "every page is within the budget"
+    );
+    assert_eq!(pages.len(), 1);
+    assert_eq!(ids(&pages[0].images), [file]);
+    assert_eq!(pages[0].next, Nullable::null());
+}
+
+/// KR-REQ-13.22: the last page of a list is measured without a cursor too: the files after the
+/// first page fit exactly, and they are one page.
+#[test]
+fn the_last_page_of_a_list_is_filled_to_the_exact_budget() {
+    let harness = Harness::create();
+    let files = served_files(&harness, 3);
+    let whole = page_of(&harness, session(), 2, 0).expect("reads");
+    let last_two = &whole.images[1..];
+    let budget = encoded(last_two, None);
+    assert!(
+        encoded(last_two, Some(cursor_of(&last_two[1]))) > budget,
+        "two files with a cursor do not fit"
+    );
+    assert!(
+        encoded(&whole.images[..1], Some(cursor_of(&whole.images[0]))) <= budget,
+        "one file with a cursor fits"
+    );
+
+    let pages = pages_within(&harness, budget);
+    assert!(
+        pages.iter().all(|page| encoded_page(page) <= budget),
+        "every page is within the budget"
+    );
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert_eq!(ids(&pages[0].images), files[..1]);
+    assert_eq!(pages[0].next, Nullable::some(cursor_of(&whole.images[0])));
+    assert_eq!(ids(&pages[1].images), files[1..]);
+    assert_eq!(pages[1].next, Nullable::null());
+}
+
+/// KR-REQ-13.22: a page that has a successor is filled to the byte: a budget that holds two files
+/// and the cursor after them gives two, and one byte less gives one.
+#[test]
+fn a_page_with_a_successor_is_filled_to_the_exact_budget() {
+    let harness = Harness::create();
+    let files = served_files(&harness, 3);
+    let whole = page_of(&harness, session(), 2, 0).expect("reads");
+    let budget = encoded(&whole.images[..2], Some(cursor_of(&whole.images[1])));
+
+    let pages = pages_within(&harness, budget);
+    assert!(
+        pages.iter().all(|page| encoded_page(page) <= budget),
+        "every page is within the budget"
+    );
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert_eq!(ids(&pages[0].images), files[..2]);
+    assert_eq!(pages[0].next, Nullable::some(cursor_of(&whole.images[1])));
+    assert_eq!(ids(&pages[1].images), files[2..]);
+    assert_eq!(pages[1].next, Nullable::null());
+
+    let short = budget - 1;
+    let pages = pages_within(&harness, short);
+    assert!(
+        pages.iter().all(|page| encoded_page(page) <= short),
+        "every page is within the budget"
+    );
+    assert_eq!(ids(&pages[0].images), files[..1]);
+    assert_eq!(pages[0].next, Nullable::some(cursor_of(&whole.images[0])));
+    let seen: Vec<_> = pages.iter().flat_map(|page| ids(&page.images)).collect();
+    assert_eq!(seen, files, "every file once, in order");
 }
