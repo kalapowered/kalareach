@@ -1984,6 +1984,29 @@ fn write_state(
     Ok(())
 }
 
+/// Writes what a transition changed beside the receipt's error, which it leaves as it is stored.
+fn write_state_keeping_the_error(
+    health: &crate::persistence::fault::JournalHealth,
+    transaction: &rusqlite::Transaction<'_>,
+    receipt: &Receipt,
+) -> Result<()> {
+    transaction
+        .execute(
+            "UPDATE receipts SET revision = ?3, state = ?4, reason = ?5, updated_at_ms = ?6
+             WHERE actor_id = ?1 AND action_id = ?2",
+            params![
+                receipt.actor_id.as_str(),
+                receipt.action_id.get().as_bytes().as_slice(),
+                i64::try_from(receipt.revision.get()).unwrap_or(i64::MAX),
+                receipt.state.as_str(),
+                receipt.reason.as_ref().map(|reason| reason.as_str()),
+                i64::try_from(receipt.updated_at_ms.get()).unwrap_or(i64::MAX),
+            ],
+        )
+        .map_err(|error| faulted(health, error))?;
+    Ok(())
+}
+
 fn append_event(
     health: &crate::persistence::fault::JournalHealth,
     transaction: &rusqlite::Transaction<'_>,
@@ -3374,6 +3397,11 @@ impl Journal {
             // The observation's insert holds the write lock, so the privacy record read here is
             // the one this settlement commits against.
             let withheld = withholds_content(&self.health, &transaction, state)?;
+            // Only a settlement that sets an error, or clears it, writes the error columns. Any other
+            // leaves the code and message as they were stored: the error held here is what this
+            // build makes of them, and a word that this build does not define is kept as it is.
+            let keeps_the_error = !(state == ReceiptState::Applied
+                || (state == ReceiptState::Refused && refusal.is_some()));
             match state {
                 ReceiptState::Applied => {
                     receipt.error = Nullable::null();
@@ -3400,7 +3428,11 @@ impl Journal {
                 }
                 _ => {}
             }
-            write_state(&self.health, &transaction, &receipt)?;
+            if keeps_the_error {
+                write_state_keeping_the_error(&self.health, &transaction, &receipt)?;
+            } else {
+                write_state(&self.health, &transaction, &receipt)?;
+            }
             if withheld {
                 withhold_content(&self.health, &transaction, &receipt)?;
             }
@@ -5186,10 +5218,15 @@ impl RawReceipt {
             .map_err(|_| unavailable_detail("a stored payload digest is not 32 bytes"))?;
         let error = match (self.error_code, self.error_message) {
             (Some(code), Some(message)) => {
-                let code = code.parse::<ErrorCode>().map_err(|_| {
-                    unavailable_detail("a stored error code is not in the registry")
+                // A word this build does not define reads as an outcome that is not known, and the
+                // message names it. The stored columns keep the word (see `write_state_keeping_the_error`).
+                let reading = kr_protocol::error::CodeReading::of_text(&code).ok_or_else(|| {
+                    unavailable_detail("a stored error code is not spelt as an error code")
                 })?;
-                Some(ProtocolError::new(code, message))
+                Some(ProtocolError::new(
+                    reading.conservative(),
+                    reading.naming(&message),
+                ))
             }
             _ => None,
         };
