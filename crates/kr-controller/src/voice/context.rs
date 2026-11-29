@@ -601,7 +601,10 @@ mod tests {
 
     /// KR-REQ-15.20: only the age of a decision is not asked about. A grant with no retained
     /// history, and a grant that cannot view the session, reach no decision: each is kept back, and
-    /// neither is told a number, as for any other item.
+    /// neither is told a number, as for any other item. The grant here that has no retained history
+    /// keeps the live screen, which this surface is not, so the filter's reason for it is the
+    /// screen's; the other grant's decision lies before its bound, which the filter reads before
+    /// the right the grant lacks. Neither reason is counted.
     #[tokio::test]
     async fn a_grant_that_reaches_no_content_is_carried_no_decision() {
         let no_history = {
