@@ -54,7 +54,7 @@ printf '%s' '$lower' >>"\$DP_STUB_LOG"
 for a in "\$@"; do printf ' %s' "\$a" >>"\$DP_STUB_LOG"; done
 printf '\n' >>"\$DP_STUB_LOG"
 [ -f "\$DP_STUB_DIR/answer-$lower" ] && cat "\$DP_STUB_DIR/answer-$lower"
-if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-ends-ps" ]; then : >"\$DP_STUB_DIR/answer-ps"; fi
+if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-ends-ps" ]; then printf '1 /sbin/launchd\\n' >"\$DP_STUB_DIR/answer-ps"; fi
 if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-changes-ps" ]; then cat "\$DP_STUB_DIR/kill-changes-ps" >"\$DP_STUB_DIR/answer-ps"; fi
 if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-breaks-ps" ] && [ "\$(grep -c '^kill ' "\$DP_STUB_LOG")" -ge "\$(cat "\$DP_STUB_DIR/kill-breaks-ps")" ]; then : >"\$DP_STUB_DIR/answer-ps"; printf '1\n' >"\$DP_STUB_DIR/status-ps"; fi
 [ -f "\$DP_STUB_DIR/status-$lower" ] && exit "\$(cat "\$DP_STUB_DIR/status-$lower")"
@@ -309,7 +309,7 @@ c_group_unknown() {
 
 c_daemon_number_form() {
     begin || return
-    answer ps '/p/kr-controller --runtime-dir /run/r'
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
     for bad in abc '' -1 1x; do
         out=$(guard_end_daemon "$bad" /p/kr-controller /run); rc=$?
         check "number '$bad': refused" test "$rc" = 1
@@ -320,7 +320,7 @@ c_daemon_number_form() {
 
 c_daemon_number() {
     begin || return
-    answer ps '/p/kr-controller --runtime-dir /run/r'
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
     for bad in 0 1; do
         out=$(guard_end_daemon "$bad" /p/kr-controller /run); rc=$?
         check "number $bad: refused" test "$rc" = 1
@@ -331,22 +331,22 @@ c_daemon_number() {
 
 c_daemon_ends() {
     begin || return
-    answer ps '/p/kr-controller --runtime-dir /run/r'
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
     : >"$DP_STUB_DIR/kill-ends-ps"
     out=$(guard_end_daemon 4242 /p/kr-controller /run); rc=$?
     check "the daemon of this run is asked to end" test "$rc" = 0
     check "exactly one request to end, and no forced end" test "$(grep -c '^kill ' "$DP_STUB_LOG")" = 1
     check "the request names the number" has "kill -TERM 4242" "$(calls)"
     check "no forced end" lacks "kill -KILL" "$(calls)"
-    : >"$DP_STUB_DIR/answer-ps"
+    answer ps '1 /sbin/launchd'
     : >"$DP_STUB_LOG"
     out=$(guard_end_daemon 4242 /p/kr-controller /run); rc=$?
-    check "a number with no process: no signal" lacks "kill" "$(calls)"
+    check "a number that a table which was read does not list: no signal" lacks "kill" "$(calls)"
 }
 
 c_daemon_other() {
     begin || return
-    answer ps '/usr/sbin/cron'
+    answer ps '4242 /usr/sbin/cron'
     out=$(guard_end_daemon 4242 /p/kr-controller /run); rc=$?
     check "another program under the number: left alone" test "$rc" = 0
     check "it says so" has "is not this run's daemon: left alone" "$out"
@@ -355,7 +355,7 @@ c_daemon_other() {
 
 c_daemon_ignores_end() {
     begin || return
-    answer ps '/p/kr-controller --runtime-dir /run/r'
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
     out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
     check "a daemon that ignores the request is forced" has "kill -KILL 4242" "$(calls)"
     check "the request came first" has "kill -TERM 4242" "$(calls)"
@@ -365,8 +365,8 @@ c_daemon_ignores_end() {
 
 c_daemon_changed() {
     begin || return
-    answer ps '/p/kr-controller --runtime-dir /run/r'
-    printf '%s\n' '/usr/sbin/cron' >"$DP_STUB_DIR/kill-changes-ps"
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
+    printf '%s\n' '4242 /usr/sbin/cron' >"$DP_STUB_DIR/kill-changes-ps"
     out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
     check "the request was made" has "kill -TERM 4242" "$(calls)"
     check "the number now names another program: left alone" has "is not this run's daemon any more: left alone" "$out"
@@ -378,7 +378,7 @@ c_daemon_changed() {
 # on a process that is gone is not.
 c_daemon_survives() {
     begin || return
-    answer ps '/p/kr-controller --runtime-dir /run/r'
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
     printf '%s\n' 1 >"$DP_STUB_DIR/status-kill"
     out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
     check "signals that fail on a daemon that stays: failure" test "$rc" = 1
@@ -389,7 +389,7 @@ c_daemon_survives() {
     check "names the daemon that did not end (second form)" has "STOP daemon 4242 did not end" "$out"
     printf '%s\n' 1 >"$DP_STUB_DIR/status-kill"
     : >"$DP_STUB_DIR/kill-ends-ps"
-    answer ps '/p/kr-controller --runtime-dir /run/r'
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
     out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
     check "a signal that failed on a process that is gone: the end is confirmed" test "$rc" = 0
     check "it says the daemon ended" has "daemon 4242 ended" "$out"
@@ -611,6 +611,21 @@ c_scan_refusal_stops() {
     done
 }
 
+# The table stub of a leg whose daemon is a stub that the leg starts: the daemon writes its own number,
+# and the table lists that number before the text of answer-ps when $1 is yes (a table that does not
+# list it shows a daemon that has ended). $2 is the text.
+daemon_ps_stub() { # daemon_ps_stub <yes|no> <text>
+    cat >"$DP_STUBS/ps" <<'PS_STUB'
+#!/bin/sh
+printf 'ps %s\n' "$*" >>"$DP_STUB_LOG"
+if [ "$(cat "$DP_STUB_DIR/daemon-listed" 2>/dev/null)" = yes ] && [ -f "$DP_STUB_DIR/daemon-pid" ]; then printf '%s ' "$(cat "$DP_STUB_DIR/daemon-pid")"; fi
+cat "$DP_STUB_DIR/answer-ps"
+PS_STUB
+    chmod +x "$DP_STUBS/ps"
+    printf '%s\n' "$1" >"$DP_STUB_DIR/daemon-listed"
+    answer ps "$2"
+}
+
 c_leg_run_no_session() {
     begin || return
     RUN=$C/run; BIN=$C/bin
@@ -630,7 +645,7 @@ case "$1" in new) echo "no desktop to bind" >&2; exit 1 ;; esac
 exit 0
 KR_STUB
     chmod +x "$DP_STUBS/daemon" "$DP_STUBS/kr"
-    answer ps "$DP_STUBS/daemon --runtime-dir $RUN/r --state-dir $RUN/s"
+    daemon_ps_stub yes "$DP_STUBS/daemon --runtime-dir $RUN/r --state-dir $RUN/s"
     out=$(DP_RUN=$RUN DP_BIN=$BIN DP_END_WAIT=1 DP_QUIET_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
     : >"$DP_STUB_DIR/stop"
     dpid=$(cat "$DP_STUB_DIR/daemon-pid" 2>/dev/null)
@@ -732,7 +747,7 @@ esac
 exit 0
 KR_STUB
     chmod +x "$DP_STUBS/daemon" "$DP_STUBS/kr"
-    answer ps "$DP_STUBS/daemon --runtime-dir $RUN/r --state-dir $RUN/s"
+    daemon_ps_stub yes "$DP_STUBS/daemon --runtime-dir $RUN/r --state-dir $RUN/s"
 }
 
 c_leg_run_modes() {
@@ -782,7 +797,7 @@ echo "kr-controller: /x/s must be owned by user 501 with mode 0700, found owner 
 exit 3
 DAEMON_STUB
     chmod +x "$DP_STUBS/daemon"
-    answer ps ""
+    daemon_ps_stub no '1 /sbin/launchd'
     printf '%s\n' '{"code": "HOST_NOT_CONFIGURED", "message": "the doctor says: not configured"}' >"$DP_STUB_DIR/doctor-fails"
     out=$(DP_RUN=$RUN DP_BIN=$BIN DP_START_WAIT=2 DP_END_WAIT=1 DP_QUIET_WAIT=1 "$BASH_BIN" "$DP_DIR/leg-run.sh" 2>&1); rc=$?
     check "a daemon that refuses ends the leg with status 3" test "$rc" = 3
@@ -1182,7 +1197,7 @@ c_leg_run_close_daemon() {
     close_fixture daemon
     printf '%s\n' '{"sessions":[{"session_id":"s-1","state":"closing"}]}' >"$DP_STUB_DIR/list-answer"
     dpid=4242
-    answer ps "$DAEMON --runtime-dir $RUN/r --state-dir $RUN/s"
+    answer ps "4242 $DAEMON --runtime-dir $RUN/r --state-dir $RUN/s"
     out=$( (exit 0); DP_END_WAIT=1 DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
     check "a daemon that does not end sets the run's status" test "$rc" = 6
     check "the stop is named" has "STOP daemon 4242 did not end" "$out"
@@ -1247,7 +1262,7 @@ c_leg_run_browser_groups() {
 CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_group_unknown c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_daemon_survives c_daemon_unknown c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_node_scripts_load c_node_refuses_foreign_package c_leg_run_script_words c_leg_run_own_awk c_leg_run_worker_ends c_leg_run_unknown_table c_leg_run_status_kept c_leg_run_report_words c_leg_run_close_order c_leg_run_close_earlier c_leg_run_close_held c_leg_run_close_daemon c_leg_run_worker_child c_leg_run_browser_groups c_scan c_scan_refusal_stops"
 
 # guard tag = the case that must notice its removal
-ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png private-dir-form=c_private_dir_form private-dir-owner=c_private_dir_owner private-dir-mode=c_private_dir_mode leg-private-dirs=c_leg_run_not_private page-failed-mark=c_leg_run_script_words script-ended=c_leg_run_script_words script-words=c_leg_run_script_words own-awk=c_leg_run_own_awk wait-for-workers=c_leg_run_worker_ends group-table-read=c_group_unknown daemon-survives=c_daemon_survives table-read=c_leg_run_unknown_table list-includes-closed=c_leg_run_close_order release-after-close=c_leg_run_close_order hold-on-refusal=c_leg_run_close_held own-group=c_leg_run_browser_groups status-kept=c_leg_run_status_kept"
+ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png private-dir-form=c_private_dir_form private-dir-owner=c_private_dir_owner private-dir-mode=c_private_dir_mode leg-private-dirs=c_leg_run_not_private page-failed-mark=c_leg_run_script_words script-ended=c_leg_run_script_words script-words=c_leg_run_script_words own-awk=c_leg_run_own_awk wait-for-workers=c_leg_run_worker_ends group-table-read=c_group_unknown daemon-survives=c_daemon_survives table-read=c_leg_run_unknown_table list-includes-closed=c_leg_run_close_order release-after-close=c_leg_run_close_order hold-on-refusal=c_leg_run_close_held own-group=c_leg_run_browser_groups status-kept=c_leg_run_status_kept daemon-read-first=c_daemon_unknown daemon-read-after-term=c_daemon_unknown daemon-read-after-kill=c_daemon_unknown"
 
 # ---- drivers --------------------------------------------------------------------------------
 
