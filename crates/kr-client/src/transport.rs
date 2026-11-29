@@ -143,14 +143,13 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
     /// bytes to the connection.
     ///
     /// `false` means the frame was not written whole, and the peer acts on none of it: either none
-    /// of it went and the connection is as it was (or had already ended, or its writer had been
-    /// left in the middle of another frame, which takes no frame), or the answer changed once the
-    /// transport had
+    /// of it went and the connection is as it was, or the answer changed once the transport had
     /// begun to write it, and the connection was ended so that the peer reads a frame that never
-    /// completes ([`ControlTransport::is_closed`] is then true). A transport that cannot say
-    /// whether a byte went when it stops a write it has begun ends the connection all the same. A
-    /// failure of a write that was not stopped is the caller's to read as an outcome that is not
-    /// known.
+    /// completes ([`ControlTransport::is_closed`] is then true). None of it went, too, when the
+    /// connection had already ended or its writer had been left in the middle of another frame, for
+    /// a writer in that state takes no frame. A transport that cannot say whether a byte went when
+    /// it stops a write it has begun ends the connection all the same. A failure of a write that
+    /// was not stopped is the caller's to read as an outcome that is not known.
     ///
     /// The provided method looks once, before it asks the transport to send, which is all a
     /// transport can do whose writer it cannot see into.
