@@ -30,7 +30,7 @@ use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host, read_invitation};
 use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
-use kr_client::pairing::paired::{PairedHost, PairedHosts};
+use kr_client::pairing::paired::{PairedHost, PairedHosts, Resumable};
 use kr_client::pairing::room::RoomConnector;
 use kr_client::services::{ManagedPairingAdmission, PairingAdmissions, ServiceHttp};
 use kr_crypto::store::SecretStore;
@@ -208,9 +208,10 @@ enum Ended {
     Unended,
 }
 
-/// The one owner of an attempt's end. It awaits the aborted task, clears what the attempt stored,
-/// resets the state, releases the mark and tells the stops that wait. When it is dropped before it
-/// has an outcome (a panic, or a runtime that closes) its guard does the rest.
+/// The one owner of an attempt's end. It marks the stored attempt as stopped, awaits the aborted
+/// task, clears what the attempt stored, resets the state, releases the mark and tells the stops
+/// that wait. When it is dropped before it has an outcome (a panic, or a runtime that closes) its
+/// guard does the rest.
 struct Ending {
     device: Arc<Device>,
     told: watch::Sender<Option<Ended>>,
@@ -221,15 +222,31 @@ struct Ending {
 
 impl Ending {
     /// Ends the attempt: no bound on the wait for `task`, because an abort acts only when the task
-    /// yields, and a task inside a blocking call cannot be ended; the mark stays until it is.
+    /// yields, and a task inside a blocking call cannot be ended; the hold on starts stays until it
+    /// is.
+    ///
+    /// The stored attempt is marked as stopped first, so that from then on no launch takes it up
+    /// and no write of the aborted task changes the records, whatever becomes of the rest. The
+    /// mark waits for the records' writer lock, with no bound, as the task's own writes do. An
+    /// attempt that ended before this mark, by a process end or a mark the store refused, is not
+    /// protected: a launch takes it up.
     async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {
+        // Inline, as the records' other writes are. A refused mark is not told apart: the clear
+        // below answers for the file.
+        let marked = self.device.pairing.hosts.mark_stopped();
         if let Some(task) = task {
             let _ = task.await;
         }
         self.ended = true;
-        // Inline, as the records' other writes are: the mark stands until this has returned or
-        // unwound, so no clear can be queued behind a mark that was released.
-        self.outcome = Some(match self.device.pairing.hosts.clear_attempt() {
+        // The clear is the one of the attempt that the mark named, so a newer attempt that took
+        // the file meanwhile keeps it; with no mark to name one it clears whatever is stored. It
+        // is inline, as the records' other writes are: the hold on starts stands until this has
+        // returned or unwound, so no clear can be queued behind a hold that was released.
+        let cleared = match marked {
+            Ok(Some(key)) => self.device.pairing.hosts.clear_attempt_of(&key),
+            Ok(None) | Err(_) => self.device.pairing.hosts.clear_attempt(),
+        };
+        self.outcome = Some(match cleared {
             Ok(()) => Ended::Cleared,
             Err(failure) => Ended::Refused(failed(&failure)),
         });
@@ -491,8 +508,10 @@ impl Device {
         }))
     }
 
-    /// Starts telling the page about every change of the attempt, and takes up an attempt that
-    /// was waiting for its owner when this computer last ran.
+    /// Starts telling the page about every change of the attempt, takes up an attempt that was
+    /// waiting for its owner when this computer last ran, and ends one whose stop had been marked
+    /// without taking it up: a stop that ended before its mark leaves an attempt that is taken up
+    /// again.
     pub fn start(self: &Arc<Self>) {
         let mut shown = self.progress.subscribe();
         let device = Arc::downgrade(self);
@@ -504,10 +523,14 @@ impl Device {
                 }
             }
         });
-        if let Ok(Some(attempt)) = self.pairing.hosts.waiting_attempt() {
-            let _ = self.run(|pairing, progress| async move {
-                let _ = pairing.resume(attempt, &progress).await;
-            });
+        match self.pairing.hosts.resumable_attempt() {
+            Resumable::Attempt(attempt) => {
+                let _ = self.run(|pairing, progress| async move {
+                    let _ = pairing.resume(*attempt, &progress).await;
+                });
+            }
+            Resumable::Stopped => self.end_stopped_at_launch(),
+            Resumable::Nothing => {}
         }
     }
 
@@ -922,8 +945,10 @@ impl Device {
     ///
     /// Returns the store's own words when the stored attempt could not be cleared, and a failure
     /// when the application ended the owner before it finished. The attempt's task has ended in
-    /// the first case and in the second one that follows its end; a file that stays is resumed at
-    /// the next launch.
+    /// the first case and in the second one that follows its end. A file that stays is marked as
+    /// stopped once the owner has made its mark, and the next launch ends it without taking the
+    /// attempt up; before the mark, in the first moments of a stop or when the store refused it,
+    /// a file that stays is taken up at the next launch.
     pub async fn stop(self: &Arc<Self>) -> Result<()> {
         // An intake still waiting must hold nothing once this has ended what is held.
         self.void_intakes();
@@ -951,10 +976,31 @@ impl Device {
     /// before its first poll still leaves a guard that tells an outcome. A stop dropped before its
     /// first poll does nothing: it has taken nothing and set no mark.
     fn end_attempt(self: &Arc<Self>) -> watch::Receiver<Option<Ended>> {
-        let mut running = lock(&self.running);
+        let running = lock(&self.running);
         if let Some(over) = &running.ending {
             return over.clone();
         }
+        self.begin_ending(running)
+    }
+
+    /// Ends a stop that a file marked in an earlier run left, unless an attempt already runs or an
+    /// owner already ends one. Both are looked at under the one hold of the running record that
+    /// takes the task: an attempt that a command started after the launch read the file is that
+    /// attempt's own, and its creation replaces the file.
+    fn end_stopped_at_launch(self: &Arc<Self>) {
+        let running = lock(&self.running);
+        if running.refusal("").is_some() {
+            return;
+        }
+        drop(self.begin_ending(running));
+    }
+
+    /// Takes the attempt's task, aborts it and spawns the owner that ends it, with the running
+    /// record held by the caller.
+    fn begin_ending(
+        self: &Arc<Self>,
+        mut running: MutexGuard<'_, Running>,
+    ) -> watch::Receiver<Option<Ended>> {
         let task = running.task.take();
         if let Some(task) = &task {
             task.abort();

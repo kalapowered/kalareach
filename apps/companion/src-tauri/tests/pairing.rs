@@ -2354,6 +2354,89 @@ async fn the_owners_clear_leaves_a_newer_attempts_file() {
     );
 }
 
+/// The boundary of the mark: a stop whose owner has not yet made its mark protects nothing, so a
+/// launch in that time takes the attempt up and dials its host. When the owner goes on it marks and
+/// clears the file, and the stop answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_before_the_owner_has_marked_takes_the_attempt_up() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+    let before = device.pairing().hosts.hold_before_stop_mark();
+
+    let mut stop = waiting(device);
+    assert!(
+        tokio::task::block_in_place(|| before.wait_reached(WATCHDOG)),
+        "the owner reached its mark"
+    );
+    let (second, control) = relaunched(data.path(), &real);
+    let state = reached(&second, |state| !matches!(state, AttemptState::Idle)).await;
+    assert!(
+        !matches!(state, AttemptState::Idle | AttemptState::Ended { .. }),
+        "a stop that has not marked leaves the attempt to the next launch: {state:?}"
+    );
+    dials(&control).await;
+
+    before.release();
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    stopped(&second)
+        .await
+        .expect("the stop ends the attempt the launch took up");
+}
+
+/// A mark that the store refuses, before it writes or at the flush after it, does not hold the
+/// stop back: the owner goes on and clears the file, and the stop answers `Ok`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_mark_is_refused_still_ends_the_attempt_and_clears_the_file() {
+    for refused_flush in [false, true] {
+        let data = tempfile::tempdir().expect("a directory");
+        let real = real_attempt(data.path()).await;
+        let device = &real.device;
+        let hosts = &device.pairing().hosts;
+        let _refused_mark = (!refused_flush).then(|| hosts.fail_attempt_mark());
+        let _refused_flush =
+            refused_flush.then(|| kr_flush::testing::refuse_flushes_of(hosts.directory()));
+
+        assert_eq!(
+            stopped(device).await,
+            Ok(()),
+            "a refused flush: {refused_flush}"
+        );
+        assert!(
+            matches!(hosts.waiting_attempt(), Ok(None)),
+            "the owner cleared the file, a refused flush: {refused_flush}"
+        );
+        assert!(matches!(device.view().state, AttemptState::Idle));
+    }
+}
+
+/// A start of the device again, while an attempt runs over a file that is marked, ends nothing:
+/// the attempt is a command's that came between the device's publication and its start, and the
+/// creation of its file replaces the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_start_does_not_end_an_attempt_that_runs_over_a_marked_file() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+    device
+        .pairing()
+        .hosts
+        .mark_stopped()
+        .expect("the attempt is marked");
+
+    device.start();
+    tokio::time::sleep(SETTLE).await;
+    let state = device.view().state;
+    assert!(awaiting(&state), "the running attempt goes on: {state:?}");
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(Some(_))),
+        "its file stands"
+    );
+    stopped(device).await.expect("the stop ends the attempt");
+}
+
 /// A stop waits for the task that it aborted, and an attempt started in that time is the new
 /// attempt's own: when the stop ends, that attempt's stored file and its state are whole. Which
 /// way the start meets the stop is not the case's to say. A start that is admitted must keep what
@@ -2583,18 +2666,24 @@ async fn a_start_pressed_while_a_stop_waits_is_refused_with_the_stops_words() {
         .expect("the stop that follows ends the new attempt");
 }
 
-/// The owner's clear waits for the records' writer lock, which another holder has taken: the stop
-/// does not answer, and a start stays refused until the clear has returned. Here the device has
-/// no attempt.
+/// The owner's clear waits for the records' writer lock, which another holder takes once the owner
+/// has made its mark: the stop does not answer, and a start stays refused until the clear has
+/// returned. Here the device has no attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clear_that_waits_on_the_records_lock_keeps_starts_refused() {
     let _holding = holding().await;
     workers();
     let data = tempfile::tempdir().expect("a directory");
     let (device, _room) = quiet_device(data.path());
-    let (held, locker) = records_locked(&device).await;
+    let marked = device.pairing().hosts.hold_after_stop_mark();
 
     let mut stop = waiting(&device);
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(WATCHDOG)),
+        "the owner made its mark and let the records' lock go"
+    );
+    let (held, locker) = records_locked(&device).await;
+    marked.release();
     tokio::time::sleep(SETTLE).await;
     assert!(!stop.is_finished(), "the stop waits for the owner's clear");
     let refusal = device
@@ -2611,8 +2700,8 @@ async fn a_clear_that_waits_on_the_records_lock_keeps_starts_refused() {
         .expect("the stop that follows ends the new attempt");
 }
 
-/// The same after an attempt that has ended: its task is gone, its file stands, and the clear that
-/// removes it waits for the writer lock.
+/// The same after an attempt that has ended: its task is gone, its file stands marked, and the
+/// clear that removes it waits for the writer lock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clear_that_waits_on_the_records_lock_keeps_starts_refused_after_an_attempt_ended() {
     let _holding = holding().await;
@@ -2620,9 +2709,15 @@ async fn a_clear_that_waits_on_the_records_lock_keeps_starts_refused_after_an_at
     let data = tempfile::tempdir().expect("a directory");
     let real = real_attempt(data.path()).await;
     let device = &real.device;
-    let (held, locker) = records_locked(device).await;
+    let marked = device.pairing().hosts.hold_after_stop_mark();
 
     let mut stop = waiting(device);
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(WATCHDOG)),
+        "the owner made its mark and let the records' lock go"
+    );
+    let (held, locker) = records_locked(device).await;
+    marked.release();
     tokio::time::sleep(SETTLE).await;
     assert!(!stop.is_finished(), "the stop waits for the owner's clear");
     assert!(
