@@ -7,17 +7,19 @@
 #
 #   --results=<file>   Where the tests' result tree is written, as `xcrun xcresulttool get
 #                      test-results tests` prints it, whatever xcodebuild's exit status. The result
-#                      bundle itself is kept beside it, with `.xcresult` for `.json`. The conformance
-#                      report reads the file. Neither path may exist yet: the script refuses an
-#                      existing one, and removes nothing that it did not make.
+#                      bundle itself is kept beside it, with `.xcresult` for `.json`, also when
+#                      xcresulttool cannot read it: then there is no file, and the exit status is
+#                      not 0. The conformance report reads the file. Neither path may exist yet: the
+#                      script refuses an existing one, and removes nothing that it did not make.
 #   --                 What follows goes to xcodebuild after the scheme, for example
 #                      `-only-testing:CompanionScanTests/QrReaderTests/<method>`. The macOS
 #                      destination is this script's choice, so a `-destination` among them is refused.
 #
-# The exit status is xcodebuild's. The package has no dependency, so nothing is fetched. The build's
-# files go to a folder this script makes and removes when it ends; that folder is the only thing it
-# removes. The tests read the repository's pairing fixtures by the path of their own source file, so
-# they need the repository's tree beside the package.
+# The exit status is xcodebuild's, or 1 when xcodebuild succeeded and its result bundle could not be
+# read. The package has no dependency, so nothing is fetched. The build's files go to a folder this
+# script makes and removes when it ends; that folder is the only thing it removes. The tests read the
+# repository's pairing fixtures by the path of their own source file, so they need the repository's
+# tree beside the package.
 #
 # The tests are built with the newest Xcode that is installed under a versioned name
 # (`/Applications/Xcode_<version>.app`, as a hosted runner has them) or is the one selected, by its
@@ -101,12 +103,14 @@ xcodebuild test -scheme "$scheme" -destination "platform=macOS,arch=$(uname -m)"
     ${xcode_arguments[@]+"${xcode_arguments[@]}"} || status=$?
 
 if [ -n "$results" ] && [ -d "$work/session.xcresult" ]; then
+    # The bundle is kept whether or not xcresulttool can read it, so that a failure to read it can
+    # be diagnosed from the bundle.
+    mkdir -p "$(dirname "$results")"
+    cp -R "$work/session.xcresult" "$bundle_kept"
     if xcrun xcresulttool get test-results tests --path "$work/session.xcresult" --compact > "$work/tests.json"; then
-        mkdir -p "$(dirname "$results")"
         cp "$work/tests.json" "$results"
-        cp -R "$work/session.xcresult" "$bundle_kept"
     else
-        echo "ios-session-tests: xcresulttool could not read the result bundle" >&2
+        echo "ios-session-tests: xcresulttool could not read the result bundle, which is kept at $bundle_kept" >&2
         [ "$status" -ne 0 ] || status=1
     fi
 fi
