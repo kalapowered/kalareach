@@ -1363,20 +1363,24 @@ impl Guarded {
     /// what the call did not show.
     fn report(&self, stand_in: &StandIn) -> serde_json::Value {
         let seen = self.observing.seen();
-        let verdict = if let Some(why) = seen.blocked.first() {
-            format!("the guard stopped a start: {why}")
-        } else {
-            match evidence_of(&seen, &self.quote, SystemTime::now()) {
-                Err(failure) => failure.to_string(),
-                Ok(evidence) => match stand_in.balance() {
-                    None => "the stand-in kept no ledger".to_owned(),
-                    Some(after) => assert_the_settlement(&self.terms, &evidence, after)
-                        .map_or_else(
-                            |settled| Failure::Call(Assertion::Settled(settled)).to_string(),
-                            |()| "ok".to_owned(),
-                        ),
-                },
-            }
+        let verdict = match (
+            evidence_of(&seen, &self.quote, SystemTime::now()),
+            seen.blocked.first(),
+        ) {
+            // A call that may still be open and metered comes before every other word.
+            (
+                Err(open @ (Failure::Unknown(_) | Failure::Call(Assertion::CloseNotConfirmed))),
+                _,
+            ) => open.to_string(),
+            (_, Some(why)) => format!("the guard stopped a start: {why}"),
+            (Err(failure), None) => failure.to_string(),
+            (Ok(evidence), None) => match stand_in.balance() {
+                None => "the stand-in kept no ledger".to_owned(),
+                Some(after) => assert_the_settlement(&self.terms, &evidence, after).map_or_else(
+                    |settled| Failure::Call(Assertion::Settled(settled)).to_string(),
+                    |()| "ok".to_owned(),
+                ),
+            },
         };
         serde_json::json!({
             "verdict": verdict,
@@ -1510,23 +1514,29 @@ async fn make_the_call(
 
 /// What the guard saw of the last call, as the evidence of it: the start the service answered with
 /// a running call, held as the quote said, and the answer to the close. `stopped_at` is when the
-/// host's stop returned.
+/// host's stop returned. A start that was sent on and has no answer, or whose answer says that the
+/// provider may hold a call, and a started call with no answer to its close, may have left a call
+/// open and metered: each is a failure that says so, and none says that the call did not run.
 fn evidence_of(
     seen: &Observed,
     quote: &Quote,
     stopped_at: SystemTime,
 ) -> Result<Evidence, Failure> {
+    if seen.requested.len() > seen.starts.len() {
+        return Err(Failure::Unknown(
+            "a start was sent on and no answer to it was recorded".to_owned(),
+        ));
+    }
+    if let Some(VoiceStart::CreationUnknown { message, .. }) = seen.starts.last() {
+        return Err(Failure::Unknown(message.clone()));
+    }
     let (Some(VoiceStart::Started(answer)), Some(requested_seconds)) =
         (seen.starts.last(), seen.requested.last())
     else {
         return Err(Failure::Call(Assertion::NoCall));
     };
-    // A close the host was told was confirmed was answered, and the answer was recorded before
-    // the host was told.
     let Some(closure) = seen.closures.last().cloned() else {
-        return Err(Failure::Start(
-            "the host reports a confirmed close and no answer to it was recorded".to_owned(),
-        ));
+        return Err(Failure::Call(Assertion::CloseNotConfirmed));
     };
     Ok(assert_the_answer(answer, *requested_seconds, quote)?.with(
         quote.clone(),
@@ -3710,6 +3720,132 @@ mod tests {
         let (status, said) = host_judged(&with(bad), &[]);
         assert_eq!(status, Some(2), "{said}");
         assert!(said.contains(&format!("{check} ok=0")), "{said}");
+    }
+
+    /// A guard over a service nobody started, holding the quote of the stand-in's rate, for a case
+    /// that is told what the guard saw.
+    fn guard_that_saw(stand_in: &StandIn) -> Guarded {
+        let terms = terms_for(stand_in);
+        Guarded {
+            observing: Arc::new(Observing::new(Arc::new(Unasked), &terms)),
+            terms,
+            quote: Quote {
+                version: "2026-09".to_owned(),
+                minor_units_per_second: 1,
+                request_minimum_seconds: 60,
+                billing_minimum_seconds: 15,
+            },
+        }
+    }
+
+    /// The call a creation at the stand-in answers with, as the broker reads it.
+    async fn running_call(stand_in: &StandIn) -> VoiceSession {
+        let answer = post(
+            stand_in.origin(),
+            "/api/voice/sessions",
+            &serde_json::json!({
+                "offerSdp": "v=0\r\n",
+                "durationSeconds": 60,
+                "expectedRateVersion": "2026-09"
+            })
+            .to_string(),
+        )
+        .await;
+        let body = answer
+            .split_once("\r\n\r\n")
+            .expect("an answer with a body")
+            .1;
+        let data =
+            serde_json::from_str::<serde_json::Value>(body).expect("a JSON answer")["data"].clone();
+        serde_json::from_value(data).expect("a call the broker reads")
+    }
+
+    /// The verdict of the guard's report.
+    fn verdict_of(guarded: &Guarded, stand_in: &StandIn) -> String {
+        guarded.report(stand_in)["verdict"]
+            .as_str()
+            .expect("a verdict in words")
+            .to_owned()
+    }
+
+    /// Red 34: a start that was sent on and has no answer, or whose answer says that the provider may
+    /// hold a call, may have made one that is open and metered: the guarded run's verdict says to
+    /// check the account, and not that the call did not run, and it comes before the words of a start
+    /// that the guard stopped. A start that no one sent on, and one the service refused, made none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_sent_on_that_has_no_answer_may_have_made_a_call_and_says_so() {
+        let stand_in = StandIn::start().await;
+        let warning = "check the account before anything else";
+
+        let guarded = guard_that_saw(&stand_in);
+        guarded.observing.seen().requested.push(60);
+        let said = verdict_of(&guarded, &stand_in);
+        assert!(said.contains(warning), "{said}");
+        assert!(!said.contains("did not run"), "{said}");
+        assert!(!said.contains("NoCall"), "{said}");
+
+        guarded
+            .observing
+            .seen()
+            .blocked
+            .push("a later start".to_owned());
+        let said = verdict_of(&guarded, &stand_in);
+        assert!(
+            said.contains(warning),
+            "a stopped start comes after it: {said}"
+        );
+
+        let guarded = guard_that_saw(&stand_in);
+        {
+            let mut seen = guarded.observing.seen();
+            seen.requested.push(60);
+            seen.starts.push(VoiceStart::CreationUnknown {
+                attempt_id: None,
+                message: "the answer was lost".to_owned(),
+            });
+        }
+        let said = verdict_of(&guarded, &stand_in);
+        assert!(said.contains(warning), "{said}");
+        assert!(said.contains("the answer was lost"), "{said}");
+
+        let guarded = guard_that_saw(&stand_in);
+        let said = verdict_of(&guarded, &stand_in);
+        assert!(!said.contains(warning), "no start was sent on: {said}");
+        guarded.observing.seen().blocked.push("a reason".to_owned());
+        let said = verdict_of(&guarded, &stand_in);
+        assert!(
+            said.contains("the guard stopped a start: a reason"),
+            "{said}"
+        );
+        assert!(!said.contains(warning), "{said}");
+    }
+
+    /// Red 35: a call that was started and has no recorded answer to its close may still be open and
+    /// metered: the guarded run's verdict is the close that was not confirmed, with its warning, and
+    /// not that the call did not run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_started_call_with_no_recorded_close_may_still_be_open_and_says_so() {
+        let stand_in = StandIn::start().await;
+        let guarded = guard_that_saw(&stand_in);
+        let call = running_call(&stand_in).await;
+        {
+            let mut seen = guarded.observing.seen();
+            seen.requested.push(60);
+            seen.starts.push(VoiceStart::Started(Box::new(call)));
+        }
+
+        let said = verdict_of(&guarded, &stand_in);
+
+        assert!(
+            said.contains("check the account before anything else"),
+            "{said}"
+        );
+        assert!(!said.contains("did not run"), "{said}");
+        let seen = guarded.observing.seen();
+        assert!(matches!(
+            evidence_of(&seen, &guarded.quote, SystemTime::now()),
+            Err(Failure::Call(Assertion::CloseNotConfirmed))
+        ));
     }
 
     /// Red 24: an origin that is not on this machine fails the leg at the named local control, before
