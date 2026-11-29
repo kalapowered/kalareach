@@ -39,6 +39,10 @@ The device's state is a directory, named by the environment variable KR_FAKE_DEV
   clock-step `<look> <seconds>`: from that look at the device on, the device's clock reads that many
              seconds more (a negative number sets it back) while its uptime goes on as before; the
              lines it logs from then on carry the new reading
+  bad-byte-in-looks, bad-byte-in-the-log-read
+             when present, the log that a look at the device prints (`logcat -v epoch`), or that a
+             read of it for how a process ended prints (`logcat`), begins with one more line, with a
+             byte that is not UTF-8 in it
   meminfo    what `/proc/meminfo` holds (a device with 2.3 GiB to spare when absent)
   kills-at-install
              when present, the system logs a low-memory kill at the moment the package is installed
@@ -187,6 +191,13 @@ def log_a_kill():
         )
 
 
+def a_line_that_is_not_utf8(name):
+    """The line the state `name` adds to the start of the log that is printed: a program may log any byte."""
+    if not os.path.exists(state_file(name)):
+        return b""
+    return b"          1795845600.000   700   700 I art: a byte of 0xff in a message: caf\xff\n"
+
+
 def look(words, out):
     """One look at the device: the line the script sends, run as the shell on the device runs it. Its
     commands are answered in order, `&&` goes on only after a command that ended with status 0 and
@@ -222,6 +233,7 @@ def look(words, out):
             if os.path.exists(state_file("log-fails-after-the-first-look")) and looks > 1:
                 status = 1
             else:
+                out.write(a_line_that_is_not_utf8("bad-byte-in-looks"))
                 out.write("".join(in_epoch(line) + "\n" for line in log.splitlines()).encode())
         elif command == "logcat -v epoch -d -b main -m 1":
             out.write(b"--------- beginning of main\n")
@@ -287,6 +299,7 @@ def adb(arguments):
     elif command == "logcat" and "-c" in rest:
         open(state_file("log"), "w").close()
     elif command == "logcat":
+        out.write(a_line_that_is_not_utf8("bad-byte-in-the-log-read"))
         out.write(read("log").encode())
         out.flush()
         ends_at("log")

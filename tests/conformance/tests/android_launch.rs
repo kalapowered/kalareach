@@ -170,7 +170,8 @@ fn launch_with_deadline(
     let inherited = std::env::var("PATH").unwrap_or_default();
     let written = root.join("run.log");
     let sink = fs::File::create(&written).expect("a log");
-    let mut script = Command::new("bash")
+    let mut command = Command::new("bash");
+    command
         .arg(repository().join("scripts/android-app-launch.sh"))
         .arg(root.join("application.apk"))
         .arg(&screenshot)
@@ -181,9 +182,16 @@ fn launch_with_deadline(
         .env("NO_PROXY", "*")
         .env_remove("ANDROID_SERIAL")
         .stdout(sink.try_clone().expect("a log"))
-        .stderr(sink)
-        .spawn()
-        .expect("the script runs");
+        .stderr(sink);
+    // A log with a byte that is not UTF-8 in it is read in a locale of UTF-8 that does not replace such
+    // a byte (on a host without this locale the programs read it as they read any other).
+    if state_files
+        .iter()
+        .any(|(name, _)| name.starts_with("bad-byte-"))
+    {
+        command.env("LC_ALL", "en_US.UTF-8");
+    }
+    let mut script = command.spawn().expect("the script runs");
     let began = Instant::now();
     let status = loop {
         if let Some(status) = script.try_wait().expect("the script is waited for") {
@@ -1263,6 +1271,51 @@ fn a_log_that_begins_after_the_clock_starts_the_observation_at_the_first_look() 
     assert!(
         (first_look + QUIET_SPAN..first_look + QUIET_SPAN + 5).contains(&installed),
         "the application was installed at {installed} seconds, and the first look was at {first_look}: the span is {QUIET_SPAN} seconds from it\n{}",
+        run.output
+    );
+}
+
+/// A byte that is not UTF-8 in the log is read as a replacement and does not stop a look: the log
+/// begins with a line that holds one, and the device, quiet at the first look, is installed on at once.
+#[test]
+fn a_byte_that_is_not_utf8_in_the_log_does_not_stop_a_look() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("bad-byte-in-looks", ""), ("device-time", "15:50:00")],
+        120,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the look at a log with a byte that is not UTF-8 failed\n{}",
+        run.output
+    );
+    assert_eq!(
+        run.count("installed-at"),
+        seconds_at(15, 50, 0),
+        "{}",
+        run.output
+    );
+}
+
+/// The same for the read of the log for how a process ended: the log begins with a line that holds a
+/// byte that is not UTF-8, and the end is still named.
+#[test]
+fn a_byte_that_is_not_utf8_in_the_log_does_not_hide_how_a_process_ended() {
+    let run = launch_with(
+        "7072",
+        "application-killed.log",
+        "socket",
+        &[("bad-byte-in-the-log-read", "")],
+    );
+    assert_eq!(run.status, Some(1), "{}", run.output);
+    assert!(
+        run.output
+            .contains("low-memory killer of the system ended the application"),
+        "the end of the process was not named\n{}",
         run.output
     );
 }
