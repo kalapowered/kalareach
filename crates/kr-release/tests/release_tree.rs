@@ -248,8 +248,8 @@ enum Program {
     /// It may still run: its end was not seen, or its state could not be read for a reason that does
     /// not say that it is gone.
     Running,
-    /// It had ended at the runner's last read. Another wait may have collected it since, which the
-    /// recheck before the end finds out.
+    /// It had ended at the runner's last read. Another wait may have collected it since: the recheck
+    /// before the end finds a collection made before the recheck, and not one made after it.
     Ended,
     /// Another wait has collected it, which `waitid` reports as `ECHILD`: no child has its number.
     Gone,
@@ -378,9 +378,13 @@ fn collect_by_number(child: &mut std::process::Child) -> Collected {
 // that and nothing enforces it: neither a sole parent (threads of it can collect children) nor the
 // PID namespace (it contains a stray signal and prevents neither the reuse nor a second collector)
 // establishes it. The case that sends a group signal after a collection breaks it on purpose, so
-// it is ignored by default and runs only when asked for by name, with one test thread, in a PID
-// namespace other than the machine's first. The group signal's condition closes with a rustix that
-// passes the group flag of `pidfd_send_signal` or a stable std group signal.
+// it is marked `#[ignore]`, which leaves it out of a plain run. A run with `--ignored` or
+// `--include-ignored` takes it, whatever the filter and the number of test threads: run it by
+// name, with one test thread, in a PID namespace other than the machine's first. A run of the
+// file's ignored cases that names no case takes it too, and there `contained()` is what keeps it
+// from signalling: where that is false the case returns after a line that says it did not run.
+// The group signal's condition closes with a rustix that passes the group flag of
+// `pidfd_send_signal` or a stable std group signal.
 //
 // Elsewhere (macOS) the calls this file uses give no descriptor, so the recheck, the end and the
 // collect are by number, and a second collector could free the number before one of them. That is
@@ -694,14 +698,17 @@ fn unheld(
 
 /// Runs `command` to its end within `bound` and returns what it wrote, or why the step failed. The
 /// program leads a process group of its own. Where a group may be signalled (only inside a PID
-/// namespace other than the machine's first, see [`contained`]), the group is ended on every path
-/// that returns, the clean end of the program too, before this returns, so that what the step
-/// started and left in that group does not outlive the step; a descendant that leaves the group is
-/// not reached. Elsewhere no group is signalled and a program still running is ended through its
-/// hold alone (the process descriptor on Linux, the child's number elsewhere). A program still
-/// running at the bound, or an output that a descendant still holds after the program has ended,
-/// fails the step, and the failure comes back naming it once the end is done. This is the one
-/// bounded runner of this file.
+/// namespace other than the machine's first, see [`contained`]), the group is ended before this
+/// returns, so that what the step started and left in that group does not outlive the step; a
+/// descendant that leaves the group is not reached. That holds on every path on which the program
+/// is still known to be uncollected, the clean end of the program too. On the others no group is
+/// signalled, since nothing proves that the number still names the program's own group: a program
+/// found gone, a state that cannot be read (at the loop's read or at the recheck), and a hold that
+/// was lost or refused (see [`end_group`] and [`unheld`]). Elsewhere no group is signalled and a
+/// program still running is ended through its hold alone (the process descriptor on Linux, the
+/// child's number elsewhere). A program still running at the bound, or an output that a descendant
+/// still holds after the program has ended, fails the step, and the failure comes back naming it
+/// once the end is done. This is the one bounded runner of this file.
 ///
 /// Three things panic before the end, and none of them signals a group: a program that does not
 /// start, a number that names no group (the program is ended by its number first), and a
@@ -718,8 +725,9 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
     )
 }
 
-/// [`bounded_result`] with the two things a case of the runner's own failure paths replaces: how the
-/// program's state is read, and whether a group may be signalled at all.
+/// [`bounded_result`] with the four things a case of the runner's own failure paths replaces: how
+/// the program's state is read, whether a group may be signalled at all, the seam `between` that
+/// runs after the recheck and before the group signal, and how the hold is taken, `open`.
 ///
 /// A state that cannot be read is a failure of the step like any other, and it is returned once the
 /// step is ended, but without a group signal: nothing proves any longer that the program is
@@ -2642,10 +2650,13 @@ fn a_program_collected_after_the_recheck_is_not_ended_by_its_handle() {
 /// collects it after the runner's recheck, which finds it still there, and before the group signal.
 /// The group has no member by then, so the call finds none. This case deliberately breaks the
 /// condition that the group signal rests on, that no other wait collects the program before the
-/// signal. It is ignored by default and runs only when asked for by name, with one test thread, so
-/// that no other case runs beside it. It runs in a PID namespace other than the machine's first,
-/// where the number can reach only the processes of the namespace, and elsewhere passes after a line
-/// that says it did not run.
+/// signal. It is marked `#[ignore]`, which leaves it out of a plain run. A run with `--ignored` or
+/// `--include-ignored` takes it, whatever the filter and the number of test threads, so run it by
+/// name, with one test thread, so that no other case runs beside it. It runs in a PID namespace
+/// other than the machine's first, where the number can reach only the processes of the namespace.
+/// A run of the file's ignored cases that names no case takes it too, and there `contained()` is
+/// what keeps it from signalling: where that is false it passes after a line that says it did not
+/// run.
 #[test]
 #[ignore = "it signals a group of a number that another wait has freed; it runs by name, with one test thread, in a PID namespace of its own (--include-ignored)"]
 fn a_group_signal_sent_after_the_collection_is_reported_as_sent() {
