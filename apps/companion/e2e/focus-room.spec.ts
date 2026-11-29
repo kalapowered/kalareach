@@ -396,6 +396,27 @@ async function placeBelowBar(page: Page, selector: string, below: number) {
   }, selector)
 }
 
+/** Puts the focus, with no scroll, on the control that comes just before the one `selector` names in the page's order. */
+async function focusBefore(page: Page, selector: string): Promise<void> {
+  await page.evaluate((target) => {
+    const field = document.querySelector<HTMLElement>(target)
+    const reachable = Array.from(
+      document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]')
+    ).filter(
+      (each) =>
+        each === field ||
+        (!each.matches(':disabled') &&
+          each.getAttribute('tabindex') !== '-1' &&
+          each.closest('[inert], [aria-hidden="true"]') === null &&
+          each.checkVisibility({ visibilityProperty: true }))
+    )
+    const at = field === null ? -1 : reachable.indexOf(field)
+    if (at < 1) throw new Error('no control comes before the one to reach')
+    reachable[at - 1].focus({ preventScroll: true })
+    if (document.activeElement !== reachable[at - 1]) throw new Error('the control before the one to reach took no focus')
+  }, selector)
+}
+
 test.describe('keyboard focus below the sticky top bar', () => {
   for (const view of VIEWS) {
     for (const width of WIDTHS) {
@@ -851,6 +872,42 @@ test.describe('keyboard focus below the sticky top bar', () => {
     expect(stop.bottom, 'the field lies above the foot and inside the pane').toBeLessThanOrEqual(
       Math.min(stop.innerHeight, stop.clipBottom) + 0.5
     )
+  })
+
+  // The margins apply in the wide form too, and so does WebKit's way of placing a text field by its
+  // caret. The bar scrolls away with the page there and lies over nothing, so the foot is what is in
+  // question: a field half past it, reached by the keyboard, is brought in whole with its ring.
+  test('brings the pairing code field that lies half past the foot whole into the window when the keyboard reaches it, in the wide form', async ({
+    page,
+    browserName
+  }) => {
+    await openView(page, VIEWS[6], 1280, 600, 1)
+    await page.evaluate(() => {
+      const field = document.getElementById('pairing-code')
+      const form = field?.closest('form')
+      if (!field || !form) throw new Error('the pairing view has no code field')
+      form.style.marginTop = `${String(window.innerHeight - field.getBoundingClientRect().height / 2 - field.getBoundingClientRect().top)}px`
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    })
+    await frames(page)
+    await focusBefore(page, '#pairing-code')
+    const before = await page.evaluate(() => {
+      const field = document.getElementById('pairing-code')?.getBoundingClientRect()
+      const bar = document.querySelector('.topbar')
+      if (!field || !bar) throw new Error('the page has no code field or top bar')
+      return { top: field.top, bottom: field.bottom, height: window.innerHeight, sticky: getComputedStyle(bar).position === 'sticky' }
+    })
+    expect(before.sticky, 'the top bar scrolls away with the page in the wide form').toBe(false)
+    expect(before.top, 'the field starts in the window before the key').toBeLessThan(before.height)
+    expect(before.bottom, 'the field ends past the window before the key').toBeGreaterThan(before.height + 10)
+    await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
+    await expect(page.locator('#pairing-code')).toBeFocused()
+    await restingScroll(page)
+    const stop = await focusedStop(page)
+    if (stop === null) throw new Error('focus was lost from the page')
+    const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the window ${String(stop.innerHeight)} high`
+    expect(stop.top, `the field's ring starts inside the window (${sizes})`).toBeGreaterThanOrEqual(-0.5)
+    expect(stop.bottom, `the field's ring ends above the window's foot (${sizes})`).toBeLessThanOrEqual(stop.innerHeight + 0.5)
   })
 
   // A sheet lies over the page and the top bar and scrolls inside itself: what is in one keeps no room

@@ -119,13 +119,29 @@ function useRoomUnderTopBar(bar: RefObject<HTMLElement | null>, narrow: boolean)
     const watching = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     // The measure takes the bar's whole box (its padding and its line too), so that is the box that is watched.
     watching?.observe(element, { box: 'border-box' })
-    // WebKit brings a text field it focuses into view by the field's caret and not by its box, so it
-    // knows nothing of the field's scroll margin and can leave the field under the bar or past the
-    // foot of the window. A frame later a field that the keyboard reached is brought where its margin
-    // says, and only if it lies outside what its margin keeps clear: one that is in view stays where
-    // it is, whatever pane holds it. A field that a pointer pressed is where the person pressed it,
-    // which includes the terminal's own field, that a click focuses with a request not to scroll; and
-    // the focus that comes back to a field with its window was not asked for. Neither moves.
+    return () => {
+      watching?.disconnect()
+      workspace.style.removeProperty('--workspace-bar-room')
+    }
+  }, [bar, narrow])
+}
+
+/**
+ * Brings a text field that the keyboard reached to where its scroll margins say, in the narrow form
+ * and the wide one alike.
+ *
+ * WebKit brings a text field it focuses into view by the field's caret and not by its box, so it
+ * knows nothing of the field's scroll margin and can leave the field under the bar or past the foot of
+ * the window. A frame later a field that the keyboard reached is brought where its margin says, and
+ * only if it lies outside what its margin keeps clear: one that is in view stays where it is. A field that
+ * a pointer pressed is where the person pressed it, which includes the terminal's own field, that a
+ * click focuses with a request not to scroll; and the focus that comes back to a field with its window
+ * was not asked for. Neither moves.
+ */
+function useTextFieldInRoom(bar: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const workspace = bar.current?.parentElement ?? null
+    if (workspace === null) return
     let regained = false
     let waiting = 0
     const windowRegained = (): void => {
@@ -156,10 +172,8 @@ function useRoomUnderTopBar(bar: RefObject<HTMLElement | null>, narrow: boolean)
       cancelAnimationFrame(waiting)
       window.removeEventListener('focus', windowRegained)
       workspace.removeEventListener('focusin', placeField)
-      watching?.disconnect()
-      workspace.style.removeProperty('--workspace-bar-room')
     }
-  }, [bar, narrow])
+  }, [bar])
 }
 
 /** The element that had the focus as the window changed form, and the form that the change led to. */
@@ -342,6 +356,7 @@ export function App(): ReactNode {
   const narrow = useNarrow(heldAtChange)
   const topBar = useRef<HTMLElement | null>(null)
   useRoomUnderTopBar(topBar, narrow)
+  useTextFieldInRoom(topBar)
   const [wasNarrow, setWasNarrow] = useState(narrow)
   const [navigationOpen, setNavigationOpen] = useState(false)
   // Motion answers a person's own act. The drawer goes out by a transition only once a person has
