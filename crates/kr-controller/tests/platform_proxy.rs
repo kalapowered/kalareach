@@ -4,6 +4,7 @@
 //! The settings are scripted here as the plain data a real store gives, so every case reaches the
 //! interpretation, the refusal and the closure that a daemon on a machine that holds them reaches.
 
+mod mail_support;
 mod net_support;
 
 #[path = "../../kr-client/src/services/http/connect_proxy.rs"]
@@ -207,7 +208,7 @@ async fn a_daemon_reaches_its_rendezvous_and_its_mail_server_through_the_proxy_i
     assert!(controller.attach_managed_delivery().expect("attaches"));
     let server = listening();
     let server_port = port_of(&server);
-    let outcome = net_support::submit_mail(&controller, server_port).await;
+    let outcome = mail_support::submit_mail(&controller, server_port).await;
     let kr_delivery::external::ExternalOutcome::NotDispatched { detail } = outcome else {
         panic!("mail was submitted around a proxy that refused the tunnel: {outcome:?}");
     };
