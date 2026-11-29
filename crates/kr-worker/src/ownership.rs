@@ -1339,9 +1339,10 @@ impl OwnedProcesses {
     }
 
     /// Drops from the record what a closure has nothing to report about: a process that ended
-    /// without being forced, and a server that ended with nothing below it running. The session's
-    /// root is kept, and so is anything forced, a server that left something running and a process
-    /// read as having left the session that still runs.
+    /// without being forced, and a server whose retirement is recorded and that ended with nothing
+    /// below it running. The session's root is kept, and so is anything forced, a server whose
+    /// retirement is not recorded, a server that left something running and a process read as
+    /// having left the session that still runs.
     ///
     /// What is not running is what [`Self::read_live`] has just dropped from `live`; a process read
     /// as having left is read once more, for whether it still runs, because it stays in the record
@@ -5182,7 +5183,7 @@ mod tests {
     /// record then read as ended and a full record's trimming would have dropped, is not recorded
     /// again as running when the copy is put back; and a server that ended while a copy that read
     /// something below it was out is still the root of what was read below it. Control: with no
-    /// copy out the record drops both.
+    /// copy out, and the server's retirement recorded, the record drops both.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_trimming_while_a_copy_is_out_forgets_neither_what_ended_nor_the_server_it_was_below() {
@@ -5190,6 +5191,11 @@ mod tests {
             let (mut alive, ids) = strangers(3);
             let (server, found, below) = (&ids[0], &ids[1], &ids[2]);
             let mut owned = session_with(server);
+            if !copy_out {
+                // A server whose retirement is not recorded is kept whether or not a copy is
+                // out, so the control records it: the ended server is then one process like any.
+                owned.retire_backend(server, crate::broker::server::Emptiness::Empty);
+            }
             let observation = copy_out.then(|| {
                 let mut observation = owned.begin_observation();
                 // The copy finds a process below the server, and another the record will find too.
@@ -5231,8 +5237,8 @@ mod tests {
                 );
             } else {
                 assert!(
-                    !owned.is_backend(server),
-                    "the control: with no copy out the ended server is dropped {named}"
+                    !owned.is_backend(server) && !owned.seen.contains_key(&key(server)),
+                    "the control: with no copy out the retired server that ended is dropped {named}"
                 );
             }
         }
@@ -5804,11 +5810,12 @@ mod tests {
         let record = owned.record();
         assert_eq!(record.backends, vec![identities[2].clone()]);
         assert!(record.processes.contains(&identities[2]));
-        // The server ends with nothing below it, and so does another process: places are free.
-        let _ = children[2].kill();
-        let _ = children[2].wait();
-        let _ = children[1].kill();
-        let _ = children[1].wait();
+        // The server ends with nothing below it, and so do the two other processes: the server
+        // keeps its place, and the two others leave one free, so a fourth is recorded.
+        for child in &mut children[..3] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         owned.take([identities[3].clone()]);
         assert!(owned.surviving().contains(&identities[3]));
         assert!(
