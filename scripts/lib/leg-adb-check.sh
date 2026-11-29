@@ -27,6 +27,8 @@
 # a job that has ended) run only in the namespace, like the launcher's. It exits non-zero if any case does
 # not hold.
 set -uo pipefail
+# No locale is set by the caller: a read of a start is in this machine's own form only where the call script sets LC_ALL=C.
+unset LC_ALL
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 wrap_prog="$here/scripts/lib/leg-adb.py"
@@ -753,6 +755,41 @@ s_confirmed() { # <start> <console port in the words>: the status of the end's c
     )
     echo $?
 }
+# A ps that prints the start in this machine's form only under LC_ALL=C, as the three reads of a start must ask for.
+s_locale_ps() {
+    local line
+    line="$(command ps "$@")" || return $?
+    if [ "${LC_ALL:-}" != C ]; then
+        case "$*" in *"lstart="*) line="Do 29. Nov. 02:06:04 2026${line:24}" ;; esac
+    fi
+    printf '%s\n' "$line"
+}
+s_proof_locale() { # <start>: the proof's test (1) with the locale-sensitive ps
+    (
+        # shellcheck source=scripts/lib/android-avd.sh
+        . "$here/scripts/lib/android-avd.sh"
+        ps() { s_locale_ps "$@"; }
+        kr_android_proof 1 "$$" "$1" 5598 x 0 0 0 >/dev/null
+    )
+    echo $?
+}
+s_confirmed_locale() { # <start>: the end's check with the locale-sensitive ps (adds the words of a read-only instance)
+    (
+        emulator_pid="$$" emulator_start="$1" emulator_port=5598
+        # shellcheck disable=SC1090
+        . "$work/confirmed.sh"
+        ps() {
+            local line
+            line="$(s_locale_ps "$@")" || return $?
+            case "$*" in
+                *"lstart=,command= -p "*) printf '%s -port 5598 -read-only\n' "$line" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        }
+        own_emulator_confirmed
+    )
+    echo $?
+}
 check "S1 the start was read from this machine's ps and is not empty" "$([ -n "$s_start" ] && echo 1 || echo 0)" "no start"
 same "S1 the proof's test (1) holds for the start that ps prints for this process" "$(s_proof "$s_start")" "0"
 same "S2 the proof's test (1) fails for another start" "$(s_proof "$s_other")" "3"
@@ -761,6 +798,8 @@ same "S4 the end's check holds for this process, its start and its words" "$(s_c
 same "S5 the end's check fails for another start" "$(s_confirmed "$s_other" 5598)" "1"
 same "S6 the end's check fails for an empty start" "$(s_confirmed "" 5598)" "1"
 same "S7 the end's check fails for another console port in the words" "$(s_confirmed "$s_start" 9)" "1"
+same "S8 the proof's test (1) reads the start under LC_ALL=C" "$(s_proof_locale "$s_start")" "0"
+same "S9 the end's check reads the start under LC_ALL=C" "$(s_confirmed_locale "$s_start")" "0"
 
 # ---- H: the launcher ----
 # H7: the launcher's text.
@@ -1119,6 +1158,10 @@ l1_ps() {
             *"lstart= -p "*) line="$line    " ;;
         esac
     fi
+    # A start is printed in this machine's own form only under LC_ALL=C; any other locale prints another form.
+    if [ "${LC_ALL:-}" != C ]; then
+        case "$*" in *"lstart="*) line="Do 29. Nov. 02:06:04 2026${line:24}" ;; esac
+    fi
     if [ "$last" = "$emulator_pid" ]; then
         case "$*" in
             *"lstart=,command= -p "*) if l1_spoils 1; then line="Thu Jan  1 00:00:00 1970${line:24}"; fi ;;
@@ -1329,6 +1372,10 @@ l2_ps() {
             esac
             ;;
     esac
+    # A start is printed in this machine's own form only under LC_ALL=C; any other locale prints another form.
+    if [ "${LC_ALL:-}" != C ]; then
+        case "$*" in *"lstart="*) line="Do 29. Nov. 02:06:04 2026${line:24}" ;; esac
+    fi
     printf '%s\n' "$line"
 }
 l2_sleep() {
