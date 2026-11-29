@@ -104,8 +104,8 @@ impl Drop for ChannelServer {
 }
 
 /// A proxy on loopback that answers the requests that it asks for a login, as a proxy of a company
-/// does, and records the first line of each request. It asks for a login at every request, or, where
-/// it passes the channel's metadata on, at each request for a release.
+/// does, and records the first line of each request. It asks for a login at every request, or,
+/// where it passes the channel's files on, only at the requests that its `asks` names.
 struct AskingProxy {
     port: u16,
     asked: Arc<Mutex<Vec<String>>>,
@@ -115,16 +115,25 @@ struct AskingProxy {
 impl AskingProxy {
     /// A proxy that asks for a login at every request.
     fn start() -> Self {
-        Self::start_passing(None)
+        Self::start_passing(None, |_| true)
     }
 
     /// A proxy that passes the requests for metadata on to the channel's server at `channel`, a
     /// port on loopback, and asks for a login at each request for a release.
     fn passing_metadata_to(channel: u16) -> Self {
-        Self::start_passing(Some(channel))
+        Self::start_passing(Some(channel), |line| line.contains("/targets/"))
     }
 
-    fn start_passing(channel: Option<u16>) -> Self {
+    /// A proxy that passes every request on to the channel's server at `channel`, a port on
+    /// loopback, except the request for a next version of the root, at which it asks for a login.
+    /// The library takes that refusal as the end of the chain of roots and goes on.
+    fn asking_only_for_a_next_root(channel: u16) -> Self {
+        Self::start_passing(Some(channel), |line| line.contains(".root.json"))
+    }
+
+    /// `channel` is where the requests that `asks` does not name are passed on to; none passes
+    /// nothing on.
+    fn start_passing(channel: Option<u16>, asks: fn(&str) -> bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
         let port = listener.local_addr().expect("an address").port();
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -145,7 +154,7 @@ impl AskingProxy {
                     };
                     let line = head.lines().next().unwrap_or_default().to_owned();
                     seen.lock().expect("a lock").push(line.clone());
-                    if let Some(port) = channel.filter(|_| !line.contains("/targets/")) {
+                    if let Some(port) = channel.filter(|_| !asks(&line)) {
                         pass_on(&mut connection, port, &line);
                         return;
                     }

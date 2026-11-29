@@ -620,7 +620,9 @@ fn addresses(source: &str) -> Option<(reqwest::Url, reqwest::Url)> {
 /// Reads `name` into the file `archive`, which is made new, and says whether the whole of it
 /// arrived: with the length and the digest the channel signed. A proxy that asked for a login at
 /// the request for the release, as it may after it passed the metadata on, is the reason, as it is
-/// where it asked at the metadata.
+/// where it asked at the metadata. A login that an earlier request met, and that the library went
+/// past (it takes a refused request for a next root as the end of the chain), is no reason for what
+/// goes wrong here.
 async fn download(
     repository: &tough::Repository,
     name: &TargetName,
@@ -634,6 +636,7 @@ async fn download(
             "the update channel stopped answering while the release was read",
         ))
     };
+    proxy_asked.store(false, Ordering::SeqCst);
     let mut stream = match repository.read_target(name).await {
         Ok(Some(stream)) => Box::pin(stream),
         Ok(None) => {
@@ -663,9 +666,8 @@ async fn download(
                 written = written.saturating_add(part.len() as u64);
                 file.write_all(&part).map_err(|error| unwritten(&error))?;
             }
-            Ok(Some(Err(error))) => {
-                return Err(failure(&error, proxy_asked.load(Ordering::SeqCst)));
-            }
+            // A stream is made only for an answer that succeeded, so the proxy did not ask here.
+            Ok(Some(Err(error))) => return Err(failure(&error, false)),
             Ok(None) => break,
             Err(_) => return Err(stopped()),
         }

@@ -1576,6 +1576,96 @@ fn a_proxy_that_asks_for_a_login_at_the_release_is_named_as_the_reason() {
     assert!(automatic_log(&host).contains(" failed "));
 }
 
+/// KR-REQ-26.09: a proxy that asks for a login only at the request for a next version of the root,
+/// which the library takes as the end of the chain of roots and goes on from, is not the reason for
+/// a release that is not what the channel signed: the release's own failure is the words, with
+/// exit 1, for the update a person runs and for an automatic one.
+#[test]
+fn a_login_the_library_goes_past_does_not_name_the_failure_of_the_release() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    let archive = channel_archive(&host, &two);
+    let mut changed = std::fs::read(&archive).expect("the archive");
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    std::fs::write(&archive, &changed).expect("written");
+    let proxy = AskingProxy::asking_only_for_a_next_root(server.port);
+    choose_channel_through(&host, &server.address(), &proxy.address());
+    for more in [&[][..], &["--automatic"][..]] {
+        let (output, _) = from_channel(&host, more);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{more:?}: {}",
+            words(&output)
+        );
+        assert!(
+            words(&output).contains("its digest differs")
+                && !words(&output).contains("asks for a login"),
+            "{more:?}: {}",
+            words(&output)
+        );
+        assert_not_admitted(&host, &two);
+        assert_staging_is_empty(&host);
+    }
+    assert!(
+        proxy
+            .requests()
+            .iter()
+            .any(|line| line.contains(".root.json")),
+        "the request for a next root went to the proxy: {:?}",
+        proxy.requests()
+    );
+    assert!(
+        server.asked_for_a_release(),
+        "the release was asked of the channel: {:?}",
+        server.requests()
+    );
+}
+
+/// KR-REQ-26.09: the same refusal at the request for a next root does not name a release the channel
+/// does not serve either: the channel's error is the words. The update a person runs fails with
+/// exit 1, and an automatic one ends with success, says why and writes a `skipped` line.
+#[test]
+fn a_login_the_library_goes_past_does_not_name_an_error_at_the_release() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let (host, server) = channel_host(&[&two]);
+    std::fs::remove_file(channel_archive(&host, &two)).expect("the archive is removed");
+    let proxy = AskingProxy::asking_only_for_a_next_root(server.port);
+    choose_channel_through(&host, &server.address(), &proxy.address());
+
+    let (output, _) = from_channel(&host, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", words(&output));
+    assert!(
+        words(&output).contains("answered with an error")
+            && !words(&output).contains("asks for a login"),
+        "{}",
+        words(&output)
+    );
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+
+    let (output, said) = from_channel(&host, &["--automatic"]);
+    assert!(output.status.success(), "{said} {}", words(&output));
+    assert!(
+        said["skipped"]
+            .as_str()
+            .is_some_and(|why| why.contains("answered with an error")),
+        "{said}"
+    );
+    assert_not_admitted(&host, &two);
+    assert_staging_is_empty(&host);
+    assert!(automatic_log(&host).contains(" skipped "));
+    assert!(
+        proxy
+            .requests()
+            .iter()
+            .any(|line| line.contains(".root.json")),
+        "the request for a next root went to the proxy: {:?}",
+        proxy.requests()
+    );
+}
+
 /* -------------------------------------------------------------------------------------------- */
 /* The automatic gate, the exit each end has, and the log                                         */
 /* -------------------------------------------------------------------------------------------- */
