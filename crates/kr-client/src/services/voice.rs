@@ -214,7 +214,8 @@ pub struct AcceptedRate {
     pub minor_units_per_second: u64,
     /// The shortest duration the provider sells, in seconds, as the quote stated it. At most 1800.
     pub minimum_seconds: u32,
-    /// The currency code, spelled as the quote spelled it. Three characters.
+    /// The currency code, spelled as the quote spelled it. Three UTF-16 code units, which is how the
+    /// service counts its length: three characters for any code of ISO 4217.
     pub currency: String,
 }
 
@@ -266,8 +267,8 @@ struct CreationAcceptedRate {
 /// The longest minimum, in seconds, that a quote can state: the longest call the service sells.
 const ACCEPTED_MINIMUM_SECONDS_LIMIT: u32 = 1800;
 
-/// The characters of a currency code.
-const CURRENCY_CODE_CHARACTERS: usize = 3;
+/// The UTF-16 code units of a currency code, which is how the service counts its length.
+const CURRENCY_CODE_UTF16_UNITS: usize = 3;
 
 impl VoiceSessionRequest {
     /// Checks what this client can check before spending a request on it.
@@ -314,9 +315,9 @@ impl VoiceSessionRequest {
         let accepted_rate = match &self.accepted_rate {
             None => None,
             Some(rate) => {
-                if rate.currency.chars().count() != CURRENCY_CODE_CHARACTERS {
+                if rate.currency.encode_utf16().count() != CURRENCY_CODE_UTF16_UNITS {
                     return Err(local(
-                        "an accepted rate names its currency by a three-character code",
+                        "an accepted rate names its currency by a code of three UTF-16 code units",
                     ));
                 }
                 if rate.minimum_seconds > ACCEPTED_MINIMUM_SECONDS_LIMIT {
@@ -3213,6 +3214,48 @@ mod tests {
         let sent = service.sent();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].body["acceptedRate"]["currency"], "USD");
+    }
+
+    /// K3c: a currency's length is counted in UTF-16 code units, as the service counts it, and not in
+    /// scalar values. Four units are refused here and nothing is sent, however few scalar values they
+    /// are; three units go out as written, however few scalar values they are.
+    #[tokio::test]
+    async fn a_currency_is_counted_in_utf16_code_units_as_the_service_counts_it() {
+        let service = Scripted::answering([
+            (200, created()),
+            (200, created()),
+            (200, created()),
+            (200, created()),
+        ]);
+        let client = broker(&service);
+
+        // Three scalar values and four units; two scalar values and four units.
+        for currency in ["a\u{10000}b", "\u{10000}\u{10000}"] {
+            assert!(
+                client
+                    .start(&start_accepting(accepted(1, 15, currency)))
+                    .await
+                    .is_err(),
+                "{currency:?} is four UTF-16 code units"
+            );
+        }
+        assert!(
+            service.sent().is_empty(),
+            "a start that names such a currency is never sent"
+        );
+
+        // Two scalar values and three units; three scalar values and three units.
+        for currency in ["\u{10000}a", "a\u{10000}", "\u{e9}a\u{20ac}"] {
+            let _ = client
+                .start(&start_accepting(accepted(1, 15, currency)))
+                .await
+                .expect("an answer");
+        }
+        let sent = service.sent();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0].body["acceptedRate"]["currency"], "\u{10000}a");
+        assert_eq!(sent[1].body["acceptedRate"]["currency"], "a\u{10000}");
+        assert_eq!(sent[2].body["acceptedRate"]["currency"], "\u{e9}a\u{20ac}");
     }
 
     /// K3b: figures whose minimum is above the longest call are refused here and nothing is sent;

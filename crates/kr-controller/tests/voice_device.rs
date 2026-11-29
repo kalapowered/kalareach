@@ -2431,6 +2431,40 @@ mod tests {
         assert_eq!(stand_in.balance(), Some(1_000));
     }
 
+    /// S7: the stand-in counts a currency's length in UTF-16 code units, as the service does. A
+    /// currency of three units is read and then compared (409), whatever its scalar values; one of
+    /// two or four units is malformed (400). The escapes are JSON's: `\ud800\udc00` is one scalar
+    /// value of two units.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_in_counts_a_currency_in_utf16_code_units_as_the_service_does() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        for (currency, answer_is) in [
+            (r#""\ud800\udc00a""#, "HTTP/1.1 409"),
+            (r#""a\ud800\udc00""#, "HTTP/1.1 409"),
+            (r#""\u00e9a\u20ac""#, "HTTP/1.1 409"),
+            (r#""usd""#, "HTTP/1.1 200"),
+            (r#""a\ud800\udc00b""#, "HTTP/1.1 400"),
+            (r#""\ud83d\ude00\ud83d\ude00""#, "HTTP/1.1 400"),
+            (r#""\ud800\udc00""#, "HTTP/1.1 400"),
+            (r#""\u00e9a""#, "HTTP/1.1 400"),
+        ] {
+            let answer = post(
+                stand_in.origin(),
+                "/api/voice/sessions",
+                &creation_text("15", currency),
+            )
+            .await;
+            assert!(
+                answer.starts_with(answer_is),
+                "{currency} should be answered {answer_is}: {answer}"
+            );
+            if answer_is.ends_with("409") {
+                assert_eq!(body_of(&answer)["error"]["reason"], "rate_changed");
+            }
+        }
+    }
+
     /// S3: the stand-in accepts a creation without an accepted rate, on the version alone, as the
     /// service does for a client that does not send one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

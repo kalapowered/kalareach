@@ -260,7 +260,7 @@ fn read_creation(
     let currency = figures
         .get("currency")
         .and_then(serde_json::Value::as_str)
-        .filter(|code| code.chars().count() == 3)
+        .filter(|code| code.encode_utf16().count() == 3)
         .ok_or(malformed)?;
     Ok(Some((price, minimum, currency.to_owned())))
 }
