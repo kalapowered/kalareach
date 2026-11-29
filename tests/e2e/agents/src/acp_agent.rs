@@ -46,6 +46,9 @@
 //! | `{"hold": "name"}` | waits until the file `name` exists in the working directory |
 //! | `{"end": "end_turn"}` | answers the prompt with that stop reason |
 //! | `{"exit": 0}` | ends the program with that code |
+//! | `{"raw": "text"}` | writes the text as one line, whatever it is |
+//! | `{"request": "fs/read_text_file"}` | sends a request of that method and waits for its response, which the record shows with its error code |
+//! | `{"oversize": {"form": "approval", "id": "0", "bytes": 1100000}}` | writes a line over a megabyte that starts as a permission request (`approval`), a `session/update` (`update`) or a request of another method (`other`) does, and waits for the response when it is a request |
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::OpenOptions;
@@ -147,6 +150,25 @@ enum Step {
     End(String),
     /// The end of the program.
     Exit(i32),
+    /// One line written as it stands.
+    Raw(String),
+    /// A request of the agent's of this method, which the turn waits for the answer to.
+    Request(String),
+    /// A line over a megabyte of one form.
+    Oversize(Oversize),
+}
+
+/// A line over a megabyte: it starts as a message of `form` does and goes on with padding.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Oversize {
+    /// `approval` (a permission request), `update` (a `session/update`) or `other` (a request of
+    /// another method).
+    form: String,
+    /// The request identifier as the line spells it. A turn waits for the answer to a request.
+    id: String,
+    /// The length of the padding.
+    bytes: usize,
 }
 
 /// The script of a run.
@@ -583,12 +605,16 @@ impl<W: Write> Agent<W> {
             (Some("selected"), Some(option)) => self.outcomes.get(option).copied(),
             _ => None,
         };
-        self.record(&json!({
+        let mut line = json!({
             "received": "response",
             "id": id,
             "outcome": outcome,
             "option": option,
-        }));
+        });
+        if let Some(code) = frame["error"]["code"].as_i64() {
+            line["error"] = json!(code);
+        }
+        self.record(&line);
         let waits = matches!(
             self.turn.as_ref().map(|turn| &turn.waiting),
             Some(Waiting::Response(number)) if Some(*number) == id.as_u64()
@@ -689,8 +715,44 @@ impl<W: Write> Agent<W> {
                 }
             }
             Step::Exit(code) => return Some(code),
+            Step::Raw(text) => self.write(&text),
+            Step::Request(method) => {
+                let number = self.ask(&method, &json!({ "sessionId": SESSION }));
+                self.record(&json!({ "sent": "request", "id": number, "method": method }));
+                self.wait_for(number);
+            }
+            Step::Oversize(line) => self.oversize(&line),
         }
         None
+    }
+
+    /// Makes the running turn wait for the response to the agent's request `number`.
+    fn wait_for(&mut self, number: u64) {
+        if let Some(turn) = &mut self.turn {
+            turn.waiting = Waiting::Response(number);
+        }
+    }
+
+    /// Writes a line over a megabyte, and waits for the answer to it when it is a request.
+    fn oversize(&mut self, line: &Oversize) {
+        let padding = "x".repeat(line.bytes);
+        let id = &line.id;
+        let params = format!(r#"{{"sessionId":"{SESSION}","padding":"{padding}"}}"#);
+        let text = match line.form.as_str() {
+            "approval" => format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"session/request_permission","params":{params}}}"#
+            ),
+            "update" => {
+                format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{params}}}"#)
+            }
+            _ => format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"x/other","params":{params}}}"#),
+        };
+        self.record(&json!({ "sent": "oversize", "form": line.form, "id": id }));
+        self.write(&text);
+        if let (true, Ok(number)) = (line.form != "update", id.parse::<u64>()) {
+            self.next_request = self.next_request.max(number + 1);
+            self.wait_for(number);
+        }
     }
 
     /// Reads the chunk `name` from the folder of the package's main file, as the agent's main file
