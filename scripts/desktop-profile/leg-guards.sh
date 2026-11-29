@@ -99,34 +99,49 @@ guard_identity() {
 
 # Before the session is closed, its shell's process group ($1) holds no process but the shell ($2).
 guard_group() {
-    local foreign
+    local table="" foreign
     case "$1$2" in ''|*[!0-9]*) echo "STOP GROUP NUMBERS ARE NOT NUMBERS"; return 1 ;; esac  # guard:group-numbers
     [ "$1" -gt 1 ] || { echo "STOP GROUP NUMBER IS NOT ABOVE 1"; return 1; }  # guard:group-above-1
-    foreign=$("$PS" -axo pid=,pgid=,command= | awk -v g="$1" -v a="$2" '$2 == g && $1 != a')
+    # The table is read before it is filtered: a read that failed, or showed nothing, is unknown.
+    table=$("$PS" -axo pid=,pgid=,command=) && [ -n "$table" ] || { echo "STOP THE PROCESS TABLE COULD NOT BE READ"; return 1; }  # guard:group-table-read
+    foreign=$(printf '%s\n' "$table" | awk -v g="$1" -v a="$2" '$2 == g && $1 != a')
     [ -z "$foreign" ] || { echo "STOP GROUP HOLDS A FOREIGN PROCESS: $foreign"; return 1; }  # guard:group-foreign
     return 0
 }
 
+# Waits until the process $1 has no command line, for at most $2 seconds.
+guard_wait_gone() {
+    local waited=0
+    while [ "$waited" -lt "$2" ] && [ -n "$("$PS" -o args= -p "$1" 2>/dev/null)" ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
 # Ends the daemon: $1 its process number (the number the leg's own shell kept when it started it),
 # $2 its program, $3 the run's folder. The arguments are read before the end is asked for and again
-# before it is forced. DP_END_WAIT bounds the wait between the two (default 15 s).
+# before it is forced. DP_END_WAIT bounds each wait (default 15 s). The end is confirmed by a read
+# after the last signal, whatever the signals reported: a daemon that is still there is a failure.
 guard_end_daemon() {
-    local n=$1 args waited=0
+    local n=$1 args
     case "$n" in ''|*[!0-9]*) echo "STOP DAEMON NUMBER IS NOT A NUMBER"; return 1 ;; esac  # guard:daemon-number-form
     [ "$n" -gt 1 ] || { echo "STOP DAEMON NUMBER IS NOT ABOVE 1"; return 1; }  # guard:daemon-number
     args=$("$PS" -o args= -p "$n" 2>/dev/null)
     if [ -z "$args" ]; then echo "daemon $n has ended already"; return 0; fi
     case "$args" in *"$2"*"$3"*) ;; *) echo "daemon $n is not this run's daemon: left alone"; return 0 ;; esac  # guard:daemon-args
     "$KILL" -TERM "$n"
-    while [ "$waited" -lt "${DP_END_WAIT:-15}" ] && [ -n "$("$PS" -o args= -p "$n" 2>/dev/null)" ]; do
-        sleep 1
-        waited=$((waited + 1))
-    done
+    guard_wait_gone "$n" "${DP_END_WAIT:-15}"
     args=$("$PS" -o args= -p "$n" 2>/dev/null)
     if [ -z "$args" ]; then echo "daemon $n ended"; return 0; fi
     case "$args" in *"$2"*"$3"*) ;; *) echo "daemon $n is not this run's daemon any more: left alone"; return 0 ;; esac  # guard:daemon-args-again
     echo "daemon $n ignored the request to end: forcing it"
     "$KILL" -KILL "$n"
+    guard_wait_gone "$n" "${DP_END_WAIT:-15}"
+    args=$("$PS" -o args= -p "$n" 2>/dev/null)
+    if [ -n "$args" ]; then
+        case "$args" in *"$2"*"$3"*) echo "STOP daemon $n did not end after the forced end"; return 1 ;; esac  # guard:daemon-survives
+    fi
+    echo "daemon $n ended"
     return 0
 }
 
