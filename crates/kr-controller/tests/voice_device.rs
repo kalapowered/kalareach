@@ -1135,15 +1135,15 @@ impl VoiceProviderService for Observing {
             self.seen().requested.push(request.duration_seconds);
             // The service is asked to hold the call to the figures this run accepted. The guard above
             // is the first line against a rate that moved; the service's own compare is the second,
-            // for a rate that moves after the guard's read.
-            let accepted = self
-                .accepted
-                .lock()
-                .expect("the accepted quote")
-                .clone()
-                .expect("a start that passed the guard has an accepted quote");
+            // for a rate that moves after the guard's read. The guard stops every start that has no
+            // accepted quote, so a start that goes on has one.
             let accepting = VoiceSessionRequest {
-                accepted_rate: Some(accepted.accepted_rate()),
+                accepted_rate: self
+                    .accepted
+                    .lock()
+                    .expect("the accepted quote")
+                    .as_ref()
+                    .map(Quote::accepted_rate),
                 ..request.clone()
             };
             let answer = self.inner.dispatch(attempt, &accepting).await?;
