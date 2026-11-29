@@ -2020,3 +2020,68 @@ async fn the_fixture_reads_the_reason_when_the_backend_refuses_its_hello() {
     );
     assert_eq!(played.answer, None);
 }
+
+/// The code a failed file operation reports when the file is shared for readers only.
+#[cfg(windows)]
+const SHARING_VIOLATION: i32 = 32;
+
+/// A Windows launch is held to the file object that was hashed, so the executable is held before the
+/// directory is opened and before the file is hashed: while the reading waits to open the
+/// directory, nothing can rename, delete, write or copy over the executable.
+///
+/// The case stops the reading where it opens the directory, which comes after the hold and before
+/// the hash, and tries each of those on the executable from another handle. A file beside it that is
+/// not held takes the same operations, so what refused the executable is the hold.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_backend_holds_its_executable_before_it_opens_the_directory() {
+    let setup = Setup::new();
+    // A connector granted the files of the directory the launch is resolved in, so that the reading
+    // opens that directory.
+    let reading = fixture::reading(setup.source.clone());
+    let refused = setup.backends.sources().replace(vec![reading]);
+    assert!(
+        refused.is_empty(),
+        "the connector is installed again: {refused:?}"
+    );
+    let integration = Setup::integration();
+    let claude = invocation(&["claude", "--resume"]);
+    let (arrived, release) = setup.backends.pause_before_opening_the_directory();
+    setup
+        .backends
+        .establish(&request(&setup, &claude, &integration, 1))
+        .expect("a backend is established");
+    arrived
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the reading comes to the directory's open");
+
+    let beside = setup.executable.with_file_name("beside.exe");
+    std::fs::copy(stand_in_program(), &beside).expect("a file beside the executable");
+    assert!(
+        std::fs::rename(&beside, &setup.executable).is_err(),
+        "a rename over the executable is refused"
+    );
+    let refused_for_sharing = |result: std::io::Result<()>| {
+        result
+            .expect_err("the held executable is refused")
+            .raw_os_error()
+            == Some(SHARING_VIOLATION)
+    };
+    assert!(
+        refused_for_sharing(std::fs::remove_file(&setup.executable)),
+        "a delete of the executable is refused"
+    );
+    assert!(
+        refused_for_sharing(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&setup.executable)
+                .map(drop)
+        ),
+        "a write of the executable is refused"
+    );
+    // Control: the file beside it is not held, and a rename lands on it.
+    let moved = setup.executable.with_file_name("moved.exe");
+    std::fs::rename(&beside, &moved).expect("a file that is not held moves");
+    release.send(()).expect("the reading is let go");
+}
