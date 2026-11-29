@@ -1750,7 +1750,9 @@ async fn the_report_names_the_proxy_a_host_follows_as_it_stood_when_the_host_sta
     // The key is taken out of the document and the machine names another proxy: no restart.
     write_document(&machine.environment(), &silent_at(2));
     settings.set(ScriptedSettings::https_proxy_raw("127.0.0.1", 3129));
-    let row = origin_row(&controller).await.expect("the row stays");
+    let row = origin_row(&controller).await;
+    assert!(row.is_some(), "the row stays");
+    let row = row.expect("the row");
     assert_eq!(row.value(), named.to_string(), "the proxy in force");
     assert_eq!(row.source, ValueSource::HostConfiguration);
     let key = key_row(&controller).await;
