@@ -32,6 +32,10 @@
 //!   restart-bound, over a record whose generation is not below a marker's, raises nothing, so a
 //!   marker that the failed raise should have fenced stays above the fence and can be listed.
 //!   Closing the store protects the boot of the failed raise only.
+//! * A store that is closed when the daemon opens it raises nothing at that start: the start's
+//!   call returns at once.
+//! * A restart-bound start of a release that has no store of prompt markers, after a rollback,
+//!   raises nothing.
 //! * A store file that is removed or put back from an older copy is outside the store's contract:
 //!   a copy made before a raise holds the lower number.
 //! * A privacy record that is lost, or put back, is detected only through a marker above the fence
