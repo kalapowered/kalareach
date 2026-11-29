@@ -203,7 +203,8 @@ pub enum Reason {
     Unreadable,
     /// The start did not read the platform although the key asks for it. It is met only while the
     /// doctor compares a document with the start's, where the key, the document's proxy or the
-    /// document's usability already differs, and no sentence carries it.
+    /// document's usability already differs, and no sentence of its own carries it: it reads as a
+    /// store that could not be read.
     Unread,
 }
 
@@ -255,8 +256,7 @@ impl Closed {
                 "",
                 "",
             ),
-            Reason::Unreadable => ("this host could not read ", from, ""),
-            Reason::Unread => ("this host did not read ", from, ""),
+            Reason::Unreadable | Reason::Unread => ("this host could not read ", from, ""),
         }
     }
 
@@ -278,8 +278,7 @@ impl Closed {
                 "This host reads no proxy setting on this platform, though \
                  network.platform_proxy is true"
             }
-            Reason::Unreadable => "This host could not read ",
-            Reason::Unread => "This host did not read ",
+            Reason::Unreadable | Reason::Unread => "This host could not read ",
         }
     }
 
