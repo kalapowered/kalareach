@@ -1186,6 +1186,52 @@ async fn a_crash_stops_the_processes_the_worker_recorded_and_no_other() {
     );
 }
 
+/// KR-REQ-07.63, on Windows, where the job closes with the worker and holds the whole tree: a
+/// crashed session whose recorded process had already ended needed no help from the fence, so its
+/// closure is complete; the same record with the line that says a program was started outside the
+/// job is incomplete, and the closure says why. The process in the record has ended, so the fence
+/// ends nothing.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_the_job_needed_no_help_with_is_complete_unless_a_program_was_started_outside_it() {
+    let (_temp, archive) = host();
+    for (limits, coverage, what) in [
+        (
+            Vec::new(),
+            OwnershipCoverage::Complete,
+            "no program was started outside the job",
+        ),
+        (
+            vec![kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned()],
+            OwnershipCoverage::Incomplete,
+            "a program was started outside the job",
+        ),
+    ] {
+        let session_id = session();
+        let mut record = owned_record(vec![kr_ipc::identity::ended_process_identity(1)]);
+        record.limits = limits;
+        {
+            let mut journal = journal_for(&archive, session_id);
+            journal
+                .record_owned(session_id, &record)
+                .expect("records what the session owned");
+        }
+        let ownership = take(&archive, session_id);
+
+        let fenced = archive.fence_owned(&ownership, None).await;
+
+        assert_eq!(fenced.coverage, coverage, "{what}: {fenced:?}");
+        assert_eq!(
+            fenced
+                .surviving
+                .iter()
+                .any(|resource| resource.detail == kr_worker::ownership::EXTERNAL_START_LIMIT),
+            coverage == OwnershipCoverage::Incomplete,
+            "{what}: the closure names the line only when it was in the record: {fenced:?}"
+        );
+    }
+}
+
 /// A server the worker started is asked to end with a terminate and no hang-up. A hang-up kills a
 /// server at once and leaves the commands it started, and a terminate lets it end them first, so a
 /// server that is recorded as one is never sent the hang-up the other processes of a session are.
