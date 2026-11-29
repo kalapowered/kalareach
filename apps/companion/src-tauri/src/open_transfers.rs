@@ -1953,6 +1953,8 @@ impl Desk {
             if live.generation.load(Ordering::Acquire) != generation {
                 return false;
             }
+            #[cfg(feature = "testing")]
+            testing::pause(live.key, testing::Point::PathInstalling);
             *locked(&live.content) = content;
             return true;
         }
@@ -3661,6 +3663,9 @@ pub mod testing {
         /// The check of a file that is read from where it is has found the file the one declared,
         /// and has not yet taken the gate to install its content. Held.
         PathChecked,
+        /// The check of a file that is read from where it is holds the gate, is the sender in force
+        /// and has not yet installed its content. Held, under the gate.
+        PathInstalling,
     }
 
     /// A place in the desk's code where an operation waits without blocking its thread, so that a
@@ -5506,13 +5511,10 @@ mod tests {
         assert_eq!(outcome_words(&gone).as_deref(), Some(CANNOT_RESUME));
     }
 
-    /// KR-REQ-13.12: the check of a file that is read from where it is, which found the file the one
-    /// declared, installs the content in the gate section that checks the generation. A sender that a
-    /// stop took the place of while its check ended installs nothing, however late it takes the gate;
-    /// the sender in force installs.
+    /// A desk that holds an upload of a file that is read from where it is: the file is in place and
+    /// is the one declared, and the upload holds other bytes, as one that was started again does.
     #[cfg(feature = "testing")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_stale_check_of_a_file_read_from_where_it_is_installs_nothing() {
+    fn read_from_where_it_is() -> (tempfile::TempDir, Arc<Desk>, Arc<Live>, Vec<u8>) {
         let (dir, desk, live, _store) =
             held(Some(TransferId::new(kr_ipc::new_uuid())), Reached::Begun);
         let bytes = b"the file that is read from where it is".to_vec();
@@ -5532,6 +5534,55 @@ mod tests {
         locked(&desk.registry)
             .held
             .insert(upload.key, Arc::clone(&upload));
+        (dir, desk, upload, bytes)
+    }
+
+    /// KR-REQ-13.12: the check of a file that is read from where it is installs the content it found
+    /// while it holds the gate: a sender that is held inside its install section holds the gate, and
+    /// nothing is installed until it goes on.
+    #[cfg(feature = "testing")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_check_of_a_file_read_from_where_it_is_installs_its_content_under_the_gate() {
+        let (_dir, desk, upload, bytes) = read_from_where_it_is();
+        let before = Arc::clone(&*locked(&upload.content));
+        let hold = testing::hold_at(upload.key, testing::Point::PathInstalling);
+        let sender = {
+            let (desk, upload) = (Arc::clone(&desk), Arc::clone(&upload));
+            tokio::spawn(async move { desk.is_the_content(&upload, 0).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), hold.until_passed(1))
+            .await
+            .expect("the check came to its install");
+        // Read while the sender is held inside its install section; the sender is let go before an
+        // assertion can fail, so that a failed assertion leaves no thread held.
+        let gate_is_held = matches!(
+            desk.registry.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+        let unchanged = Arc::ptr_eq(&before, &*locked(&upload.content));
+        hold.release();
+        assert!(gate_is_held, "the sender installs inside the gate section");
+        assert!(unchanged, "nothing is installed before the sender goes on");
+        assert!(sender.await.expect("the check ended"));
+        let installed = Arc::clone(&*locked(&upload.content));
+        assert!(!Arc::ptr_eq(&before, &installed));
+        assert_eq!(
+            installed.read_at(0, bytes.len() as u64).expect("a read"),
+            bytes
+        );
+        assert!(
+            desk.registry.try_lock().is_ok(),
+            "the gate is let go when the install ends"
+        );
+    }
+
+    /// KR-REQ-13.12: the check of a file that is read from where it is, which found the file the one
+    /// declared, installs nothing when a stop took the sender's place before the sender took the
+    /// gate; the sender in force installs.
+    #[cfg(feature = "testing")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stale_check_of_a_file_read_from_where_it_is_installs_nothing() {
+        let (_dir, desk, upload, bytes) = read_from_where_it_is();
         let before = Arc::clone(&*locked(&upload.content));
         let hold = testing::hold_at(upload.key, testing::Point::PathChecked);
         let stale = {
@@ -5541,19 +5592,9 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(60), hold.until_passed(1))
             .await
             .expect("the check found the file");
-        {
-            // A stop holds the gate while the sender's check is let go: the install waits for the
-            // gate, and a stop that moves the generation on in that section leaves it nothing to install.
-            let gate = locked(&desk.registry);
-            hold.release();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            assert!(
-                Arc::ptr_eq(&before, &*locked(&upload.content)),
-                "the install waits for the gate"
-            );
-            upload.generation.fetch_add(1, Ordering::AcqRel);
-            drop(gate);
-        }
+        // A stop moves the generation on before the sender goes on to the gate.
+        upload.generation.fetch_add(1, Ordering::AcqRel);
+        hold.release();
         assert!(
             !stale.await.expect("the check ended"),
             "a check that a stop overtook goes no further"
@@ -5564,6 +5605,10 @@ mod tests {
         );
         assert!(locked(&desk.verdicts).get(&upload.key).is_none());
         assert_eq!(outcome_words(&upload), None);
+        assert!(
+            desk.registry.try_lock().is_ok(),
+            "the stale check let go of the gate"
+        );
         // The sender in force installs the file it found.
         assert!(desk.is_the_content(&upload, 1).await);
         let installed = Arc::clone(&*locked(&upload.content));
