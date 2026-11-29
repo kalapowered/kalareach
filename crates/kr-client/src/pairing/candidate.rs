@@ -4128,10 +4128,7 @@ mod tests {
             }
             Attempt::Newer => pairing
                 .hosts
-                .keep_attempt(&PendingAttempt {
-                    invitation_id: InvitationId::new(Uuid::from_bytes([9; 16])),
-                    ..pending.clone()
-                })
+                .keep_attempt(&another_attempt(&pending))
                 .expect("the newer attempt is kept"),
         }
         if let Some(before) = &script.file {
