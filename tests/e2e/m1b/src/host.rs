@@ -2972,10 +2972,11 @@ mod shutdown_tests {
 
         /// Ends the shell by its identity and waits until it has ended, without collecting it: it
         /// is collected when this is dropped. Its input is closed as well, so that it ends of its
-        /// own accord if the system will not signal it.
-        fn end(&mut self) {
+        /// own accord if the system will not signal it. The answer says what the stop came to.
+        fn end(&mut self) -> kr_ipc::identity::Stopped {
             use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-            let _ = kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
+            let stopped =
+                kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
             drop(self.child.stdin.take());
             // Not collected: the process stays in the table, ended, and keeps its number and its
             // group's until the guard is dropped, so that nothing can take the number while the
@@ -2986,12 +2987,13 @@ mod shutdown_tests {
                     WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
                 );
             }
+            stopped
         }
     }
 
     impl Drop for WorkerStandIn {
         fn drop(&mut self) {
-            self.end();
+            let _ = self.end();
             let _ = self.child.wait();
         }
     }
@@ -4841,7 +4843,14 @@ mod shutdown_tests {
         #[cfg(target_os = "linux")]
         {
             let group = worker.child.id();
-            worker.end();
+            let stopped = worker.end();
+            assert!(
+                matches!(
+                    stopped,
+                    kr_ipc::identity::Stopped::Signalled | kr_ipc::identity::Stopped::Gone
+                ),
+                "the process of group {group} was not ended by its identity: {stopped:?}"
+            );
             let members = members_of_group(Path::new("/proc"), group).expect("the process table");
             assert!(
                 members.contains(&(group, b'Z')),

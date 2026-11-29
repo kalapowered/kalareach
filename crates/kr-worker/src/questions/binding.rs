@@ -2366,10 +2366,11 @@ mod tests {
         }
 
         /// Ends the process by its identity and waits until it has ended, without collecting it:
-        /// it is collected when this is dropped.
-        fn end(&self) {
+        /// it is collected when this is dropped. The answer says what the stop came to.
+        fn end(&self) -> kr_ipc::identity::Stopped {
             use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-            let _ = kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
+            let stopped =
+                kr_ipc::identity::stop_process(&self.identity, kr_ipc::identity::Stop::Kill);
             // Not collected: the process stays in the table, ended, and keeps its number and its
             // group's until the guard is dropped, so that nothing can take the number while the
             // table is read.
@@ -2379,13 +2380,14 @@ mod tests {
                     WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
                 );
             }
+            stopped
         }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     impl Drop for Sleeper {
         fn drop(&mut self) {
-            self.end();
+            let _ = self.end();
             let _ = self.child.wait();
         }
     }
@@ -2410,7 +2412,14 @@ mod tests {
         #[cfg(target_os = "linux")]
         for sleeper in [&first, &second] {
             let group = sleeper.child.id();
-            sleeper.end();
+            let stopped = sleeper.end();
+            assert!(
+                matches!(
+                    stopped,
+                    kr_ipc::identity::Stopped::Signalled | kr_ipc::identity::Stopped::Gone
+                ),
+                "the process of group {group} was not ended by its identity: {stopped:?}"
+            );
             let members =
                 members_of_group(std::path::Path::new("/proc"), group).expect("the process table");
             assert!(
