@@ -1,0 +1,1002 @@
+//! A Windows user's Internet settings, read as plain data and interpreted as a route.
+//!
+//! The registry is read by a reader that does nothing else (`windows.rs`), into [`WindowsSettings`],
+//! and this module turns that data into a route. It compiles on every platform, so a test that
+//! scripts the data reaches the same interpretation and refusals as a read of a real registry.
+//!
+//! The plain values (`ProxyEnable`, `ProxyServer`, `AutoConfigURL`) name what is set. The binary
+//! `DefaultConnectionSettings` of the `Connections` subkey carries flags that the plain values do
+//! not, but its layout is not documented, so a blob is read only for a layout that the build holds
+//! evidence for ([`LAYOUTS`]). The flags may add a manual or script reading and never remove one
+//! that the plain values name, and a setting that the host cannot read the whole of closes the
+//! route: nothing goes direct around a proxy that the machine may name.
+
+use std::fmt;
+
+use kr_transport::config::{ProxyUrl, ProxyUrlError};
+
+use super::{Closed, Followed, Notes, Reason, Source};
+
+/// What one value of the settings key held.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum Setting<T> {
+    /// The key or the value does not exist.
+    #[default]
+    Absent,
+    /// The value, of the type the settings document.
+    Set(T),
+    /// The value exists with another type than the settings document.
+    WrongType,
+}
+
+/// What the Internet settings of a Windows user (or, where a policy makes the settings per
+/// machine, of the machine) held, as plain data. A value that could not be read for any reason but
+/// its absence does not appear here: the whole read is then unreadable.
+///
+/// Its `Debug` prints no field, because an address a person set can carry a credential.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct WindowsSettings {
+    /// Whether the policy `ProxySettingsPerUser` is 0, so that these are the machine's settings.
+    pub per_machine: bool,
+    /// `ProxyEnable`.
+    pub proxy_enable: Setting<u32>,
+    /// `ProxyServer`.
+    pub proxy_server: Setting<String>,
+    /// `ProxyOverride`.
+    pub proxy_override: Setting<String>,
+    /// `AutoConfigURL`.
+    pub auto_config_url: Setting<String>,
+    /// `Connections\DefaultConnectionSettings`: a value of another type than binary is
+    /// [`Setting::WrongType`].
+    pub connections_blob: Setting<Vec<u8>>,
+}
+
+impl fmt::Debug for WindowsSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WindowsSettings")
+    }
+}
+
+/// What the build knows of one version of the connection settings blob: where its version, its
+/// flags and its three strings stand, and which bits of the flags mean what. The strings are three
+/// in a row from `strings_at`, each a length (a little-endian `u32`) and that many bytes of text:
+/// the proxy server, the bypass list and the script address.
+///
+/// A layout is held only for a version that the evidence run captured in the states it needs. A
+/// detection bit that the goldens do not show is `None`: detection is then unknown for the blob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlobLayout {
+    /// The `u32` at the start of the blob.
+    version: u32,
+    /// Where the flags stand.
+    flags_at: usize,
+    /// The flag bit of a manually set proxy server.
+    manual: u32,
+    /// The flag bit of a script address.
+    script: u32,
+    /// The flag bit of automatic discovery, where the goldens show it.
+    detection: Option<u32>,
+    /// Where the proxy server's length stands.
+    strings_at: usize,
+}
+
+/// The layouts the build recognises. None until the evidence run's goldens exist: one capture does
+/// not establish a layout, and a blob whose version equals the one that the lab machine happened to
+/// be in is not recognised on any account.
+const LAYOUTS: &[BlobLayout] = &[];
+
+/// What a blob of a recognised layout says.
+struct ReadBlob {
+    manual: bool,
+    script: bool,
+    detection: Option<bool>,
+    proxy: String,
+    script_url: String,
+}
+
+impl BlobLayout {
+    /// What `bytes` say when they are a blob of this layout: the version equal, the flags and the
+    /// strings inside the data. A blob that is short, or whose lengths overrun the data, or whose
+    /// text is not UTF-8, is not this layout.
+    fn read(&self, bytes: &[u8]) -> Option<ReadBlob> {
+        if u32_at(bytes, 0)? != self.version {
+            return None;
+        }
+        let flags = u32_at(bytes, self.flags_at)?;
+        let (proxy, next) = string_at(bytes, self.strings_at)?;
+        let (_bypass, next) = string_at(bytes, next)?;
+        let (script_url, _) = string_at(bytes, next)?;
+        Some(ReadBlob {
+            manual: flags & self.manual != 0,
+            script: flags & self.script != 0,
+            detection: self.detection.map(|bit| flags & bit != 0),
+            proxy,
+            script_url,
+        })
+    }
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let end = at.checked_add(4)?;
+    Some(u32::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
+}
+
+/// The text that starts at `at` (a length, then that many bytes) and where it ends.
+fn string_at(bytes: &[u8], at: usize) -> Option<(String, usize)> {
+    let length = usize::try_from(u32_at(bytes, at)?).ok()?;
+    let start = at.checked_add(4)?;
+    let end = start.checked_add(length)?;
+    let text = std::str::from_utf8(bytes.get(start..end)?).ok()?;
+    Some((text.to_owned(), end))
+}
+
+/// What the blob of a read is, for the precedence below.
+enum Blob {
+    /// The key holds no blob.
+    Absent,
+    /// A blob this build holds no layout for, or one of the wrong type, or a short or overrunning
+    /// one: it says nothing.
+    Unrecognised,
+    /// A blob of a layout the build holds evidence for.
+    Recognised(ReadBlob),
+}
+
+/// The route the settings give, for the layouts the build recognises.
+pub(super) fn interpret(settings: &WindowsSettings) -> Followed {
+    interpret_with(settings, LAYOUTS)
+}
+
+/// The route the settings give, for the given layouts.
+///
+/// The plain values decide what is set. A recognised blob may add a manual or script reading and
+/// never removes one: where its flags and the plain values disagree, or its own strings differ from
+/// the plain values', the settings disagree and the route closes. An absent blob leaves the plain
+/// values to decide, and naming nothing is direct. An unrecognised blob leaves them to decide when
+/// they name a proxy or a script, and when they name nothing the host cannot tell, so the route
+/// closes: such a blob never establishes direct.
+fn interpret_with(settings: &WindowsSettings, layouts: &[BlobLayout]) -> Followed {
+    let from = if settings.per_machine {
+        Source::WindowsMachine
+    } else {
+        Source::WindowsUser
+    };
+    let closed = |reason| Followed::Closed(Closed { reason, from });
+
+    // A value of another type than the settings document cannot be said to name nothing.
+    let (Some(enabled), Some(server), Some(script)) = (
+        number_of(&settings.proxy_enable),
+        text_of(&settings.proxy_server),
+        text_of(&settings.auto_config_url),
+    ) else {
+        return closed(Reason::Unreadable);
+    };
+    let bypass_list = match &settings.proxy_override {
+        Setting::Absent => false,
+        Setting::Set(list) => !is_blank(list),
+        // Something is there, and this host applies none of it.
+        Setting::WrongType => true,
+    };
+    let notes = |discovery| Notes {
+        bypass_list,
+        discovery,
+    };
+    let blob = match &settings.connections_blob {
+        Setting::Absent => Blob::Absent,
+        Setting::WrongType => Blob::Unrecognised,
+        Setting::Set(bytes) => layouts
+            .iter()
+            .find_map(|layout| layout.read(bytes))
+            .map_or(Blob::Unrecognised, Blob::Recognised),
+    };
+    let manual_named = enabled && !is_blank(server);
+    let script_named = !is_blank(script);
+
+    match blob {
+        Blob::Recognised(blob) => {
+            let conflict = (blob.manual && blob.proxy != server)
+                || (blob.script && blob.script_url != script)
+                || (!blob.manual && manual_named)
+                || (!blob.script && script_named);
+            if conflict {
+                return closed(Reason::Conflict);
+            }
+            let notes = notes(blob.detection == Some(true));
+            if blob.script {
+                return closed(if script_named {
+                    Reason::Pac
+                } else {
+                    Reason::Unreadable
+                });
+            }
+            if blob.manual {
+                return through_server(server, notes, from);
+            }
+            Followed::Direct(notes, from)
+        }
+        Blob::Absent | Blob::Unrecognised => {
+            if script_named {
+                return closed(Reason::Pac);
+            }
+            if enabled {
+                return through_server(server, notes(false), from);
+            }
+            if matches!(blob, Blob::Unrecognised) {
+                return closed(Reason::Unreadable);
+            }
+            Followed::Direct(notes(false), from)
+        }
+    }
+}
+
+/// A number setting as on or off: any value but zero is on, so that a value that is not 1 never
+/// reads as a proxy switched off. `None` when the value has another type.
+fn number_of(setting: &Setting<u32>) -> Option<bool> {
+    match setting {
+        Setting::Absent => Some(false),
+        Setting::Set(number) => Some(*number != 0),
+        Setting::WrongType => None,
+    }
+}
+
+/// A text setting, empty when it is absent. `None` when the value has another type.
+fn text_of(setting: &Setting<String>) -> Option<&str> {
+    match setting {
+        Setting::Absent => Some(""),
+        Setting::Set(text) => Some(text),
+        Setting::WrongType => None,
+    }
+}
+
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+/// The route a `ProxyServer` value gives with the manual reading on: an empty value is unreadable.
+fn through_server(server: &str, notes: Notes, from: Source) -> Followed {
+    let closed = |reason| Followed::Closed(Closed { reason, from });
+    if is_blank(server) {
+        return closed(Reason::Unreadable);
+    }
+    match for_https(server) {
+        Chosen::Proxy(proxy) => Followed::Through(proxy, notes, from),
+        Chosen::Direct => Followed::Direct(notes, from),
+        Chosen::Refused(reason) => closed(reason),
+    }
+}
+
+/// What the `ProxyServer` value names for https requests.
+enum Chosen {
+    Proxy(ProxyUrl),
+    Direct,
+    Refused(Reason),
+}
+
+/// What a `ProxyServer` value names for https. One entry that names no scheme applies to every
+/// scheme; a list is `scheme=entry` pairs, the scheme read without regard to case, apart by a
+/// semicolon or white space. The `https` entry wins; without one, a lone entry; without one, a
+/// `socks` entry (which WinINET sends https through) is a SOCKS refusal; a list of other schemes
+/// is direct. A bare entry beside others, and two `https` entries, are not an address this host can
+/// use.
+fn for_https(server: &str) -> Chosen {
+    let mut https = None;
+    let mut socks = false;
+    let mut bare = Vec::new();
+    let mut entries = 0_usize;
+    for entry in server
+        .split(|character: char| character == ';' || character.is_whitespace())
+        .filter(|entry| !entry.is_empty())
+    {
+        entries += 1;
+        match scheme_and_entry(entry) {
+            Some((scheme, value)) if scheme.eq_ignore_ascii_case("https") => {
+                if https.replace(value).is_some() {
+                    return Chosen::Refused(Reason::Address);
+                }
+            }
+            Some((scheme, _)) if scheme.eq_ignore_ascii_case("socks") => socks = true,
+            Some(_) => {}
+            None => bare.push(entry),
+        }
+    }
+    if entries == 0 {
+        // Only separators: an empty value.
+        return Chosen::Refused(Reason::Unreadable);
+    }
+    if let Some(value) = https {
+        return entry_proxy(value);
+    }
+    match (bare.as_slice(), entries) {
+        ([entry], 1) => return entry_proxy(entry),
+        ([], _) => {}
+        _ => return Chosen::Refused(Reason::Address),
+    }
+    if socks {
+        Chosen::Refused(Reason::Socks)
+    } else {
+        Chosen::Direct
+    }
+}
+
+/// The scheme and the entry of a `scheme=entry` pair, when it is one.
+fn scheme_and_entry(entry: &str) -> Option<(&str, &str)> {
+    let (scheme, value) = entry.split_once('=')?;
+    (!scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|character| character.is_ascii_alphabetic()))
+    .then_some((scheme, value))
+}
+
+/// The proxy one entry names: `host`, `host:port`, `http://host:port` or `https://host:port`, an
+/// IPv6 literal bracketed. A bare entry or an `http://` entry with no port takes 80, as WinINET
+/// does. An `https://` entry is a proxy reached over TLS and must name its port, which WinINET's
+/// default for it does not show here. User information is a credentials refusal, found before
+/// anything else is decided about the entry.
+fn entry_proxy(entry: &str) -> Chosen {
+    if entry.contains('@') {
+        return Chosen::Refused(Reason::Credentials);
+    }
+    let (scheme, rest) = match entry.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+        None => ("http".to_owned(), entry),
+    };
+    if scheme != "http" && scheme != "https" {
+        return Chosen::Refused(Reason::Address);
+    }
+    let Some((host, port)) = host_and_port(rest) else {
+        return Chosen::Refused(Reason::Address);
+    };
+    let port = match port {
+        Some(digits) => match digits.parse::<u16>() {
+            Ok(port) if port != 0 && digits.bytes().all(|byte| byte.is_ascii_digit()) => port,
+            _ => return Chosen::Refused(Reason::Address),
+        },
+        None if scheme == "http" => 80,
+        None => return Chosen::Refused(Reason::Address),
+    };
+    match format!("{scheme}://{host}:{port}").parse::<ProxyUrl>() {
+        Ok(proxy) => Chosen::Proxy(proxy),
+        Err(ProxyUrlError::Credentials) => Chosen::Refused(Reason::Credentials),
+        Err(_) => Chosen::Refused(Reason::Address),
+    }
+}
+
+/// The host (an IPv6 literal bracketed) and the port, when there is one, of `host`, `host:port`
+/// or `[v6]:port`. An unbracketed host with more than one colon is not an address.
+fn host_and_port(text: &str) -> Option<(String, Option<&str>)> {
+    let (host, port) = if let Some(inner) = text.strip_prefix('[') {
+        let (address, after) = inner.split_once(']')?;
+        let port = match after {
+            "" => None,
+            after => Some(after.strip_prefix(':')?),
+        };
+        (format!("[{address}]"), port)
+    } else {
+        match text.matches(':').count() {
+            0 => (text.to_owned(), None),
+            1 => {
+                let (host, port) = text.split_once(':')?;
+                (host.to_owned(), Some(port))
+            }
+            _ => return None,
+        }
+    };
+    (!host.is_empty() && host != "[]").then_some((host, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Raw, Reading, route_of};
+    use super::*;
+    use kr_protocol::hostinfo::configuration::NetworkSelection;
+    use kr_protocol::scalars::Nullable;
+
+    fn following() -> NetworkSelection {
+        NetworkSelection {
+            platform_proxy: Nullable::some(true),
+            ..NetworkSelection::default()
+        }
+    }
+
+    fn route(settings: WindowsSettings) -> Followed {
+        route_of(&following(), &Reading::Read(Raw::Windows(settings)))
+    }
+
+    fn set(text: &str) -> Setting<String> {
+        Setting::Set(text.to_owned())
+    }
+
+    /// The plain values of a machine whose manual proxy is switched on.
+    fn manual(server: &str) -> WindowsSettings {
+        WindowsSettings {
+            proxy_enable: Setting::Set(1),
+            proxy_server: set(server),
+            ..WindowsSettings::default()
+        }
+    }
+
+    fn through(settings: WindowsSettings) -> String {
+        match route(settings) {
+            Followed::Through(proxy, _, _) => proxy.to_string(),
+            other => panic!("expected a proxy: {other:?}"),
+        }
+    }
+
+    fn refused(settings: WindowsSettings) -> Reason {
+        match route(settings) {
+            Followed::Closed(closed) => closed.reason,
+            other => panic!("expected a closed route: {other:?}"),
+        }
+    }
+
+    /// The layout of the connection settings blob as it is widely reported, written from what
+    /// others have published and not from a capture of any machine: a version, a counter, the
+    /// flags (manual `0x02`, script `0x04`, detection `0x08`) and then the proxy server, the bypass
+    /// list and the script address, each a length and its text. It stands in for a layout that the
+    /// evidence run's goldens will show, so that the precedence is tested for a recognised blob
+    /// while the build holds none.
+    const REPORTED_FROM_PUBLISHED_NOTES: BlobLayout = BlobLayout {
+        version: 0x46,
+        flags_at: 8,
+        manual: 0x02,
+        script: 0x04,
+        detection: Some(0x08),
+        strings_at: 12,
+    };
+
+    /// The same layout with no detection bit shown.
+    const REPORTED_WITHOUT_DETECTION: BlobLayout = BlobLayout {
+        detection: None,
+        ..REPORTED_FROM_PUBLISHED_NOTES
+    };
+
+    fn blob(version: u32, flags: u32, proxy: &str, bypass: &str, script: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&7_u32.to_le_bytes());
+        bytes.extend_from_slice(&flags.to_le_bytes());
+        for text in [proxy, bypass, script] {
+            bytes.extend_from_slice(&u32::try_from(text.len()).expect("short").to_le_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        bytes
+    }
+
+    fn with_blob(plain: WindowsSettings, bytes: Vec<u8>) -> WindowsSettings {
+        WindowsSettings {
+            connections_blob: Setting::Set(bytes),
+            ..plain
+        }
+    }
+
+    /// The route for the reported layout, which the build does not hold, as if it did.
+    fn route_recognising(settings: &WindowsSettings, layout: BlobLayout) -> Followed {
+        interpret_with(settings, &[layout])
+    }
+
+    fn reason_recognising(settings: &WindowsSettings, layout: BlobLayout) -> Reason {
+        match route_recognising(settings, layout) {
+            Followed::Closed(closed) => closed.reason,
+            other => panic!("expected a closed route: {other:?}"),
+        }
+    }
+
+    /// KR-REQ-10.02: every form of `ProxyServer`. One entry applies to every scheme; a list names a
+    /// scheme for each entry, read without regard to case; the https entry wins; a SOCKS entry
+    /// without one is a refusal; a list of other schemes is direct. The fixtures are written from
+    /// the forms WinINET documents, not captured.
+    #[test]
+    fn a_proxy_server_value_names_its_https_proxy_in_each_documented_form() {
+        for (value, expected) in [
+            ("proxy.example.com:8080", "http://proxy.example.com:8080/"),
+            // No port: 80, as WinINET takes it, which a URL does not print.
+            ("proxy.example.com", "http://proxy.example.com/"),
+            (
+                "http://proxy.example.com:8080",
+                "http://proxy.example.com:8080/",
+            ),
+            ("http://proxy.example.com", "http://proxy.example.com/"),
+            (
+                "https://proxy.example.com:8443",
+                "https://proxy.example.com:8443/",
+            ),
+            (
+                "http=a.example.com:80;https=b.example.com:81",
+                "http://b.example.com:81/",
+            ),
+            ("https=https://b.example.com:443", "https://b.example.com/"),
+            ("HTTPS=b.example.com:81", "http://b.example.com:81/"),
+            (
+                "http=a.example.com:80;Https=b.example.com",
+                "http://b.example.com/",
+            ),
+            (
+                "http=a.example.com:80 https=b.example.com:81",
+                "http://b.example.com:81/",
+            ),
+            ("[fe80::1]:3128", "http://[fe80::1]:3128/"),
+            ("https=[fe80::1]:3128", "http://[fe80::1]:3128/"),
+        ] {
+            assert_eq!(through(manual(value)), expected, "{value}");
+        }
+        assert_eq!(
+            refused(manual("http=a.example.com:80;socks=s.example.com:1080")),
+            Reason::Socks
+        );
+        assert_eq!(refused(manual("SOCKS=s.example.com:1080")), Reason::Socks);
+        // The https entry beats a SOCKS one.
+        assert_eq!(
+            through(manual("socks=s.example.com:1080;https=b.example.com:81")),
+            "http://b.example.com:81/"
+        );
+        // A list that names no https and no SOCKS entry reaches https directly.
+        for value in ["http=a.example.com:80", "http=a:80;ftp=f:21"] {
+            assert!(
+                matches!(route(manual(value)), Followed::Direct(..)),
+                "{value}"
+            );
+        }
+    }
+
+    /// KR-REQ-10.02: an entry that is not an address this host can use closes the route for the
+    /// address, and one that carries user information for the credential, whichever form it is in.
+    #[test]
+    fn an_entry_that_is_not_a_usable_address_closes_the_route() {
+        for (value, reason) in [
+            // An https entry must name its port: WinINET's own for it is not shown here.
+            ("https=https://b.example.com", Reason::Address),
+            ("https://b.example.com", Reason::Address),
+            // More than one colon without brackets.
+            ("fe80::1", Reason::Address),
+            ("fe80::1:3128", Reason::Address),
+            ("https=fe80::1:3128", Reason::Address),
+            ("[fe80::1", Reason::Address),
+            ("[]:80", Reason::Address),
+            (":8080", Reason::Address),
+            ("proxy.example.com:", Reason::Address),
+            ("proxy.example.com:0", Reason::Address),
+            ("proxy.example.com:70000", Reason::Address),
+            ("proxy.example.com:+80", Reason::Address),
+            ("proxy.example.com:80/path", Reason::Address),
+            ("proxy.example.com/path", Reason::Address),
+            ("socks5://proxy.example.com:1080", Reason::Address),
+            ("https=", Reason::Address),
+            // Two https entries, and a bare entry beside others: which one applies is not shown.
+            (
+                "https=a.example.com:80;https=b.example.com:81",
+                Reason::Address,
+            ),
+            ("a.example.com:80;ftp=f.example.com:21", Reason::Address),
+            ("a.example.com:80;b.example.com:81", Reason::Address),
+            // User information, with a password and without, in a bare entry and a pair.
+            ("user:secret@proxy.example.com:8080", Reason::Credentials),
+            ("user@proxy.example.com:80", Reason::Credentials),
+            ("user@proxy.example.com", Reason::Credentials),
+            ("https=user:secret@b.example.com:81", Reason::Credentials),
+            (
+                "http://user:secret@proxy.example.com:8080",
+                Reason::Credentials,
+            ),
+            ("https://user@proxy.example.com:8443", Reason::Credentials),
+        ] {
+            assert_eq!(refused(manual(value)), reason, "{value}");
+        }
+    }
+
+    /// KR-REQ-10.02: a value of the wrong type, and a manual reading with no server, are not
+    /// followed and not direct. A value that is switched off names nothing, whatever it still holds.
+    #[test]
+    fn a_value_of_the_wrong_type_or_an_empty_server_is_unreadable() {
+        for settings in [
+            WindowsSettings {
+                proxy_enable: Setting::WrongType,
+                ..manual("proxy.example.com:8080")
+            },
+            WindowsSettings {
+                proxy_server: Setting::WrongType,
+                ..manual("proxy.example.com:8080")
+            },
+            WindowsSettings {
+                auto_config_url: Setting::WrongType,
+                ..WindowsSettings::default()
+            },
+            manual(""),
+            manual("  "),
+            WindowsSettings {
+                proxy_enable: Setting::Set(1),
+                ..WindowsSettings::default()
+            },
+            // Only separators: no entry.
+            manual(" ; ;"),
+        ] {
+            assert_eq!(refused(settings), Reason::Unreadable);
+        }
+        for settings in [
+            WindowsSettings {
+                proxy_enable: Setting::Set(0),
+                ..manual("proxy.example.com:8080")
+            },
+            WindowsSettings::default(),
+            WindowsSettings {
+                proxy_server: set("proxy.example.com:8080"),
+                ..WindowsSettings::default()
+            },
+        ] {
+            assert!(matches!(route(settings), Followed::Direct(..)));
+        }
+        // Any number but zero is on: a value that is not 1 never reads as switched off.
+        assert_eq!(
+            through(WindowsSettings {
+                proxy_enable: Setting::Set(2),
+                ..manual("proxy.example.com:8080")
+            }),
+            "http://proxy.example.com:8080/"
+        );
+    }
+
+    /// KR-REQ-10.02: a script address is set whatever else is, and an empty one is not.
+    #[test]
+    fn a_script_address_closes_the_route_whatever_else_is_set() {
+        for settings in [
+            WindowsSettings {
+                auto_config_url: set("http://config.example.com/proxy.pac"),
+                ..WindowsSettings::default()
+            },
+            WindowsSettings {
+                auto_config_url: set("http://config.example.com/proxy.pac"),
+                ..manual("proxy.example.com:8080")
+            },
+        ] {
+            assert_eq!(refused(settings), Reason::Pac);
+        }
+        assert!(matches!(
+            route(WindowsSettings {
+                auto_config_url: set(""),
+                ..WindowsSettings::default()
+            }),
+            Followed::Direct(..)
+        ));
+    }
+
+    /// KR-REQ-10.02: until the evidence run's goldens exist, no layout of the blob is recognised,
+    /// for any version, including the ones that are widely reported. A blob present says nothing:
+    /// it never establishes direct, and it never changes what the plain values name.
+    #[test]
+    fn no_blob_layout_is_recognised_until_the_evidence_run_has_captured_one() {
+        assert!(LAYOUTS.is_empty());
+        for version in [0x28_u32, 0x3c, 0x46, 0x4c, 0x50] {
+            // Nothing named: with a recognised layout and no flag this is direct; without one the
+            // host cannot tell, and the route closes.
+            let nothing = with_blob(WindowsSettings::default(), blob(version, 0x01, "", "", ""));
+            assert_eq!(refused(nothing), Reason::Unreadable, "{version:#x}");
+            // A manual proxy named by the plain values with the manual flag off in the blob: a
+            // recognised layout is a conflict; here the plain values decide.
+            let named = with_blob(
+                manual("proxy.example.com:8080"),
+                blob(version, 0x01, "", "", ""),
+            );
+            assert_eq!(
+                through(named),
+                "http://proxy.example.com:8080/",
+                "{version:#x}"
+            );
+            // The blob's flags and strings are not read: a manual flag does not make a proxy of
+            // an empty server, and a script address in the blob is no script.
+            let flagged = with_blob(
+                WindowsSettings::default(),
+                blob(
+                    version,
+                    0x06,
+                    "proxy.example.com:8080",
+                    "",
+                    "http://c.example.com/p.pac",
+                ),
+            );
+            assert_eq!(refused(flagged), Reason::Unreadable, "{version:#x}");
+        }
+    }
+
+    /// KR-REQ-10.02: a blob that is absent leaves the plain values to decide, and an unrecognised
+    /// one (the wrong type, short, a version the build holds nothing for, lengths that overrun the
+    /// data) says nothing: it never establishes direct and never removes a proxy that the plain
+    /// values name.
+    #[test]
+    fn an_absent_blob_leaves_the_plain_values_and_an_unrecognised_one_says_nothing() {
+        // Absent: nothing named is direct.
+        assert!(matches!(
+            route(WindowsSettings::default()),
+            Followed::Direct(..)
+        ));
+        // The unrecognised kinds, each with the layout that the build would hold for the reported
+        // version, so that the reason it is not recognised is its own.
+        let overrun = {
+            let mut bytes = blob(0x46, 0x01, "proxy.example.com:8080", "", "");
+            // The proxy string's length now says more than the data holds.
+            bytes[12..16].copy_from_slice(&1_000_u32.to_le_bytes());
+            bytes
+        };
+        let not_utf8 = {
+            let mut bytes = blob(0x46, 0x01, "proxy.example.com:8080", "", "");
+            bytes[16] = 0xff;
+            bytes
+        };
+        for bytes in [
+            blob(0x47, 0x01, "", "", ""),
+            vec![0x46, 0, 0],
+            Vec::new(),
+            overrun,
+            not_utf8,
+        ] {
+            let settings = with_blob(WindowsSettings::default(), bytes.clone());
+            assert_eq!(
+                reason_recognising(&settings, REPORTED_FROM_PUBLISHED_NOTES),
+                Reason::Unreadable,
+                "{bytes:?}"
+            );
+            let named = with_blob(manual("proxy.example.com:8080"), bytes);
+            assert!(
+                matches!(
+                    route_recognising(&named, REPORTED_FROM_PUBLISHED_NOTES),
+                    Followed::Through(..)
+                ),
+                "an unrecognised blob keeps the proxy the plain values name"
+            );
+        }
+        let wrong_type = WindowsSettings {
+            connections_blob: Setting::WrongType,
+            ..WindowsSettings::default()
+        };
+        assert_eq!(refused(wrong_type.clone()), Reason::Unreadable);
+        assert!(matches!(
+            route(WindowsSettings {
+                connections_blob: Setting::WrongType,
+                ..manual("proxy.example.com:8080")
+            }),
+            Followed::Through(..)
+        ));
+        assert_eq!(
+            refused(WindowsSettings {
+                connections_blob: Setting::WrongType,
+                auto_config_url: set("http://c.example.com/p.pac"),
+                ..WindowsSettings::default()
+            }),
+            Reason::Pac
+        );
+    }
+
+    /// KR-REQ-10.02: a recognised blob adds its flags to the plain values and never removes what
+    /// they name. The layout is the reported one (written from published notes, not captured),
+    /// standing in for a layout that the goldens will show.
+    #[test]
+    fn a_recognised_blob_adds_its_flags_to_the_plain_values_and_removes_nothing() {
+        let layout = REPORTED_FROM_PUBLISHED_NOTES;
+        let go = |settings: WindowsSettings| route_recognising(&settings, layout);
+
+        // The manual flag on, the plain values agreeing: the proxy.
+        let agreed = with_blob(
+            manual("proxy.example.com:8080"),
+            blob(0x46, 0x03, "proxy.example.com:8080", "<local>", ""),
+        );
+        assert!(
+            matches!(go(agreed), Followed::Through(proxy, ..) if proxy.to_string() == "http://proxy.example.com:8080/")
+        );
+        // The flag adds a manual reading that `ProxyEnable` does not: the server is used.
+        let flag_alone = with_blob(
+            WindowsSettings {
+                proxy_server: set("proxy.example.com:8080"),
+                ..WindowsSettings::default()
+            },
+            blob(0x46, 0x02, "proxy.example.com:8080", "", ""),
+        );
+        assert!(matches!(go(flag_alone), Followed::Through(..)));
+        // The manual flag on with no server anywhere: not readable.
+        let no_server = with_blob(WindowsSettings::default(), blob(0x46, 0x02, "", "", ""));
+        assert!(
+            matches!(go(no_server), Followed::Closed(closed) if closed.reason == Reason::Unreadable)
+        );
+        // The script flag on: a script, with its address anywhere or nowhere.
+        let script = with_blob(
+            WindowsSettings {
+                auto_config_url: set("http://c.example.com/p.pac"),
+                ..WindowsSettings::default()
+            },
+            blob(0x46, 0x04, "", "", "http://c.example.com/p.pac"),
+        );
+        assert!(matches!(go(script), Followed::Closed(closed) if closed.reason == Reason::Pac));
+        let no_script = with_blob(WindowsSettings::default(), blob(0x46, 0x04, "", "", ""));
+        assert!(
+            matches!(go(no_script), Followed::Closed(closed) if closed.reason == Reason::Unreadable)
+        );
+        // No flag and nothing named: direct.
+        let none = with_blob(WindowsSettings::default(), blob(0x46, 0x01, "", "", ""));
+        assert!(matches!(go(none), Followed::Direct(..)));
+        // A string left in the blob with its flag off is the stale case, and is not compared.
+        let stale_string = with_blob(
+            manual("proxy.example.com:8080"),
+            blob(
+                0x46,
+                0x02,
+                "proxy.example.com:8080",
+                "",
+                "http://old.example.com/p.pac",
+            ),
+        );
+        assert!(matches!(go(stale_string), Followed::Through(..)));
+        let switched_off = with_blob(
+            WindowsSettings {
+                proxy_enable: Setting::Set(0),
+                proxy_server: set("proxy.example.com:8080"),
+                ..WindowsSettings::default()
+            },
+            blob(0x46, 0x01, "proxy.example.com:8080", "", ""),
+        );
+        assert!(matches!(go(switched_off), Followed::Direct(..)));
+    }
+
+    /// KR-REQ-10.02: a recognised blob and the plain values that disagree close the route as a
+    /// conflict, in each way they can: a proxy or a script switched on in one place and off in the
+    /// other, and an address that differs between two places.
+    #[test]
+    fn a_recognised_blob_that_disagrees_with_the_plain_values_is_a_conflict() {
+        let layout = REPORTED_FROM_PUBLISHED_NOTES;
+        let conflict = |settings: WindowsSettings| {
+            assert_eq!(reason_recognising(&settings, layout), Reason::Conflict);
+        };
+        // A proxy switched on in the plain values and off in the blob.
+        conflict(with_blob(
+            manual("proxy.example.com:8080"),
+            blob(0x46, 0x01, "", "", ""),
+        ));
+        // A script address set in the plain values and its flag off in the blob.
+        conflict(with_blob(
+            WindowsSettings {
+                auto_config_url: set("http://c.example.com/p.pac"),
+                ..WindowsSettings::default()
+            },
+            blob(0x46, 0x01, "", "", ""),
+        ));
+        // The blob's own proxy string differs from `ProxyServer`, and its script from
+        // `AutoConfigURL`.
+        conflict(with_blob(
+            manual("proxy.example.com:8080"),
+            blob(0x46, 0x02, "other.example.com:8080", "", ""),
+        ));
+        conflict(with_blob(
+            WindowsSettings {
+                auto_config_url: set("http://c.example.com/p.pac"),
+                ..WindowsSettings::default()
+            },
+            blob(0x46, 0x04, "", "", "http://other.example.com/p.pac"),
+        ));
+        // The same strings are no conflict (above), and a conflict outranks a script refusal.
+        conflict(with_blob(
+            WindowsSettings {
+                auto_config_url: set("http://c.example.com/p.pac"),
+                ..manual("proxy.example.com:8080")
+            },
+            blob(0x46, 0x04, "", "", "http://c.example.com/p.pac"),
+        ));
+    }
+
+    /// KR-REQ-10.02: the notes. The bypass list is noted wherever `ProxyOverride` holds one, and
+    /// automatic discovery only where a recognised blob's layout shows the bit and the bit is on.
+    #[test]
+    fn the_bypass_list_and_discovery_are_noted_and_discovery_only_where_it_is_known() {
+        let notes_of = |followed: Followed| match followed {
+            Followed::Through(_, notes, _) | Followed::Direct(notes, _) => notes,
+            other => panic!("expected an open route: {other:?}"),
+        };
+        let listed = WindowsSettings {
+            proxy_override: set("<local>"),
+            ..manual("proxy.example.com:8080")
+        };
+        assert_eq!(
+            notes_of(route(listed.clone())),
+            Notes {
+                bypass_list: true,
+                discovery: false
+            }
+        );
+        assert!(
+            !notes_of(route(WindowsSettings {
+                proxy_override: set(""),
+                ..manual("proxy.example.com:8080")
+            }))
+            .bypass_list
+        );
+        assert!(
+            notes_of(route(WindowsSettings {
+                proxy_override: Setting::WrongType,
+                ..manual("proxy.example.com:8080")
+            }))
+            .bypass_list
+        );
+        // Detection on in a recognised blob that shows its bit.
+        let detecting = with_blob(WindowsSettings::default(), blob(0x46, 0x09, "", "", ""));
+        assert!(notes_of(route_recognising(&detecting, REPORTED_FROM_PUBLISHED_NOTES)).discovery);
+        let not_detecting = with_blob(WindowsSettings::default(), blob(0x46, 0x01, "", "", ""));
+        assert!(
+            !notes_of(route_recognising(
+                &not_detecting,
+                REPORTED_FROM_PUBLISHED_NOTES
+            ))
+            .discovery
+        );
+        // A layout with no detection bit: the bit in the data is not read, and detection is
+        // unknown, so no note is shown.
+        assert!(!notes_of(route_recognising(&detecting, REPORTED_WITHOUT_DETECTION)).discovery);
+        // Without a recognised layout detection is unknown.
+        assert!(
+            !notes_of(route(with_blob(
+                manual("p:80"),
+                blob(0x46, 0x0b, "p:80", "", "")
+            )))
+            .discovery
+        );
+    }
+
+    /// KR-REQ-10.02: the settings are the user's, or the machine's where the policy says so, and
+    /// every sentence names which.
+    #[test]
+    fn the_settings_are_named_for_the_user_or_for_the_machine() {
+        let user = manual("proxy.example.com:8080");
+        let machine = WindowsSettings {
+            per_machine: true,
+            ..user.clone()
+        };
+        assert!(matches!(
+            route(user.clone()),
+            Followed::Through(_, _, Source::WindowsUser)
+        ));
+        assert!(matches!(
+            route(machine.clone()),
+            Followed::Through(_, _, Source::WindowsMachine)
+        ));
+        assert_eq!(
+            Source::WindowsUser.label(),
+            "this user's Windows proxy settings"
+        );
+        assert_eq!(
+            Source::WindowsMachine.label(),
+            "this machine's Windows proxy settings"
+        );
+        for per_machine in [false, true] {
+            let closed = |settings: WindowsSettings| match route(settings) {
+                Followed::Closed(closed) => closed,
+                other => panic!("expected a closed route: {other:?}"),
+            };
+            let from = if per_machine {
+                Source::WindowsMachine
+            } else {
+                Source::WindowsUser
+            };
+            for settings in [
+                WindowsSettings {
+                    per_machine,
+                    auto_config_url: set("http://c.example.com/p.pac"),
+                    ..WindowsSettings::default()
+                },
+                WindowsSettings {
+                    per_machine,
+                    proxy_enable: Setting::WrongType,
+                    ..WindowsSettings::default()
+                },
+            ] {
+                let closed = closed(settings);
+                assert_eq!(closed.from, from);
+                assert!(closed.sentence().contains(from.label()));
+            }
+        }
+    }
+
+    /// The data holds what a person set, so none of it prints.
+    #[test]
+    fn the_settings_print_no_field() {
+        let settings = manual("user:secret@proxy.example.com:8080");
+        assert_eq!(format!("{settings:?}"), "WindowsSettings");
+        assert_eq!(
+            format!("{:?}", Reading::Read(Raw::Windows(settings))),
+            "Reading"
+        );
+    }
+}
