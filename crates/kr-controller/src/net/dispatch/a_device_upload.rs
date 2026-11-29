@@ -105,6 +105,27 @@ fn the_walk_serves_the_upload_methods_and_the_reads_that_go_with_them() {
     }
 }
 
+/// KR-REQ-23.41: `download.begin` and `download.chunk` are refused to a paired device by name, with
+/// the reason: a download begun for one would stage a copy nothing can read.
+#[test]
+fn the_download_methods_are_refused_to_a_paired_device_with_their_reason() {
+    for method in [Method::DownloadBegin, Method::DownloadChunk] {
+        let Some(DeviceRead::Refused(unserved)) = DeviceRead::of(method) else {
+            panic!("{method:?} is placed and refused by name");
+        };
+        let refusal = unserved.refusal(method.entry());
+        assert_eq!(refusal.code, ErrorCode::UnsupportedCapability);
+        assert_eq!(
+            refusal.message,
+            format!(
+                "{} is not served to a paired device on the control stream: a download begun \
+                 for one would stage a copy nothing can read",
+                method.as_str()
+            )
+        );
+    }
+}
+
 /// KR-REQ-23.21 and KR-REQ-09.09: a chunk another attempt recorded, which the service finds after
 /// the door's own look for a record, is told as the copy it is and is not given back while this
 /// host owes a fence it could not raise: the end check the serial path makes decides, and the

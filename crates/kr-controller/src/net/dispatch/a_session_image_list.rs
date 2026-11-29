@@ -213,6 +213,16 @@ impl Fixture {
         });
     }
 
+    /// Moves privacy mode to `generation` as above, with the moment the state took effect.
+    fn move_privacy_since(&self, generation: u64, private: bool, since_ms: u64) {
+        self.world.controller.privacy.state().set(Published {
+            generation: PrivacyGeneration::new(generation),
+            private,
+            since_ms,
+            ..Published::default()
+        });
+    }
+
     /// A pairing grant that sees every session, holds `rights` and reaches back to `bound`.
     fn grant(&self, rights: &[ActionRight], bound: Option<u64>) -> Grant {
         let (mut grant, _) = crate::service::net::tests::granted(
@@ -612,6 +622,15 @@ async fn a_list_is_held_to_the_privacy_state_it_was_read_under() {
     let frames = recording.frames();
     assert_eq!(frames.len(), 1);
     assert_eq!(error_of(&frames[0]).code, ErrorCode::ResourceUnavailable);
+    let words = &error_of(&frames[0]).message;
+    assert!(
+        words.contains("privacy state that has since changed"),
+        "the refusal says what happened to the list: {words}"
+    );
+    assert!(
+        !words.contains("retained output"),
+        "an image list is no retained output: {words}"
+    );
 
     // The control: with nothing moving in between, the page is written whole.
     fx.move_privacy_to(4, false);
@@ -627,6 +646,36 @@ async fn a_list_is_held_to_the_privacy_state_it_was_read_under() {
     let frames = recording.frames();
     assert_eq!(frames.len(), 1);
     assert_eq!(ids(&page_of(&frames[0]).expect("a page")), [latest]);
+    fx.world.serving.abort();
+}
+
+/// KR-REQ-13.22: the list starts after the moment privacy mode took effect: an image sent at that
+/// moment is withheld and one sent a millisecond later is listed, whatever the grant's bound says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_is_withheld_from_the_moment_privacy_took_effect() {
+    let fx = fixture().await;
+    fx.at(10);
+    let before = fx.sent();
+    fx.move_privacy_since(1, false, fx.base + 20);
+    fx.at(20);
+    let at_the_moment = fx.sent();
+    fx.at(21);
+    let after = fx.sent();
+    let connection = fx.connection(80, fx.grant(&BOTH, Some(0)));
+    let listed = ids(&list(&connection, fx.session()).await.expect("served"));
+    assert_eq!(
+        listed,
+        [after],
+        "the control lists the image after the moment"
+    );
+    assert!(
+        !listed.contains(&at_the_moment),
+        "the moment itself is withheld"
+    );
+    assert!(
+        !listed.contains(&before),
+        "an earlier state's image is withheld"
+    );
     fx.world.serving.abort();
 }
 

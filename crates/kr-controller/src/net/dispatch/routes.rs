@@ -219,7 +219,10 @@ impl Unserved {
         match self {
             Self::Transfer => ProtocolError::new(
                 ErrorCode::UnsupportedCapability,
-                format!("{name} is not served to a paired device by this host yet"),
+                format!(
+                    "{name} is not served to a paired device on the control stream: a download \
+                     begun for one would stage a copy nothing can read"
+                ),
             ),
             Self::Chunk => ProtocolError::new(
                 ErrorCode::UnsupportedCapability,

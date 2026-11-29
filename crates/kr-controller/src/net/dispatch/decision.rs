@@ -135,10 +135,15 @@ impl Answered {
     }
 }
 
+/// What a device is told when privacy mode moved while a page of a session's images was read.
+const IMAGE_LIST_MOVED: &str =
+    "this list was read under a privacy state that has since changed, so it is not shown";
+
 /// A page of retained output, or a snapshot of an agent's retained entries, answered with none of
 /// its text and the range it covered said to be gone, as privacy mode left it; a context for a
-/// voice call answered with the refusal a read that privacy mode moved under is given; any other
-/// result, a receipt's among them, refused as one that cannot be shown; and a refusal as it is.
+/// voice call or a page of a session's images answered with the refusal a read that privacy mode
+/// moved under is given; any other result, a receipt's among them, refused as one that cannot be
+/// shown; and a refusal as it is.
 ///
 /// An answer that is not one this host can read is not passed on in its place.
 fn without_its_output(frame: &ControlFrame, method: Method) -> ControlFrame {
@@ -155,6 +160,12 @@ fn without_its_output(frame: &ControlFrame, method: Method) -> ControlFrame {
         return failure(
             *request_id,
             ProtocolError::new(ErrorCode::ResourceUnavailable, crate::voice::CONTEXT_MOVED),
+        );
+    }
+    if method == Method::SessionImages {
+        return failure(
+            *request_id,
+            ProtocolError::new(ErrorCode::ResourceUnavailable, IMAGE_LIST_MOVED),
         );
     }
     let withheld = match method {
