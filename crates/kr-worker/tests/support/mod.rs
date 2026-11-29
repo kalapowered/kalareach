@@ -1,0 +1,510 @@
+//! What a case that runs the vendor's real Codex program is isolated by.
+//!
+//! The program runs with a private home whose `config.toml` turns off what the release lets a
+//! configuration turn off (the update check, telemetry, the plugin startup sync, model discovery),
+//! with no sign-in, no model turn and no key in its environment. Every proxy variable names a port
+//! this case opens itself and records each connection on; the two lower-case spellings of the same
+//! variables are never set and no bypass list is present, so a request that honours the proxy
+//! variables reaches the recorder and nothing else. That is not a guard on its own: a request that
+//! ignores them goes where the system sends it, so the run also needs the host's firewall rule for
+//! the account, which this checks in place before the first vendor process starts.
+//!
+//! The record is complete from before the first vendor process to the end of cleanup: each line is
+//! printed as it is made and kept, so the log of the run holds it after the run folder is gone.
+//! An absent line never shows that no attempt was made; it shows that none reached the recorder.
+//! The program's own copy lives inside the run folder, so removing the folder removes it.
+//!
+//! Every case that runs the real program uses this module: the unelevated server case and, later,
+//! the cases of the elevated setup.
+
+#![allow(
+    dead_code,
+    reason = "each test binary compiles the whole module and uses the part that case needs"
+)]
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Read as _;
+use std::net::{SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use kr_protocol::scalars::Digest256;
+use sha2::{Digest as _, Sha256};
+
+/// The program's own configuration for a run: every off key the release has for what would call
+/// out, and the sandbox this run measures. Sections are read at
+/// <https://github.com/openai/codex/tree/rust-v0.155.1> (`core/config.schema.json`).
+pub const CONFIG: &str = r#"check_for_update_on_startup = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+[otel]
+exporter = "none"
+metrics_exporter = "none"
+trace_exporter = "none"
+
+[features]
+plugins = false
+remote_plugin = false
+apps = false
+tool_suggest = false
+api_key_model_discovery = false
+
+[windows]
+sandbox = "unelevated"
+"#;
+
+/// The variables of the account's own environment that the program is given: what a program needs
+/// to find the system's programs and the account's profile, and nothing that names a key, a proxy
+/// or a Codex home.
+const PASSED: [&str; 17] = [
+    "PATH",
+    "SystemRoot",
+    "windir",
+    "SystemDrive",
+    "ComSpec",
+    "PATHEXT",
+    "USERPROFILE",
+    "USERNAME",
+    "USERDOMAIN",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "ProgramData",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "NUMBER_OF_PROCESSORS",
+];
+
+/// How long a gate waits for the host's answer before the run goes on without it.
+const GATE_BOUND: Duration = Duration::from_secs(90);
+
+/// The lines a run keeps, each also printed as it is made.
+#[derive(Debug)]
+pub struct Evidence {
+    begun: Instant,
+    lines: Mutex<Vec<String>>,
+}
+
+impl Evidence {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            begun: Instant::now(),
+            lines: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn note(&self, text: impl AsRef<str>) {
+        let line = format!(
+            "evidence {:8.3}s {}",
+            self.begun.elapsed().as_secs_f64(),
+            text.as_ref()
+        );
+        eprintln!("{line}");
+        self.lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(line);
+    }
+
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        self.lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// A listener the case opens, which records each connection made to it and closes it.
+#[derive(Debug)]
+pub struct Proxy {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    seen: Arc<Mutex<Vec<String>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Proxy {
+    fn open(evidence: &Arc<Evidence>) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a port for the recorder");
+        listener
+            .set_nonblocking(true)
+            .expect("the recorder does not block");
+        let address = listener.local_addr().expect("its address");
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let thread = {
+            let (stop, seen, evidence) =
+                (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(evidence));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, peer)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                            let mut first = [0_u8; 256];
+                            let got = stream.read(&mut first).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&first[..got]);
+                            let line = format!(
+                                "connection from {peer}: {}",
+                                text.lines().next().unwrap_or("(nothing sent)")
+                            );
+                            evidence.note(format!("proxy {line}"));
+                            seen.lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(line);
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                }
+            })
+        };
+        evidence.note(format!("proxy recorder open on {address}"));
+        Self {
+            address,
+            stop,
+            seen,
+            thread: Some(thread),
+        }
+    }
+
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// What the recorder saw, in order.
+    #[must_use]
+    pub fn connections(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn close(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// What the host's firewall says about `rule`, where it is a rule that blocks outbound traffic and
+/// is on.
+///
+/// # Errors
+///
+/// Returns why the rule cannot be shown to be in place: a run that cannot check the guard does not
+/// start the program.
+pub fn firewall_in_place(rule: &str) -> Result<String, String> {
+    let output = Command::new("netsh")
+        .args(["advfirewall", "firewall", "show", "rule"])
+        .arg(format!("name={rule}"))
+        .arg("verbose")
+        .output()
+        .map_err(|why| format!("the firewall could not be asked: {why}"))?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let field = |name: &str| {
+        text.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+    };
+    let is = |name: &str, want: &str| field(name).is_some_and(|got| got.eq_ignore_ascii_case(want));
+    if is("Enabled", "Yes") && is("Direction", "Out") && is("Action", "Block") {
+        Ok(text)
+    } else {
+        Err(format!(
+            "the rule `{rule}` is not an enabled outbound block (exit {:?}): {}",
+            output.status.code(),
+            text.lines().take(12).collect::<Vec<_>>().join(" | ")
+        ))
+    }
+}
+
+/// The hex of a file's SHA-256.
+fn hex_of(path: &Path) -> String {
+    let bytes = std::fs::read(path).expect("the program is read");
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
+}
+
+/// A run folder holding the program's copy, its home, the working folder it is told to write in,
+/// a second writable folder and its temporary folder, with the recorder open.
+#[derive(Debug)]
+pub struct Isolation {
+    pub evidence: Arc<Evidence>,
+    pub proxy: Proxy,
+    folder: tempfile::TempDir,
+    pub home: PathBuf,
+    pub work: PathBuf,
+    pub extra: PathBuf,
+    pub temp: PathBuf,
+    pub executable: PathBuf,
+    pub digest: Digest256,
+}
+
+impl Isolation {
+    /// Prepares a run: checks the firewall guard named by `firewall_rule`, checks `source` is the
+    /// release asset whose SHA-256 is `pinned`, copies it into the run folder, writes the home's
+    /// configuration and opens the recorder. No vendor process has started when this returns.
+    ///
+    /// # Panics
+    ///
+    /// Panics, before anything of the vendor's runs, when the guard cannot be shown in place or
+    /// the file is not the one named.
+    #[must_use]
+    pub fn prepare(source: &Path, pinned: &str, firewall_rule: &str) -> Self {
+        let evidence = Evidence::new();
+        evidence.note(format!(
+            "run begins before the first vendor process; account {}",
+            std::env::var("USERNAME").unwrap_or_default()
+        ));
+        match firewall_in_place(firewall_rule) {
+            Ok(text) => evidence.note(format!(
+                "firewall rule `{firewall_rule}` is an enabled outbound block: {}",
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('-'))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            )),
+            Err(why) => panic!("STOP: the firewall guard is not in place for this run: {why}"),
+        }
+        let got = hex_of(source);
+        assert_eq!(got, pinned, "{} is not the release asset", source.display());
+        let folder = tempfile::Builder::new()
+            .prefix("kr-codex-")
+            .tempdir()
+            .expect("a run folder");
+        let root = folder.path();
+        let (home, work, extra, temp, bin) = (
+            root.join("home"),
+            root.join("work"),
+            root.join("extra"),
+            root.join("temp"),
+            root.join("bin"),
+        );
+        for directory in [&home, &work, &extra, &temp, &bin] {
+            std::fs::create_dir(directory).expect("a folder of the run");
+        }
+        let executable = bin.join("codex.exe");
+        std::fs::copy(source, &executable).expect("the program is copied into the run folder");
+        assert_eq!(hex_of(&executable), pinned, "the copy is the asset");
+        std::fs::write(home.join("config.toml"), CONFIG).expect("the configuration");
+        let digest = Digest256::from_bytes(
+            Sha256::digest(std::fs::read(&executable).expect("the copy")).into(),
+        );
+        evidence.note(format!(
+            "run folder {}; program sha256 {pinned}; home config.toml written",
+            root.display()
+        ));
+        let proxy = Proxy::open(&evidence);
+        let isolation = Self {
+            evidence,
+            proxy,
+            folder,
+            home,
+            work,
+            extra,
+            temp,
+            executable,
+            digest,
+        };
+        isolation.note_profile_files("before the run");
+        isolation
+    }
+
+    /// The run folder.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        self.folder.path()
+    }
+
+    /// The environment the program is given: the passed variables, the home, the temporary
+    /// folder, and the three proxy variables, each once. `NO_PROXY` and `no_proxy` are never
+    /// present; the names are case-insensitive on this system, so there is one spelling of each.
+    #[must_use]
+    pub fn environment(&self) -> Vec<(OsString, OsString)> {
+        let mut variables: BTreeMap<String, OsString> = BTreeMap::new();
+        for name in PASSED {
+            if let Some(value) = std::env::var_os(name) {
+                variables.insert(name.to_owned(), value);
+            }
+        }
+        let proxy = OsString::from(self.proxy.url());
+        for (name, value) in [
+            ("CODEX_HOME", self.home.clone().into_os_string()),
+            ("TEMP", self.temp.clone().into_os_string()),
+            ("TMP", self.temp.clone().into_os_string()),
+            ("HTTP_PROXY", proxy.clone()),
+            ("HTTPS_PROXY", proxy.clone()),
+            ("ALL_PROXY", proxy),
+        ] {
+            variables.insert(name.to_owned(), value);
+        }
+        assert!(
+            !variables
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("NO_PROXY")),
+            "no bypass list"
+        );
+        variables
+            .into_iter()
+            .map(|(name, value)| (OsString::from(name), value))
+            .collect()
+    }
+
+    /// Runs the program with `arguments` in the working folder, in the environment above and
+    /// nothing else, and returns what it printed on standard output. It is ended when `bound`
+    /// passes.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the program could not be run, or that it did not finish within `bound`.
+    pub fn run(
+        &self,
+        arguments: &[&str],
+        bound: Duration,
+    ) -> Result<(Option<i32>, Vec<u8>), String> {
+        self.evidence.note(format!(
+            "vendor process starts: codex.exe {}",
+            arguments.join(" ")
+        ));
+        let mut command = Command::new(&self.executable);
+        command
+            .args(arguments)
+            .current_dir(&self.work)
+            .env_clear()
+            .envs(self.environment())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command
+            .spawn()
+            .map_err(|why| format!("not started: {why}"))?;
+        let mut stdout = child.stdout.take().expect("its output");
+        let reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            bytes
+        });
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|why| why.to_string())? {
+                break status;
+            }
+            if started.elapsed() >= bound {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(format!("did not finish within {bound:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let bytes = reader.join().unwrap_or_default();
+        self.evidence.note(format!(
+            "vendor process ended: exit {:?}, {} bytes on standard output",
+            status.code(),
+            bytes.len()
+        ));
+        Ok((status.code(), bytes))
+    }
+
+    /// Notes what the account's profile holds in `.sbx-denybin`, the one place the release writes
+    /// outside the run folder, which the host's removal of the account's profile takes.
+    pub fn note_profile_files(&self, when: &str) {
+        let folder = std::env::var_os("USERPROFILE")
+            .map(|profile| PathBuf::from(profile).join(".sbx-denybin"));
+        let names: Vec<String> = folder
+            .as_deref()
+            .and_then(|folder| std::fs::read_dir(folder).ok())
+            .map(|entries| {
+                let mut names: Vec<String> = entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            })
+            .unwrap_or_default();
+        self.evidence.note(format!(
+            "{when}: {} holds [{}]",
+            folder
+                .map(|folder| folder.display().to_string())
+                .unwrap_or_default(),
+            names.join(", ")
+        ));
+    }
+
+    /// A point at which the host may read something of the run's folder. With `KR_CODEX_GATES`
+    /// set, the run says the gate's name and the folder and waits up to a bound for the host to
+    /// write `gate-<name>.go` in the folder; without it, the gate is only noted.
+    pub fn gate(&self, name: &str) {
+        if std::env::var_os("KR_CODEX_GATES").is_none() {
+            self.evidence.note(format!("gate {name}: not requested"));
+            return;
+        }
+        let go = self.folder().join(format!("gate-{name}.go"));
+        self.evidence
+            .note(format!("gate {name} waits for {}", go.display()));
+        let started = Instant::now();
+        while !go.exists() && started.elapsed() < GATE_BOUND {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        self.evidence.note(format!(
+            "gate {name} {} after {:?}",
+            if go.exists() {
+                "answered"
+            } else {
+                "was not answered"
+            },
+            started.elapsed()
+        ));
+    }
+
+    /// Ends the run: the recorder is closed and what it saw is noted, the last gate is passed,
+    /// and the folder is removed and shown gone. Returns every connection the recorder saw.
+    pub fn finish(mut self) -> Vec<String> {
+        self.proxy.close();
+        let connections = self.proxy.connections();
+        self.evidence.note(format!(
+            "recorder closed: {} connections recorded",
+            connections.len()
+        ));
+        self.gate("before-removal");
+        self.note_profile_files("after the run");
+        let root = self.folder.path().to_path_buf();
+        let removed = std::mem::replace(
+            &mut self.folder,
+            tempfile::tempdir().expect("a placeholder"),
+        )
+        .close();
+        self.evidence.note(format!(
+            "run folder removal: {:?}; present afterwards: {}",
+            removed.map_err(|why| why.to_string()),
+            root.exists()
+        ));
+        connections
+    }
+}
