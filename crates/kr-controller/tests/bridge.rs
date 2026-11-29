@@ -26,6 +26,7 @@ mod net_support;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use kr_controller::machine::RECORD_FILE;
 use kr_ipc::client::LocalClient;
 use kr_protocol::actor::ActorIngress;
 use kr_protocol::authority::AuthorityDecision;
@@ -33,6 +34,7 @@ use kr_protocol::envelope::{ActionTarget, ControlFrame, Outcome, ParamsValue, Re
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::frame::{FrameCodec, StreamKind};
 use kr_protocol::hello::{ActionWindow, PROTOCOL_VERSION};
+use kr_protocol::hostinfo::HostInfoResult;
 use kr_protocol::hostinfo::export::Sentence;
 use kr_protocol::identity::{
     BootIdentity, BootIdentitySource, BridgeFrame, BridgeHelloAck, BridgeVerification,
@@ -48,6 +50,7 @@ use kr_protocol::local::{BridgeOrigin, LocalClientKind, LocalHello, LocalRole};
 use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Bytes, DurationMs, Nullable, TimestampMs, U64, Uuid};
+use kr_protocol::update::HostStopParams;
 
 use net_support::{Host, build};
 
@@ -1027,6 +1030,16 @@ impl FixtureDaemon {
         self.tree.environment_id()
     }
 
+    /// The folder the daemon keeps this environment's records in.
+    fn state_dir(&self) -> PathBuf {
+        self.tree.environment().state_dir().to_path_buf()
+    }
+
+    /// The two roots the daemon keeps everything it writes under: its state and its runtime.
+    fn roots(&self) -> [PathBuf; 2] {
+        [self.tree.root().join("s"), self.tree.root().join("r")]
+    }
+
     /// The endpoint of the daemon's control socket.
     fn endpoint(&self) -> kr_ipc::paths::Endpoint {
         self.tree
@@ -1840,6 +1853,489 @@ async fn an_origin_that_is_not_a_local_peer_is_refused_at_the_hello() {
             ..
         })) => assert_eq!(error.code, ErrorCode::PermissionDenied, "{error}"),
         other => panic!("a worker's hello that declares an origin is refused: {other:?}"),
+    }
+}
+
+/// The origin a bridge's helper declares for an invocation that began in `environment_id`.
+fn declared_as(environment_id: EnvironmentId) -> BridgeOrigin {
+    BridgeOrigin {
+        environment_id,
+        ingress: ActorIngress::LocalIpc,
+        clipboard_writes: false,
+    }
+}
+
+/// A stop of the daemon, asked on `client`'s connection.
+async fn stop_asked(
+    client: &mut LocalClient,
+    host_environment: EnvironmentId,
+) -> Result<ParamsValue, ProtocolError> {
+    client
+        .mutate(
+            Method::HostStop,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host_environment),
+            &HostStopParams { launch_only: false },
+        )
+        .await
+        .expect("the daemon answers")
+}
+
+/// KR-ACC-021: the destination grants a connection that came over a process bridge nothing for the
+/// environment it declares. Whatever the declaration names, the destination's own environment, the
+/// environment the request is about or one no record names, the connection is refused the two
+/// things only the destination's own socket may do: opening a bridge of its own and stopping the
+/// daemon. The authority of a bridged request is the helper's own, which the operating system
+/// proves at the socket; a declared environment says where an invocation began, and a destination
+/// that took it for more would let a helper that names the destination's own environment pass for
+/// the person at the destination's own command line.
+///
+/// The control is the same refresh from a connection that declares nothing, which goes ahead.
+///
+/// What this cannot show. The harness has one operating-system user, so the helper's user is
+/// always the owner's, and a second user cannot be made to connect. The declaration's clipboard
+/// flag is read by a worker, and this daemon starts none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bridged_connection_is_granted_no_authority_whatever_environment_it_declares() {
+    let daemon = FixtureDaemon::start();
+    let mut owner = daemon.client().await;
+    let host = daemon.environment_id();
+    let environment_id = EnvironmentId::new(Uuid::from_bytes([0x34; 16]));
+    enrol_as(
+        &mut owner,
+        host,
+        fixture_record(environment_id, FIRST_HELPER),
+    )
+    .await;
+    daemon.answer(FIRST_HELPER, &answered_as(environment_id));
+
+    let declarations = [
+        ("the destination's own environment", host),
+        ("the environment the request is about", environment_id),
+        (
+            "an environment no record names",
+            declared_origin().environment_id,
+        ),
+    ];
+    for (what, declared) in declarations {
+        let mut bridged =
+            LocalClient::connect_for_bridge(&daemon.endpoint(), build(), declared_as(declared))
+                .await
+                .expect("a bridge's helper connects");
+        let refresh = refresh_that_starts(&mut bridged, host, environment_id).await;
+        let refused = refresh.expect_err("a bridged connection opens no bridge of its own");
+        assert_eq!(
+            refused.code,
+            ErrorCode::PermissionDenied,
+            "{what}: {refused}"
+        );
+        assert!(
+            refused.message.contains("at most one"),
+            "{what}: {}",
+            refused.message
+        );
+        let stop = stop_asked(&mut bridged, host).await;
+        let refused = stop.expect_err("a bridged connection does not stop the daemon");
+        assert_eq!(
+            refused.code,
+            ErrorCode::PermissionDenied,
+            "{what}: {refused}"
+        );
+        assert!(
+            refused.message.contains("process bridge"),
+            "{what}: {}",
+            refused.message
+        );
+    }
+    assert!(
+        daemon.invocations().is_empty(),
+        "nothing was asked of the platform: {:?}",
+        daemon.invocations()
+    );
+
+    // The control: the same refresh from a connection that declares nothing is taken.
+    let answered = refresh_that_starts(&mut owner, host, environment_id).await;
+    assert!(answered.is_ok(), "{answered:?}");
+    assert!(
+        !daemon.invocations().is_empty(),
+        "the refresh that was not refused asked the platform"
+    );
+}
+
+/// An environment that is not the destination's own and that no record of the destination names,
+/// for a bridge's helper to declare. Its bytes do not repeat, so a file that holds them holds this
+/// declaration and nothing else.
+fn declared_elsewhere(seed: u8) -> EnvironmentId {
+    EnvironmentId::new(Uuid::from_bytes(bytes_of(seed)))
+}
+
+fn bytes_of(seed: u8) -> [u8; 16] {
+    let mut bytes = [0_u8; 16];
+    for (at, byte) in bytes.iter_mut().enumerate() {
+        let step = u8::try_from(at).expect("sixteen fits in a byte");
+        *byte = seed.wrapping_add(step.wrapping_mul(17));
+    }
+    bytes
+}
+
+/// Every way a file can hold [`declared_elsewhere`]'s environment: its text, its text without
+/// separators in both cases, and its sixteen bytes.
+fn forms_of(seed: u8) -> Vec<Vec<u8>> {
+    let text = declared_elsewhere(seed).to_string();
+    let plain = text.replace('-', "");
+    vec![
+        bytes_of(seed).to_vec(),
+        text.to_uppercase().into_bytes(),
+        plain.to_uppercase().into_bytes(),
+        text.into_bytes(),
+        plain.into_bytes(),
+    ]
+}
+
+/// The files under `root` that hold any of `needles`. Sockets and other special files are skipped.
+fn files_naming(root: &Path, needles: &[Vec<u8>]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{} is not read: {error}", directory.display()),
+        };
+        for entry in entries {
+            let entry = entry.expect("a directory entry");
+            let kind = entry.file_type().expect("a file type");
+            let path = entry.path();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        if needles
+                            .iter()
+                            .any(|needle| bytes.windows(needle.len()).any(|at| at == needle))
+                        {
+                            found.push(path);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => panic!("{} is not read: {error}", path.display()),
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+async fn host_info(client: &mut LocalClient) -> HostInfoResult {
+    client
+        .request(Method::HostInfo, &())
+        .await
+        .expect("the daemon answers")
+        .expect("host.info is served to a local client")
+        .to_typed()
+        .expect("a host.info answer")
+}
+
+/// What a bridge's helper does at the destination: it declares `declared`, reads the host, enrols
+/// `record` and reads the inventory, then forgets it. What it read of the host is returned.
+async fn helper_works_as(
+    daemon: &FixtureDaemon,
+    declared: EnvironmentId,
+    record: EnvironmentId,
+) -> HostInfoResult {
+    let host = daemon.environment_id();
+    let mut helper =
+        LocalClient::connect_for_bridge(&daemon.endpoint(), build(), declared_as(declared))
+            .await
+            .expect("a bridge's helper connects");
+    let read = host_info(&mut helper).await;
+    enrol_as(&mut helper, host, fixture_record(record, FIRST_HELPER)).await;
+    let _rows = inventory(&mut helper).await;
+    helper
+        .mutate(
+            Method::EnvironmentForget,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host),
+            &EnvironmentForgetParams {
+                environment_id: record,
+            },
+        )
+        .await
+        .expect("the daemon answers")
+        .expect("the helper's forget is taken");
+    read
+}
+
+/// KR-ACC-021: two origins that differ only in the environment they declare reach the destination as
+/// one actor, the helper's own, so an action one of them sent is the action the other sends again
+/// and is answered from its receipt. The destination keeps no origin to tell them apart by, and an
+/// actor it keyed on the declaration would let a helper pick another actor's receipts and claims by
+/// the environment it names.
+///
+/// What this cannot show. The harness has one operating-system user, so two origins that differ
+/// only in the helper's user cannot be made to connect; the destination reads that user from the
+/// socket's peer, which no frame carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_origins_that_differ_only_in_environment_are_one_actor_at_the_destination() {
+    let daemon = FixtureDaemon::start();
+    let mut owner = daemon.client().await;
+    let host = daemon.environment_id();
+    let record = fixture_record(
+        EnvironmentId::new(Uuid::from_bytes([0x35; 16])),
+        FIRST_HELPER,
+    );
+    let mut first = LocalClient::connect_for_bridge(
+        &daemon.endpoint(),
+        build(),
+        declared_as(declared_elsewhere(1)),
+    )
+    .await
+    .expect("a bridge's helper connects");
+    let mut second = LocalClient::connect_for_bridge(
+        &daemon.endpoint(),
+        build(),
+        declared_as(declared_elsewhere(2)),
+    )
+    .await
+    .expect("a second bridge's helper connects");
+
+    let request = first
+        .compose(
+            Method::EnvironmentEnrol,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host),
+            &EnvironmentEnrolParams {
+                enrolment: record.clone(),
+            },
+        )
+        .await
+        .expect("composes");
+    let sent = first.repeat(&request).await.expect("the daemon answers");
+    assert!(
+        sent.is_ok(),
+        "the first origin's enrolment is taken: {sent:?}"
+    );
+    let enrolled: EnvironmentEnrolResult = sent
+        .expect("taken")
+        .to_typed()
+        .expect("an enrolment result");
+    assert_eq!(enrolled.row.enrolment.environment_id, record.environment_id);
+
+    // The record goes by another action. Sent again as it was, over the other origin's connection,
+    // the enrolment is answered from its receipt and enrols nothing.
+    owner
+        .mutate(
+            Method::EnvironmentForget,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host),
+            &EnvironmentForgetParams {
+                environment_id: record.environment_id,
+            },
+        )
+        .await
+        .expect("the daemon answers")
+        .expect("the owner forgets");
+    let again = second.repeat(&request).await.expect("the daemon answers");
+    assert!(
+        again.is_ok(),
+        "the second origin is answered from the receipt: {again:?}"
+    );
+    let again: EnvironmentEnrolResult = again.expect("answered").to_typed().expect("a result");
+    assert_eq!(again, enrolled, "the receipt is the first origin's answer");
+    assert!(
+        inventory(&mut owner).await.rows.is_empty(),
+        "the second origin's request enrolled nothing: it is the first origin's action"
+    );
+
+    // And the owner's own connection, which declares nothing, is the same actor as both.
+    let owners = owner.repeat(&request).await.expect("the daemon answers");
+    assert!(owners.is_ok(), "{owners:?}");
+    assert!(
+        inventory(&mut owner).await.rows.is_empty(),
+        "the owner's request enrolled nothing"
+    );
+}
+
+/// KR-ACC-021: the destination never writes its own logical machine from a bridged origin. Its group
+/// is minted once, at its first start, and changes only by a step its owner approves, so the record
+/// is the same, byte for byte, after bridged connections that declare the destination's own
+/// environment or others have read the host, enrolled a record and forgotten it, and a bridged read
+/// of the host is told the destination's own group whatever the connection declares.
+///
+/// What this cannot show. A machine group is a record of the destination alone and no bridge frame
+/// carries one, so the case shows that nothing written for a bridged origin reaches it, not that two
+/// origins in different groups are told apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bridged_origin_never_changes_the_destinations_machine_group() {
+    let daemon = FixtureDaemon::start();
+    let mut owner = daemon.client().await;
+    let record_file = daemon.state_dir().join(RECORD_FILE);
+    let before =
+        std::fs::read(&record_file).expect("the destination minted its group at its start");
+    let own_group = host_info(&mut owner)
+        .await
+        .machine
+        .expect("the destination reports its own group");
+
+    let record = EnvironmentId::new(Uuid::from_bytes([0x36; 16]));
+    for declared in [
+        daemon.environment_id(),
+        declared_elsewhere(1),
+        declared_elsewhere(2),
+    ] {
+        let read = helper_works_as(&daemon, declared, record).await;
+        assert_eq!(
+            read.machine.as_ref(),
+            Some(&own_group),
+            "a bridged read is told the destination's own group, whatever it declares ({declared})"
+        );
+        assert_eq!(
+            std::fs::read(&record_file).expect("the record reads"),
+            before,
+            "the destination's group record is as it was after a bridge declared {declared}"
+        );
+    }
+    assert_eq!(
+        host_info(&mut owner).await.machine.as_ref(),
+        Some(&own_group)
+    );
+}
+
+/// KR-ACC-021: the destination writes no record of the user or the desktop generation of a bridged
+/// origin. A declared origin is held in memory for the connection and read for what it says about
+/// the connection, so no file under the destination's state or runtime folder holds the environment
+/// a helper declared, which is all of the origin that names a user, in any form a file could hold it.
+///
+/// What this cannot show. A desktop generation is a record of a session, and this daemon starts no
+/// worker, so no session or desktop binding exists here for a bridge to be taken for: the case holds
+/// that the declaration reaches no stored record, which is where such a record would come from. The
+/// harness has one operating-system user, so the helper's user is the owner's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bridged_origin_leaves_no_record_of_its_user_or_its_desktop_generation() {
+    let daemon = FixtureDaemon::start();
+    let _ready = daemon.client().await;
+    let needles: Vec<Vec<u8>> = [1, 2].into_iter().flat_map(forms_of).collect();
+
+    // The scan finds what it looks for.
+    let probe = daemon.tree.root().join("scan-probe");
+    std::fs::create_dir_all(&probe).expect("the probe's folder");
+    std::fs::write(probe.join("note"), declared_elsewhere(1).to_string()).expect("the probe");
+    assert_eq!(files_naming(&probe, &needles), vec![probe.join("note")]);
+
+    let record = EnvironmentId::new(Uuid::from_bytes([0x37; 16]));
+    for seed in [1, 2] {
+        let _read = helper_works_as(&daemon, declared_elsewhere(seed), record).await;
+    }
+    for root in daemon.roots() {
+        let found = files_naming(&root, &needles);
+        assert!(
+            found.is_empty(),
+            "a bridged origin was written to {found:?}"
+        );
+    }
+}
+
+/// `value` with `member` added to the map that `path` names inside it.
+fn with_member_at(
+    value: kr_cbor::CanonicalValue,
+    path: &[&str],
+    member: &str,
+    added: kr_cbor::CanonicalValue,
+) -> kr_cbor::CanonicalValue {
+    let kr_cbor::CanonicalValue::Map(map) = value else {
+        panic!("the path to the origin is maps");
+    };
+    let mut entries = map.into_entries();
+    match path.split_first() {
+        None => entries.push((member.to_owned(), added)),
+        Some((key, rest)) => {
+            let at = entries
+                .iter()
+                .position(|(name, _)| name == key)
+                .expect("the frame has the member the path names");
+            let (name, inner) = entries.remove(at);
+            entries.push((name, with_member_at(inner, rest, member, added)));
+        }
+    }
+    kr_cbor::CanonicalValue::Map(
+        kr_cbor::CanonicalMap::from_entries(entries).expect("the entries are distinct"),
+    )
+}
+
+/// The destination's answer to a first frame that is `hello`, written as the wire carries it, or
+/// `None` when the destination ends the connection without one.
+async fn hello_answered(
+    daemon: &FixtureDaemon,
+    hello: &kr_cbor::CanonicalValue,
+) -> Option<ControlFrame> {
+    let connection = kr_ipc::endpoint::Connection::connect(&daemon.endpoint())
+        .await
+        .expect("connects");
+    let (mut reader, mut writer) = kr_ipc::framed::split(connection, StreamKind::Control);
+    let frame = FrameCodec::new(StreamKind::Control)
+        .encode(&kr_cbor::encode(hello))
+        .expect("a frame");
+    writer.write_frame(&frame).await.expect("writes the hello");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        reader.read_message::<ControlFrame>(),
+    )
+    .await
+    .expect("the destination answers the hello or ends the connection")
+    .ok()
+}
+
+/// KR-ACC-021: the origin a helper declares carries an environment, an ingress and a clipboard flag
+/// and nothing else, and a destination that is told more refuses the connection rather than reading
+/// what it knows and dropping the rest. So the helper's user, the logical machine and the desktop
+/// generation are not facts a bridge carries: each is refused where it is offered, each tested
+/// apart on an origin that is otherwise the valid one.
+///
+/// What this cannot show. The destination's own reading of the helper's user comes from the socket's
+/// peer, and the harness has one operating-system user, so two helpers of different users cannot be
+/// made to connect; and no desktop generation exists without a session, which this daemon, with no
+/// worker, never has. What the case shows is that neither can be offered through the origin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_origin_that_carries_a_user_a_machine_or_a_desktop_generation_is_refused() {
+    let daemon = FixtureDaemon::start();
+    let _ready = daemon.client().await;
+    let valid = kr_cbor::to_canonical_value(&ControlFrame::Hello(LocalHello {
+        offered_versions: vec![PROTOCOL_VERSION],
+        build_id: build(),
+        client: LocalClientKind::Cli,
+        capabilities: kr_protocol::scalars::CanonicalSet::new(),
+        max_receive: kr_protocol::hello::ReceiveLimits::default(),
+        origin: Some(declared_origin()),
+    }))
+    .expect("a hello renders");
+
+    // The control: the hello with no member beyond the three is admitted.
+    let admitted = hello_answered(&daemon, &valid).await;
+    assert!(
+        matches!(admitted, Some(ControlFrame::HelloAck(_))),
+        "the valid origin is admitted: {admitted:?}"
+    );
+
+    let offered = [
+        ("os_user", kr_cbor::CanonicalValue::text("root")),
+        (
+            "machine_id",
+            kr_cbor::CanonicalValue::text("4d6f9a2e-18b3-4c57-9e0a-6b2d8f1c3a75"),
+        ),
+        (
+            "desktop_generation",
+            kr_cbor::CanonicalValue::integer(7).expect("a small integer"),
+        ),
+    ];
+    for (member, value) in offered {
+        let hello = with_member_at(valid.clone(), &["hello", "origin"], member, value);
+        let answered = hello_answered(&daemon, &hello).await;
+        assert!(
+            !matches!(answered, Some(ControlFrame::HelloAck(_))),
+            "an origin that also carries {member} is refused, and it was admitted: {answered:?}"
+        );
     }
 }
 
