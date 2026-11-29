@@ -353,6 +353,25 @@ pub const MAX_EXTERNAL_RESOURCES: usize = 16;
 /// The longest base name of an external program's executable a closure keeps, in bytes.
 pub const MAX_EXTERNAL_NAME_BYTES: usize = 255;
 
+/// The name of an external program's executable as the closure lists it and the start answers it:
+/// made printable and cut on a character boundary at [`MAX_EXTERNAL_NAME_BYTES`] bytes.
+#[must_use]
+pub fn external_name(name: &str) -> String {
+    let mut kept = String::new();
+    for character in name.chars() {
+        let character = if character.is_control() {
+            '?'
+        } else {
+            character
+        };
+        if kept.len() + character.len_utf8() > MAX_EXTERNAL_NAME_BYTES {
+            break;
+        }
+        kept.push(character);
+    }
+    kept
+}
+
 /// The one statement the stored record carries from the first start of an external program on.
 ///
 /// The program is known to the worker's memory alone, so a closure written after the worker died
@@ -901,21 +920,9 @@ impl OwnedProcesses {
     /// The program is listed by [`Self::surviving_resources`] while it runs, and by nothing else:
     /// the closure neither stops it nor counts it among what it accounts for.
     pub fn add_external(&mut self, identity: ProcessStartIdentity, name: &str) {
-        let mut kept = String::new();
-        for character in name.chars() {
-            let character = if character.is_control() {
-                '?'
-            } else {
-                character
-            };
-            if kept.len() + character.len_utf8() > MAX_EXTERNAL_NAME_BYTES {
-                break;
-            }
-            kept.push(character);
-        }
         self.external.push(External {
             identity,
-            name: kept,
+            name: external_name(name),
         });
     }
 

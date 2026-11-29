@@ -100,21 +100,26 @@ pub fn admit_request(params: &SessionExternalStartParams, profile: WorkerProfile
     Ok(())
 }
 
-/// The base name of the program's executable, which is all the record keeps of it.
+/// The base name of the program's executable, which is all the record keeps of it, within the
+/// bound the protocol states for the name the start answers.
 #[must_use]
 pub fn base_name(program: &str) -> String {
-    std::path::Path::new(program)
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    crate::ownership::external_name(
+        &std::path::Path::new(program)
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+    )
 }
 
 /// Starts the program outside the session's job and records it, and answers who it is.
 ///
 /// # Errors
 ///
-/// Returns why nothing was started: the session is closing, the record could not be written, the
-/// room is used, or the program could not be created or was held by the session's job. Where no
-/// job holds a session the request is refused before it gets here, and refused again here.
+/// Returns why nothing was started: the program is not one the platform starts (an extension that
+/// is not `.exe` or `.com`, or a command line over the platform's bound: `INVALID_ARGUMENT`, and
+/// no line is written), the session is closing, the record could not be written, the room is used,
+/// or the program could not be created or was held by the session's job. Where no job holds a
+/// session the request is refused before it gets here, and refused again here.
 #[cfg(windows)]
 pub fn start(
     session: &mut crate::session::Session,
@@ -134,6 +139,11 @@ pub fn start(
             detail: "the session's job is not held by this worker".to_owned(),
         })?;
     let program = std::path::Path::new(&params.program);
+    // What the platform would refuse about the program is refused before anything is written: a
+    // program that is not started leaves no line in the record.
+    crate::windows::launch::refuse_program(program).map_err(WorkerError::InvalidArgument)?;
+    crate::windows::launch::command_line(program, &params.arguments)
+        .map_err(WorkerError::InvalidArgument)?;
     let directory = program
         .parent()
         .ok_or_else(|| WorkerError::InvalidArgument("the program has no folder".to_owned()))?;
