@@ -154,9 +154,12 @@ async fn a_frame_refused_after_part_of_it_went_is_cut_and_the_writer_stops() {
     );
     drop(offering);
     assert!(streams.writer.is_mid_frame());
-    let refused = streams.writer.write_payload(b"a later frame").await;
+    // A writer that refuses answers on the first poll. One that goes on would wait for room the
+    // stream does not have, so the case reads one poll and never waits on it.
+    let mut later = Box::pin(streams.writer.write_payload(b"a later frame"));
+    let refused = poll_once(later.as_mut());
     assert!(
-        matches!(refused, Err(TransportError::Stream(_))),
+        matches!(refused, Poll::Ready(Err(TransportError::Stream(_)))),
         "the writer went on writing after a frame was cut: {refused:?}"
     );
 }
@@ -181,9 +184,10 @@ async fn a_write_dropped_after_part_of_a_frame_went_leaves_the_writer_in_the_mid
         streams.writer.is_mid_frame(),
         "a write dropped after the stream took part of its frame left the writer whole"
     );
-    let refused = streams.writer.write_payload(b"a later frame").await;
+    let mut later = Box::pin(streams.writer.write_payload(b"a later frame"));
+    let refused = poll_once(later.as_mut());
     assert!(
-        matches!(refused, Err(TransportError::Stream(_))),
+        matches!(refused, Poll::Ready(Err(TransportError::Stream(_)))),
         "the writer went on writing after a frame was dropped in the middle: {refused:?}"
     );
 }
