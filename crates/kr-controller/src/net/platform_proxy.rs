@@ -110,6 +110,64 @@ pub trait PlatformSettings: Send + Sync {
     fn read(&self) -> Reading;
 }
 
+/// How long a read of the platform's own store may take. A read that has not answered by then
+/// reads as a store that could not be read, which closes the route.
+#[cfg(target_os = "macos")]
+const READ_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a read of the platform's store is still running. At most one is: a read that blocks
+/// keeps its thread until the store answers, and no further thread is started behind it.
+#[cfg(any(target_os = "macos", test))]
+struct ReadGate(std::sync::atomic::AtomicBool);
+
+#[cfg(any(target_os = "macos", test))]
+impl ReadGate {
+    const fn new() -> Self {
+        Self(std::sync::atomic::AtomicBool::new(false))
+    }
+}
+
+/// Frees the gate when the read ends, however it ends.
+#[cfg(any(target_os = "macos", test))]
+struct Running(&'static ReadGate);
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Runs `read` on a thread of its own and waits for its answer at most `bound`. A read that does
+/// not answer in time, a read that panics, and a read asked for while an earlier one still runs
+/// all give `unreadable`, so a store that blocks costs the caller the bound and the host one
+/// thread, never a hang.
+#[cfg(any(target_os = "macos", test))]
+fn platform_read_within(
+    gate: &'static ReadGate,
+    bound: std::time::Duration,
+    unreadable: Raw,
+    read: impl FnOnce() -> Raw + Send + 'static,
+) -> Raw {
+    use std::sync::atomic::Ordering;
+
+    if gate.0.swap(true, Ordering::AcqRel) {
+        return unreadable;
+    }
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let started = std::thread::Builder::new()
+        .name("platform-proxy-read".to_owned())
+        .spawn(move || {
+            let _running = Running(gate);
+            let _ = sender.send(read());
+        });
+    if started.is_err() {
+        gate.0.store(false, Ordering::Release);
+        return unreadable;
+    }
+    receiver.recv_timeout(bound).unwrap_or(unreadable)
+}
+
 /// The settings of the machine this daemon runs on, read from the platform's own store: a Mac's
 /// network settings. A platform with no reader here reads as [`Raw::NoReader`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -690,5 +748,77 @@ mod tests {
             panic!("a reading was made");
         };
         assert_eq!(format!("{raw:?}"), "Raw");
+    }
+
+    /// KR-REQ-10.02: a read of the platform's store that does not answer reads as a store that
+    /// could not be read at the bound and not when the store answers; no second read starts behind
+    /// one that still runs; and once the store has answered, a read runs again.
+    #[test]
+    fn a_read_of_the_platforms_store_that_does_not_answer_is_bounded_and_not_repeated() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        static GATE: ReadGate = ReadGate::new();
+        let unreadable = Raw::Unreadable(Source::Platform);
+        let (release, released) = std::sync::mpsc::channel::<()>();
+
+        let began = Instant::now();
+        let first = platform_read_within(
+            &GATE,
+            Duration::from_millis(100),
+            unreadable.clone(),
+            move || {
+                // The store does not answer until the case lets it (or five seconds pass).
+                let _ = released.recv_timeout(Duration::from_secs(5));
+                Raw::NoReader
+            },
+        );
+        assert!(
+            first == unreadable,
+            "a read that blocks reads as a store that could not be read"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "the answer came at the bound, not when the store answered: {:?}",
+            began.elapsed()
+        );
+
+        let started = Arc::new(AtomicBool::new(false));
+        let marker = Arc::clone(&started);
+        let second = platform_read_within(
+            &GATE,
+            Duration::from_millis(100),
+            unreadable.clone(),
+            move || {
+                marker.store(true, Ordering::SeqCst);
+                Raw::NoReader
+            },
+        );
+        assert!(
+            second == unreadable,
+            "a read behind a blocked one is not made"
+        );
+        assert!(
+            !started.load(Ordering::SeqCst),
+            "no second read of the store starts while the first has not returned"
+        );
+
+        release.send(()).expect("the first read is still waiting");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let third = loop {
+            let answer =
+                platform_read_within(&GATE, Duration::from_secs(1), unreadable.clone(), || {
+                    Raw::NoReader
+                });
+            if answer != unreadable || Instant::now() >= deadline {
+                break answer;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            third == Raw::NoReader,
+            "once the store has answered a read runs again"
+        );
     }
 }
