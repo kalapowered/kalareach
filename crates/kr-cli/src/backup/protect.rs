@@ -65,7 +65,7 @@ pub const THREAD_MASK: u32 = SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION | RE
 pub const TOKEN_MASK: u32 = TOKEN_QUERY | READ_CONTROL;
 
 /// One entry of an access list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The entry's type; `0` is an allow entry.
     pub kind: u8,
@@ -76,6 +76,20 @@ pub struct Entry {
     /// The account it names, as the bytes of its identifier; for an entry of another type, the
     /// bytes after its header.
     pub account: Vec<u8>,
+}
+
+impl std::fmt::Debug for Entry {
+    /// The entry's numbers and how many bytes its account has. Never the bytes, which came from
+    /// the system.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Entry")
+            .field("kind", &self.kind)
+            .field("flags", &self.flags)
+            .field("mask", &self.mask)
+            .field("account_len", &self.account.len())
+            .finish()
+    }
 }
 
 /// An access list: its entries in order, and nothing of the descriptor around it.
@@ -327,12 +341,22 @@ pub fn another_entry(found: bool, code: i32) -> io::Result<bool> {
 }
 
 /// Why the lists could not be set.
-#[derive(Debug)]
 pub enum Reason {
     /// A call failed, and the system said why.
     System(io::Error),
     /// A list read back other than it was set, and the words name which.
     NotAsSet(&'static str),
+}
+
+impl std::fmt::Debug for Reason {
+    /// Which kind of reason, and for a list that read back other than set, this program's name for
+    /// the list. Never the system's words, which arrived.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::System(_) => formatter.write_str("System(..)"),
+            Self::NotAsSet(list) => formatter.debug_tuple("NotAsSet").field(list).finish(),
+        }
+    }
 }
 
 /// Why the protection refused to go on.
