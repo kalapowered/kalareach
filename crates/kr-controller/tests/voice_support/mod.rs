@@ -146,6 +146,11 @@ struct State {
     hold_ceiling: Option<u64>,
     /// What the service's ledger holds, when it keeps one.
     ledger: Option<Ledger>,
+    /// How many times the service has been asked for its rate.
+    rate_reads: usize,
+    /// The version and the price the service quotes from the read after this many reads on, when
+    /// it moves its rate.
+    moving_the_rate: Option<(usize, String, u64)>,
 }
 
 /// An account's balance at the service, and the one call it is charged for.
@@ -154,6 +159,8 @@ struct Ledger {
     balance: u64,
     /// Seconds the service meters a call at when it closes it.
     metered_seconds: u64,
+    /// Whether the call is charged its whole hold, whatever was metered.
+    settles_whole_hold: bool,
     /// What the call's creation held as the most it may be charged, until the call settles.
     ceiling: Option<u64>,
 }
@@ -266,6 +273,8 @@ impl StandIn {
             refusing_creations_for: None,
             hold_ceiling: None,
             ledger: None,
+            rate_reads: 0,
+            moving_the_rate: None,
         }));
         let task = accepting(listener, Arc::clone(&route), Arc::clone(&state));
         Self {
@@ -592,8 +601,44 @@ impl StandIn {
         self.state.lock().expect("the stand-in's state").ledger = Some(Ledger {
             balance,
             metered_seconds,
+            settles_whole_hold: false,
             ceiling: None,
         });
+    }
+
+    /// Has the ledger charge a call its whole hold at the close, whatever was metered, as a
+    /// service that settled the ceiling and not the usage would. Needs [`Self::keep_a_ledger`].
+    pub fn settle_the_whole_hold(&self) {
+        if let Some(ledger) = self
+            .state
+            .lock()
+            .expect("the stand-in's state")
+            .ledger
+            .as_mut()
+        {
+            ledger.settles_whole_hold = true;
+        }
+    }
+
+    /// Quotes `version` and `minor_units` for each second from the read of its rate after `reads`
+    /// reads on, as a service whose rate moved between two reads would: under the same version for
+    /// a price that moved under it, or under another for a new rate table.
+    pub fn move_the_rate_after_rate_reads(&self, reads: usize, version: &str, minor_units: u64) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .moving_the_rate = Some((reads, version.to_owned(), minor_units));
+    }
+
+    /// What the ledger holds for a call that was created and has not settled, or `None` where
+    /// nothing is held.
+    pub fn held(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .ledger
+            .as_ref()
+            .and_then(|ledger| ledger.ceiling)
     }
 
     /// The ledger's balance, or `None` where the service keeps none.
@@ -872,9 +917,41 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
     }
     // The rate the service quotes, and what a creation and a close do to the ledger it keeps.
     let (quote_version, quote_minor_units) = {
-        let state = state.lock().expect("the stand-in's state");
+        let mut state = state.lock().expect("the stand-in's state");
+        if path == "/api/voice/metadata" {
+            let reads = state.rate_reads;
+            state.rate_reads += 1;
+            if let Some((after, version, minor_units)) = state.moving_the_rate.clone()
+                && reads >= after
+            {
+                state.quote_version = version;
+                state.quote_minor_units = minor_units;
+            }
+        }
         (state.quote_version.clone(), state.quote_minor_units)
     };
+    // A creation names the version of the rate its caller was shown, and the service starts a call
+    // only under the rate it quotes now: it answers another version with the quote as it is, before
+    // it records, holds or asks anything.
+    if path == "/api/voice/sessions"
+        && parsed["expectedRateVersion"].as_str() != Some(quote_version.as_str())
+    {
+        let changed = serde_json::json!({"ok": false, "error": {
+            "code": "CONFLICT",
+            "reason": "rate_changed",
+            "message": "The rate a call would run under now is not the one this request named.",
+            "rate": {
+                "version": quote_version,
+                "minorUnitsPerSecond": quote_minor_units.to_string(),
+                "minimumSeconds": 15,
+                "currency": "USD"
+            }
+        }});
+        let _ = stream
+            .write_all(&response(409, changed.to_string().as_bytes()))
+            .await;
+        return;
+    }
     if path == "/api/voice/sessions" {
         let refusing = state
             .lock()
@@ -912,7 +989,11 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
             // The charge the service settles: a provider that bills a minimum bills it whatever
             // the call did, and the ceiling the quote authorised is the cap. A call settles once.
             let ceiling = ledger.ceiling.take()?;
-            let charged = ledger.metered_seconds.max(15) * quote_minor_units;
+            let charged = if ledger.settles_whole_hold {
+                ceiling
+            } else {
+                ledger.metered_seconds.max(15) * quote_minor_units
+            };
             ledger.balance = ledger.balance.saturating_sub(charged.min(ceiling));
             Some(ledger.metered_seconds)
         })
