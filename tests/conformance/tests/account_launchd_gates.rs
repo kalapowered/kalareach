@@ -1074,7 +1074,7 @@ const FUNNELS: [(&str, &str, Way, &str); 9] = [
 const THROUGH_A_FUNNEL: [(&str, &str, &str); 2] = [
     (
         "crates/kr-cli/tests/upgrade.rs",
-        "a_stored_apply_node_is_admitted_across_an_update_and_a_rollback",
+        "a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refused",
         "Updated::prepare",
     ),
     (
