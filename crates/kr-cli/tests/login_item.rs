@@ -1847,6 +1847,43 @@ mod written {
         assert!(before == setup.snapshot(), "nothing was made: {said}");
     }
 
+    /// KR-REQ-26.04: `kr host login-item start` is the command a Windows login entry runs. Here the
+    /// login item starts the daemon itself, so the command is a usage mistake whatever environment
+    /// it names, with or without an installation's identity and record, and it makes, writes and
+    /// starts nothing.
+    #[test]
+    fn the_start_command_of_a_windows_login_entry_is_refused_here_and_changes_nothing() {
+        const WORDS: &str = "kr host login-item start is the command a Windows login entry runs; \
+                             on this system the login item starts the control daemon itself";
+        let setup = Setup::new();
+        let mut asked = vec!["0f6c9d7e-3b1a-4c52-8e0d-7a4b2c9e1f35".to_owned()];
+        for installed in [false, true] {
+            if installed {
+                setup.ok("install");
+                let own = std::fs::read_to_string(setup.state.join("environment-id"))
+                    .expect("the installation's identity");
+                asked.push(own.trim().to_owned());
+            }
+            let before = setup.snapshot();
+            for environment in &asked {
+                let output =
+                    setup.run(&["host", "login-item", "start", "--environment", environment]);
+                let said = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert_eq!(output.status.code(), Some(2), "a usage mistake: {said}");
+                assert!(said.contains(WORDS), "{said}");
+                assert!(
+                    before == setup.snapshot(),
+                    "nothing was made or changed (installed: {installed}): {said}"
+                );
+                assert!(!setup.stub_ran(), "nothing was started: {said}");
+            }
+        }
+    }
+
     /// The help says the item is meant to start the daemon, and says that a login with no desktop
     /// host is the case on macOS, where Linux serves desktop workers from the daemon that runs.
     #[test]
