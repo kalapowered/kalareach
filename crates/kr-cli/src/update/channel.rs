@@ -19,7 +19,6 @@
 //! its trust and the proxy the configuration document names, and nothing of the environment's. It
 //! follows no redirect and makes no second try: the next update is the retry.
 
-use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,10 +28,11 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use kr_client::ProxyUrl;
 use kr_client::shown;
-use kr_client::shown::Shown;
+use kr_client::shown::{Said, Shown};
 use kr_ipc::install::Store;
 use kr_ipc::paths::{HostPaths, create_private_tree, write_owner_only_file};
 use kr_protocol::update::{ReleaseManifest, ReleaseName};
+use tough::schema::Target;
 use tough::{
     ExpirationEnforcement, Limits, RepositoryLoader, TargetName, Transport, TransportError,
     TransportErrorKind, TransportStream,
@@ -184,11 +184,14 @@ pub enum Offer {
 /// The release and the sequence a channel's entry signs for the archive it names. The archive's own
 /// manifest must say the same: an entry is a claim about the archive, and only the manifest, which
 /// the held root signed, is what the archive is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Listed {
     release: ReleaseName,
     sequence: u64,
 }
+
+// The release's name is text the channel sent, so a `Debug` says the sequence and not the name.
+kr_client::debug_fields!(Listed { sequence });
 
 impl Listed {
     /// Checks the manifest of the archive that was read against the entry that named it.
@@ -297,7 +300,7 @@ impl Transport for Reader {
 
 /// What the transport hands the update library as the cause of a request that failed, so that
 /// [`failure`] can word it: the library's own text would quote what the channel sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Cause {
     /// The request got no answer.
     NoAnswer,
@@ -309,9 +312,9 @@ enum Cause {
     TooLong,
 }
 
-impl std::fmt::Display for Cause {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+impl Said for Cause {
+    fn said(&self) -> Shown {
+        Shown::said(match self {
             Self::NoAnswer => "the channel did not answer",
             Self::Error => "the channel answered with an error",
             Self::Stopped => "the answer stopped before its end",
@@ -319,6 +322,9 @@ impl std::fmt::Display for Cause {
         })
     }
 }
+
+kr_client::display_as_said!(Cause);
+kr_client::debug_as_display!(Cause);
 
 impl std::error::Error for Cause {}
 
@@ -347,10 +353,10 @@ impl Cause {
 
 /// The release a channel entry offers: the entry is a release for this host only when its name,
 /// the platform it signs and its release say the same.
-fn offered(entry: &str, custom: &HashMap<String, serde_json::Value>) -> Option<(ReleaseName, u64)> {
-    let name = ReleaseName::new(custom.get("release")?.as_str()?).ok()?;
-    let sequence = custom.get("sequence")?.as_u64()?;
-    let platform = custom.get("target")?.as_str()?;
+fn offered(entry: &str, signed: &Target) -> Option<(ReleaseName, u64)> {
+    let name = ReleaseName::new(signed.custom.get("release")?.as_str()?).ok()?;
+    let sequence = signed.custom.get("sequence")?.as_u64()?;
+    let platform = signed.custom.get("target")?.as_str()?;
     let archive = format!("kalareach-{platform}-{name}{ARCHIVE_ENDING}");
     (platform == release::this_target() && entry == archive).then_some((name, sequence))
 }
@@ -358,12 +364,12 @@ fn offered(entry: &str, custom: &HashMap<String, serde_json::Value>) -> Option<(
 /// Which of the entries is the release to take: the one with the highest sequence, above the
 /// current release's.
 fn newest<'a>(
-    entries: impl Iterator<Item = (&'a str, &'a HashMap<String, serde_json::Value>)>,
+    entries: impl Iterator<Item = (&'a str, &'a Target)>,
     (current, above): (&ReleaseName, u64),
 ) -> Option<(String, u64)> {
     entries
-        .filter_map(|(entry, custom)| {
-            let (name, sequence) = offered(entry, custom)?;
+        .filter_map(|(entry, signed)| {
+            let (name, sequence) = offered(entry, signed)?;
             (sequence > above && name != *current).then(|| (entry.to_owned(), sequence))
         })
         .max_by(|(first, left), (second, right)| left.cmp(right).then_with(|| first.cmp(second)))
@@ -385,7 +391,7 @@ pub fn leftovers(store: &Store) -> Vec<PathBuf> {
 /// The words for a metadata failure that is not the library's to word: the library's own text
 /// can quote what the channel sent.
 fn failure(error: &tough::error::Error, proxy_asked: bool) -> Failure {
-    use tough::error::Error as E;
+    use tough::error::Error;
     if proxy_asked {
         // The next run meets the same proxy, so this is a refusal and not a channel to try again.
         return Failure::Refused(Shown::said(
@@ -396,7 +402,7 @@ fn failure(error: &tough::error::Error, proxy_asked: bool) -> Failure {
     match error {
         // The library reports what it found wrong with a release it was reading as a failure of
         // the transport, with the finding as its cause.
-        E::Transport { source, .. } => {
+        Error::Transport { source, .. } => {
             let mut cause = std::error::Error::source(source);
             while let Some(inner) = cause {
                 if let Some(found) = inner.downcast_ref::<tough::error::Error>() {
@@ -412,31 +418,31 @@ fn failure(error: &tough::error::Error, proxy_asked: bool) -> Failure {
                  was not a file it has",
             ))
         }
-        E::ExpiredMetadata { .. } => Failure::Unreachable(Shown::said(
+        Error::ExpiredMetadata { .. } => Failure::Unreachable(Shown::said(
             "the update channel's metadata has expired, or this host's clock is ahead, so nothing \
              it lists can be trusted to be current; set this host's clock right, or kr host \
              update --archive <file> updates this host",
         )),
-        E::SystemTimeSteppedBackward { .. } => Failure::Unreachable(Shown::said(
+        Error::SystemTimeSteppedBackward { .. } => Failure::Unreachable(Shown::said(
             "this host's clock is behind the last time the update channel was read, so the \
              channel's expiry cannot be checked; set this host's clock right, or kr host update \
              --archive <file> updates this host",
         )),
-        E::HashMismatch { .. } => Failure::Refused(Shown::said(
+        Error::HashMismatch { .. } => Failure::Refused(Shown::said(
             "the release the update channel served is not the one it signed: its digest differs",
         )),
-        E::MaxSizeExceeded { .. } => Failure::Refused(Shown::said(
+        Error::MaxSizeExceeded { .. } => Failure::Refused(Shown::said(
             "the update channel served more than it signed, or more than this host reads of it",
         )),
-        E::VerifyMetadata { .. }
-        | E::VerifyRoleMetadata { .. }
-        | E::VerifyTrustedMetadata { .. } => Failure::Refused(Shown::said(
+        Error::VerifyMetadata { .. }
+        | Error::VerifyRoleMetadata { .. }
+        | Error::VerifyTrustedMetadata { .. } => Failure::Refused(Shown::said(
             "the update channel's metadata is not signed by the keys of the root this host holds",
         )),
-        E::OlderMetadata { .. }
-        | E::OlderSnapshotInTimestamp { .. }
-        | E::SnapshotRoleRollback { .. }
-        | E::VersionMismatch { .. } => Failure::Refused(Shown::said(
+        Error::OlderMetadata { .. }
+        | Error::OlderSnapshotInTimestamp { .. }
+        | Error::SnapshotRoleRollback { .. }
+        | Error::VersionMismatch { .. } => Failure::Refused(Shown::said(
             "the update channel served metadata older than metadata it served before, so it is \
              refused",
         )),
@@ -544,7 +550,7 @@ pub async fn read(
         .all_targets()
         .filter_map(|(name, _)| {
             let signed = repository.targets().signed.find_target(name, false).ok()?;
-            Some((name.raw(), &signed.custom))
+            Some((name.raw(), signed))
         })
         .collect();
     let pick = newest(
@@ -565,7 +571,7 @@ pub async fn read(
         .find_target(&name, false)
         .map_err(|_| refused("the update channel lists a release it does not serve"))?;
     let length = signed.length;
-    let (release, sequence) = offered(&entry, &signed.custom)
+    let (release, sequence) = offered(&entry, signed)
         .ok_or_else(|| refused("the update channel lists a release it does not serve"))?;
     if length > LARGEST_ARCHIVE {
         return Err(refused(
@@ -781,12 +787,22 @@ mod tests {
 
     use super::*;
 
-    fn custom(release: &str, sequence: u64, target: &str) -> HashMap<String, serde_json::Value> {
-        HashMap::from([
-            ("release".to_owned(), json!(release)),
-            ("sequence".to_owned(), json!(sequence)),
-            ("target".to_owned(), json!(target)),
-        ])
+    /// What the channel signs for a file that carries `custom` as the words about it.
+    fn with_custom(custom: serde_json::Value) -> Target {
+        serde_json::from_value(json!({
+            "length": 1,
+            "hashes": { "sha256": "00".repeat(32) },
+            "custom": custom,
+        }))
+        .expect("a signed target")
+    }
+
+    fn custom(release: &str, sequence: u64, target: &str) -> Target {
+        with_custom(json!({
+            "release": release,
+            "sequence": sequence,
+            "target": target,
+        }))
     }
 
     fn entry(release: &str) -> String {
@@ -818,9 +834,12 @@ mod tests {
             .is_none()
         );
         // Words that are missing, or not what they are for.
-        assert!(offered(&right, &HashMap::new()).is_none());
-        let mut text = custom("0.2.0+bbbbbbbbbbbb", 2, this);
-        text.insert("sequence".to_owned(), json!("2"));
+        assert!(offered(&right, &with_custom(json!({}))).is_none());
+        let text = with_custom(json!({
+            "release": "0.2.0+bbbbbbbbbbbb",
+            "sequence": "2",
+            "target": this,
+        }));
         assert!(offered(&right, &text).is_none());
         // A name that is not a release's.
         assert!(offered("not-a-release.tar.gz", &custom("not-a-release", 2, this)).is_none());
