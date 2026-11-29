@@ -33,9 +33,7 @@ use crate::runtime::SessionRuntime;
 #[must_use]
 pub fn eof_gesture_for(kind: ShellKind, windows: bool) -> EofGesture {
     if windows && kind == ShellKind::PowerShell {
-        EofGesture::Chord {
-            keys: "Ctrl+d".to_owned(),
-        }
+        EofGesture::Disabled
     } else {
         EofGesture::default()
     }
