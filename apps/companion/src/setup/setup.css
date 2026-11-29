@@ -239,27 +239,26 @@
  * because the soft edge covers it. Where no edge shows (see the media rule below), the room is the
  * bar's own height.
  *
- * Above, the shell's top bar is sticky at 720 points and below, where the sidebar is a drawer. App.tsx
- * measures the bar and sets its height as `--workspace-bar-room` on the workspace, and sets none
- * where the bar scrolls away with the page, so there the room above is the ring alone.
+ * Above, the shell's top bar is sticky at 720 points and below, where the sidebar is a drawer. Every
+ * view keeps the room under it and the ring above a control that takes focus, as `--focus-top-room`
+ * (`components.css`), and the page takes the same value, so that the room above is the one that every
+ * view has and is not added to anything.
  *
  * The ring is a 2px line 4px outside the control (`base.css`); a browser case reads its real reach.
  */
 .setup {
-  --setup-ring: 6px;
+  --setup-ring: var(--focus-ring);
   --setup-focus-room: var(--setup-bar-room, 0px);
-  --setup-top-room: var(--workspace-bar-room, 0px);
 }
 
 .setup * {
-  scroll-margin-block: calc(var(--setup-top-room) + var(--setup-ring)) calc(var(--setup-focus-room) + var(--setup-ring));
+  scroll-margin-block: var(--focus-top-room) calc(var(--setup-focus-room) + var(--setup-ring));
 }
 
-/* The bar's own controls stand in the room, and the sheet scrolls inside itself and is over the bar. */
+/* The bar's own controls stand in the room. A sheet is over the bar and scrolls inside itself, and
+   keeps none, by the rule that every view has (`components.css`). */
 .setup-controls,
-.setup-controls *,
-.setup .sheet,
-.setup .sheet * {
+.setup-controls * {
   scroll-margin-block: 0;
 }
 

@@ -190,6 +190,36 @@ main {
   min-width: 0;
 }
 
+/*
+ * What takes focus in a view keeps room above itself for the shell's sticky top bar and for the ring
+ * that the page draws round it, so that an engine that scrolls a control into view leaves it whole
+ * below the bar. At 720 points and below the bar lies over the page, and App.tsx measures it and
+ * publishes its height as `--workspace-bar-room` on the workspace; in the wide form the bar scrolls
+ * away with the page, nothing is published, and the room is the ring alone. The ring is a 2px line
+ * 4px outside the control (`base.css`); a browser case reads its real reach.
+ *
+ * The room is a scroll margin on what focus reaches, in `main` only, and not scroll padding on the
+ * page: padding would apply to the bar's own controls as well, which are always in view, and a focus
+ * on one of them would scroll the page. One margin is one value per element, so a view that needs
+ * more says so in a rule of its own, as the setup page does for the bottom, and the room is never
+ * added twice. A sheet lies over the page and the bar and scrolls inside itself, so what is in one
+ * keeps no room.
+ */
+main {
+  --focus-ring: 6px;
+  --focus-top-room: calc(var(--workspace-bar-room, 0px) + var(--focus-ring));
+}
+
+main,
+main * {
+  scroll-margin-top: var(--focus-top-room);
+}
+
+main .sheet,
+main .sheet * {
+  scroll-margin-block: 0;
+}
+
 .statusbar {
   display: flex;
   align-items: center;

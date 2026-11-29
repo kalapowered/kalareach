@@ -116,7 +116,20 @@ function useRoomUnderTopBar(bar: RefObject<HTMLElement | null>, narrow: boolean)
     const watching = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     // The measure takes the bar's whole box (its padding and its line too), so that is the box that is watched.
     watching?.observe(element, { box: 'border-box' })
+    // WebKit brings a text field it focuses into view by the field's caret and not by its box, so it
+    // knows nothing of the field's scroll margin and can leave the field under the bar or below the
+    // window. A frame later the field is brought where its margin says; where the engine already
+    // did, nothing moves.
+    const placeField = (event: FocusEvent): void => {
+      const field = event.target
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return
+      requestAnimationFrame(() => {
+        if (document.activeElement === field) field.scrollIntoView({ block: 'nearest' })
+      })
+    }
+    workspace.addEventListener('focusin', placeField)
     return () => {
+      workspace.removeEventListener('focusin', placeField)
       watching?.disconnect()
       workspace.style.removeProperty('--workspace-bar-room')
     }

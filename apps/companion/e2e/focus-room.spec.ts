@@ -1,0 +1,453 @@
+/**
+ * Keyboard focus in the shell's views, below the top bar that lies over the page.
+ *
+ * At 720 points and below the shell's top bar is sticky, and an engine that brings a focused control
+ * into view knows nothing of it. The page keeps the bar's height, measured by the shell and published
+ * as `--workspace-bar-room`, above whatever takes focus in `main`, and the ring that the page draws
+ * round a control with it. These cases walk the keyboard through every view of the shell at the
+ * windows where the bar is sticky, at the largest text size, and read the room by its value.
+ */
+
+import { platform } from 'node:os'
+
+import { expect, test, type Page } from '@playwright/test'
+
+/** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
+const LARGEST = 53 / 17
+
+/** The shell's narrow query and the height of the windows the cases are held in. */
+const SHELL_NARROW = 720
+const WINDOW_HEIGHT = 800
+
+/** The windows from the smallest a desktop window is to the widest that has the sticky bar. */
+const WIDTHS = [480, 600, 720] as const
+
+/** The ring that the page draws round a control: 2 px, 4 px outside it (`base.css`). */
+const FOCUS_RING_ROOM = 6
+
+/** Where the harness bundle is served from (see `setup.spec.ts`). */
+const HARNESS =
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+    ?.KR_COMPANION_HARNESS_URL ?? '/harness.html'
+
+/** A draft its session no longer has, in the store the harness keeps, before the page loads. */
+async function withAnOrphan(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.localStorage.setItem(
+      'kr.fake.device-drafts',
+      JSON.stringify({
+        counter: 1,
+        clock: 1,
+        drafts: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            revision: '1',
+            sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-00000000dead',
+            applicationInstanceId: null,
+            agentBindingRevision: null,
+            state: 'orphaned',
+            text: 'for a session that went',
+            attachments: [],
+            copyOf: null,
+            createdAtMs: '1700000000001',
+            updatedAtMs: '1700000000001'
+          }
+        ]
+      })
+    )
+  })
+}
+
+/**
+ * The views that `main` holds, each with what takes the person there from the desktop layout. The
+ * kept drafts need a draft that no composer shows, which is the smallest fixture that lists one.
+ */
+interface View {
+  readonly name: string
+  readonly orphan?: true
+  readonly open: (page: Page) => Promise<void>
+}
+
+const nav = (label: string) => async (page: Page) => {
+  await page.getByRole('button', { name: label }).first().click()
+}
+
+const VIEWS: readonly View[] = [
+  { name: 'attention', open: nav('Attention') },
+  { name: 'sessions', open: nav('Sessions') },
+  { name: 'hosts', open: nav('Hosts') },
+  { name: 'devices', open: nav('Devices') },
+  { name: 'change sets', open: nav('Change sets') },
+  { name: 'plugins', open: nav('Plugins') },
+  { name: 'pairing', open: nav('Pair with a host') },
+  {
+    name: 'kept drafts',
+    orphan: true,
+    open: async (page) => {
+      await nav('Sessions')(page)
+      await page.getByTestId('kept-drafts-entry').getByRole('button').click()
+    }
+  },
+  {
+    name: 'session',
+    open: async (page) => {
+      await nav('Sessions')(page)
+      await page.locator('[data-testid^="session-row-"]').first().click()
+    }
+  }
+]
+
+/** Fixed fonts, so that the widths are the runner's own wherever it runs, and the text size. */
+async function sizeTo(page: Page, width: number, height: number, ratio: number): Promise<void> {
+  await page.addStyleTag({ content: ':root { --font-ui: Verdana, "DejaVu Sans", sans-serif !important; }' })
+  await page.setViewportSize({ width, height })
+  await page.evaluate((value) => {
+    document.documentElement.style.setProperty('--text-scale', String(value))
+  }, ratio)
+  expect(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))).toBeCloseTo(
+    16 * ratio,
+    1
+  )
+}
+
+/** Two frames, so that what the shell measures and writes on a change has been drawn. */
+function frames(page: Page): Promise<unknown> {
+  return page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+}
+
+/** Waits for every motion that has an end to end. */
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((each) => Number.isFinite(Number(each.effect?.getComputedTiming().endTime)))
+        .map((each) => each.finished.catch(() => undefined))
+    )
+  )
+}
+
+/** Opens a view from the desktop layout, then makes the window the case asks for. */
+async function openView(page: Page, view: View, width: number, height: number, ratio: number): Promise<void> {
+  if (view.orphan === true) await withAnOrphan(page)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto(HARNESS)
+  await page.waitForSelector('.app-shell')
+  await view.open(page)
+  await page.mouse.move(0, 0)
+  await sizeTo(page, width, height, ratio)
+  await settled(page)
+  await frames(page)
+}
+
+/** One stop of the keyboard, read where the engine left the window. */
+interface Stop {
+  label: string
+  inMain: boolean
+  radio: boolean
+  ring: number
+  top: number
+  bottom: number
+  lineTop: number
+  scrollY: number
+  innerHeight: number
+}
+
+/**
+ * Where the focused control lies, with the ring that the page draws round it, and the line it must
+ * stay below: the top bar's lower edge where that bar is sticky (it lies over the page), the window's
+ * top where it scrolls away with the page.
+ */
+function focusedStop(page: Page): Promise<Stop | null> {
+  return page.evaluate(() => {
+    const main = document.getElementById('main')
+    const active = document.activeElement
+    if (!main || !active || active === document.body) return null
+    const topBar = document.querySelector('.topbar')
+    const lineTop =
+      topBar !== null && getComputedStyle(topBar).position === 'sticky' ? topBar.getBoundingClientRect().bottom : 0
+    const box = active.getBoundingClientRect()
+    const style = getComputedStyle(active)
+    const ring = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth)
+    const text = (active.getAttribute('aria-label') ?? active.getAttribute('data-testid') ?? active.textContent ?? '')
+      .trim()
+      .slice(0, 40)
+    return {
+      label: text.length > 0 ? text : active.tagName.toLowerCase(),
+      inMain: main.contains(active),
+      radio: active instanceof HTMLInputElement && active.type === 'radio',
+      ring,
+      top: box.top - ring,
+      bottom: box.bottom + ring,
+      lineTop,
+      scrollY: window.scrollY,
+      innerHeight: window.innerHeight
+    }
+  })
+}
+
+/**
+ * Every control of `main` that the keyboard reaches, by its text, in the page's order. A radio is
+ * left out: the keyboard stops at one radio of a group, which one depends on the engine and on the
+ * choice made, and a walk leaves the rest to the arrow keys. The walk still reads where it stops.
+ */
+function reachableInMain(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const main = document.getElementById('main')
+    if (!main) throw new Error('the page has no main region')
+    return Array.from(
+      main.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]')
+    )
+      .filter(
+        (each) =>
+          !each.matches(':disabled') &&
+          !each.matches('input[type="radio"]') &&
+          each.getAttribute('tabindex') !== '-1' &&
+          each.closest('[inert], [aria-hidden="true"]') === null &&
+          each.checkVisibility({ visibilityProperty: true })
+      )
+      .map((each) => {
+        const text = (each.getAttribute('aria-label') ?? each.getAttribute('data-testid') ?? each.textContent ?? '')
+          .trim()
+          .slice(0, 40)
+        return text.length > 0 ? text : each.tagName.toLowerCase()
+      })
+  })
+}
+
+/**
+ * Moves focus through the whole page with the keyboard and reads every stop in `main`: forward from
+ * the skip link to the first control after `main`, or back from the harness's own control, which
+ * stands after the shell, to the first control before `main`. WebKit on a Mac moves through buttons
+ * only with Option held, as Safari does; no other engine or platform does.
+ */
+async function walkFocus(page: Page, back: boolean, option: boolean): Promise<Stop[]> {
+  await page.evaluate((towardsTheEnd) => {
+    window.scrollTo({ top: towardsTheEnd ? document.documentElement.scrollHeight : 0, behavior: 'instant' })
+    const from = towardsTheEnd ? document.getElementById('kr-strip-toggle') : document.querySelector('.skip-link')
+    if (!(from instanceof HTMLElement)) throw new Error('the walk has nowhere to start')
+    from.focus({ preventScroll: true })
+  }, back)
+  const stops: Stop[] = []
+  let entered = false
+  for (let move = 0; move < 120; move += 1) {
+    await page.keyboard.press(`${option ? 'Alt+' : ''}${back ? 'Shift+Tab' : 'Tab'}`)
+    await frames(page)
+    const stop = await focusedStop(page)
+    if (stop === null) throw new Error('focus was lost from the page')
+    if (stop.inMain) {
+      entered = true
+      stops.push(stop)
+    } else if (entered) {
+      return stops
+    }
+  }
+  throw new Error(`focus did not leave the main region going ${back ? 'back' : 'forward'} in 120 moves`)
+}
+
+/**
+ * Every control that takes focus in the open view is shown whole: its box with its ring lies below
+ * the top bar's lower edge (the window's top where the bar scrolls away), and the control itself
+ * ends above the window's foot. The room at the foot for the ring is not part of this: the page
+ * keeps room under the top bar only. A control taller than the room between the bar and the foot
+ * cannot be shown whole by any scroll, and keeps its top below the line.
+ */
+async function expectFocusWhole(page: Page, browserName: string, topBarLies: boolean): Promise<void> {
+  const option = browserName === 'webkit' && platform() === 'darwin'
+  const expected = (await reachableInMain(page)).sort()
+  expect(expected.length, 'the controls of the view that the page holds').toBeGreaterThan(0)
+  const found: string[] = []
+  for (const direction of ['forward', 'back'] as const) {
+    const stops = await walkFocus(page, direction === 'back', option)
+    expect(
+      stops
+        .filter((each) => !each.radio)
+        .map((each) => each.label)
+        .sort(),
+      `the controls that focus reached going ${direction}, against the enabled controls of the view`
+    ).toEqual(expected)
+    for (const stop of stops) {
+      const where = `${direction}, ${stop.label}, scroll ${String(Math.round(stop.scrollY))}`
+      if ((stop.lineTop > 0) !== topBarLies) {
+        found.push(`${where}: the top bar ${topBarLies ? 'does not lie' : 'lies'} over the page (its lower edge ${stop.lineTop.toFixed(1)})`)
+      }
+      const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the line at ${stop.lineTop.toFixed(1)}, the window ${String(stop.innerHeight)} high`
+      if (stop.top < stop.lineTop - 0.5) {
+        found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} px above the top bar's lower edge (${sizes})`)
+      }
+      // Chromium leaves the kept draft's text box 1.5 px short of the window's foot with the room and
+      // without it, and the ring at the foot is not part of this room: a control more than 2 px
+      // below the window is the fault read here.
+      if (stop.bottom - stop.ring > stop.innerHeight + 2) {
+        found.push(`${where}: it ends ${(stop.bottom - stop.ring - stop.innerHeight).toFixed(1)} px below the window (${sizes})`)
+      }
+    }
+  }
+  expect(found, 'where a control that took focus is not whole below the top bar').toEqual([])
+}
+
+test.describe('keyboard focus below the sticky top bar', () => {
+  for (const view of VIEWS) {
+    for (const width of WIDTHS) {
+      test(`shows a control that takes focus whole below the top bar in the ${view.name} view at the largest text size, ${width} wide`, async ({
+        page,
+        browserName
+      }) => {
+        await openView(page, view, width, WINDOW_HEIGHT, LARGEST)
+        await expectFocusWhole(page, browserName, true)
+      })
+    }
+  }
+
+  // The page itself takes focus from the skip link, which scrolls to it: its top lies below the bar,
+  // so what the page starts with is not under it.
+  for (const view of VIEWS) {
+    for (const width of WIDTHS) {
+      test(`brings the start of the ${view.name} view below the top bar when the skip link is followed at the largest text size, ${width} wide`, async ({
+        page
+      }) => {
+        await openView(page, view, width, WINDOW_HEIGHT, LARGEST)
+        await page.evaluate(() => {
+          window.scrollTo({ top: 0, behavior: 'instant' })
+        })
+        await page.locator('.skip-link').focus()
+        await page.keyboard.press('Enter')
+        await frames(page)
+        const read = await page.evaluate(() => {
+          const main = document.getElementById('main')
+          const bar = document.querySelector('.topbar')
+          if (!main || !bar) throw new Error('the page has no main region or top bar')
+          return {
+            focused: document.activeElement === main,
+            mainTop: main.getBoundingClientRect().top,
+            barBottom: bar.getBoundingClientRect().bottom,
+            sticky: getComputedStyle(bar).position === 'sticky'
+          }
+        })
+        expect(read.sticky, 'the top bar lies over the page').toBe(true)
+        expect(read.focused, 'the page took focus').toBe(true)
+        expect(read.mainTop, `the page's top (the bar's lower edge ${read.barBottom.toFixed(1)})`).toBeGreaterThanOrEqual(
+          read.barBottom - 0.5
+        )
+      })
+    }
+  }
+
+  // The room above a control that takes focus, read by its value in every view: the top bar's own
+  // height and the ring where that bar lies over the page, measured again when the bar's height
+  // changes with the text size; the ring alone where the bar scrolls away with the page and the
+  // shell holds no room at all.
+  test('keeps the room under the top bar above a control that takes focus in every view, in a narrow window and in no wide one', async ({
+    context
+  }) => {
+    const found: string[] = []
+    // Each view is opened on a page of its own: the kept drafts' fixture is set before a page loads.
+    let page = await context.newPage()
+    const read = (): Promise<{ page: number; control: number; bar: number; sticky: boolean; held: string }> =>
+      page.evaluate(() => {
+        const main = document.getElementById('main')
+        const topBar = document.querySelector('.topbar')
+        const workspace = document.querySelector('.workspace')
+        const control = main?.querySelector('a[href], button, input, select, textarea, summary, [tabindex]')
+        if (!main || !topBar || !(workspace instanceof HTMLElement) || !control) throw new Error('the view is not on the page')
+        return {
+          page: parseFloat(getComputedStyle(main).scrollMarginTop),
+          control: parseFloat(getComputedStyle(control).scrollMarginTop),
+          bar: topBar.getBoundingClientRect().height,
+          sticky: getComputedStyle(topBar).position === 'sticky',
+          held: workspace.style.getPropertyValue('--workspace-bar-room')
+        }
+      })
+    for (const view of VIEWS) {
+      await page.close()
+      page = await context.newPage()
+      await openView(page, view, WIDTHS[0], WINDOW_HEIGHT, 1)
+      for (const width of WIDTHS) {
+        await page.setViewportSize({ width, height: WINDOW_HEIGHT })
+        for (const ratio of [1, LARGEST, 1]) {
+          await page.evaluate((value) => {
+            document.documentElement.style.setProperty('--text-scale', String(value))
+          }, ratio)
+          await settled(page)
+          await frames(page)
+          const now = await read()
+          const form = `${view.name}, ${String(width)} wide, text at ${ratio.toFixed(2)} times (the bar ${now.bar.toFixed(1)} px, the ring ${String(FOCUS_RING_ROOM)} px)`
+          if (!now.sticky) found.push(`${form}: the top bar does not lie over the page`)
+          if (Math.abs(now.control - (now.bar + FOCUS_RING_ROOM)) > 0.1) {
+            found.push(`${form}: the room above a control that takes focus is ${now.control.toFixed(1)} px`)
+          }
+          if (Math.abs(now.page - (now.bar + FOCUS_RING_ROOM)) > 0.1) {
+            found.push(`${form}: the room above the page itself is ${now.page.toFixed(1)} px`)
+          }
+        }
+      }
+      // The sidebar stands beside the page from 721 points: the bar scrolls away with the page and
+      // keeps nothing of it, so the shell holds no room and a control keeps its ring alone.
+      await page.setViewportSize({ width: SHELL_NARROW + 1, height: WINDOW_HEIGHT })
+      await frames(page)
+      const wide = await read()
+      if (wide.sticky) found.push(`${view.name}, 721 wide: the top bar lies over the page`)
+      if (wide.held !== '') found.push(`${view.name}, 721 wide: the shell holds a room of ${wide.held}`)
+      if (Math.abs(wide.control - FOCUS_RING_ROOM) > 0.1) {
+        found.push(`${view.name}, 721 wide: the room above a control that takes focus is ${wide.control.toFixed(1)} px`)
+      }
+      if (Math.abs(wide.page - FOCUS_RING_ROOM) > 0.1) {
+        found.push(`${view.name}, 721 wide: the room above the page itself is ${wide.page.toFixed(1)} px`)
+      }
+    }
+    expect(found, 'where the room above a control that takes focus is not the top bar and the ring').toEqual([])
+    await page.close()
+  })
+
+  // A sheet lies over the page and the top bar and scrolls inside itself: what is in one keeps no room
+  // for the bar, which a scroll inside the sheet would otherwise hold above it.
+  test('keeps no room for a control inside a sheet, which lies over the top bar', async ({ page }) => {
+    await openView(page, VIEWS[1], 480, WINDOW_HEIGHT, LARGEST)
+    const scrollBefore = await page.evaluate(() => window.scrollY)
+    await page.getByRole('button', { name: 'New session' }).first().click()
+    const sheet = page.locator('main .sheet')
+    await sheet.first().waitFor({ state: 'visible' })
+    // A field of the sheet takes focus and the page behind it stays where it was.
+    await sheet.locator('input').first().focus()
+    await frames(page)
+    expect(await page.evaluate(() => window.scrollY), 'the page behind the sheet stays where it was').toBe(scrollBefore)
+    const read = await page.evaluate(() => {
+      const inSheet = document.querySelector('main .sheet')
+      const control = inSheet?.querySelector('button, input, textarea, select, [tabindex]')
+      if (!inSheet || !control) throw new Error('the sheet is not on the page')
+      return {
+        sheet: parseFloat(getComputedStyle(inSheet).scrollMarginTop),
+        control: parseFloat(getComputedStyle(control).scrollMarginTop)
+      }
+    })
+    expect(read.sheet, 'the room above the sheet').toBe(0)
+    expect(read.control, 'the room above a control in the sheet').toBe(0)
+  })
+
+  // The room is a margin and moves nothing itself: the page asks for no smooth scroll to a control
+  // that takes focus, and with reduced motion asked for the walk through a view is the same.
+  test('adds no smooth scroll to a control that takes focus, whether or not reduced motion is asked for', async ({
+    page,
+    browserName
+  }) => {
+    for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+      await page.emulateMedia({ reducedMotion })
+      await openView(page, VIEWS[1], 480, WINDOW_HEIGHT, LARGEST)
+      expect(await page.evaluate(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(
+        reducedMotion === 'reduce'
+      )
+      const behaviours = await page.evaluate(() => {
+        const control = document.getElementById('main')?.querySelector('button')
+        return [document.documentElement, document.getElementById('main'), control].map((each) =>
+          each === null || each === undefined ? 'missing' : getComputedStyle(each).scrollBehavior
+        )
+      })
+      expect(behaviours, `the scroll behaviour of the document, the page and a control (${reducedMotion})`).toEqual([
+        'auto',
+        'auto',
+        'auto'
+      ])
+    }
+    await expectFocusWhole(page, browserName, true)
+  })
+})
