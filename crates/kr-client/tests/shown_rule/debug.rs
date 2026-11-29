@@ -295,7 +295,7 @@ const STD_MODULE_MACROS: [&str; 5] = ["addr_of", "addr_of_mut", "offset_of", "pi
 
 /// Traits from outside the workspace that the two crates implement, each read in its source for
 /// being its crate's own trait and not the `Debug` trait under another name.
-const QUIET_TRAITS: [&str; 8] = [
+const QUIET_TRAITS: [&str; 9] = [
     "rmcp::ServerHandler",
     "rmcp::transport::Transport",
     "serde::Deserialize",
@@ -304,6 +304,12 @@ const QUIET_TRAITS: [&str; 8] = [
     "tokio::io::AsyncRead",
     "tokio::io::AsyncWrite",
     "tough::schema::Role",
+    // The update library's own transport trait, which the command line implements for the reader
+    // of an update channel (`crates/kr-cli/src/update/channel.rs`). Its one method, `fetch`, hands
+    // the bytes of an answer on as a stream and formats none of them; a request that failed goes
+    // back as a `Cause`, whose words are fixed and whose `Debug` is its `Display`. Its `Debug`
+    // supertrait is met by the reader's `debug_as_name!`.
+    "tough::Transport",
 ];
 
 /// The derives the prelude gives every file.
@@ -334,7 +340,14 @@ const QUIET_DERIVES: [&str; 8] = [
 
 /// Attribute macros from outside the workspace that the two crates may use, each read in its
 /// source for writing no `Debug`.
-const QUIET_ATTRIBUTES: [&str; 3] = ["rmcp::tool", "rmcp::tool_handler", "rmcp::tool_router"];
+const QUIET_ATTRIBUTES: [&str; 4] = [
+    "rmcp::tool",
+    "rmcp::tool_handler",
+    "rmcp::tool_router",
+    // The library's re-export of `async_trait`, on that implementation of `Transport`: it writes
+    // the boxed-future form of `fetch` and no type, no `impl` and no `Debug`.
+    "tough::async_trait",
+];
 
 /// Where a name the compiler reads as an attribute of its own, or as a helper of a derive, is
 /// placed: such an attribute writes nothing, and a macro of the same name in scope makes the name
