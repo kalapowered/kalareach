@@ -271,6 +271,7 @@ async fn no_frame_a_worker_receives_carries_a_voice_right() {
                 .expect("decided"),
             &mut None,
             &super::forwarding::OwnClaim::none(),
+            None,
         )
         .await;
     assert!(
@@ -6319,6 +6320,7 @@ async fn record_directly(
                 binding_revision: kr_protocol::ids::AgentBindingRevision::new(1),
             },
             session_id,
+            0,
             crate::transfer::TransferAdmission::new(
                 std::sync::Arc::clone(&world.controller),
                 admission,

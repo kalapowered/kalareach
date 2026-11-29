@@ -505,6 +505,19 @@ impl Controller {
         self.after_the_retained_lookup.arm()
     }
 
+    /// Arms the pause a paired device's prompt that names a draft stops at once the worker's link
+    /// is held, before its route is claimed. Returns the end that says it has arrived, and the end
+    /// that lets it go. The pause fires once.
+    #[cfg(feature = "testing")]
+    pub fn pause_after_the_link(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.after_the_link.arm()
+    }
+
     /// Arms the pause the next first admission at this door stops at once its effect is spawned,
     /// before the service that performs it is asked and so before its action has written a claim.
     /// Returns the end that says the effect has arrived, and the end that lets it go. The pause

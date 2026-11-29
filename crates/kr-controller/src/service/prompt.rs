@@ -80,6 +80,24 @@ impl Controller {
             Err(error) => return Given::copied(Err(error)),
         };
         let session_id = params.target.subject.session_id;
+        // A prompt that names a draft is stamped with the privacy generation read here, once,
+        // before the directory lock, the wait for the worker's link and the receipt probe: a
+        // change of privacy mode that lands during one of those waits leaves the prompt carrying
+        // the older generation, which a later state never lists.
+        let stamped = match crate::transfer::prompted_draft(mutation) {
+            Some(prompted) => {
+                let state = self.privacy.state().clone();
+                match tokio::task::spawn_blocking(move || state.now().generation.get()).await {
+                    Ok(generation) => Some((prompted, generation)),
+                    Err(_) => {
+                        return Given::copied(Err(ControllerError::RegistryUnavailable {
+                            detail: "privacy mode's state could not be read".to_owned(),
+                        }));
+                    }
+                }
+            }
+            None => None,
+        };
         match self
             .prompt_the_worker(
                 session_id,
@@ -88,6 +106,7 @@ impl Controller {
                 connection_id,
                 accepted,
                 carried,
+                stamped,
             )
             .await
         {
@@ -112,6 +131,7 @@ impl Controller {
         connection_id: ConnectionId,
         accepted: Option<AcceptedDeadline>,
         carried: crate::authority::AdmittedMutation,
+        stamped: Option<(crate::transfer::PromptedDraft, u64)>,
     ) -> std::result::Result<ParamsValue, Ended> {
         // A worker that did not answer when this daemon started is not gone; it was busy, or it
         // started slowly. A session the registry lists whose worker the directory does not hold is
@@ -166,6 +186,7 @@ impl Controller {
             connection_id,
             accepted,
             carried,
+            stamped,
         )
         .await
         .map_err(Ended::Plain)
@@ -188,6 +209,7 @@ impl Controller {
         connection_id: ConnectionId,
         accepted: Option<AcceptedDeadline>,
         carried: crate::authority::AdmittedMutation,
+        stamped: Option<(crate::transfer::PromptedDraft, u64)>,
     ) -> Result<ParamsValue> {
         let actor = local_actor(actor_id.clone(), connection_id, self.generation);
         // The admission is asked once the link is held, because holding it is where the wait was.
@@ -276,7 +298,7 @@ impl Controller {
         // for another session, or was written for another application than the prompt's, is
         // refused before anything is sent.
         if accepted.is_some()
-            && let Some(prompted) = crate::transfer::prompted_draft(mutation)
+            && let Some((prompted, generation)) = stamped
         {
             let asked = tokio::time::timeout_at(
                 budget,
@@ -308,6 +330,7 @@ impl Controller {
                     actor_id,
                     prompted,
                     session_id,
+                    generation,
                     crate::transfer::TransferAdmission::new(Arc::clone(self), carried),
                 )
                 .await

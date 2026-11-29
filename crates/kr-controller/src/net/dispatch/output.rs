@@ -208,6 +208,11 @@ impl ReadUnder {
         Ok(read_under)
     }
 
+    /// The privacy generation this read was made under.
+    pub(super) fn generation(&self) -> u64 {
+        self.decided.generation.get()
+    }
+
     /// Takes the state the read was made under, held, when it still stands and either privacy mode
     /// was off when the read began or the read is settled for the mode being on. A change of state
     /// waits until the reading is dropped.

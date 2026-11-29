@@ -310,6 +310,7 @@ fn an_attachment_a_prompt_has_sent_to_a_session_stops_counting() {
             session_id,
             support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("records the submission");

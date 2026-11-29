@@ -155,6 +155,11 @@ pub struct TransferModule {
     /// is what refuses it. Compiled only with the `testing` feature.
     #[cfg(feature = "testing")]
     after_the_outer_check: Arc<crate::attention::Pause>,
+    /// Where this host's own tests stop a prompt's record at its first statement, before the record
+    /// reads anything, so that privacy mode can change in between. Compiled only with the
+    /// `testing` feature.
+    #[cfg(feature = "testing")]
+    before_the_record: crate::service::ReadPause,
     /// Where this host's own tests stop a device's create or binding between its first try, which
     /// the bound refused, and its second, and how many second tries have been made. Compiled only
     /// with the `testing` feature.
@@ -580,6 +585,8 @@ impl TransferModule {
             #[cfg(feature = "testing")]
             after_the_outer_check: Arc::new(crate::attention::Pause::default()),
             #[cfg(feature = "testing")]
+            before_the_record: crate::service::ReadPause::default(),
+            #[cfg(feature = "testing")]
             between_the_tries: Arc::new(crate::attention::Pause::default()),
             #[cfg(feature = "testing")]
             second_tries: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -609,6 +616,38 @@ impl TransferModule {
         std::sync::mpsc::SyncSender<()>,
     ) {
         self.after_the_outer_check.arm()
+    }
+
+    /// Arms the pause a prompt's record stops at before it reads anything. Returns the end that says
+    /// it has arrived, and the end that lets it go. The pause fires once.
+    #[cfg(feature = "testing")]
+    pub fn pause_before_the_record(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.before_the_record.arm()
+    }
+
+    /// Tells the transfer service how this daemon started, from the privacy reading the start
+    /// restored, before any route is served.
+    ///
+    /// A reading whose moment the record cannot vouch for, at a generation above nought, is
+    /// restart-bound: what the store of prompt markers already holds is then put behind its
+    /// restart fence, for this start and every later one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControllerError::RegistryUnavailable`] when the transfer service cannot be asked.
+    pub fn note_restart(&self, published: crate::privacy::Published) -> Result<()> {
+        let restart_bound = published.generation.get() > 0
+            && published.since_source == crate::privacy::CutoffSource::Restart;
+        self.service
+            .note_restart(published.generation.get(), restart_bound)
+            .map_err(|error| ControllerError::RegistryUnavailable {
+                detail: error.to_string(),
+            })
     }
 
     /// Arms the pause a device's create or binding stops at between its first try, which the bound
@@ -1035,8 +1074,8 @@ impl TransferModule {
     ///
     /// It runs before the prompt is forwarded to the session's worker, so that nothing the worker
     /// does or fails to do afterwards decides whether a file this host was asked to hand to a
-    /// session is kept. A draft is sent to one session, so a repeat of the prompt has nothing left
-    /// to record. A draft this actor does not hold has no attachments for this host to retain, so
+    /// session is kept. A draft is sent to one session, so a repeat of the prompt adds nothing to the
+    /// journal. A draft this actor does not hold has no attachments for this host to retain, so
     /// naming one is not a failure.
     ///
     /// The record is a write, so it is made under the admission the prompt arrived under, asked
@@ -1055,8 +1094,11 @@ impl TransferModule {
         actor_id: &ActorId,
         prompted: PromptedDraft,
         session_id: SessionId,
+        privacy_generation: u64,
         admission: Arc<TransferAdmission>,
     ) -> Answer<usize> {
+        #[cfg(feature = "testing")]
+        self.before_the_record.wait().await;
         let service = Arc::clone(&self.service);
         let actor = actor_id.clone();
         let admission = kr_transfer::service::Admission::new(admission);
@@ -1071,6 +1113,7 @@ impl TransferModule {
                 session_id,
                 prompted.application_instance_id,
                 prompted.binding_revision,
+                privacy_generation,
                 &admission,
             ) {
                 Err(kr_transfer::TransferError::UnknownDraft { .. }) => Ok(0),

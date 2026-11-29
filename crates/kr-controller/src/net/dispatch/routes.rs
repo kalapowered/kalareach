@@ -799,6 +799,19 @@ impl RemoteConnection {
         // retained results back either: section 9 has the host check current authority before it
         // returns a retained receipt. The revision it is stamped with comes from the same critical
         // section as that check.
+        // A prompt that names a draft is stamped with the privacy generation read here, before any
+        // wait of this dispatch: the registration, a retained lookup, the worker's link. A change
+        // of privacy mode that lands during one of those waits then leaves the prompt carrying the
+        // older generation, which withholds it from the list of a later state and never shows it.
+        let stamped = match crate::transfer::prompted_draft(mutation) {
+            Some(prompted) => Some((
+                prompted,
+                super::output::ReadUnder::now(&self.controller)
+                    .await?
+                    .generation(),
+            )),
+            None => None,
+        };
         let validated = match self.admitted_at().await {
             Ok(validated) => validated,
             Err(error) => return Err(error),
@@ -2003,7 +2016,7 @@ impl RemoteConnection {
             DeviceWrite::Worker => {
                 return self
                     .proxied_mutation(
-                        mutation, accepted, validated, rights, &decided, asked, own_claim,
+                        mutation, accepted, validated, rights, &decided, asked, own_claim, stamped,
                     )
                     .await;
             }

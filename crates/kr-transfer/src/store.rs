@@ -36,6 +36,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use crate::authority::ObjectIdentity;
 use crate::error::{Result, TransferError};
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
+use crate::prompt_markers::PromptMarkers;
 use crate::revisions::{Kept, Revisions};
 
 /// The schema version this build reads, and the one a journal holds nothing of the sessions of
@@ -499,6 +500,7 @@ pub struct EventRow {
 pub struct Store {
     connection: Connection,
     revisions: Revisions,
+    prompt_markers: PromptMarkers,
     environment_id: EnvironmentId,
 }
 
@@ -512,7 +514,8 @@ impl Store {
         let connection = kr_flush::release::open_connection(path.as_ref(), None)
             .map_err(|error| TransferError::store(kr_flush::release::describe(&error)))?;
         let revisions = Revisions::open(&Revisions::beside(path.as_ref()));
-        Self::prepare(connection, revisions, environment_id)
+        let prompt_markers = PromptMarkers::open(&PromptMarkers::beside(path.as_ref()));
+        Self::prepare(connection, revisions, prompt_markers, environment_id)
     }
 
     /// Brings the journal at `path` back from [`COLUMN_VERSION`] to [`SCHEMA_VERSION`], for a
@@ -570,6 +573,7 @@ impl Store {
         Self::prepare(
             Connection::open_in_memory().map_err(TransferError::store)?,
             Revisions::in_memory(),
+            PromptMarkers::in_memory(),
             environment_id,
         )
     }
@@ -577,6 +581,7 @@ impl Store {
     fn prepare(
         connection: Connection,
         revisions: Revisions,
+        prompt_markers: PromptMarkers,
         environment_id: EnvironmentId,
     ) -> Result<Self> {
         connection
@@ -591,6 +596,7 @@ impl Store {
         let store = Self {
             connection,
             revisions,
+            prompt_markers,
             environment_id,
         };
         store.migrate()?;
@@ -1705,7 +1711,8 @@ impl Store {
     /// what the draft carries to the session's agent is held whenever the agent reads it. An
     /// attachment already submitted keeps its submission, and one without a session takes the
     /// session the draft was sent to. Recording the same draft for the same session again changes
-    /// nothing.
+    /// nothing in the journal; what it returns names the files the draft holds then, which is how a
+    /// file bound after the first record gets its marker.
     ///
     /// A draft that targets another session, a draft already sent to another session, and a draft
     /// that holds an attachment belonging to another session are each refused, and the refusal
@@ -1717,7 +1724,10 @@ impl Store {
     /// the one that is open now. A draft that names an application and holds no revision is refused
     /// the same way. A draft that names no application is sent to any.
     ///
-    /// Returns how many attachments the draft holds.
+    /// Returns how many attachments the draft holds, and the transfers of the bindings this
+    /// transaction read that are not failed: the files the prompt carries. A repeat of the record
+    /// returns them again, files an earlier prompt already submitted among them, because the
+    /// markers of the files a prompt carries are written for each record that names them.
     ///
     /// # Errors
     ///
@@ -1733,7 +1743,7 @@ impl Store {
         application_instance_id: ApplicationInstanceId,
         binding_revision: AgentBindingRevision,
         at_ms: TimestampMs,
-    ) -> Result<usize> {
+    ) -> Result<(usize, Vec<Uuid>)> {
         let draft = self
             .draft(draft_id)?
             .ok_or_else(|| TransferError::UnknownDraft {
@@ -1777,27 +1787,38 @@ impl Store {
                     .to_owned(),
             });
         }
-        let held: Vec<(Uuid, Option<Uuid>, bool)> = {
+        // The state of each binding is read with the rest, in the same transaction, so that the
+        // files this prompt carries are the ones the transaction saw and found not failed.
+        let held: Vec<(Uuid, Option<Uuid>, bool, bool)> = {
             let mut statement = transaction
                 .prepare(
                     "SELECT binding.transfer_id, upload.session_id,
-                            upload.submitted_at_ms IS NOT NULL
+                            upload.submitted_at_ms IS NOT NULL,
+                            binding.state <> ?2
                      FROM draft_attachments AS binding
                      JOIN uploads AS upload ON upload.transfer_id = binding.transfer_id
                      WHERE binding.draft_id = ?1",
                 )
                 .map_err(TransferError::store)?;
             let rows = statement
-                .query_map(params![uuid_sql(draft_id.get())], |row| {
-                    Ok((uuid_column(row, 0)?, optional_uuid(row, 1)?, row.get(2)?))
-                })
+                .query_map(
+                    params![uuid_sql(draft_id.get()), InsertionState::Failed.as_str()],
+                    |row| {
+                        Ok((
+                            uuid_column(row, 0)?,
+                            optional_uuid(row, 1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                        ))
+                    },
+                )
                 .map_err(TransferError::store)?;
             rows.collect::<std::result::Result<_, _>>()
                 .map_err(TransferError::store)?
         };
         if held
             .iter()
-            .any(|(_, owner, _)| owner.is_some_and(|owner| owner != session_id.get()))
+            .any(|(_, owner, _, _)| owner.is_some_and(|owner| owner != session_id.get()))
         {
             return Err(TransferError::invalid(
                 "an attachment of this draft belongs to another session, and an attachment is \
@@ -1852,7 +1873,7 @@ impl Store {
                 ],
             )
             .map_err(TransferError::store)?;
-        for (transfer, _, submitted) in &held {
+        for (transfer, _, submitted, _) in &held {
             if *submitted {
                 continue;
             }
@@ -1878,7 +1899,43 @@ impl Store {
             )?;
         }
         transaction.commit().map_err(TransferError::store)?;
-        Ok(held.len())
+        let carried = held
+            .iter()
+            .filter(|(_, _, _, not_failed)| *not_failed)
+            .map(|(transfer, _, _, _)| *transfer)
+            .collect();
+        Ok((held.len(), carried))
+    }
+
+    /// Writes the prompt markers of a prompt this journal recorded, in one transaction of the
+    /// store of prompt markers, which is closed or open on its own. A marker already held for a
+    /// file of the draft is kept as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the store of prompt markers is closed or the write fails; nothing
+    /// is then written, and the prompt the journal recorded stands.
+    pub(crate) fn keep_prompt_markers(
+        &self,
+        draft_id: DraftId,
+        session_id: SessionId,
+        transfers: &[Uuid],
+        carried_at_ms: TimestampMs,
+        privacy_generation: u64,
+    ) -> std::result::Result<(), String> {
+        self.prompt_markers.keep(
+            draft_id.get(),
+            session_id.get(),
+            transfers,
+            carried_at_ms.get(),
+            privacy_generation,
+        )
+    }
+
+    /// Tells the store of prompt markers how this daemon started, which raises the restart fence
+    /// when it must ([`PromptMarkers::note_restart`]).
+    pub(crate) fn note_restart(&mut self, generation: u64, restart_bound: bool) {
+        self.prompt_markers.note_restart(generation, restart_bound);
     }
 
     /// Returns where this journal stands with the sessions an earlier build's worker may have been
@@ -4147,8 +4204,13 @@ mod tests {
                  );",
             )
             .expect("writes a version-one journal");
-        let store = Store::prepare(connection, Revisions::in_memory(), environment())
-            .expect("migrates and opens");
+        let store = Store::prepare(
+            connection,
+            Revisions::in_memory(),
+            PromptMarkers::in_memory(),
+            environment(),
+        )
+        .expect("migrates and opens");
 
         // The version moved, the column is there, and the reader that needs it works. The journal
         // is one an earlier build wrote, so the sessions of earlier builds are still owed their

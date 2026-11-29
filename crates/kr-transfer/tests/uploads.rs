@@ -1310,6 +1310,7 @@ fn a_submitted_attachment_follows_its_sessions_retention() {
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
+                0,
                 &Admission::none(),
             )
             .expect("records the submission");
@@ -1418,6 +1419,7 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
+                0,
                 &Admission::none()
             )
             .expect("records the prompt"),
@@ -1447,6 +1449,7 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
+                0,
                 &Admission::none()
             )
             .expect("records the prompt again"),
@@ -1460,6 +1463,7 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
             other,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect_err("a draft is sent to one session");
@@ -1533,6 +1537,7 @@ fn an_attachment_that_belongs_to_another_session_is_not_taken_by_a_prompt_to_a_s
             other,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect_err("another session's prompt is refused");
@@ -1555,6 +1560,7 @@ fn an_attachment_that_belongs_to_another_session_is_not_taken_by_a_prompt_to_a_s
                 owner,
                 crate::support::an_application(),
                 crate::support::a_binding(),
+                0,
                 &Admission::none()
             )
             .expect("the owner's prompt is recorded"),
@@ -1646,6 +1652,7 @@ fn a_session_retention_that_ends_early_expires_what_was_submitted_to_it() {
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("records the submission");
@@ -3117,6 +3124,7 @@ fn an_attachment_a_noted_session_names_outlasts_a_later_submission_to_another_se
             later,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("records the prompt");

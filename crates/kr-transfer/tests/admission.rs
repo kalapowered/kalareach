@@ -768,6 +768,7 @@ fn the_record_of_a_prompt_the_host_refuses_inside_the_lock_leaves_the_draft_unse
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::new(Arc::clone(&host) as Arc<dyn AdmissionHook>),
         );
         assert_not_admitted(recorded, refuses, &host);
@@ -785,6 +786,7 @@ fn the_record_of_a_prompt_the_host_refuses_inside_the_lock_leaves_the_draft_unse
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::new(Arc::clone(&host) as Arc<dyn AdmissionHook>),
         )
         .expect("under an admission that stands the prompt is recorded");
@@ -812,6 +814,7 @@ fn ending_a_draft_the_host_refuses_inside_the_lock_deletes_nothing_and_says_noth
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
+                0,
                 &Admission::none(),
             )
             .expect("a prompt sends the draft");
@@ -843,6 +846,7 @@ fn ending_a_draft_the_host_refuses_inside_the_lock_deletes_nothing_and_says_noth
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("a prompt sends the draft");

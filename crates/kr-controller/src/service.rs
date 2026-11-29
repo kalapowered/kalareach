@@ -877,6 +877,11 @@ pub struct Controller {
     /// Compiled away in every shipped build.
     #[cfg(feature = "testing")]
     after_the_retained_lookup: ReadPause,
+    /// Where this host's own tests stop a paired device's prompt that names a draft once the
+    /// worker's link is held, before its route is claimed, so that privacy mode can change in
+    /// between. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    after_the_link: ReadPause,
     /// Where this host's own tests stop a paired device's voice read, after the privacy state a
     /// context read is held to has been taken and before the read, so that privacy mode can change
     /// in between. Compiled away in every shipped build.

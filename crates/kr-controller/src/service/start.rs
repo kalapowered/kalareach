@@ -1264,6 +1264,7 @@ impl Controller {
             let state_dir = setup.paths.state_dir().to_path_buf();
             let backup = Arc::clone(&backup);
             let delivery = Arc::clone(&delivery);
+            let transfer = Arc::clone(&transfer);
             tokio::task::spawn_blocking(move || {
                 let descriptions = Arc::new(crate::describe::DescribeModule::open(&state_dir)?);
                 let privacy = crate::privacy::EnvironmentPrivacy::open(
@@ -1272,6 +1273,10 @@ impl Controller {
                     delivery,
                     Arc::clone(&descriptions),
                 )?;
+                // The transfer service learns how this daemon started before any route is
+                // served: a restart-bound reading puts what the store of prompt markers holds
+                // behind its restart fence, so a boot that serves no read still leaves it raised.
+                transfer.note_restart(privacy.state().now())?;
                 // Whatever this reports is carried by the tick from here on.
                 let _ = privacy.resume(kr_ipc::now_ms());
                 Ok::<_, ControllerError>((Arc::new(privacy), descriptions))
@@ -1397,6 +1402,8 @@ impl Controller {
             after_a_feed_request_was_carried_out: ReadPause::default(),
             #[cfg(feature = "testing")]
             after_the_retained_lookup: ReadPause::default(),
+            #[cfg(feature = "testing")]
+            after_the_link: ReadPause::default(),
             #[cfg(feature = "testing")]
             after_the_voice_state_was_taken: ReadPause::default(),
             #[cfg(feature = "testing")]

@@ -211,6 +211,7 @@ fn a_worker_reads_the_facts_of_a_draft_and_never_its_text_or_the_names_of_its_fi
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("sends the draft by a prompt");
@@ -764,6 +765,7 @@ fn a_draft_with_an_offer_in_flight_is_neither_sent_nor_rebound() {
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect_err("a draft with an offer in flight");
@@ -799,6 +801,7 @@ fn a_draft_with_an_offer_in_flight_is_neither_sent_nor_rebound() {
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("the draft is sent once the offer is reported");
@@ -1135,6 +1138,7 @@ fn a_claim_is_refused_for_a_draft_that_is_not_the_workers_and_for_a_file_that_is
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("a prompt sends the draft to the session");
@@ -1310,6 +1314,7 @@ fn a_draft_only_sent_to_a_session_that_ends_has_its_offer_failed_and_stays_open(
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("a prompt sends the draft to the session");

@@ -495,6 +495,7 @@ impl RemoteConnection {
         decided: &Asked,
         asked: &mut Option<Asked>,
         own_claim: &OwnClaim,
+        stamped: Option<(crate::transfer::PromptedDraft, u64)>,
     ) -> std::result::Result<ControlFrame, ProtocolError> {
         let acting = &decided.acting;
         let Some(session_id) = mutation.target.session_id.as_ref().copied() else {
@@ -528,6 +529,7 @@ impl RemoteConnection {
                 asked,
                 own_claim,
                 session_id,
+                stamped,
             )
             .await;
         // A client holds the typing that follows a launch until the launch's handling ends. A
@@ -577,6 +579,7 @@ impl RemoteConnection {
         asked: &mut Option<Asked>,
         own_claim: &OwnClaim,
         session_id: SessionId,
+        stamped: Option<(crate::transfer::PromptedDraft, u64)>,
     ) -> std::result::Result<ControlFrame, ProtocolError> {
         let proxy = match self.proxy_for(session_id, acting).await {
             Ok(proxy) => proxy,
@@ -594,6 +597,8 @@ impl RemoteConnection {
             }
             Err(error) => return Err(error.to_protocol_error()),
         };
+        #[cfg(feature = "testing")]
+        self.controller.after_the_link.wait().await;
         // Whether the worker serves the lane is known once its link is, and what is refused for a
         // worker without it is refused before the route is claimed.
         let serves_lane = self.inputs.serves_lane(&proxy);
@@ -635,13 +640,13 @@ impl RemoteConnection {
         // A draft written for another application than the prompt's is refused the same way, as a
         // conflict: the person prepared it for a conversation that is not the one named.
         // What the draft gets after this is the session's too, so the session's agent finds
-        // nothing in it that is not held, whenever it reads it, and a repeat of the prompt has
-        // nothing left to record. A prompt the worker refuses was still sent to that session, and
+        // nothing in it that is not held, whenever it reads it, and a repeat of the prompt adds
+        // nothing to the journal. A prompt the worker refuses was still sent to that session, and
         // its attachments stay with it. If the record cannot be made the prompt is not sent.
         // The record is made under the admission this prompt arrived under, asked again where the
         // transfer service writes: a deadline that passed or a registration that was withdrawn
         // while the prompt waited for its worker's link records nothing and sends nothing.
-        if let Some(prompted) = crate::transfer::prompted_draft(mutation)
+        if let Some((prompted, generation)) = stamped
             && let Err(error) = self
                 .controller
                 .transfer
@@ -649,6 +654,7 @@ impl RemoteConnection {
                     &self.device.principal(),
                     prompted,
                     session_id,
+                    generation,
                     crate::transfer::TransferAdmission::new(
                         Arc::clone(&self.controller),
                         crate::authority::AdmittedMutation {

@@ -183,6 +183,7 @@ fn transfer_insertion_and_submission_are_three_separate_actions() {
                 created.session_id.0.expect("a session"),
                 crate::support::an_application(),
                 crate::support::a_binding(),
+                0,
                 &Admission::none()
             )
             .expect("records the submission"),
@@ -990,6 +991,7 @@ fn ending_a_session_fails_only_the_insertions_its_agent_never_confirmed() {
             session,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect_err("a prompt for an ended session");
@@ -1368,6 +1370,7 @@ fn ending_a_session_fails_an_insertion_by_its_draft_when_its_upload_names_no_ses
             sent_session,
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("sends the draft to the session");
@@ -1587,6 +1590,7 @@ fn a_draft_for_another_application_is_a_conflict_and_a_wrong_session_keeps_its_o
             session,
             application,
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
     };
@@ -1645,6 +1649,7 @@ fn kr_req_12_06_a_draft_keeps_the_binding_revision_it_was_written_under() {
             session,
             support::an_application(),
             AgentBindingRevision::new(revision),
+            0,
             &Admission::none(),
         )
     };
@@ -1952,6 +1957,7 @@ fn kr_req_12_06_a_journal_of_an_earlier_build_with_a_session_still_active_refuse
             earlier_session,
             support::an_application(),
             AgentBindingRevision::new(1),
+            0,
             &Admission::none(),
         )
         .expect_err("a draft with no revision is not sent");
@@ -2117,6 +2123,7 @@ fn a_draft_a_prompt_has_sent_stops_counting_against_the_bound() {
                 session,
                 crate::support::an_application(),
                 crate::support::a_binding(),
+                0,
                 &Admission::none(),
             )
             .expect("the prompt sends the draft"),
@@ -2212,6 +2219,7 @@ fn a_repeat_of_the_create_that_took_the_last_place_is_answered_from_its_record()
             SessionId::new(Uuid::from_bytes([7; 16])),
             crate::support::an_application(),
             crate::support::a_binding(),
+            0,
             &Admission::none(),
         )
         .expect("the prompt sends the draft");
@@ -2436,6 +2444,7 @@ fn a_draft_in_use_is_refused_and_nothing_is_deleted() {
                         session,
                         support::an_application(),
                         crate::support::a_binding(),
+                        0,
                         &Admission::none(),
                     )
                     .expect("the prompt sends the draft");

@@ -2843,7 +2843,9 @@ impl TransferService {
     /// nothing that happens to the prompt afterwards can leave a file this host was asked to hand
     /// to a session on the seven-day window. A draft is sent to one session ([`Store::record_prompt`]),
     /// and an attachment bound to it afterwards is the session's too, so recording the draft again
-    /// is safe and has nothing left to add. Returns how many attachments the draft holds.
+    /// is safe and adds nothing to the journal; it writes the markers of the files the draft holds
+    /// then, and a file that has none gets its first marker from the next record that names it.
+    /// Returns how many attachments the draft holds.
     ///
     /// # Errors
     ///
@@ -2860,6 +2862,7 @@ impl TransferService {
         session_id: SessionId,
         application_instance_id: ApplicationInstanceId,
         binding_revision: AgentBindingRevision,
+        privacy_generation: u64,
         admission: &Admission,
     ) -> Result<usize> {
         let now = self.clock.now_ms();
@@ -2870,7 +2873,7 @@ impl TransferService {
         // both wait, so a deadline that passed or a registration that was withdrawn while the
         // prompt was queued is refused here and records nothing.
         admission.ask()?;
-        admission.commit(|| {
+        let (attachments, carried) = admission.commit(|| {
             store.record_prompt(
                 draft_id,
                 session_id,
@@ -2878,7 +2881,31 @@ impl TransferService {
                 binding_revision,
                 now,
             )
-        })
+        })?;
+        // The markers are written after the journal's commit and outside the admission's hold,
+        // under the lock this call took, so no other writer comes between the two: a marker
+        // exists only for a binding that the journal's transaction read and found not failed. A
+        // marker that cannot be written, a closed store, or a stop between the two commits does
+        // not fail the prompt, which the journal's record decides; the failure is not reported.
+        let _ = store.keep_prompt_markers(draft_id, session_id, &carried, now, privacy_generation);
+        Ok(attachments)
+    }
+
+    /// Tells the store of prompt markers how this daemon started, before anything is served.
+    ///
+    /// `restart_bound` is set when the privacy record could not vouch for the moment privacy mode
+    /// last took effect and its generation is above nought. The store then puts every marker it
+    /// held at its open behind its restart fence, for this start and every later one. It does the
+    /// same when `generation` is below the highest generation among the markers above the fence,
+    /// which a record that was lost or put back shows. A fence that cannot be raised closes the
+    /// store of prompt markers for this boot: prompts are still recorded and no marker is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the journal's lock is poisoned.
+    pub fn note_restart(&self, generation: u64, restart_bound: bool) -> Result<()> {
+        self.locked()?.note_restart(generation, restart_bound);
+        Ok(())
     }
 
     /// Returns where the journal stands with the sessions whose agents may be sent a prompt that
