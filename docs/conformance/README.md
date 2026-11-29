@@ -811,7 +811,9 @@ nothing on this platform (its `[[group_absent]]` entry) or, when there is none, 
 
 A lane that a step reads names that step in its `step` key, the `id` of a step that reads a lane,
 and the report reads the lane's tests from the results of that step and no other: the two Xcode
-lanes read the results of their own runs, whichever ran first. A comment in a Kotlin or Swift file
+lanes read the results of their own runs, whichever ran first. The plan is refused at load when a
+lane names a step that the plan does not hold or that does not read a lane, and when a step that
+reads a lane is named by no lane. A comment in a Kotlin or Swift file
 of the first three lanes keys what it stands next to. A comment
 directly above a test, with nothing but comments between them, or inside its body, keys that test
 alone: a Kotlin function annotated `@Test` (a quoted name is the text between its backticks), or a
