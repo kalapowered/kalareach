@@ -314,16 +314,16 @@ booted() { [ "$(dev shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')"
 wait_for "the device to finish starting" booted
 say "device: $serial, API $(dev shell getprop ro.build.version.sdk | tr -d '\r'), $(dev shell getprop ro.product.cpu.abilist | tr -d '\r')"
 
-# Whether the device is quiet, decided from one look at it: its date and clock (`date '+%m-%d %T'`),
-# then /proc/meminfo, then its log (`logcat -d -b all`), then the word `oldest` and the oldest line of
-# the main buffer (read last, so that it is never older than the log's own first line: the low-memory
+# Whether the device is quiet, decided from one look at it: its clock (`date +%s`), then
+# /proc/meminfo, then its log (`logcat -v epoch -d -b all`), then the word `oldest` and the oldest line
+# of the main buffer (read last, so that it is never older than the log's own first line: the low-memory
 # killer writes its kills to the main buffer, and the oldest line of `-b all` would be the oldest of
 # the slowest buffer). The arguments are the span in seconds, the floor of MemAvailable in MiB, the
 # newest kill an earlier look found (`<moment> <process> <MiB>`, or `-`), and what the looks have
 # covered so far (`<the moment of the last full look> <the moment from which the log has been observed
-# without a gap>`, or `-`). A moment is a number of seconds from the start of a leap year: a line of
-# the log and the device's clock give a month, a day and a time and no year, and a time half a year
-# ahead of the clock is read as the end of the year before. The device's own clock is used for the
+# without a gap>`, or `-`). A moment is a number of seconds since 1970: the device's clock and the
+# stamp of each line of its log (`-v epoch`) are read as they are, so an age is a plain difference and
+# no calendar, year, time zone or change of clock bends it. The device's own clock is used for the
 # age of a line, since the log is stamped by it. A kill that an earlier look found is kept and counts
 # for the span after the log no longer holds it. The log of one look says nothing of the time before its
 # oldest line: it covers the time since the last full look only when its oldest line is not younger
@@ -331,48 +331,41 @@ say "device: $serial, API $(dev shell getprop ro.build.version.sdk | tr -d '\r')
 # the log in between cannot have been seen. The first look has nothing before it. The first line
 # printed says how the device was found, the second is the newest kill known and the third is what
 # has been covered, both to be given to the next look (a look that gave no clock or no figures
-# leaves them as they were). The status is 0 for a quiet device, 1 when a kill is younger than the
+# leaves them as they were), and the fourth is the oldest line of the main buffer as the device
+# printed it, or `-`. The status is 0 for a quiet device, 1 when a kill is younger than the
 # span or the log has been observed for less than the span, and 2 when memory is short or the device
 # gave no clock or no memory figures.
 IFS= read -r -d '' quiet_program << 'PYTHON' || true
-import datetime
 import re
 import sys
+import time
 
 span, floor, seen, watched = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3].split(), sys.argv[4].split()
 watched = watched if len(watched) == 2 else []
 lines = sys.stdin.read().splitlines()
 
 
-YEAR = 366 * 86400
-
-
-def moment(month, day, hours, minutes, seconds):
-    try:
-        days = datetime.date(2024, int(month), int(day)).toordinal() - datetime.date(2024, 1, 1).toordinal()
-    except ValueError:
-        return None
-    return days * 86400 + int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+def moment(seconds):
+    # Seconds since 1970, as the clock and a stamp of the log give them.
+    return float(seconds)
 
 
 def age(now, then):
-    # The seconds from `then` to `now`; a `then` half a year ahead is the end of the year before.
-    difference = now - then
-    return difference + YEAR if difference < -YEAR / 2 else difference
+    return now - then
 
 
 def stamp(line):
-    found = re.match(r"(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d\.\d+) ", line)
-    return moment(*found.groups()) if found else None
+    found = re.match(r"\s*(\d+\.\d+)\s", line)
+    return moment(found.group(1)) if found else None
 
 
-def text(moment_of_the_year):
-    seconds = int(moment_of_the_year) % 86400
-    return "%02d:%02d:%02d" % (seconds // 3600, seconds // 60 % 60, seconds % 60)
+def text(seconds):
+    return time.strftime("%H:%M:%S", time.gmtime(seconds)) + " UTC"
 
 
-clock = re.fullmatch(r"(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)", lines[0].strip()) if lines else None
-now = moment(*clock.groups()) if clock else None
+clock = re.fullmatch(r"\d+", lines[0].strip()) if lines else None
+now = moment(clock.group()) if clock else None
+shown = None
 newest = (float(seen[0]), seen[1], int(seen[2])) if len(seen) == 3 else None
 
 
@@ -385,6 +378,7 @@ def unchanged(note):
     print(note)
     print(remembered())
     print(" ".join(watched) if watched else "-")
+    print(shown or "-")
 
 
 if now is None:
@@ -400,6 +394,8 @@ for line in lines[1:]:
         # The oldest line of the main buffer, the one the low-memory killer writes to.
         if oldest is None:
             oldest = stamp(line)
+        if shown is None and not line.startswith("---------"):
+            shown = line.rstrip()
         continue
     memory = re.match(r"(MemTotal|MemAvailable):\s+(\d+) kB", line)
     if memory:
@@ -407,7 +403,7 @@ for line in lines[1:]:
             total = int(memory.group(2)) // 1024
         else:
             available = int(memory.group(2)) // 1024
-    kill = re.match(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d+ .*lowmemorykiller: Kill '([^']*)' \(\d+\).* to free (\d+)kB rss", line)
+    kill = re.match(r"\s*\d+\.\d+\s.*lowmemorykiller: Kill '([^']*)' \(\d+\).* to free (\d+)kB rss", line)
     if kill:
         when = stamp(line)
         if newest is None or age(now, when) < age(now, newest[0]):
@@ -431,42 +427,52 @@ if newest and age(now, newest[0]) < span:
     print("the last low-memory kill was %d s ago (%s, %d MiB), and the device needs %d s without one; %s" % (since, newest[1], newest[2], span, figures))
     print(remembered())
     print(state)
+    print(shown or "-")
     sys.exit(1)
 if age(now, covered) < span:
     print("the log of the device has been observed for %d s (from %s), and the device needs %d s of it without a low-memory kill; %s" % (observed, text(covered), span, figures))
     print(remembered())
     print(state)
+    print(shown or "-")
     sys.exit(1)
 if available < floor:
     print("MemAvailable %d MiB of %d MiB is below the floor of %d MiB" % (available, total, floor))
     print(remembered())
     print(state)
+    print(shown or "-")
     sys.exit(2)
 last = "the last one %d s ago: %s, %d MiB" % (since, newest[1], newest[2]) if newest else "none in the log"
 print("no low-memory kill in the last %d s (%s), %s; the log has been observed for %d s" % (span, last, figures, observed))
 print(remembered())
 print(state)
+print(shown or "-")
 PYTHON
 
 quiet_note=""
 quiet_newest_kill="-"
 quiet_covered="-"
 quiet_looks=0
+quiet_shown=0
 # One look at the device, which says what it found when it is not quiet, on the first look and on
 # every tenth after it. A call of adb that failed or was cut by its bound is not a look: its output
 # is dropped whole, and it neither becomes the note nor moves what the looks have covered. The
 # commands of the look are joined by `&&`, so that one that fails ends the call with its status: the
 # read of the oldest line cannot hide a read of the whole log that failed.
 device_is_quiet() {
-    local raw answer status note newest covered
+    local raw answer status note newest covered shown
     quiet_looks=$((quiet_looks + 1))
-    if raw="$(dev shell "date '+%m-%d %T' && cat /proc/meminfo && logcat -d -b all && echo oldest && logcat -d -b main -m 1" 2> /dev/null)"; then
+    if raw="$(dev shell "date +%s && cat /proc/meminfo && logcat -v epoch -d -b all && echo oldest && logcat -v epoch -d -b main -m 1" 2> /dev/null)"; then
         answer="$(printf '%s\n' "$raw" | tr -d '\r' | python3 -I -c "$quiet_program" "$quiet_span" "$quiet_floor_mib" "$quiet_newest_kill" "$quiet_covered")"
         status=$?
-        { IFS= read -r note; IFS= read -r newest; IFS= read -r covered; } <<< "$answer"
+        { IFS= read -r note; IFS= read -r newest; IFS= read -r covered; IFS= read -r shown; } <<< "$answer"
         quiet_note="${note:-the device gave no answer}"
         [ -z "$newest" ] || quiet_newest_kill="$newest"
         [ -z "$covered" ] || quiet_covered="$covered"
+        # The first line of the log, as the device prints it, shows the format that the program reads.
+        if [ "$quiet_shown" -eq 0 ] && [ -n "$shown" ] && [ "$shown" != - ]; then
+            quiet_shown=1
+            say "the log of the device begins: $shown"
+        fi
     else
         status=1
         [ -n "$quiet_note" ] || quiet_note="the device gave no answer"
