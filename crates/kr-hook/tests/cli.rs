@@ -22,6 +22,7 @@ fn kr_req_11_42_anything_but_a_registered_invocation_is_a_usage_error() {
         &["claude-code", "hook", "--session", "4d1c0a57"][..],
         &["claude-code", "channel", "extra"][..],
         &["claude-code", "hook", "--close-after-hello"][..],
+        &["relay"][..],
         &["relay", "extra"][..],
         &["--help-me"][..],
         &["gemini-cli"][..],
@@ -83,7 +84,7 @@ fn kr_req_11_42_anything_but_a_registered_invocation_is_a_usage_error() {
 /// KR-REQ-11.44: the forwarder accepts exactly what the host says it serves: for each word and each
 /// surface, the program's own parse gives a hook or Claude Code's command exactly when the host's
 /// `forwarder_serves` is true. It holds the forwarder's word rule and the host's equal, over the
-/// words that are options, the forwarder's own subcommands and words of the wrong kind.
+/// words that are options, the words both keep from applications and words of the wrong kind.
 #[test]
 fn kr_req_11_44_the_forwarder_accepts_exactly_what_the_host_says_it_serves() {
     use kr_worker::broker::bridge::{BridgeSurface, forwarder_serves};
@@ -171,16 +172,6 @@ fn kr_req_12_18_a_hook_whose_input_never_closes_still_answers_in_time() {
         std::time::Duration::from_secs(1),
         "the one-second SessionEnd timeout",
     );
-}
-
-/// KR-REQ-11.42: the relay needs a registration, and says so rather than guessing at a socket.
-#[test]
-fn the_relay_without_a_registration_fails_and_says_why() {
-    let placed = Placed::new();
-    let ran = run_with_input(placed.command(&["relay"]), b"");
-    assert_eq!(ran.code, Some(i32::from(kr_hook::cli::EXIT_FAILURE)));
-    assert!(ran.stderr.contains("KR_REGISTRATION"), "{}", ran.stderr);
-    assert!(ran.stdout.is_empty());
 }
 
 /// The MCP handshake Claude Code opens a channel server with.

@@ -79,16 +79,6 @@ pub enum Command {
         #[arg(last = true, required = true, num_args = 2.., value_name = "INVOCATION")]
         invocation: Vec<std::ffi::OsString>,
     },
-    /// Carries bytes between this process's standard streams and the endpoint of the launch that
-    /// started it, after saying who it is.
-    Relay {
-        /// Says who this is, closes the connection and stays alive.
-        ///
-        /// It exists for the host's own endpoint tests, which need a process that was admitted and
-        /// then went quiet, and it is not part of any registration.
-        #[arg(long, hide = true)]
-        close_after_hello: bool,
-    },
 }
 
 /// The two registrations Claude Code's bridge installs.
@@ -114,12 +104,21 @@ pub fn is_application_word(word: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Words that have the form of an application word and are none: `launch` is this forwarder's
+/// launcher command, and `relay` is kept for no application, so an invocation that names it ends in
+/// the usage error and no hook runs for it.
+const RESERVED_WORDS: [&str; 2] = ["launch", "relay"];
+
 /// The application word of an invocation clap did not name, when it is exactly `<application> hook`
-/// and the application is an application word; `None` for anything else.
+/// and the application is an application word that is not reserved; `None` for anything else.
 #[must_use]
 pub fn hooked_application(words: &[String]) -> Option<&str> {
     match words {
-        [application, surface] if surface == "hook" && is_application_word(application) => {
+        [application, surface]
+            if surface == "hook"
+                && is_application_word(application)
+                && !RESERVED_WORDS.contains(&application.as_str()) =>
+        {
             Some(application)
         }
         _ => None,
@@ -203,12 +202,6 @@ mod tests {
             Command::Hook(vec!["qoder-cli".to_owned(), "hook".to_owned()])
         );
         assert_eq!(
-            parse(&["relay"]).expect("the relay"),
-            Command::Relay {
-                close_after_hello: false
-            }
-        );
-        assert_eq!(
             parse(&[
                 "launch",
                 "--",
@@ -271,6 +264,8 @@ mod tests {
             &["qoder-cli", "channel"][..],
             &["qoder-cli", "Hook"][..],
             &["qoder-cli", "hook", "--close-after-hello"][..],
+            &["relay"][..],
+            &["relay", "hook"][..],
             &["relay", "extra"][..],
             &["--session=abc", "claude-code", "hook"][..],
             &["launch"][..],

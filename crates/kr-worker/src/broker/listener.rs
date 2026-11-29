@@ -10,8 +10,9 @@
 //!   carry.
 //! * **A browser cannot use it.** [`reject_browser_origin`] refuses a connection that arrives with
 //!   any of the headers a browser adds. A page that guesses the address still cannot speak to it.
-//! * **An unauthenticated request is refused.** [`Registration::authenticate`] wants the private
-//!   exchange *and* the launch binding. Section 11 is explicit that an environment-variable
+//! * **An unauthenticated request is refused.** [`Registration::authenticate_bridge`] wants the
+//!   owner, the process the kernel names and the installed bridge, and the host's record of the
+//!   launch wants the private exchange. Section 11 is explicit that an environment-variable
 //!   session identifier alone is not authentication, so one is accepted as a hint and ignored as
 //!   authority.
 //! * **Credentials stay out of what people see.** The address a diagnostic prints carries none,
@@ -24,7 +25,6 @@ use kr_protocol::ids::{ApplicationInstanceId, LaunchProfileId};
 
 use crate::broker::endpoint::PeerIdentity;
 use crate::broker::error::{BrokerError, Result};
-use crate::broker::process::ManagedProcess;
 
 /// The headers a browser adds, any one of which disqualifies a connection.
 ///
@@ -286,56 +286,6 @@ impl Registration {
         self
     }
 
-    /// Authenticates a connection against the launch's record: the owner, the process and the
-    /// private exchange.
-    ///
-    /// Three things are checked and all three must hold: the connection came from this user, the
-    /// process is the one this host launched, and the credential is the one this host generated
-    /// for that launch. An environment session identifier is not one of the three.
-    ///
-    /// The first two come from [`PeerIdentity`], which only a bound endpoint produces, and the
-    /// kernel names the process on every platform. That is the difference between deciding and
-    /// knowing: a bridge that names somebody else's process is refused because the kernel named
-    /// its own, not because it was asked to be honest.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BrokerError::PermissionDenied`] naming which of the three failed.
-    pub fn authenticate(
-        &self,
-        hello: &BridgeHello,
-        peer: &PeerIdentity,
-        process: &ManagedProcess,
-    ) -> Result<()> {
-        if !peer.is_owner() {
-            return Err(BrokerError::denied(
-                "this connection is not the operating-system user who owns the session",
-            ));
-        }
-        // The kernel's reading of the connecting process, which is what is compared with the
-        // launch; the process the hello presents has to be the same one.
-        let connecting = peer.process();
-        if !connecting.matches(&hello.process) {
-            return Err(BrokerError::denied(format!(
-                "this connection says it is process {} and the operating system says it is \
-                 process {}",
-                hello.process.pid, connecting.pid
-            )));
-        }
-        if !connecting.matches(&self.expected_process) {
-            return Err(BrokerError::denied(format!(
-                "this connection is process {} and the launch was process {}",
-                connecting.pid, self.expected_process.pid
-            )));
-        }
-        if !process.authenticates(hello.credential.expose(), connecting) {
-            return Err(BrokerError::denied(
-                "this connection did not present the private exchange of the launch it claims",
-            ));
-        }
-        Ok(())
-    }
-
     /// Authenticates a native bridge the launched application started, and validates it against
     /// the installation, before anything it sends is read.
     ///
@@ -451,9 +401,9 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::process::{BrokerTransport, CREDENTIAL_BYTES, Credential, TransportHandle};
+    use crate::broker::process::Credential;
     use kr_protocol::identity::ProcessStartSource;
-    use kr_protocol::scalars::{Digest256, TimestampMs, Uuid};
+    use kr_protocol::scalars::Uuid;
 
     fn instance() -> ApplicationInstanceId {
         ApplicationInstanceId::new(Uuid::from_bytes([2; 16]))
@@ -461,21 +411,6 @@ mod tests {
 
     fn process(pid: u64, start: u64) -> ProcessStartIdentity {
         ProcessStartIdentity::new(pid, ProcessStartSource::MacosProcBsdInfo, start)
-    }
-
-    fn managed(identity: ProcessStartIdentity) -> ManagedProcess {
-        ManagedProcess::new(
-            instance(),
-            identity.clone(),
-            TransportHandle {
-                transport: BrokerTransport::PrivateSocket,
-                application_instance_id: instance(),
-                executable_digest: Digest256::from_bytes([3; 32]),
-                process: identity,
-            },
-            Credential::from_bytes([9; CREDENTIAL_BYTES]),
-            TimestampMs::new(1),
-        )
     }
 
     /// The address a launch publishes on this platform: a private socket on Unix and a named pipe
@@ -488,12 +423,6 @@ mod tests {
         }
     }
 
-    /// The peer the endpoint reports for a connection from `process`, built here so the unit tests
-    /// can state it. The endpoint that actually reads one is the integration suite's.
-    fn endpoint_peer(process: ProcessStartIdentity) -> PeerIdentity {
-        PeerIdentity::from_kernel(process, true)
-    }
-
     fn registration() -> Registration {
         Registration::new(
             launch_address(),
@@ -502,14 +431,6 @@ mod tests {
             process(41, 900),
             std::path::PathBuf::from("/run/kr/a/credential"),
         )
-    }
-
-    fn hello() -> BridgeHello {
-        BridgeHello {
-            credential: kr_crypto::secret::SecretVec::new(vec![9; CREDENTIAL_BYTES]),
-            process: process(41, 900),
-            environment_session_id: Some("KR_SESSION=abc".to_owned()),
-        }
     }
 
     #[test]
@@ -523,82 +444,6 @@ mod tests {
         }
         // The check is case-insensitive, because a header name is.
         assert!(reject_browser_origin([("Origin", "https://example.test")]).is_err());
-    }
-
-    #[test]
-    fn an_environment_session_identifier_authenticates_nothing() {
-        let registration = registration();
-        let managed = managed(process(41, 900));
-        registration
-            .authenticate(&hello(), &endpoint_peer(process(41, 900)), &managed)
-            .expect("the launch binding and the private exchange are both there");
-
-        // The session identifier, and nothing else.
-        let bare = BridgeHello {
-            credential: kr_crypto::secret::SecretVec::new(Vec::new()),
-            process: process(41, 900),
-            environment_session_id: None,
-        };
-        assert!(
-            registration
-                .authenticate(&bare, &endpoint_peer(process(41, 900)), &managed)
-                .is_err(),
-            "an environment-variable session identifier is not authentication"
-        );
-
-        // The secret from the wrong process.
-        let elsewhere = BridgeHello {
-            credential: kr_crypto::secret::SecretVec::new(vec![9; CREDENTIAL_BYTES]),
-            process: process(42, 900),
-            environment_session_id: None,
-        };
-        assert!(
-            registration
-                .authenticate(&elsewhere, &endpoint_peer(process(42, 900)), &managed)
-                .is_err()
-        );
-
-        // The right process from the wrong user.
-        assert!(
-            registration
-                .authenticate(
-                    &hello(),
-                    &PeerIdentity::from_kernel(process(41, 900), false),
-                    &managed
-                )
-                .is_err()
-        );
-
-        // A hello that presents another process than the one the kernel named, though the process
-        // the kernel named is the launch: the connection is somebody speaking for a process it is
-        // not.
-        let speaking_for_another = BridgeHello {
-            credential: kr_crypto::secret::SecretVec::new(vec![9; CREDENTIAL_BYTES]),
-            process: process(42, 900),
-            environment_session_id: None,
-        };
-        assert!(
-            registration
-                .authenticate(
-                    &speaking_for_another,
-                    &endpoint_peer(process(41, 900)),
-                    &managed
-                )
-                .is_err(),
-            "the process the hello presents is the one the kernel named"
-        );
-
-        // A recycled process identifier.
-        let recycled = BridgeHello {
-            credential: kr_crypto::secret::SecretVec::new(vec![9; CREDENTIAL_BYTES]),
-            process: process(41, 901),
-            environment_session_id: None,
-        };
-        assert!(
-            registration
-                .authenticate(&recycled, &endpoint_peer(process(41, 901)), &managed)
-                .is_err()
-        );
     }
 
     /// A registration of a launch whose package declares hook events names the file the launch
@@ -836,7 +681,10 @@ mod tests {
             std::path::PathBuf::from("/run/kr/a/credential"),
         );
         let presenting = |process: ProcessStartIdentity| BridgeHello {
-            credential: kr_crypto::secret::SecretVec::new(vec![9; CREDENTIAL_BYTES]),
+            credential: kr_crypto::secret::SecretVec::new(vec![
+                9;
+                crate::broker::process::CREDENTIAL_BYTES
+            ]),
             process,
             environment_session_id: Some("KR_SESSION=abc".to_owned()),
         };

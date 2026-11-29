@@ -30,7 +30,7 @@ This is both a Cargo and a pnpm workspace.
 | `crates/kr-worker` | The session worker: pseudo-terminal, canonical grid, lifecycle, attachments, input lease and receipt journal |
 | `crates/kr-controller` | The control daemon: registry, create admission, worker supervision, the local service and the network |
 | `crates/kr-cli` | The `kr` command line and its terminal restoration guard |
-| `crates/kr-hook` | The forwarder: the native bridge an application starts beside its unchanged terminal, and the relay a launched agent reaches its worker through |
+| `crates/kr-hook` | The forwarder: the native bridge an application starts beside its unchanged terminal |
 | `crates/kr-crypto` | Cryptography: a narrow libsodium wrapper, purpose-separated device keys, encrypted objects and secret storage |
 | `crates/kr-pairing` | Pairing: the short-code SPAKE2 and direct QR state machines, their budgets and their transcripts |
 | `crates/kr-transport` | Transport: iroh endpoints, the connection handshake, stream kinds, actor envelopes, action windows and dispatch leases |

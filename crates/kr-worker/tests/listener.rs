@@ -2,13 +2,8 @@
 
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 use kr_protocol::ids::{ApplicationInstanceId, LaunchProfileId};
-use kr_protocol::scalars::{Digest256, TimestampMs, Uuid};
-use kr_worker::broker::{
-    BoundEndpoint, BridgeHello, BrokerTransport, Credential, ListenerAddress, ManagedProcess,
-    PeerIdentity, Registration, TransportHandle, listener::BROWSER_HEADERS,
-};
-
-mod common;
+use kr_protocol::scalars::Uuid;
+use kr_worker::broker::{BridgeHello, ListenerAddress, Registration, listener::BROWSER_HEADERS};
 
 const CREDENTIAL: [u8; 32] = [9; 32];
 
@@ -20,51 +15,14 @@ fn process(pid: u64, start: u64) -> ProcessStartIdentity {
     ProcessStartIdentity::new(pid, ProcessStartSource::MacosProcBsdInfo, start)
 }
 
-fn managed(identity: ProcessStartIdentity) -> ManagedProcess {
-    ManagedProcess::new(
-        instance(),
-        identity.clone(),
-        TransportHandle {
-            transport: BrokerTransport::PrivateSocket,
-            application_instance_id: instance(),
-            executable_digest: Digest256::from_bytes([3; 32]),
-            process: identity,
-        },
-        Credential::from_bytes(CREDENTIAL),
-        TimestampMs::new(1),
-    )
-}
-
 fn registration(address: ListenerAddress) -> Registration {
-    registration_for(address, process(41, 900))
-}
-
-fn registration_for(address: ListenerAddress, expected: ProcessStartIdentity) -> Registration {
     Registration::new(
         address,
         LaunchProfileId::new("lp-1").expect("valid"),
         instance(),
-        expected,
+        process(41, 900),
         std::path::PathBuf::from("/run/kr/a/credential"),
     )
-}
-
-/// A private runtime directory, made owner-only the way the host makes one.
-fn private_directory() -> std::path::PathBuf {
-    let name: String = kr_ipc::new_uuid()
-        .to_string()
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .take(8)
-        .collect();
-    let directory = std::env::temp_dir().join(format!("kr-l-{name}"));
-    kr_ipc::paths::create_private_directory(&directory).expect("a private directory is made");
-    directory
-}
-
-/// The identity this test process actually has, which is what the kernel will report.
-fn this_process() -> ProcessStartIdentity {
-    kr_ipc::identity::current_process_start_identity().expect("this process is identifiable")
 }
 
 fn hello() -> BridgeHello {
@@ -75,8 +33,8 @@ fn hello() -> BridgeHello {
     }
 }
 
-/// KR-REQ-12.14: the listener is private, refuses a browser and an unauthenticated request, is
-/// never an address a relay could carry, and keeps credentials out of what anybody reads.
+/// KR-REQ-12.14: the listener is private, refuses a browser, is never an address a relay could
+/// carry, and keeps credentials out of what anybody reads.
 #[test]
 fn kr_req_12_14_the_address_is_private_browsers_are_refused_and_nothing_printed_carries_a_credential()
  {
@@ -116,25 +74,8 @@ fn kr_req_12_14_the_address_is_private_browsers_are_refused_and_nothing_printed_
     kr_worker::broker::reject_browser_origin([("content-type", "application/json")])
         .expect("a native client's own headers are fine");
 
-    // An unauthenticated request is refused.
+    // What a failure logs carries no credential.
     let registration = registration(address.clone());
-    let managed = managed(process(41, 900));
-    let unauthenticated = BridgeHello {
-        credential: kr_crypto::secret::SecretVec::new(Vec::new()),
-        process: process(41, 900),
-        environment_session_id: None,
-    };
-    assert!(
-        registration
-            .authenticate(
-                &unauthenticated,
-                &PeerIdentity::from_kernel(process(41, 900), true),
-                &managed
-            )
-            .is_err()
-    );
-
-    // And what a failure logs carries no credential either.
     let rendered = format!("{:?}", hello());
     assert!(rendered.contains("credential: \"<redacted>\""));
     assert!(
@@ -165,130 +106,5 @@ fn kr_req_12_14_the_address_is_private_browsers_are_refused_and_nothing_printed_
             .all(|line| line == "credential=/run/kr/a/credential"),
         "the registration names the file the exchange is in, and nothing else about it: {file}"
     );
-    let _ = std::fs::remove_dir_all(&directory);
-}
-
-/// KR-REQ-11.43 and KR-REQ-12.14: registration authenticates against the launch and process
-/// binding and a private exchange, on an endpoint this host actually bound.
-///
-/// The endpoint is real, so the peer's ownership and process identity are the kernel's reading of
-/// the connection rather than anything the connecting side said about itself. That is the whole
-/// difference between deciding who may connect and knowing who did.
-#[tokio::test]
-async fn kr_req_11_43_registration_needs_the_launch_binding_and_the_private_exchange_together() {
-    let directory = private_directory();
-    let endpoint = BoundEndpoint::bind(&directory).expect("the endpoint binds");
-    let address = endpoint.address().clone();
-    address.require_local().expect("a bound endpoint is local");
-
-    // The launch this host made is this process, because this process is what will connect.
-    let launched = this_process();
-    let registration = registration_for(address.clone(), launched.clone());
-    let managed = managed(launched.clone());
-
-    let connecting = {
-        let address = address.clone();
-        tokio::spawn(async move { common::connect_to(&address).await })
-    };
-    let accepted = endpoint.accept().await.expect("the connection is accepted");
-    assert_eq!(
-        accepted.peer.process(),
-        &launched,
-        "the identity is read from the kernel and not from the hello"
-    );
-
-    // Both halves, on a connection the kernel vouched for.
-    registration
-        .authenticate(
-            &BridgeHello {
-                credential: kr_crypto::secret::SecretVec::new(CREDENTIAL.to_vec()),
-                process: launched.clone(),
-                environment_session_id: Some("KR_SESSION=abc".to_owned()),
-            },
-            &accepted.peer,
-            &managed,
-        )
-        .expect("both halves are there");
-
-    // The session identifier from the environment, and nothing else.
-    assert!(
-        registration
-            .authenticate(
-                &BridgeHello {
-                    credential: kr_crypto::secret::SecretVec::new(Vec::new()),
-                    process: launched.clone(),
-                    environment_session_id: Some("KR_SESSION=abc".to_owned()),
-                },
-                &accepted.peer,
-                &managed,
-            )
-            .is_err(),
-        "an environment-variable session identifier is not authentication"
-    );
-
-    // A bridge that names somebody else's process is refused by the kernel's reading, not by its
-    // own honesty: the hello below claims the launch and the connection is a different process.
-    let stranger = registration_for(address.clone(), process(77, 900));
-    assert!(
-        stranger
-            .authenticate(
-                &BridgeHello {
-                    credential: kr_crypto::secret::SecretVec::new(CREDENTIAL.to_vec()),
-                    process: process(77, 900),
-                    environment_session_id: None,
-                },
-                &accepted.peer,
-                &managed,
-            )
-            .is_err(),
-        "the process the kernel named is the one that is compared"
-    );
-
-    // Another operating-system user is refused before anything else is read.
-    assert!(
-        registration
-            .authenticate(
-                &BridgeHello {
-                    credential: kr_crypto::secret::SecretVec::new(CREDENTIAL.to_vec()),
-                    process: launched.clone(),
-                    environment_session_id: None,
-                },
-                &PeerIdentity::from_kernel(launched.clone(), false),
-                &managed,
-            )
-            .is_err()
-    );
-
-    // And a hello that presents another process than the one the kernel named is refused, though
-    // the process the kernel named is the launch and the credential is right.
-    assert!(
-        registration
-            .authenticate(
-                &BridgeHello {
-                    credential: kr_crypto::secret::SecretVec::new(CREDENTIAL.to_vec()),
-                    process: process(77, 900),
-                    environment_session_id: None,
-                },
-                &accepted.peer,
-                &managed,
-            )
-            .is_err(),
-        "the process the hello presents is the one the kernel named"
-    );
-
-    // The registration file is the small file section 11 prefers: where to connect and which
-    // launch, and nothing that speaks to the listener.
-    let file = registration.to_file();
-    assert!(file.contains(&address.for_diagnostics()));
-    assert!(file.lines().count() >= 6);
-    assert!(
-        file.lines()
-            .filter(|line| line.contains("credential"))
-            .all(|line| line.starts_with("credential=/")),
-        "only the path of the credential file, never the exchange"
-    );
-
-    drop(connecting.await.expect("the connecting task finishes"));
-    drop(endpoint);
     let _ = std::fs::remove_dir_all(&directory);
 }

@@ -62,14 +62,12 @@ and on these five events even a wrong exit code could not block anything.
 ## The command line
 
 `kr-hook` accepts the invocations a registration names for each of the three applications it knows
-(`gemini-cli hook` and `qoder-cli hook` belong to the other two guides), the relay a launched agent
-uses, and the launcher the shell runs for an integrated command. Claude Code's two, with the relay
-and the launcher, are:
+(`gemini-cli hook` and `qoder-cli hook` belong to the other two guides), and the launcher the shell
+runs for an integrated command. Claude Code's two, with the launcher, are:
 
 ```
 kr-hook claude-code channel
 kr-hook claude-code hook
-kr-hook relay
 kr-hook launch -- <executable> <command name> <arguments...>
 ```
 
