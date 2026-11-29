@@ -199,20 +199,19 @@ fn an_update_or_a_request_for_another_session_is_not_taken() {
     let mut agent = open(AcpDialect::Qoder);
     agent.feed(&json!({"jsonrpc": "2.0", "method": "session/update",
         "params": {"sessionId": "other", "update": {"sessionUpdate": "agent_message_chunk"}}}));
+    let events = agent.events();
     assert!(
-        agent
-            .events()
-            .iter()
-            .all(|event| matches!(event, Event::Notice(_)))
+        matches!(events.as_slice(), [Event::Notice(_)]),
+        "the update is dropped with a notice, not {events:?}"
     );
+    agent.clock.advance(Duration::from_secs(1));
     let mut wrong = permission_params("read", &once_and_cancel());
     wrong["sessionId"] = json!("other");
     agent.feed(&json!({"jsonrpc": "2.0", "id": 0, "method": "session/request_permission", "params": wrong}));
+    let events = agent.events();
     assert!(
-        agent
-            .events()
-            .iter()
-            .all(|event| matches!(event, Event::Notice(_)))
+        matches!(events.as_slice(), [Event::Notice(_)]),
+        "the request is refused with a notice, not {events:?}"
     );
     assert_eq!(agent.frames()[0]["error"]["code"], -32602);
     agent.feed(&json!({"jsonrpc": "2.0", "method": "session/update",
@@ -899,6 +898,16 @@ fn a_line_over_the_frame_bound_given_whole_to_the_core_is_taken_by_its_form() {
         matches!(events.as_slice(), [Event::Notice(_)]),
         "an update over the bound is skipped with a notice, not {events:?}"
     );
+}
+
+#[test]
+fn an_oversized_approval_under_a_fifteen_digit_id_is_answered() {
+    let mut agent = open(AcpDialect::Qoder);
+    agent.oversized(&approval_prefix("123456789012345"));
+    let frames = agent.frames();
+    assert_eq!(frames[0]["id"], 123_456_789_012_345_u64);
+    assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
+    assert_eq!(agent.ended(), None);
 }
 
 #[test]
