@@ -2890,9 +2890,11 @@ mod shutdown_tests {
         ]);
         std::fs::create_dir(table.path().join("14")).expect("an entry that has ended");
         std::fs::create_dir(table.path().join("self")).expect("a name that is no number");
-        let mut members = members_of_group(table.path(), 700).expect("the table");
-        members.sort_unstable();
-        assert_eq!(members, vec![(11, b'Z'), (12, b'T')]);
+        let members = members_of_group(table.path(), 700).map(|mut found| {
+            found.sort_unstable();
+            found
+        });
+        assert_eq!(members, Ok(vec![(11, b'Z'), (12, b'T')]));
     }
 
     /// A command's name that is not text does not hide its entry.
