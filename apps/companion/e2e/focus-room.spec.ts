@@ -204,13 +204,11 @@ function focusedStop(page: Page): Promise<Stop | null> {
     let top = box.top - ring
     let bottom = box.bottom + ring
     // A frame that shows the focus for what lies in it (the search field's) draws its ring round the
-    // frame and not round the control, so its box and its ring are the control's too. A ring drawn
-    // inside the frame's edge (the terminal's surface) reaches nothing outside it and is not read.
+    // frame and not round the control, so its box and its ring are the control's too.
     for (let up = active.parentElement; up !== null && up !== document.body; up = up.parentElement) {
       const frameStyle = getComputedStyle(up)
       if (!up.matches(':focus-within') || frameStyle.outlineStyle === 'none') continue
       const reach = parseFloat(frameStyle.outlineOffset) + parseFloat(frameStyle.outlineWidth)
-      if (reach <= 0) continue
       const frame = up.getBoundingClientRect()
       top = Math.min(top, frame.top - reach)
       bottom = Math.max(bottom, frame.bottom + reach)
