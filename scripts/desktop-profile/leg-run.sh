@@ -280,12 +280,12 @@ list_run_processes() {
     fi
 }
 
-# After both browsers were closed: the processes that still name the profile folders, and the members
+# When the browsers' step has ended: the processes that still name the profile folders, and the members
 # of each browser's own process group (a helper whose arguments name no folder is found that way). A
 # read that fails is unknown, and a browser in the session shell's group has no group of its own.
 report_remaining_browsers() {
     local listed members name group remain=no
-    echo "== processes that name the profile folders after both browsers were closed:"
+    echo "== processes that name the profile folders when the browsers' step ended (each verdict says whether its browser closed):"
     if listed=$(naming_processes "$RUN/profiles"); then
         [ -z "$listed" ] || remain=yes
     else
@@ -294,7 +294,7 @@ report_remaining_browsers() {
     fi
     : >"$EVID/after-close-processes.txt"
     [ -z "$listed" ] || printf '%s\n' "$listed" | tee "$EVID/after-close-processes.txt"
-    echo "== members of the browsers' own process groups after both browsers were closed:"
+    echo "== members of the browsers' own process groups when the browsers' step ended:"
     : >"$EVID/after-close-groups.txt"
     for name in chromium firefox; do
         group=$(cat "$EVID/$name-group.txt" 2>/dev/null)
@@ -358,16 +358,16 @@ capture() {
 }
 
 # The row's evidence, written by the end of the run after the last listing: the verdicts, what remained
-# after both browsers were closed, and what still named the run folder after the daemon's end.
+# when the browsers' step ended, and what still named the run folder after the daemon's end.
 report() {
     {
         echo "browsers half, row evidence"
         [ ! -s "$EVID/stop.txt" ] || echo "stopped: $(head -c 300 "$EVID/stop.txt")"
         cat "$EVID/chromium-verdict.txt" "$EVID/firefox-verdict.txt" 2>/dev/null
         echo "camoufox: $(cat "$EVID/camoufox.txt" 2>/dev/null)"
-        echo "processes that named the profile folders after both browsers were closed:"
+        echo "processes that named the profile folders when the browsers' step ended:"
         cat "$EVID/after-close-processes.txt" 2>/dev/null
-        echo "members of the browsers' own process groups after both browsers were closed:"
+        echo "members of the browsers' own process groups when the browsers' step ended:"
         cat "$EVID/after-close-groups.txt" 2>/dev/null
         echo "processes that still named the run folder after the daemon's end:"
         cat "$EVID/processes-naming-the-run.txt" 2>/dev/null
