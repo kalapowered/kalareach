@@ -742,7 +742,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "HostActions::execute",
-                            now: "66f8dc0a4cf8aa25fe14e4a08319e661586ddc00316691002a63bbb17dcd43ec",
+                            now: "3ef26193c9aaf11d6fb08468ce1380bcb71984673da99eb34d83d3f1a8736007",
                             across: &[],
                         },
                     ],
