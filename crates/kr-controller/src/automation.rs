@@ -549,9 +549,9 @@ impl ActionRunner for HostActions {
     /// is claimed about what a command did before it stopped.
     ///
     /// No change-set kind can be stopped once it has begun: the change-set service offers no
-    /// point inside a capture, a materialisation or an apply to stop at. A dispatch that has ended is no
-    /// longer among the running ones and cannot be stopped either. An action that outlives its
-    /// wait and cannot be stopped is left unknown, and its dependants pause for review.
+    /// point inside a capture, a materialisation or an apply to stop at. A dispatch that has ended
+    /// is no longer among the running ones and cannot be stopped either. An action that outlives
+    /// its wait and cannot be stopped is left unknown, and its dependants pause for review.
     fn cancel(&self, dispatch: &Dispatch<'_>) -> kr_automation::Cancellation {
         let kind = dispatch.node.action_kind;
         if matches!(
@@ -2479,9 +2479,10 @@ impl HostActions {
 
 /// Refuses a materialisation or an apply of a version the workflow's scope does not reach.
 ///
-/// A materialisation or an apply names a version, and the version names the environment and the workspace it
-/// was captured from. A definition scoped to one workspace may not read another's work through a
-/// version identifier, and a version from another environment is not this host's to write out.
+/// A materialisation or an apply names a version, and the version names the environment and the
+/// workspace it was captured from. A definition scoped to one workspace may not read another's
+/// work through a version identifier, and a version from another environment is not this host's
+/// to write out.
 fn version_in_scope(
     changesets: &ChangeSetService,
     definition: &WorkflowDefinition,
