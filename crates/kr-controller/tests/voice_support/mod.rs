@@ -151,6 +151,118 @@ struct State {
     /// The version and the price the service quotes from the read after this many reads on, when
     /// it moves its rate.
     moving_the_rate: Option<(usize, String, u64)>,
+    /// Seconds the provider bills at least, as the service quotes them.
+    quote_minimum_seconds: u32,
+    /// The currency the service quotes in, spelled as its configuration spells it.
+    quote_currency: String,
+    /// The minimum the service quotes from the read after this many reads on.
+    moving_the_minimum: Option<(usize, u32)>,
+    /// The currency the service quotes from the read after this many reads on.
+    moving_the_currency: Option<(usize, String)>,
+    /// Whether the service predates the accepted rate: it refuses that member as one it does not
+    /// know, as a service that was deployed before the member existed does.
+    without_accepted_rate: bool,
+    /// A price the service's configuration takes right after a creation's compare, as a change made
+    /// while a request is being served would leave it.
+    price_after_the_compare: Option<u64>,
+}
+
+/// The rate the service quotes, read once for each request: a creation's compare, hold, answer and
+/// settlement all use this one reading.
+struct Quoted {
+    version: String,
+    minor_units: u64,
+    minimum_seconds: u32,
+    currency: String,
+}
+
+impl Quoted {
+    /// The quote in the spelling the service writes.
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "version": self.version,
+            "minorUnitsPerSecond": self.minor_units.to_string(),
+            "minimumSeconds": self.minimum_seconds,
+            "currency": self.currency
+        })
+    }
+}
+
+/// The members a creation may carry.
+const CREATION_MEMBERS: [&str; 7] = [
+    "offerSdp",
+    "hostId",
+    "durationSeconds",
+    "expectedRateVersion",
+    "acceptedRate",
+    "reasoningBudget",
+    "deviceId",
+];
+
+/// The figures of an accepted rate: the price, the minimum seconds and the currency.
+type AcceptedFigures = (u64, u32, String);
+
+/// Whether `digits` is a plain whole number as the service reads one: digits only, no leading
+/// zero, at most 2^53 - 1.
+fn plain_count(digits: &str) -> bool {
+    !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && digits
+            .parse::<u64>()
+            .is_ok_and(|count| count <= (1 << 53) - 1)
+}
+
+/// What the service's reader makes of a creation: the accepted figures when it carries them, or the
+/// reason it refuses the request as malformed. It reads the members the contract lists and the
+/// bounds of the accepted rate, and it is looser than the service on the host, the offer, the
+/// duration, the reasoning budget and the device.
+fn read_creation(
+    body: &serde_json::Value,
+    predates_accepted_rate: bool,
+) -> Result<Option<AcceptedFigures>, &'static str> {
+    let Some(members) = body.as_object() else {
+        return Err("a creation is a JSON object");
+    };
+    if members.keys().any(|name| {
+        !CREATION_MEMBERS.contains(&name.as_str())
+            || (predates_accepted_rate && name == "acceptedRate")
+    }) {
+        return Err("a creation carries only the members the contract lists");
+    }
+    if !members
+        .get("expectedRateVersion")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|version| !version.is_empty())
+    {
+        return Err("a creation names the version of the rate it expects");
+    }
+    let Some(figures) = members.get("acceptedRate") else {
+        return Ok(None);
+    };
+    let malformed = "an accepted rate is the price, the minimum and the currency of a quote";
+    let figures = figures
+        .as_object()
+        .filter(|figures| figures.len() == 3)
+        .ok_or(malformed)?;
+    let price = figures
+        .get("minorUnitsPerSecond")
+        .and_then(serde_json::Value::as_str)
+        .filter(|digits| plain_count(digits))
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .ok_or(malformed)?;
+    let minimum = figures
+        .get("minimumSeconds")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .filter(|seconds| *seconds <= 1800)
+        .ok_or(malformed)?;
+    let currency = figures
+        .get("currency")
+        .and_then(serde_json::Value::as_str)
+        .filter(|code| code.chars().count() == 3)
+        .ok_or(malformed)?;
+    Ok(Some((price, minimum, currency.to_owned())))
 }
 
 /// An account's balance at the service, and the one call it is charged for.
@@ -163,6 +275,8 @@ struct Ledger {
     settles_whole_hold: bool,
     /// What the call's creation held as the most it may be charged, until the call settles.
     ceiling: Option<u64>,
+    /// The price and the minimum seconds the call's creation ran under, which settle it.
+    rate: Option<(u64, u32)>,
 }
 
 /// What the service does to a close it has been told to fail.
@@ -275,6 +389,12 @@ impl StandIn {
             ledger: None,
             rate_reads: 0,
             moving_the_rate: None,
+            quote_minimum_seconds: 15,
+            quote_currency: "usd".to_owned(),
+            moving_the_minimum: None,
+            moving_the_currency: None,
+            without_accepted_rate: false,
+            price_after_the_compare: None,
         }));
         let task = accepting(listener, Arc::clone(&route), Arc::clone(&state));
         Self {
@@ -575,6 +695,68 @@ impl StandIn {
             .quote_minor_units = minor_units;
     }
 
+    /// Quotes `seconds` as the provider's minimum from now on.
+    pub fn quote_minimum_seconds(&self, seconds: u32) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .quote_minimum_seconds = seconds;
+    }
+
+    /// Quotes in `currency` from now on, spelled as given.
+    pub fn quote_currency(&self, currency: &str) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .quote_currency = currency.to_owned();
+    }
+
+    /// Has the service refuse the accepted rate as a member it does not know, as one that was
+    /// deployed before the member existed does.
+    pub fn act_as_a_broker_without_accepted_rate(&self) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .without_accepted_rate = true;
+    }
+
+    /// Quotes `seconds` as the minimum from the read of its rate after `reads` reads on.
+    pub fn move_the_minimum_after_rate_reads(&self, reads: usize, seconds: u32) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .moving_the_minimum = Some((reads, seconds));
+    }
+
+    /// Quotes in `currency` from the read of its rate after `reads` reads on.
+    pub fn move_the_currency_after_rate_reads(&self, reads: usize, currency: &str) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .moving_the_currency = Some((reads, currency.to_owned()));
+    }
+
+    /// Has the configuration take `minor_units` as the price right after the next creation's
+    /// compare, as a change made while a request is being served would: the service reads its rate
+    /// once for a request, so that request is held and answered at the price it compared.
+    pub fn move_the_price_after_the_compare(&self, minor_units: u64) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .price_after_the_compare = Some(minor_units);
+    }
+
+    /// Waits until `count` requests for `path` have reached the service.
+    pub async fn until_requests(&self, path: &str, count: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while self.count(path) < count {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no request for {path} reached the stand-in"));
+    }
+
     /// Refuses every creation for `reason`, as the service refuses one the account's allowance
     /// does not cover: nothing is created, held or charged.
     pub fn refuse_creations_for(&self, reason: &str) {
@@ -603,6 +785,7 @@ impl StandIn {
             metered_seconds,
             settles_whole_hold: false,
             ceiling: None,
+            rate: None,
         });
     }
 
@@ -915,8 +1098,9 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
     {
         route.close_call("client_closed", 0);
     }
-    // The rate the service quotes, and what a creation and a close do to the ledger it keeps.
-    let (quote_version, quote_minor_units) = {
+    // The rate the service quotes, read once for this request, and what a creation and a close do to
+    // the ledger it keeps.
+    let quoted = {
         let mut state = state.lock().expect("the stand-in's state");
         if path == "/api/voice/metadata" {
             let reads = state.rate_reads;
@@ -927,30 +1111,73 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
                 state.quote_version = version;
                 state.quote_minor_units = minor_units;
             }
-        }
-        (state.quote_version.clone(), state.quote_minor_units)
-    };
-    // A creation names the version of the rate its caller was shown, and the service starts a call
-    // only under the rate it quotes now: it answers another version with the quote as it is, before
-    // it records, holds or asks anything.
-    if path == "/api/voice/sessions"
-        && parsed["expectedRateVersion"].as_str() != Some(quote_version.as_str())
-    {
-        let changed = serde_json::json!({"ok": false, "error": {
-            "code": "CONFLICT",
-            "reason": "rate_changed",
-            "message": "The rate a call would run under now is not the one this request named.",
-            "rate": {
-                "version": quote_version,
-                "minorUnitsPerSecond": quote_minor_units.to_string(),
-                "minimumSeconds": 15,
-                "currency": "USD"
+            if let Some((after, minimum)) = state.moving_the_minimum
+                && reads >= after
+            {
+                state.quote_minimum_seconds = minimum;
             }
-        }});
-        let _ = stream
-            .write_all(&response(409, changed.to_string().as_bytes()))
-            .await;
-        return;
+            if let Some((after, currency)) = state.moving_the_currency.clone()
+                && reads >= after
+            {
+                state.quote_currency = currency;
+            }
+        }
+        Quoted {
+            version: state.quote_version.clone(),
+            minor_units: state.quote_minor_units,
+            minimum_seconds: state.quote_minimum_seconds,
+            currency: state.quote_currency.clone(),
+        }
+    };
+    // A creation is read as the service reads it, and refused as malformed before anything else
+    // (400). Then it names the version of the rate its caller was shown, and the service starts a
+    // call only under the rate it quotes now: another version is answered with the quote as it is
+    // (409), and so are other figures when the request carries the ones it accepted, before it
+    // records, holds or asks anything. A request without figures is compared on the version alone.
+    if path == "/api/voice/sessions" {
+        let predates = state
+            .lock()
+            .expect("the stand-in's state")
+            .without_accepted_rate;
+        let accepted = match read_creation(&parsed, predates) {
+            Ok(accepted) => accepted,
+            Err(why) => {
+                let refusal = serde_json::json!({"ok": false, "error": {
+                    "code": "INVALID_REQUEST", "reason": "invalid_request", "message": why
+                }});
+                let _ = stream
+                    .write_all(&response(400, refusal.to_string().as_bytes()))
+                    .await;
+                return;
+            }
+        };
+        let stale_version = parsed["expectedRateVersion"].as_str() != Some(quoted.version.as_str());
+        let stale_figures = accepted.is_some_and(|(price, minimum, currency)| {
+            price != quoted.minor_units
+                || minimum != quoted.minimum_seconds
+                || currency != quoted.currency
+        });
+        if stale_version || stale_figures {
+            let message = if stale_version {
+                "The rate a call would run under now is not the one this request named."
+            } else {
+                "The figures of the rate a call would run under now are not the ones this request accepted."
+            };
+            let changed = serde_json::json!({"ok": false, "error": {
+                "code": "CONFLICT",
+                "reason": "rate_changed",
+                "message": message,
+                "rate": quoted.json()
+            }});
+            let _ = stream
+                .write_all(&response(409, changed.to_string().as_bytes()))
+                .await;
+            return;
+        }
+        let mut state = state.lock().expect("the stand-in's state");
+        if let Some(price) = state.price_after_the_compare.take() {
+            state.quote_minor_units = price;
+        }
     }
     if path == "/api/voice/sessions" {
         let refusing = state
@@ -975,11 +1202,12 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
         let mut state = state.lock().expect("the stand-in's state");
         let ceiling = state
             .hold_ceiling
-            .unwrap_or(authorised_seconds * state.quote_minor_units);
+            .unwrap_or(authorised_seconds * quoted.minor_units);
         if path == "/api/voice/sessions"
             && let Some(ledger) = state.ledger.as_mut()
         {
             ledger.ceiling = Some(ceiling);
+            ledger.rate = Some((quoted.minor_units, quoted.minimum_seconds));
         }
         ceiling
     };
@@ -989,10 +1217,11 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
             // The charge the service settles: a provider that bills a minimum bills it whatever
             // the call did, and the ceiling the quote authorised is the cap. A call settles once.
             let ceiling = ledger.ceiling.take()?;
+            let (price, minimum_seconds) = ledger.rate.take()?;
             let charged = if ledger.settles_whole_hold {
                 ceiling
             } else {
-                ledger.metered_seconds.max(15) * quote_minor_units
+                ledger.metered_seconds.max(u64::from(minimum_seconds)) * price
             };
             ledger.balance = ledger.balance.saturating_sub(charged.min(ceiling));
             Some(ledger.metered_seconds)
@@ -1008,12 +1237,7 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
             "admissionNote": "An acknowledgement is not execution.",
             "delegationNote": "A delegation identifier is correlation data.",
             "alternatives": ["Your own coding agent"],
-            "rate": {
-                "version": quote_version,
-                "minorUnitsPerSecond": quote_minor_units.to_string(),
-                "minimumSeconds": 15,
-                "currency": "USD"
-            },
+            "rate": quoted.json(),
             "maximumSessionSeconds": 1800,
             "minimumRequestSeconds": 60,
             "heartbeatSeconds": 20,
@@ -1037,12 +1261,7 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
                 "deadline": "2099-01-01T00:10:15Z"
             },
             "reasoningHold": null,
-            "rate": {
-                "version": quote_version,
-                "minorUnitsPerSecond": quote_minor_units.to_string(),
-                "minimumSeconds": 15,
-                "currency": "USD"
-            },
+            "rate": quoted.json(),
             "latency": { "creationToAnswerMs": 10, "sidebandReadyMs": 5 },
             "replayed": false,
             "disclosure": ["The managed service can read the conversation."]

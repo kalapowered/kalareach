@@ -2046,6 +2046,367 @@ mod tests {
         assert_eq!(stand_in.held(), Some(60), "a creation holds the ceiling");
     }
 
+    /// A complete creation body, as the service's reader needs it: naming `version` and, when
+    /// given, accepting `figures`. The stand-in is looser than the service on the host, the offer,
+    /// the duration, the reasoning budget and the device, so these cases cover the accepted rate
+    /// and the version only.
+    fn creation(version: &str, figures: Option<serde_json::Value>) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "offerSdp": "v=0\r\n",
+            "hostId": "host",
+            "durationSeconds": 60,
+            "expectedRateVersion": version,
+        });
+        if let Some(figures) = figures {
+            body["acceptedRate"] = figures;
+        }
+        body
+    }
+
+    /// Figures that read, with one member replaced, or removed when `value` is `None`.
+    fn figures_with(member: &str, value: Option<serde_json::Value>) -> serde_json::Value {
+        let mut figures = serde_json::json!({
+            "minorUnitsPerSecond": "1", "minimumSeconds": 15, "currency": "usd"
+        });
+        match value {
+            Some(value) => figures[member] = value,
+            None => {
+                figures.as_object_mut().expect("an object").remove(member);
+            }
+        }
+        figures
+    }
+
+    /// The JSON body of a whole HTTP answer.
+    fn body_of(answer: &str) -> serde_json::Value {
+        serde_json::from_str(answer.split_once("\r\n\r\n").expect("a body").1).expect("a JSON body")
+    }
+
+    /// S1: the stand-in's reader refuses a malformed creation as the service does (400, before the
+    /// version is compared and before anything is held): an unknown member, a missing or empty
+    /// version, and every malformed accepted rate; the figures at their bounds are read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_ins_reader_refuses_a_malformed_creation_before_it_holds_anything() {
+        use serde_json::json;
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        let mut refused: Vec<(String, serde_json::Value)> = Vec::new();
+        let mut unknown = creation("2026-09", None);
+        unknown["surprise"] = json!(1);
+        refused.push(("an unknown member".to_owned(), unknown));
+        let mut missing = creation("2026-09", None);
+        missing
+            .as_object_mut()
+            .expect("an object")
+            .remove("expectedRateVersion");
+        refused.push(("a missing version".to_owned(), missing));
+        refused.push(("an empty version".to_owned(), creation("", None)));
+        for (label, value) in [
+            ("null", json!(null)),
+            ("a string", json!("usd")),
+            ("a number", json!(1)),
+            ("a list", json!([])),
+            ("true", json!(true)),
+        ] {
+            refused.push((
+                format!("{label} as the accepted rate"),
+                creation("2026-09", Some(value)),
+            ));
+        }
+        for member in ["minorUnitsPerSecond", "minimumSeconds", "currency"] {
+            refused.push((
+                format!("no {member}"),
+                creation("2026-09", Some(figures_with(member, None))),
+            ));
+        }
+        let mut extra = figures_with("currency", Some(json!("usd")));
+        extra["surprise"] = json!(1);
+        refused.push((
+            "an extra member of the accepted rate".to_owned(),
+            creation("2026-09", Some(extra)),
+        ));
+        for (member, values) in [
+            (
+                "minorUnitsPerSecond",
+                vec![
+                    json!(""),
+                    json!("01"),
+                    json!("-1"),
+                    json!("1.5"),
+                    json!("1e3"),
+                    json!(" 1"),
+                    json!(1),
+                    json!("9007199254740992"),
+                ],
+            ),
+            (
+                "minimumSeconds",
+                vec![json!(-1), json!(1.5), json!(1801), json!("15"), json!(null)],
+            ),
+            (
+                "currency",
+                vec![json!(""), json!("us"), json!("usdx"), json!(1), json!(null)],
+            ),
+        ] {
+            for value in values {
+                refused.push((
+                    format!("{member} {value}"),
+                    creation("2026-09", Some(figures_with(member, Some(value)))),
+                ));
+            }
+        }
+        // The reader comes before the version: a stale version does not turn a malformed request
+        // into a rate change.
+        refused.push((
+            "a stale version and a malformed accepted rate".to_owned(),
+            creation("2026-08", Some(json!(null))),
+        ));
+
+        for (label, body) in &refused {
+            let answer = post(stand_in.origin(), "/api/voice/sessions", &body.to_string()).await;
+            assert!(answer.starts_with("HTTP/1.1 400"), "{label}: {answer}");
+            assert!(
+                answer.contains("INVALID_REQUEST") && answer.contains("invalid_request"),
+                "{label}: {answer}"
+            );
+        }
+        assert_eq!(stand_in.held(), None, "a refused creation holds nothing");
+        assert_eq!(stand_in.balance(), Some(1_000));
+
+        // Figures at the bounds are read, and then compared: they are not the quote's.
+        for figures in [
+            figures_with("minorUnitsPerSecond", Some(json!("0"))),
+            figures_with("minorUnitsPerSecond", Some(json!("9007199254740991"))),
+            figures_with("minimumSeconds", Some(json!(0))),
+            figures_with("minimumSeconds", Some(json!(1800))),
+            figures_with("currency", Some(json!("USD"))),
+        ] {
+            let answer = post(
+                stand_in.origin(),
+                "/api/voice/sessions",
+                &creation("2026-09", Some(figures.clone())).to_string(),
+            )
+            .await;
+            assert!(answer.starts_with("HTTP/1.1 409"), "{figures}: {answer}");
+        }
+        assert_eq!(stand_in.held(), None);
+    }
+
+    /// S2: the stand-in's creation compares the accepted figures with the quote after the version,
+    /// as the service does: a price, a minimum or a currency that differs is a 409 carrying the
+    /// quote as it is, before anything is held; a stale version is answered as a stale version even
+    /// when the figures differ too; figures equal to the quote start the call, at a price other
+    /// than 1.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_ins_creation_refuses_other_figures_before_it_holds_anything() {
+        use serde_json::json;
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.quote_minor_units_per_second(2);
+        stand_in.quote_minimum_seconds(30);
+        let quote = json!({
+            "version": "2026-09", "minorUnitsPerSecond": "2", "minimumSeconds": 30, "currency": "usd"
+        });
+        let create = |figures: serde_json::Value| {
+            let origin = stand_in.origin().to_owned();
+            async move {
+                post(
+                    &origin,
+                    "/api/voice/sessions",
+                    &creation("2026-09", Some(figures)).to_string(),
+                )
+                .await
+            }
+        };
+
+        for (label, figures) in [
+            (
+                "a lower price",
+                json!({"minorUnitsPerSecond": "1", "minimumSeconds": 30, "currency": "usd"}),
+            ),
+            (
+                "a higher price",
+                json!({"minorUnitsPerSecond": "3", "minimumSeconds": 30, "currency": "usd"}),
+            ),
+            (
+                "another minimum",
+                json!({"minorUnitsPerSecond": "2", "minimumSeconds": 15, "currency": "usd"}),
+            ),
+            (
+                "another currency",
+                json!({"minorUnitsPerSecond": "2", "minimumSeconds": 30, "currency": "eur"}),
+            ),
+            (
+                "another spelling",
+                json!({"minorUnitsPerSecond": "2", "minimumSeconds": 30, "currency": "USD"}),
+            ),
+        ] {
+            let answer = create(figures).await;
+            assert!(answer.starts_with("HTTP/1.1 409"), "{label}: {answer}");
+            let error = &body_of(&answer)["error"];
+            assert_eq!(error["reason"], "rate_changed", "{label}");
+            assert_eq!(error["rate"], quote, "{label}: the quote as it is");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("figures"),
+                "{label}: {error}"
+            );
+            assert_eq!(
+                stand_in.held(),
+                None,
+                "{label}: a refused creation holds nothing"
+            );
+            assert_eq!(stand_in.balance(), Some(1_000), "{label}");
+        }
+
+        let stale = post(
+            stand_in.origin(),
+            "/api/voice/sessions",
+            &creation(
+                "2026-08",
+                Some(json!({"minorUnitsPerSecond": "1", "minimumSeconds": 15, "currency": "eur"})),
+            )
+            .to_string(),
+        )
+        .await;
+        assert!(stale.starts_with("HTTP/1.1 409"), "{stale}");
+        assert!(
+            !body_of(&stale)["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("figures"),
+            "the version is compared first: {stale}"
+        );
+
+        let current =
+            create(json!({"minorUnitsPerSecond": "2", "minimumSeconds": 30, "currency": "usd"}))
+                .await;
+        assert!(current.starts_with("HTTP/1.1 200"), "{current}");
+        assert_eq!(body_of(&current)["data"]["hold"]["ceiling"], "120");
+        assert_eq!(body_of(&current)["data"]["rate"], quote);
+        assert_eq!(
+            stand_in.held(),
+            Some(120),
+            "the hold is the duration at the accepted price"
+        );
+    }
+
+    /// S3: the stand-in accepts a creation without an accepted rate, on the version alone, as the
+    /// service does for a client that does not send one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_in_starts_a_creation_that_accepts_no_figures_on_the_version_alone() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+
+        let answer = post(
+            stand_in.origin(),
+            "/api/voice/sessions",
+            &creation("2026-09", None).to_string(),
+        )
+        .await;
+
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(stand_in.held(), Some(60));
+    }
+
+    /// S4: a stand-in that acts as a service which predates the accepted rate refuses a creation
+    /// that carries it as a malformed one and holds nothing, and accepts one that does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_service_that_predates_the_accepted_rate_refuses_the_member_and_holds_nothing() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        stand_in.act_as_a_broker_without_accepted_rate();
+
+        let with = post(
+            stand_in.origin(),
+            "/api/voice/sessions",
+            &creation(
+                "2026-09",
+                Some(figures_with("currency", Some(serde_json::json!("usd")))),
+            )
+            .to_string(),
+        )
+        .await;
+        assert!(with.starts_with("HTTP/1.1 400"), "{with}");
+        assert!(with.contains("invalid_request"), "{with}");
+        assert_eq!(stand_in.held(), None);
+
+        let without = post(
+            stand_in.origin(),
+            "/api/voice/sessions",
+            &creation("2026-09", None).to_string(),
+        )
+        .await;
+        assert!(without.starts_with("HTTP/1.1 200"), "{without}");
+        assert_eq!(stand_in.held(), Some(60));
+    }
+
+    /// S5: the stand-in reads its rate once for a creation: a price that the configuration takes
+    /// right after the compare does not enlarge the hold, and a call settles at the price and the
+    /// minimum it was created under, not at what is quoted when it closes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_in_holds_and_settles_a_call_at_the_rate_it_compared() {
+        use serde_json::json;
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 0);
+        stand_in.move_the_price_after_the_compare(5);
+
+        let held = post(
+            stand_in.origin(),
+            "/api/voice/sessions",
+            &creation(
+                "2026-09",
+                Some(figures_with("currency", Some(json!("usd")))),
+            )
+            .to_string(),
+        )
+        .await;
+
+        assert!(held.starts_with("HTTP/1.1 200"), "{held}");
+        assert_eq!(
+            stand_in.held(),
+            Some(60),
+            "60 seconds at the price that was compared"
+        );
+        assert_eq!(body_of(&held)["data"]["hold"]["ceiling"], "60");
+        let after = post(stand_in.origin(), "/api/voice/metadata", "{}").await;
+        assert_eq!(
+            body_of(&after)["data"]["rate"]["minorUnitsPerSecond"],
+            "5",
+            "the configuration did take the new price"
+        );
+
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 0);
+        stand_in.quote_minor_units_per_second(2);
+        stand_in.quote_minimum_seconds(30);
+        let created = post(
+            stand_in.origin(),
+            "/api/voice/sessions",
+            &creation(
+                "2026-09",
+                Some(json!({"minorUnitsPerSecond": "2", "minimumSeconds": 30, "currency": "usd"})),
+            )
+            .to_string(),
+        )
+        .await;
+        assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+        assert_eq!(stand_in.held(), Some(120));
+        stand_in.quote_minor_units_per_second(3);
+        stand_in.quote_minimum_seconds(40);
+
+        let closed = post(stand_in.origin(), "/api/voice/sessions/call-1/close", "{}").await;
+
+        assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
+        assert_eq!(
+            stand_in.balance(),
+            Some(940),
+            "no seconds were metered, so the call is charged its minimum of 30 seconds at 2"
+        );
+    }
+
     /// Red 15: a close the service refuses fails the leg on the close, at once: the call may still be
     /// open and metering, and no balance is read for it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
