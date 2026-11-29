@@ -605,12 +605,14 @@ impl OwnedProcesses {
         let mut placed = Vec::new();
         let mut contested = Vec::new();
         for (this, position) in &copy_under {
-            // A position below a root that was retired while the copy was out is not placed: the
-            // retirement settled what ran below that root.
+            // A position below a root that was retired while the copy was out is placed all the
+            // same, while the record still holds the root's own row: what the copy found running
+            // below it is what keeps that row until it ends. The root is not a root again and its
+            // job stays released, so nothing reads below it any more than after any retirement.
             if under_then.contains(this)
                 || !self.seen.contains_key(this)
                 || self.is_flagged(this)
-                || !self.backends.contains_key(&position.1)
+                || !self.under_backends.contains_key(&position.1)
             {
                 continue;
             }
@@ -861,8 +863,9 @@ impl OwnedProcesses {
     /// more about it as a root. The rows the record made for the processes the server started stay,
     /// so the closure's receipt names what was forced and what survived. A retirement that could
     /// not tell whether the server left anything running is noted as something this host could
-    /// not establish. A copy of the record that is out keeps what it holds, and is not put back
-    /// below the root.
+    /// not establish. A copy of the record that is out keeps what it holds, and what it found
+    /// running below the root is still put back below it, so the root keeps its row until that
+    /// ends; the root is not a root again.
     pub fn retire_backend(
         &mut self,
         root: &ProcessStartIdentity,
@@ -5895,6 +5898,63 @@ mod tests {
             !owned.seen.contains_key(&key(server)) && !owned.seen.contains_key(&key(below)),
             "the rows of what ended were kept"
         );
+    }
+
+    /// KR-REQ-07.13 and KR-REQ-07.60: a process that a copy of the record found running below a
+    /// server is recorded below it whether the server's retirement came before the copy was put
+    /// back or after it. The server, retired and with its own process ended, keeps its row through
+    /// the trim for as long as that process runs, leaves with it when it ends, and is not a root
+    /// again. The process below is the test's own: nothing here signals it, and the record is told
+    /// when it ends.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_server_retired_while_a_copy_is_out_keeps_its_row_for_what_the_copy_found_below_it() {
+        use crate::broker::server::Emptiness;
+        for retired_first in [true, false] {
+            let server = kr_ipc::identity::ended_process_identity(4_000_021);
+            let below = kr_ipc::identity::process_start_identity(std::process::id())
+                .expect("the identity of this process");
+            let mut owned = session_with(&server);
+            let mut observation = owned.begin_observation();
+            record_below(&mut observation.copy, &below, &server, &server);
+            if retired_first {
+                owned.retire_backend(&server, Emptiness::Nonempty);
+                owned.finish_observation(observation);
+            } else {
+                owned.finish_observation(observation);
+                owned.retire_backend(&server, Emptiness::Nonempty);
+            }
+            let named =
+                format!("(the retirement came before the copy was put back: {retired_first})");
+            assert!(
+                !owned.is_backend(&server) && owned.record().backends.is_empty(),
+                "a retired server is not a root again {named}"
+            );
+
+            // The server's own process has ended and the process below it runs on.
+            owned.read_live();
+            owned.forget_ended();
+            assert!(
+                owned.seen.contains_key(&key(&server)),
+                "the row of a server with a process running below it was dropped {named}"
+            );
+            assert!(
+                owned.record().processes.contains(&below),
+                "the process below the server is not recorded {named}"
+            );
+            assert!(
+                !owned.is_backend(&server),
+                "keeping the row made the server a root again {named}"
+            );
+
+            // That process ends too.
+            owned.live.remove(&key(&below));
+            owned.forget_ended();
+            assert!(
+                !owned.seen.contains_key(&key(&server)) && !owned.seen.contains_key(&key(&below)),
+                "the rows of what ended were kept {named}"
+            );
+        }
     }
 
     /// KR-REQ-07.60: starting a server drops nothing from a record that has room, so the closure
