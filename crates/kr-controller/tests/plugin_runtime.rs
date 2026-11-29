@@ -675,6 +675,19 @@ fn reports_in_words(
     format!("{words} ({counting})")
 }
 
+/// What the workers last reported of each binding's component, as a state and the reason it gave,
+/// for a wait that ran out.
+fn components_in_words(found: &[(ComponentState, Option<String>)]) -> String {
+    if found.is_empty() {
+        return "no binding".to_owned();
+    }
+    found
+        .iter()
+        .map(|(state, reason)| format!("{state:?} ({})", reason.as_deref().unwrap_or("no reason")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A person at a session's terminal: an attachment that holds the input lease and types.
 struct Typist {
     client: LocalClient,
@@ -2757,12 +2770,13 @@ async fn a_plugin_runtime_that_keeps_ending_is_started_five_times_and_the_bindin
     }
 
     // The sixth is not started: the worker's binding says so.
-    let reported = until(
+    let reported = until_found(
+        PATIENCE,
         "the binding to be told the runtime is not started again",
         || async {
-            world
-                .components()
-                .await
+            let found = world.components().await;
+            let seen = components_in_words(&found);
+            found
                 .into_iter()
                 .find(|(state, reason)| {
                     *state == ComponentState::Unavailable
@@ -2770,6 +2784,15 @@ async fn a_plugin_runtime_that_keeps_ending_is_started_five_times_and_the_bindin
                             .as_deref()
                             .is_some_and(|reason| reason.contains("not started again"))
                 })
+                .ok_or(seen)
+        },
+        || async {
+            format!(
+                "; the daemon was asked to start {} runtimes and took up {} requests for one{}",
+                world.services().len(),
+                world.controller().plugin_runtime_requests(),
+                world.link_traces_after_a_look().await
+            )
         },
     )
     .await;
