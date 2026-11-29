@@ -1791,6 +1791,8 @@ struct LoginHeard {
     held: bool,
     /// What the proxy's own record says each request carried.
     logins: Vec<connect_proxy::Login>,
+    /// The status of the network check.
+    status: DoctorStatus,
     /// The detail of the network check.
     detail: String,
 }
@@ -1831,13 +1833,13 @@ async fn what_a_followed_proxy_hears(
     let controller = start_following(&machine, &settings).await;
     let (mut client, _serving) = local_client(&controller, &machine).await;
     let checks = the_doctor_now(&mut client).await;
+    let network = check_named(&checks, "configuration-network");
     LoginHeard {
         item: controller.startup().proxy_item,
         held: controller.startup().proxy_login.is_some(),
         logins: proxy.logins(),
-        detail: check_named(&checks, "configuration-network")
-            .detail()
-            .to_owned(),
+        status: network.status,
+        detail: network.detail().to_owned(),
     }
 }
 
@@ -1891,6 +1893,12 @@ async fn a_login_stored_for_the_proxy_a_machine_names_is_sent_to_that_proxy_and_
             "{other}: {}",
             heard.detail
         );
+        assert_eq!(
+            heard.status,
+            DoctorStatus::Warning,
+            "{other}: the check warns of a login made for another proxy: {}",
+            heard.detail
+        );
     }
 
     // (b) Another host's proxy: none is sent.
@@ -1903,6 +1911,12 @@ async fn a_login_stored_for_the_proxy_a_machine_names_is_sent_to_that_proxy_and_
     assert!(
         heard.detail.contains(another_proxy_said),
         "{}",
+        heard.detail
+    );
+    assert_eq!(
+        heard.status,
+        DoctorStatus::Warning,
+        "the check warns of a login made for another proxy: {}",
         heard.detail
     );
 
@@ -1920,6 +1934,12 @@ async fn a_login_stored_for_the_proxy_a_machine_names_is_sent_to_that_proxy_and_
             "the proxy refused the login this host holds, so this host starts no new request through the proxy"
         ),
         "{}",
+        heard.detail
+    );
+    assert_eq!(
+        heard.status,
+        DoctorStatus::Warning,
+        "the check warns of a login the proxy refused: {}",
         heard.detail
     );
 }
