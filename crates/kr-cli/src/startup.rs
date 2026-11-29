@@ -1066,7 +1066,7 @@ fn from_a_root(text: &str) -> bool {
 /// sets to the account's default is the same root, and a variable the account sets and this shell
 /// does not is a different one when the two places differ. A root of the account that does not
 /// start at a drive or a share names no place without a directory to resolve it in, so it is
-/// refused.
+/// refused, and so is a `LOCALAPPDATA` that does not, before the defaults are made from it.
 #[cfg(any(windows, test))]
 fn root_not_the_accounts(
     (runtime, state): (&str, &str),
@@ -1091,6 +1091,17 @@ fn root_not_the_accounts(
     .find_map(|(what, shell, variable, below)| {
         let given = match (account.get(variable), &local) {
             (Some(value), _) => value.clone(),
+            // The default roots are the base with the directories joined to it, as `HostPaths`
+            // does; a base that is no place from a drive's or a share's root, such as `C:`, makes
+            // `C:KalaReach`, which resolves from the drive's current directory.
+            (None, Some(base)) if !from_a_root(base) => {
+                return Some(shown!(
+                    "the account's LOCALAPPDATA, {}, does not start at a drive or a share, so its \
+                     default {} root cannot be compared with this shell's; nothing was started",
+                    Shown::root(std::path::Path::new(base)),
+                    what
+                ));
+            }
             (None, Some(base)) => format!(r"{}\{below}", base.trim_end_matches(['\\', '/'])),
             (None, None) => {
                 return Some(shown!(
@@ -4781,6 +4792,8 @@ mod tests {
     const LOCAL: &str = r"C:\Users\kr\AppData\Local";
     const RUN: &str = r"C:\Users\kr\AppData\Local\KalaReach\run";
     const STATE: &str = r"C:\Users\kr\AppData\Local\KalaReach";
+    const RUN_AT_C: &str = r"C:\KalaReach\run";
+    const STATE_AT_C: &str = r"C:\KalaReach";
 
     /// KR-REQ-26.04: this shell's two roots are compared with the roots the account gives a process
     /// it starts, root by root and not variable by variable: the account's defaults below its
@@ -4942,6 +4955,36 @@ mod tests {
                 .unwrap_or_default();
             assert!(said.contains("is not text"), "{said}");
         }
+    }
+
+    /// KR-REQ-26.04: the default roots below the account's `LOCALAPPDATA` are told only from a base
+    /// that starts at a drive or a share: `HostPaths` joins the directories to the base as it is, so
+    /// a base of `C:` makes `C:KalaReach`, a place that resolves from the drive's current directory,
+    /// and not `C:\KalaReach`. A base that is a drive's root, `C:\`, makes the roots it seems to.
+    #[test]
+    fn a_local_application_data_that_is_a_drives_current_directory_is_refused_before_the_defaults_are_made()
+     {
+        let said = roots_said((RUN_AT_C, STATE_AT_C), &account(&[("LOCALAPPDATA", "C:")]))
+            .unwrap_or_default();
+        assert!(
+            said.contains("LOCALAPPDATA") && said.contains("does not start at a drive or a share"),
+            "a base of C: is not the drive's root: {said:?}"
+        );
+        assert_eq!(
+            roots_said(
+                (RUN_AT_C, STATE_AT_C),
+                &account(&[("LOCALAPPDATA", r"C:\")])
+            ),
+            None,
+            "a base that is a drive's root makes C:\\KalaReach\\run and C:\\KalaReach"
+        );
+        // A base that names the drive's directory by a relative name is no better.
+        let said = roots_said(
+            (RUN_AT_C, STATE_AT_C),
+            &account(&[("LOCALAPPDATA", "C:AppData")]),
+        )
+        .unwrap_or_default();
+        assert!(said.contains("LOCALAPPDATA"), "{said:?}");
     }
 
     /// What `login_start_with` was asked to do, recorded by the stand-ins a case hands it.
