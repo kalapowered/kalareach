@@ -117,9 +117,7 @@ use kr_protocol::scalars::{Bytes, Digest256, Nullable, TimestampMs, Uuid};
 pub use crate::broker::arbitration::{
     Arbitration, Claim, Pending, ReconcileScope, Transition, Transmitter,
 };
-pub use crate::broker::attach::{
-    Attached, Ended, NativeGateway, NativeLaunch, TEARDOWN_DEADLINE, hello_frame,
-};
+pub use crate::broker::attach::{Attached, Ended, NativeGateway, NativeLaunch, TEARDOWN_DEADLINE};
 pub use crate::broker::bridge::{
     AdmittedBridge, BridgeDeclaration, BridgeProcess, BridgeStream, BridgeSurface, HookReport,
     InstalledBridge, Observation, ObservedEvent, ThreadChange,
@@ -3906,7 +3904,9 @@ impl Broker {
     /// `Broker::open_launched_connection`, which authenticates the launch by the exchange its
     /// backend holds, and a bridge's channel opens with [`Broker::open_bridge_channel`]. This is
     /// the opening that takes the credential and the process as a caller presents them, and this
-    /// host's own tests use it to connect a terminal without a real agent.
+    /// host's own tests use it to connect a terminal without a real agent. It is visible to this
+    /// crate's own tests, and to the integration suites through the `testing` feature. No shipped
+    /// build compiles it.
     ///
     /// # Errors
     ///
@@ -3914,6 +3914,7 @@ impl Broker {
     /// upstream version, and [`BrokerError::PermissionDenied`] when no table is pinned for the
     /// package or the presented credential and process identity are not the launch this broker
     /// made.
+    #[cfg(any(test, feature = "testing"))]
     pub fn open_native_connection(
         &self,
         application_instance_id: ApplicationInstanceId,
@@ -3938,7 +3939,9 @@ impl Broker {
     ///
     /// # Errors
     ///
-    /// Returns what [`Broker::open_native_connection`] does.
+    /// Returns [`BrokerError::Table`] when the pinned tables do not qualify against the installed
+    /// upstream version, and [`BrokerError::PermissionDenied`] when no table is pinned for the
+    /// package or the launch's exchange and the process are not the launch this broker made.
     #[cfg(unix)]
     pub(crate) fn open_launched_connection(
         &self,
@@ -3957,6 +3960,9 @@ impl Broker {
         )
     }
 
+    /// Opens the connection both native openings share. It is compiled where one of them is: the
+    /// program's own gateway socket on Unix, and this host's own tests.
+    #[cfg(any(unix, test, feature = "testing"))]
     fn open_native_as(
         &self,
         application_instance_id: ApplicationInstanceId,
@@ -5676,6 +5682,7 @@ impl BrokerState {
     }
 
     /// Returns the tables this host pinned for one installation's package.
+    #[cfg(any(unix, test, feature = "testing"))]
     fn pinned_table(
         &self,
         application_instance_id: ApplicationInstanceId,

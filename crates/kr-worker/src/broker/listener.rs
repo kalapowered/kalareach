@@ -286,11 +286,8 @@ impl Registration {
         self
     }
 
-    /// Authenticates the two halves a registration decides on its own: the owner and the process.
-    ///
-    /// The private exchange is deliberately not here. It lives in the broker's own record of the
-    /// launch, and the admission that opens the connection checks it there, so the credential
-    /// never has to be handed to whatever is accepting.
+    /// Authenticates a connection against the launch's record: the owner, the process and the
+    /// private exchange.
     ///
     /// Three things are checked and all three must hold: the connection came from this user, the
     /// process is the one this host launched, and the credential is the one this host generated
@@ -300,34 +297,6 @@ impl Registration {
     /// kernel names the process on every platform. That is the difference between deciding and
     /// knowing: a bridge that names somebody else's process is refused because the kernel named
     /// its own, not because it was asked to be honest.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BrokerError::PermissionDenied`] naming which of the checks failed.
-    pub fn authenticate_peer(&self, hello: &BridgeHello, peer: &PeerIdentity) -> Result<()> {
-        if !peer.is_owner() {
-            return Err(BrokerError::denied(
-                "this connection is not the operating-system user who owns the session",
-            ));
-        }
-        let connecting = peer.process();
-        if !connecting.matches(&hello.process) {
-            return Err(BrokerError::denied(format!(
-                "this connection says it is process {} and the operating system says it is \
-                 process {}",
-                hello.process.pid, connecting.pid
-            )));
-        }
-        if !connecting.matches(&self.expected_process) {
-            return Err(BrokerError::denied(format!(
-                "this connection is process {} and the launch was process {}",
-                connecting.pid, self.expected_process.pid
-            )));
-        }
-        Ok(())
-    }
-
-    /// The same, and the private exchange as well, for a caller that holds the launch's record.
     ///
     /// # Errors
     ///
@@ -377,8 +346,8 @@ impl Registration {
     /// recycled since the application started does not complete the chain. On Windows, where a
     /// recorded parent proves nothing, the job the launched process was started in must hold the
     /// connecting process instead. A chain or a job that could not be read admits nothing. The
-    /// private exchange is checked where the launch's record lives, by the caller that holds it,
-    /// exactly as [`Registration::authenticate_peer`] leaves it.
+    /// private exchange is not checked here: it is checked where the launch's record lives, by
+    /// the caller that holds it.
     ///
     /// Returns the process that started the bridge, as the first link of that chain names it, where
     /// the kernel can: hooks are ordered by when their starter started them.
@@ -618,14 +587,6 @@ mod tests {
                 .is_err(),
             "the process the hello presents is the one the kernel named"
         );
-        assert!(
-            registration
-                .authenticate_peer(&speaking_for_another, &endpoint_peer(process(41, 900)))
-                .is_err()
-        );
-        registration
-            .authenticate_peer(&hello(), &endpoint_peer(process(41, 900)))
-            .expect("the same hello from the process it names is admitted");
 
         // A recycled process identifier.
         let recycled = BridgeHello {

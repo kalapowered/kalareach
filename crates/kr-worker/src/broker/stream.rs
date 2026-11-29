@@ -231,6 +231,7 @@ impl StreamState {
 
     /// Forgets what an earlier connection left unsaid about requests of unlisted methods: the
     /// server that was carrying them out went with that connection.
+    #[cfg(any(unix, test, feature = "testing"))]
     pub(super) fn new_connection(&mut self) {
         self.unlisted_lost = false;
     }

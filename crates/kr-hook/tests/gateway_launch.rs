@@ -670,6 +670,67 @@ fn kr_req_11_32_only_the_registered_process_reaches_the_gateway() {
     );
 }
 
+/// KR-REQ-05.09 and KR-REQ-11.32: the program's own socket serves only a program that runs what was
+/// hashed. The program as it was hashed connects and runs its whole session; a program whose file
+/// was replaced after it was hashed connects and is given no upgrade.
+///
+/// The second launch is held after it is committed and before the launcher is told, the program's
+/// file is replaced by a copy with one byte changed (the server the launch started goes on running
+/// the file it started from), and the launcher goes on and becomes the terminal. The process is the
+/// registered one, the user is the owner and it is the only connection, so what refuses it is the
+/// check of what it executes, which no other case of this route reaches. Not claimed: macOS, where
+/// the kernel's record of a program is a code signature that a changed copy cannot keep, and
+/// Windows, where no gateway runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn kr_req_05_09_a_program_replaced_after_it_was_hashed_is_not_served_by_the_gateway() {
+    // The control, in a session of its own so that nothing it ran is left running when the program
+    // is written below: the program as it was hashed is served.
+    {
+        let shell = Gateway::new();
+        let answer = shell
+            .establish(&["codex"])
+            .expect("a backend is established");
+        let mut control = shell.launch(&answer, "control", &[("STAND_IN_COMMAND", COMMAND)]);
+        control.prints("TUI: turn/completed");
+        assert!(
+            control.ends().success(),
+            "the program as it was hashed is served: {}",
+            control.printed()
+        );
+    }
+
+    let shell = Gateway::new();
+    let answer = shell
+        .establish(&["codex"])
+        .expect("a backend is established");
+    // The changed bytes are made before the launch, in a file nothing runs, so the window holds
+    // only the replacement itself.
+    let mut bytes = std::fs::read(&shell.executable).expect("the program's bytes");
+    // The file's last byte, in its section headers, which nothing reads to run it.
+    if let Some(last) = bytes.last_mut() {
+        *last ^= 0xff;
+    }
+    let staged = shell.placed.host.root().join("codex.bytes");
+    std::fs::write(&staged, &bytes).expect("the changed bytes, staged");
+    let (arrived, go) = shell.backends.pause_before_confirming();
+    let mut launched = shell.launch(&answer, "written", &[("STAND_IN_COMMAND", COMMAND)]);
+    shell.at_the_confirmation(arrived);
+    kr_ipc::testing::place_program(&staged, &shell.executable);
+    go.send(()).expect("the launch goes on");
+    let ended = launched.ends();
+    assert!(
+        !ended.success(),
+        "the program replaced after it was hashed is not served: {}",
+        launched.printed()
+    );
+    assert!(
+        launched.printed().contains("did not upgrade"),
+        "it is given no upgrade: {}",
+        launched.printed()
+    );
+}
+
 /// KR-REQ-12.07: a launch whose executable no signed record names, or whose server cannot be
 /// started, runs the program as typed: it gets no flag, no server is started and nothing of the
 /// launch is left published.
