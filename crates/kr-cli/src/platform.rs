@@ -788,8 +788,8 @@ mod console {
         /// cannot be set is given its input mode back first, so a failure leaves it as it was.
         pub fn enter_dialogue_modes(&self) -> Result<SavedModes> {
             use windows_sys::Win32::System::Console::{
-                DISABLE_NEWLINE_AUTO_RETURN, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
-                ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
+                ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
+                ENABLE_PROCESSED_OUTPUT,
             };
 
             let saved = self.modes()?;
@@ -797,7 +797,7 @@ mod console {
                 &self.input,
                 saved.input | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT,
             )?;
-            let output = (saved.output | ENABLE_PROCESSED_OUTPUT) & !DISABLE_NEWLINE_AUTO_RETURN;
+            let output = saved.output | ENABLE_PROCESSED_OUTPUT;
             if let Err(error) = set_console_mode(&self.output, output) {
                 let _ = set_console_mode(&self.input, saved.input);
                 return Err(error);
