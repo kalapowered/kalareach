@@ -3461,6 +3461,11 @@ mod tests {
                 if private { "on" } else { "off" }
             );
             assert_eq!(
+                producer.journal().deliveries().expect("a read").len(),
+                if private { 0 } else { 2 },
+                "nothing is sent while privacy mode is on, not even the general alert"
+            );
+            assert_eq!(
                 attention.awaiting_delivery().expect("a count"),
                 0,
                 "the announcement is settled either way"
