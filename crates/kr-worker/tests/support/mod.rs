@@ -209,23 +209,104 @@ impl Drop for Proxy {
     }
 }
 
-/// What the host's firewall says about `rule`, where it is the one rule of that name, it blocks
-/// outbound traffic, it is on, and it names `program` as the program it applies to.
+/// How long the host's firewall tool is given for one question.
+const FIREWALL_BOUND: Duration = Duration::from_secs(20);
+
+/// Runs `command` and returns what it printed on standard output, when it ends with success
+/// within `bound`.
 ///
 /// # Errors
 ///
-/// Returns why the rule cannot be shown to be in place: a run that cannot check the guard does not
-/// start the program.
-pub fn firewall_in_place(rule: &str, program: &Path) -> Result<String, String> {
-    let output = Command::new("netsh")
-        .args(["advfirewall", "firewall", "show", "rule"])
-        .arg(format!("name={rule}"))
-        .arg("verbose")
-        .output()
-        .map_err(|why| format!("the firewall could not be asked: {why}"))?;
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+/// Returns why not: it could not start, did not finish within `bound` (it is ended), or its exit
+/// status was not success.
+pub fn run_bounded(mut command: Command, bound: Duration) -> Result<String, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|why| format!("not started: {why}"))?;
+    let mut stdout = child.stdout.take().expect("its output");
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|why| why.to_string())? {
+            break status;
+        }
+        if started.elapsed() >= bound {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(format!("did not finish within {bound:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let text = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    if status.success() {
+        Ok(text)
+    } else {
+        Err(format!(
+            "exit {:?}: {}",
+            status.code(),
+            text.lines().take(6).collect::<Vec<_>>().join(" | ")
+        ))
+    }
+}
+
+/// The state each profile of the host's firewall shows in `netsh advfirewall show allprofiles
+/// state`, as `Domain ON, Private ON, Public ON`, when all three are on.
+///
+/// # Errors
+///
+/// Returns why the profiles cannot be shown to be on: a rule in a firewall that is off blocks
+/// nothing.
+pub fn judge_profiles(listing: &str) -> Result<String, String> {
+    let mut states: Vec<(String, String)> = Vec::new();
+    let mut current: Option<String> = None;
+    for line in listing.lines().map(str::trim) {
+        if let Some(name) = line.strip_suffix(" Profile Settings:") {
+            current = Some(name.to_owned());
+        } else if let (Some(name), Some(state)) = (&current, line.strip_prefix("State")) {
+            states.push((name.clone(), state.trim().to_ascii_uppercase()));
+            current = None;
+        }
+    }
+    let shown = states
+        .iter()
+        .map(|(name, state)| format!("{name} {state}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let on = |name: &str| {
+        states
+            .iter()
+            .filter(|(profile, _)| profile == name)
+            .map(|(_, state)| state.as_str())
+            .eq(["ON"])
+    };
+    if ["Domain", "Private", "Public"].into_iter().all(on) && states.len() == 3 {
+        Ok(shown)
+    } else {
+        Err(format!(
+            "the firewall is not shown on for Domain, Private and Public (saw: {})",
+            if shown.is_empty() { "nothing" } else { &shown }
+        ))
+    }
+}
+
+/// Whether `listing`, the host's words for the rule named `rule`, show the one rule of that name
+/// to be an enabled outbound block of `program`.
+///
+/// # Errors
+///
+/// Returns why not.
+pub fn judge_rule(listing: &str, rule: &str, program: &Path) -> Result<(), String> {
     let fields = |name: &str| -> Vec<String> {
-        text.lines()
+        listing
+            .lines()
             .filter_map(|line| {
                 let (key, value) = line.split_once(':')?;
                 key.trim()
@@ -246,14 +327,41 @@ pub fn firewall_in_place(rule: &str, program: &Path) -> Result<String, String> {
         && is("Action", "Block")
         && is("Program", &named)
     {
-        Ok(text)
+        Ok(())
     } else {
         Err(format!(
-            "the rule `{rule}` is not the one enabled outbound block of `{named}` (exit {:?}): {}",
-            output.status.code(),
-            text.lines().take(14).collect::<Vec<_>>().join(" | ")
+            "the rule `{rule}` is not the one enabled outbound block of `{named}`: {}",
+            listing.lines().take(14).collect::<Vec<_>>().join(" | ")
         ))
     }
+}
+
+/// What the host's firewall says about `rule`: all three profiles are on, and the rule is the one
+/// rule of that name, enabled, blocking outbound traffic, and naming `program` as the program it
+/// applies to. The text returned is the profiles' states and the rule's listing.
+///
+/// # Errors
+///
+/// Returns why the guard cannot be shown to be in place: a run that cannot check it does not
+/// start the program.
+pub fn firewall_in_place(rule: &str, program: &Path) -> Result<String, String> {
+    let mut profiles = Command::new("netsh");
+    profiles.args(["advfirewall", "show", "allprofiles", "state"]);
+    let states = judge_profiles(
+        &run_bounded(profiles, FIREWALL_BOUND)
+            .map_err(|why| format!("the firewall's profiles could not be read: {why}"))?,
+    )?;
+    let mut listing = Command::new("netsh");
+    listing
+        .args(["advfirewall", "firewall", "show", "rule"])
+        .arg(format!("name={rule}"))
+        .arg("verbose");
+    let text = run_bounded(listing, FIREWALL_BOUND)
+        .map_err(|why| format!("the rule `{rule}` could not be read: {why}"))?;
+    judge_rule(&text, rule, program)?;
+    Ok(format!(
+        "the firewall is on for all three profiles ({states}) | {text}"
+    ))
 }
 
 /// The lower-case hex of a digest.
