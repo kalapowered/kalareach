@@ -269,6 +269,17 @@ struct HostsFile {
 struct AttemptFile {
     version: u32,
     attempt: PendingAttempt,
+    /// Set when the person stopped the attempt: the file then stands only for the stop, and a
+    /// launch ends it instead of taking the attempt up. It is written only by the mark, so every
+    /// other file is the one written before the member existed, byte for byte; a build that does
+    /// not know the member reads a marked file as unreadable and does not take it up either.
+    #[serde(default, skip_serializing_if = "is_false")]
+    stopped: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+const fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 /// What the first write of a completion did, and why it wrote nothing when it did not.
@@ -301,6 +312,8 @@ enum AttemptStanding {
     Names,
     NamesAnother,
     Absent,
+    /// The attempt is this one and the person stopped it.
+    Stopped,
 }
 
 /// What a launch finds of the attempt that an earlier run left.
@@ -465,7 +478,9 @@ impl PairedHosts {
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when the kept attempt cannot be read and when the
-    /// records cannot be read or written: nothing is recorded then.
+    /// records cannot be read or written: nothing is recorded then. Returns
+    /// [`FailureKind::DidNotFinish`] when the person stopped the attempt, as an update of it does:
+    /// nothing is recorded, and the file stays marked for the stop's own clear.
     pub fn record_first(
         &self,
         host: PairedHost,
@@ -481,6 +496,7 @@ impl PairedHosts {
             }
             AttemptStanding::Absent => Ok(FirstWrite::AttemptGone),
             AttemptStanding::NamesAnother => Ok(FirstWrite::NewerAttempt),
+            AttemptStanding::Stopped => Err(stopped_refusal()),
         }
     }
 
@@ -544,10 +560,11 @@ impl PairedHosts {
     ///
     /// Returns [`FailureKind::StoreFailed`] when the kept attempt cannot be read.
     fn attempt_standing(&self, key: &AttemptKey) -> Result<AttemptStanding, PairingFailure> {
-        Ok(match self.waiting_attempt()? {
+        Ok(match self.stored_attempt()? {
             None => AttemptStanding::Absent,
-            Some(stored) if stored.key() == *key => AttemptStanding::Names,
-            Some(_) => AttemptStanding::NamesAnother,
+            Some(stored) if stored.attempt.key() != *key => AttemptStanding::NamesAnother,
+            Some(stored) if stored.stopped => AttemptStanding::Stopped,
+            Some(_) => AttemptStanding::Names,
         })
     }
 
@@ -591,8 +608,9 @@ impl PairedHosts {
         self.write_hosts(hosts)
     }
 
-    /// Keeps a waiting attempt, replacing any earlier one: the creation of an attempt. A task that
-    /// goes on with an attempt writes it through [`Self::update_attempt`] instead.
+    /// Keeps a waiting attempt, replacing any earlier one, a stopped attempt's marked file too: the
+    /// creation of an attempt, which carries no mark. A task that goes on with an attempt writes it
+    /// through [`Self::update_attempt`] instead.
     ///
     /// # Errors
     ///
@@ -603,9 +621,18 @@ impl PairedHosts {
     }
 
     fn write_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
+        self.write_attempt_file(attempt, false)
+    }
+
+    fn write_attempt_file(
+        &self,
+        attempt: &PendingAttempt,
+        stopped: bool,
+    ) -> Result<(), PairingFailure> {
         let bytes = serde_json::to_vec(&AttemptFile {
             version: FORMAT_VERSION,
             attempt: attempt.clone(),
+            stopped,
         })
         .map_err(|error| {
             store_failed(crate::shown!(
@@ -662,6 +689,7 @@ impl PairedHosts {
             Ok(AttemptStanding::Absent) => {
                 crate::shown!("no waiting attempt is stored for this one")
             }
+            Ok(AttemptStanding::Stopped) => return Err(stopped_refusal()),
             Err(failure) => crate::shown!(
                 "the stored waiting attempt cannot be read: {}",
                 failure.detail
@@ -670,12 +698,18 @@ impl PairedHosts {
         Err(PairingFailure::new(FailureKind::DidNotFinish, detail))
     }
 
-    /// The waiting attempt, if one is kept.
+    /// The waiting attempt, if one is kept, whether or not the person stopped it: the mark is not
+    /// part of what this returns.
     ///
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when it cannot be read.
     pub fn waiting_attempt(&self) -> Result<Option<PendingAttempt>, PairingFailure> {
+        Ok(self.stored_attempt()?.map(|stored| stored.attempt))
+    }
+
+    /// The kept attempt as its file holds it, the mark included.
+    fn stored_attempt(&self) -> Result<Option<AttemptFile>, PairingFailure> {
         let Some(bytes) = self.read(ATTEMPT_FILE)? else {
             return Ok(None);
         };
@@ -699,24 +733,32 @@ impl PairedHosts {
                 FORMAT_VERSION
             )));
         }
-        Ok(Some(file.attempt))
+        Ok(Some(file))
     }
 
     /// What a launch finds of the attempt an earlier run left, from one read of the file. A file
     /// that cannot be read is no attempt to take up, as before.
     #[must_use]
     pub fn resumable_attempt(&self) -> Resumable {
-        match self.waiting_attempt() {
-            Ok(Some(attempt)) => Resumable::Attempt(Box::new(attempt)),
+        match self.stored_attempt() {
+            Ok(Some(stored)) if stored.stopped => Resumable::Stopped,
+            Ok(Some(stored)) => Resumable::Attempt(Box::new(stored.attempt)),
             Ok(None) | Err(_) => Resumable::Nothing,
         }
     }
 
-    /// Marks the kept attempt as stopped, and says which attempt it was.
+    /// Marks the kept attempt as stopped, and says which attempt it was, so that no launch takes it
+    /// up again and no later write of it changes the records. It rewrites the file whole with the
+    /// mark, which is durable once that write, the flush of the folder included, has succeeded: a
+    /// removal that is lost afterwards brings back a marked file. A file that is absent or cannot
+    /// be read is not marked and says no attempt. A file that is already marked has its folder
+    /// flushed again before the mark is confirmed, since the rename that made it may have been
+    /// followed by a flush that failed.
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when the mark is refused.
+    /// Returns [`FailureKind::StoreFailed`] when the mark is refused, or when its write or flush
+    /// failed: the file may then be marked all the same, and the mark is not proved durable.
     pub fn mark_stopped(&self) -> Result<Option<AttemptKey>, PairingFailure> {
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.before_stop_mark);
@@ -738,7 +780,24 @@ impl PairedHosts {
                 Shown::within(&self.directory, ATTEMPT_FILE)
             )));
         }
-        Ok(None)
+        let Ok(Some(stored)) = self.stored_attempt() else {
+            return Ok(None);
+        };
+        let key = stored.attempt.key();
+        if stored.stopped {
+            kr_flush::flush_directory(&self.directory, kr_flush::NameKind::File).map_err(
+                |error| {
+                    store_failed(crate::shown!(
+                        "{}: {}",
+                        Shown::within(&self.directory, ATTEMPT_FILE),
+                        Shown::io(&error)
+                    ))
+                },
+            )?;
+        } else {
+            self.write_attempt_file(&stored.attempt, true)?;
+        }
+        Ok(Some(key))
     }
 
     /// Forgets the waiting attempt.
@@ -1059,6 +1118,14 @@ fn unreadable_host(bytes: &[u8]) -> Option<Shown> {
                     |id| crate::shown!("{}", id),
                 )
         })
+}
+
+/// Why a write of an attempt that the person stopped is refused.
+fn stopped_refusal() -> PairingFailure {
+    PairingFailure::new(
+        FailureKind::DidNotFinish,
+        crate::shown!("the attempt was stopped"),
+    )
 }
 
 /// Names the invitation a waiting attempt this build cannot read was made for, when that
