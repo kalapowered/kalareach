@@ -1062,9 +1062,45 @@ fn start_source(stored: &str) -> Result<ProcessStartSource> {
     }
 }
 
+/// A statement with its layout left out and nothing else: a run of white space is one space, and a
+/// space beside `(`, `)` or `,` is none, so a column that `ALTER TABLE` appended with white space of
+/// its own reads the same as one made with the table. A space between two words stays, so
+/// `INTEGER NOT NULL` and `INTEGERNOTNULL` are two statements, and what lies between quotes is kept
+/// exactly as written.
+fn without_layout(statement: &str) -> String {
+    let mut text = String::with_capacity(statement.len());
+    let mut quoted_until: Option<char> = None;
+    let mut space = false;
+    for character in statement.chars() {
+        if let Some(closing) = quoted_until {
+            text.push(character);
+            if character == closing {
+                quoted_until = None;
+            }
+        } else if character.is_whitespace() {
+            space = true;
+        } else {
+            let beside_a_mark =
+                matches!(character, '(' | ')' | ',') || text.ends_with(['(', ')', ',']);
+            if space && !text.is_empty() && !beside_a_mark {
+                text.push(' ');
+            }
+            space = false;
+            text.push(character);
+            quoted_until = match character {
+                '\'' => Some('\''),
+                '"' => Some('"'),
+                '`' => Some('`'),
+                '[' => Some(']'),
+                _ => None,
+            };
+        }
+    }
+    text
+}
+
 /// Every table and index one database holds, each with the statement that made it and that
-/// statement's white space left out: a column added by `ALTER TABLE` is appended to the text with
-/// white space of its own, and reads the same as one made with the table.
+/// statement's layout left out: see [`without_layout`].
 fn definition_of(connection: &Connection) -> Result<Vec<(String, String)>> {
     let mut statement = connection.prepare(
         "SELECT type || ' ' || name, COALESCE(sql, '') FROM sqlite_master
@@ -1076,7 +1112,7 @@ fn definition_of(connection: &Connection) -> Result<Vec<(String, String)>> {
     let mut definition = Vec::new();
     for row in rows {
         let (object, sql) = row?;
-        definition.push((object, sql.split_whitespace().collect()));
+        definition.push((object, without_layout(&sql)));
     }
     Ok(definition)
 }
@@ -2631,5 +2667,33 @@ mod a_previous_holder_that_is_letting_go {
         kr_flush::release::assert_an_open_succeeds_while_a_holder_maps_the_index(&path, || {
             Store::open(&path).map(drop)
         });
+    }
+}
+
+/// What the layout of a statement is: the white space between its marks and the runs of it between
+/// its words, never the gap between two words and never what lies between quotes.
+#[cfg(test)]
+mod the_layout_of_a_statement {
+    use super::without_layout;
+
+    #[test]
+    fn is_left_out_beside_marks_and_in_runs_and_the_gap_between_two_words_stays() {
+        assert_eq!(
+            without_layout("  CREATE TABLE  t (\n   a INTEGER NOT NULL ,\n  b TEXT\n )  "),
+            "CREATE TABLE t(a INTEGER NOT NULL,b TEXT)"
+        );
+        assert_ne!(
+            without_layout("a INTEGER NOT NULL"),
+            without_layout("a INTEGERNOTNULL"),
+            "a type word run into the constraint after it is another statement"
+        );
+    }
+
+    #[test]
+    fn is_kept_exactly_between_quotes_of_each_kind() {
+        assert_eq!(
+            without_layout("DEFAULT 'a  ( ,  b'  ,  \"c  d\" , `e  f` , [g  h] ,  'it''s  here'"),
+            "DEFAULT 'a  ( ,  b',\"c  d\",`e  f`,[g  h],'it''s  here'"
+        );
     }
 }

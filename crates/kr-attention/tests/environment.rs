@@ -2683,10 +2683,13 @@ fn a_store_recorded_at_14_is_opened_as_found_and_one_at_15_is_refused() {
     drop(Attention::open(&path, reading(5_000), &opener()).expect("schema 9 is brought forward"));
     assert_eq!(recorded_version(&path), 13);
     run_sql(&path, "UPDATE attention_schema SET version = 14;");
-    drop(
-        Attention::open(&path, reading(6_000), &opener())
-            .expect("a store brought forward from 9 opens at 14 as found"),
+    let opened = Attention::open(&path, reading(6_000), &opener());
+    assert!(
+        opened.is_ok(),
+        "a store brought forward from 9 opens at 14 as found: {:?}",
+        opened.err()
     );
+    drop(opened);
     assert_eq!(recorded_version(&path), 14);
 
     run_sql(&path, "UPDATE attention_schema SET version = 15;");
@@ -2725,9 +2728,10 @@ fn a_store_at_14_with_a_row_of_an_unknown_rule_is_refused_whole_and_left_as_foun
 }
 
 /// A store at 14 is opened only when its schema is exactly the one this build writes: one more
-/// column, one more table, a missing table and a missing column are each refused, on the schema,
-/// and the store is left as it was found, because opening rewrites every row and would lose what
-/// the extra column holds.
+/// column, one more table, a missing table, a missing column and a column whose type word is run
+/// into the constraint after it (a statement that reads the same with its white space left out, and
+/// declares no `NOT NULL`) are each refused, on the schema, and the store is left as it was found,
+/// because opening rewrites every row and would lose what the extra column holds.
 #[test]
 fn a_store_at_14_whose_schema_is_not_the_one_this_build_writes_is_refused_and_left_as_found() {
     let cases = [
@@ -2740,6 +2744,12 @@ fn a_store_at_14_whose_schema_is_not_the_one_this_build_writes_is_refused_and_le
             "CREATE TABLE attention_later (id INTEGER PRIMARY KEY);",
         ),
         ("a missing table", "DROP TABLE attention_actions;"),
+        (
+            "a type word run into the constraint after it",
+            "DROP TABLE attention_dropped;
+             CREATE TABLE attention_dropped (
+                 id INTEGER PRIMARY KEY CHECK (id = 0), items INTEGERNOTNULL);",
+        ),
         (
             "a missing column",
             "ALTER TABLE attention_items DROP COLUMN decided_private;",
