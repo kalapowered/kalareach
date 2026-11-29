@@ -1068,6 +1068,12 @@ fn start_source(stored: &str) -> Result<ProcessStartSource> {
 /// its own reads the same as one made with the table. A space between two words stays, so
 /// `INTEGER NOT NULL` and `INTEGERNOTNULL` are two statements, and what lies between quotes is kept
 /// exactly as written.
+///
+/// White space is what SQLite's tokenizer reads as such: a space, a tab, a line feed, a form feed
+/// and a carriage return, the characters of class `CC_SPACE` in `aiClass` of `tokenize.c`, which
+/// are those of [`char::is_ascii_whitespace`]. Every other character is kept as it stands: SQLite
+/// reads a character above U+007F, a no-break space among them, as part of a name, so
+/// `INTEGER\u{a0}NOT\u{a0}NULL` is one type word and declares no constraint.
 fn without_layout(statement: &str) -> String {
     let mut text = String::with_capacity(statement.len());
     let mut quoted_until: Option<char> = None;
@@ -1078,7 +1084,7 @@ fn without_layout(statement: &str) -> String {
             if character == closing {
                 quoted_until = None;
             }
-        } else if character.is_whitespace() {
+        } else if character.is_ascii_whitespace() {
             space = true;
         } else {
             let beside_a_mark =
@@ -2689,6 +2695,18 @@ mod the_layout_of_a_statement {
             without_layout("a INTEGERNOTNULL"),
             "a type word run into the constraint after it is another statement"
         );
+    }
+
+    #[test]
+    fn is_only_the_white_space_that_sqlite_reads_as_such() {
+        assert_eq!(without_layout("a \t\n\x0c\r b"), "a b");
+        for other in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}', '\u{b}'] {
+            assert_ne!(
+                without_layout(&format!("a{other}b")),
+                without_layout("a b"),
+                "{other:?} is part of a word, not a space"
+            );
+        }
     }
 
     #[test]

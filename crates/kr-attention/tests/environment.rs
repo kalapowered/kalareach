@@ -2728,9 +2728,10 @@ fn a_store_at_14_with_a_row_of_an_unknown_rule_is_refused_whole_and_left_as_foun
 }
 
 /// A store at 14 is opened only when its schema is exactly the one this build writes: one more
-/// column, one more table, a missing table, a missing column and a column whose type word is run
-/// into the constraint after it (a statement that reads the same with its white space left out, and
-/// declares no `NOT NULL`) are each refused, on the schema, and the store is left as it was found,
+/// column, one more table, a missing table, a missing column, a column whose type word is run into
+/// the constraint after it, and a column whose spaces are no-break spaces (each a statement that
+/// reads the same with its white space left out, and declares no `NOT NULL`: SQLite reads a no-break
+/// space as part of a name) are each refused, on the schema, and the store is left as it was found,
 /// because opening rewrites every row and would lose what the extra column holds.
 #[test]
 fn a_store_at_14_whose_schema_is_not_the_one_this_build_writes_is_refused_and_left_as_found() {
@@ -2749,6 +2750,12 @@ fn a_store_at_14_whose_schema_is_not_the_one_this_build_writes_is_refused_and_le
             "DROP TABLE attention_dropped;
              CREATE TABLE attention_dropped (
                  id INTEGER PRIMARY KEY CHECK (id = 0), items INTEGERNOTNULL);",
+        ),
+        (
+            "no-break spaces where the constraint has spaces",
+            "DROP TABLE attention_dropped;
+             CREATE TABLE attention_dropped (
+                 id INTEGER PRIMARY KEY CHECK (id = 0), items INTEGER\u{a0}NOT\u{a0}NULL);",
         ),
         (
             "a missing column",
