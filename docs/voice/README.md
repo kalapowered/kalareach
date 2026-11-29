@@ -297,6 +297,14 @@ reaches the session at all: a grant that cannot view the session, or has no reta
 given no decision. A decision that stayed pending through a change of privacy mode is kept out as
 the next paragraphs say, and the secret patterns and the cap apply to every decision.
 
+Only the age test is removed. A pending decision is current state and not history, and the history
+and content filter still applies to it in every other respect: no session view, no retained
+history, privacy mode and the exclusions. That makes the summaries wider than the rule for a
+pending-resource snapshot on the other surfaces, where a grant reaches a decision created before
+its bound only when the grant names it; the voice context asks for no name. It is also narrower in
+one way. A grant with no retained history is given no decision here, even one it names, although
+on the other surfaces a named current decision reaches such a grant.
+
 Of the four things the default leaves out (file contents, environment variables, raw terminal
 scrollback and attachment bytes), a person may select two: environment variables and terminal
 scrollback. The companion selects neither, and this daemon has no place to read either from, so a
