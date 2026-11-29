@@ -126,7 +126,7 @@ main() {
     shell_pid=$(awk 'NR == 1 {print $1}' "$RUN/identity.txt")
     shell_pgid=$(awk 'NR == 1 {print $3}' "$RUN/identity.txt")
     guard_chain "$shell_pid" "$dpid" || return 4
-    guard_worker_child "$dpid" "$WORKER" >"$EVID/worker-child.txt" || return 4
+    worker_child_evidence || return 4
     "$PS" -axo pid=,ppid=,pgid=,tty=,command= >"$EVID/process-table-at-receipt.txt" 2>&1
     dp_run 60 "$LSOF" -p "$shell_pid" >"$EVID/shell-open-files.txt" 2>&1
     echo "== receipt: session $session_id, shell $shell_pid (group $shell_pgid), chain reaches daemon $dpid"
@@ -142,6 +142,11 @@ main() {
     cp "$RUN"/ready-* "$RUN"/closed-* "$EVID"/ 2>/dev/null
     report
     return "$verdicts"
+}
+
+# A worker of the session is a child of the daemon: its number, or the refusal, goes to the evidence.
+worker_child_evidence() {
+    guard_worker_child "$dpid" "$WORKER" >"$EVID/worker-child.txt"
 }
 
 wait_file() { # wait_file <file> <seconds>

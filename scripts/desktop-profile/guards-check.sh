@@ -271,6 +271,24 @@ c_group_foreign() {
     check "names the foreign process" has "STOP GROUP HOLDS A FOREIGN PROCESS: 905 900 /bin/waiting-child 1" "$out"
 }
 
+# A process read that failed (or showed nothing at all) says nothing about the group: it is unknown,
+# and an unknown group never passes.
+c_group_unknown() {
+    begin || return
+    : >"$DP_STUB_DIR/answer-ps"
+    printf '%s\n' 1 >"$DP_STUB_DIR/status-ps"
+    out=$(guard_group 900 900); rc=$?
+    check "a failed read of the process table: refused, not passed" test "$rc" = 1
+    check "names the unread table" has "STOP THE PROCESS TABLE COULD NOT BE READ" "$out"
+    printf '%s\n' 0 >"$DP_STUB_DIR/status-ps"
+    out=$(guard_group 900 900); rc=$?
+    check "a read that succeeded and showed nothing: refused" test "$rc" = 1
+    check "names the unread table (empty)" has "STOP THE PROCESS TABLE COULD NOT BE READ" "$out"
+    answer ps '900 900 /bin/bash half.sh'
+    out=$(guard_group 900 900); rc=$?
+    check "a table that shows only the shell: accepted" test "$rc" = 0
+}
+
 c_daemon_number_form() {
     begin || return
     answer ps '/p/kr-controller --runtime-dir /run/r'
@@ -324,6 +342,7 @@ c_daemon_ignores_end() {
     check "a daemon that ignores the request is forced" has "kill -KILL 4242" "$(calls)"
     check "the request came first" has "kill -TERM 4242" "$(calls)"
     check "the order is request, then force" test "$(grep '^kill' "$DP_STUB_LOG" | tr '\n' ' ')" = "kill -TERM 4242 kill -KILL 4242 "
+    check "a daemon that is still there after the forced end is a failure" test "$rc" = 1
 }
 
 c_daemon_changed() {
@@ -334,6 +353,28 @@ c_daemon_changed() {
     check "the request was made" has "kill -TERM 4242" "$(calls)"
     check "the number now names another program: left alone" has "is not this run's daemon any more: left alone" "$out"
     check "no forced end" lacks "kill -KILL" "$(calls)"
+}
+
+# The caller can only keep a failure that it receives: a daemon whose end is not confirmed after the
+# forced end is a failure, whether or not the signals themselves reported one; a signal that failed
+# on a process that is gone is not.
+c_daemon_survives() {
+    begin || return
+    answer ps '/p/kr-controller --runtime-dir /run/r'
+    printf '%s\n' 1 >"$DP_STUB_DIR/status-kill"
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "signals that fail on a daemon that stays: failure" test "$rc" = 1
+    check "names the daemon that did not end" has "STOP daemon 4242 did not end" "$out"
+    printf '%s\n' 0 >"$DP_STUB_DIR/status-kill"
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "signals that succeed on a daemon that stays: failure" test "$rc" = 1
+    check "names the daemon that did not end (second form)" has "STOP daemon 4242 did not end" "$out"
+    printf '%s\n' 1 >"$DP_STUB_DIR/status-kill"
+    : >"$DP_STUB_DIR/kill-ends-ps"
+    answer ps '/p/kr-controller --runtime-dir /run/r'
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "a signal that failed on a process that is gone: the end is confirmed" test "$rc" = 0
+    check "it says the daemon ended" has "daemon 4242 ended" "$out"
 }
 
 c_chromium_revision() {
@@ -482,6 +523,30 @@ BAD
     check "a second process start in bounded.py: refused" test "$rc" = 1
     "$PY" -I "$HERE/scan.py" "$DP_DIR" >"$C/folder.out"; rc=$?
     check "the folder under test is clean" test "$rc" = 0
+}
+
+# A scan that refuses the folder stops the check before anything of the folder is sourced or run: no
+# case, no baseline and no row. The copy here holds two lines that the scan refuses and that do
+# nothing but leave a mark when they run, one in programs.sh and one in the library that every case
+# sources. The nested check runs only inside this case folder and is bounded.
+c_scan_refusal_stops() {
+    begin || return
+    local m
+    if [ -n "${DP_NESTED:-}" ]; then check "a nested check does not start another" true; return 0; fi
+    mkdir -p "$C/refused" "$C/tmp"
+    cp "$DP_DIR"/*.sh "$DP_DIR"/*.py "$C/refused"/
+    printf '%s\n' ': pkill >"${DP_MARK_PROGRAMS:-/dev/null}"' >>"$C/refused/programs.sh"
+    printf '%s\n' ': /bin/true >"${DP_MARK_LIBRARY:-/dev/null}"' >>"$C/refused/leg-guards.sh"
+    for m in cases rows all; do
+        out=$(DP_NESTED=1 DP_MARK_PROGRAMS=$C/mark-programs-$m DP_MARK_LIBRARY=$C/mark-library-$m TMPDIR=$C/tmp DP_BOUND_GRACE=2 \
+            dp_run 30 "$BASH_BIN" "$C/refused/guards-check.sh" "$m" 2>&1); rc=$?
+        check "$m: a refused folder ends the check with status 1" test "$rc" = 1
+        check "$m: the scan says it refused" has "scan: REFUSED" "$out"
+        check "$m: no case ran" lacks "== cases" "$out"
+        check "$m: no row ran" lacks "== rows" "$out"
+        check "$m: nothing of programs.sh was run" test ! -e "$C/mark-programs-$m"
+        check "$m: nothing of the library was run" test ! -e "$C/mark-library-$m"
+    done
 }
 
 c_leg_run_no_session() {
@@ -777,6 +842,8 @@ PS_STUB
     out=$(DP_QUIET_WAIT=30 list_run_processes)
     took=$((SECONDS - started))
     check "a worker that ends within the bound is not listed" lacks "kr-worker" "$out"
+    check "the log says how long the poll waited" has "waited" "$out"
+    check "and that the poll stopped because nothing names the run folder" has "nothing names the run folder" "$out"
     check "its listing is empty" is_empty_file "$EVID/processes-naming-the-run.txt"
     check "the table was read again while the worker stood" test "$(cat "$DP_STUB_DIR/ps-reads")" -ge 4
     check "the leg did not wait out the bound" test "$took" -lt 15
@@ -787,6 +854,8 @@ PS_STUB
     out=$(DP_QUIET_WAIT=3 list_run_processes)
     took=$((SECONDS - started))
     check "a worker that stays is listed after the bound" has "kr-worker" "$out"
+    check "the log says the poll stopped at its bound" has "the bound of 3 s passed" "$out"
+    check "the poll's default bound is 60 s (an observation window, not a promise)" has 'DP_QUIET_WAIT:-60' "$(cat "$DP_DIR/leg-run.sh")"
     check "the bound was waited" test "$took" -ge 3
     check "and no longer than the bound and a read" test "$took" -lt 12
     check "nothing was signalled" lacks "kill" "$(calls)"
@@ -820,7 +889,207 @@ c_leg_run_own_awk() {
     check "and listed" has "70000" "$(cat "$EVID/after-close-processes.txt")"
 }
 
-CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_node_scripts_load c_leg_run_script_words c_leg_run_own_awk c_leg_run_worker_ends c_scan"
+# A process table that could not be read is unknown, never "nothing remains": the poll goes on to its
+# bound, the listings say UNKNOWN and the run's status is set.
+c_leg_run_unknown_table() {
+    begin || return
+    local out rc started took
+    leg_functions unknown
+    : >"$DP_STUB_DIR/answer-ps"
+    printf '%s\n' 1 >"$DP_STUB_DIR/status-ps"
+    out=$(naming_processes "$RUN"); rc=$?
+    check "a failed read fails the listing" test "$rc" = 1
+    check "and says the table could not be read" has "THE PROCESS TABLE COULD NOT BE READ" "$out"
+    status=0
+    started=$SECONDS
+    DP_QUIET_WAIT=3 list_run_processes >"$C/unknown.out" 2>&1
+    took=$((SECONDS - started))
+    out=$(cat "$C/unknown.out")
+    check "the poll did not take a failed read for a quiet table" test "$took" -ge 3
+    check "the final listing says UNKNOWN" has "UNKNOWN" "$(cat "$EVID/processes-naming-the-run.txt")"
+    check "the log does not call the listing a read of what remains" lacks "(read, not ended)" "$out"
+    check "the log says why the poll stopped" has "THE PROCESS TABLE COULD NOT BE READ" "$out"
+    check "the run's status is set" test "$status" = 6
+    out=$(report_remaining_browsers)
+    check "the after-close listing says UNKNOWN and does not claim a clean table" has "UNKNOWN" "$out"
+    check "and says nothing of remaining browsers" lacks "BROWSER PROCESSES REMAIN" "$out"
+}
+
+# The end of the run for a recorded session: close_fixture <name> sets the leg's variables and the
+# stubs. The command line's stub answers `list` from list-answer (and from list-after once a close
+# was asked for), and records whether the release file was there when `close` ran.
+close_fixture() {
+    leg_functions "$1"
+    RUN_STARTED=1; session_id=s-1; display=7; shell_pid=900; shell_pgid=900; dpid=""
+    export RELEASE_FILE=$RUN/release
+    cat >"$DP_STUBS/kr" <<'KR_STUB'
+#!/bin/sh
+printf 'kr %s\n' "$*" >>"$DP_STUB_LOG"
+case "$1" in
+    list) cat "$DP_STUB_DIR/list-answer" ;;
+    close)
+        if [ -e "$RELEASE_FILE" ]; then echo "release-present-at-close yes" >>"$DP_STUB_LOG"; else echo "release-present-at-close no" >>"$DP_STUB_LOG"; fi
+        [ -f "$DP_STUB_DIR/list-after" ] && cp "$DP_STUB_DIR/list-after" "$DP_STUB_DIR/list-answer"
+        if [ -f "$DP_STUB_DIR/close-fails" ]; then echo "the daemon refused the close" >&2; exit 5; fi
+        echo "session s-1 is closing" ;;
+esac
+exit 0
+KR_STUB
+    chmod +x "$DP_STUBS/kr"
+    printf '%s\n' '{"sessions":[{"session_id":"s-0","state":"closed"},{"session_id":"s-1","state":"live"}]}' >"$DP_STUB_DIR/list-answer"
+    printf '%s\n' '{"sessions":[{"session_id":"s-0","state":"closed"},{"session_id":"s-1","state":"closing"}]}' >"$DP_STUB_DIR/list-after"
+    answer ps "900 900 /bin/bash half.sh
+59891 1 59891 /bin/kr-worker --runtime-dir $RUN/r"
+    printf '%s\n' "70000 59896 70000 /x/chromium --user-data-dir=$RUN/profiles/chromium" >"$EVID/after-close-processes.txt"
+    printf '%s\n' "chromium: COMPLETE yes" >"$EVID/chromium-verdict.txt"
+}
+
+line_of() { grep -n -m 1 -F -- "$1" "$DP_STUB_LOG" | cut -d: -f1; }
+
+# The explicit close starts the closure: the shell is still held when `kr close` runs (the release
+# comes after the answer), the list asks for closed sessions and picks the recorded session, and the
+# log says what the command answered, not a fixed sentence.
+c_leg_run_close_order() {
+    begin || return
+    local out rc
+    close_fixture order
+    out=$( (exit 0); DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+    check "the run ends with status 0" test "$rc" = 0
+    check "the list was asked for closed sessions too" has "kr list --json --include-closed" "$(calls)"
+    check "the close was asked for (the other session's closed state did not count)" has "kr close 7" "$(calls)"
+    check "the group was read before the close" test "$(line_of 'ps -axo pid=,pgid=,command=')" -lt "$(line_of 'kr close 7')"
+    check "the shell was still held when the close ran" has "release-present-at-close no" "$(calls)"
+    check "the shell is released after the close" test -e "$RUN/release"
+    check "the state before the close is in the log" has "state before the close: live" "$out"
+    check "the command line's own answer is in the log" has "the close command answered: session s-1 is closing" "$out"
+    check "the state after the close is in the log" has "state after the close: closing" "$out"
+    check "no fixed sentence says the command line closed it" lacks "closed by the command line" "$out"
+    check "the report holds the browsers that remained after the close" has "chromium" "$(cat "$EVID/report.txt" 2>/dev/null)"
+    check "the report holds the processes that still named the run folder" has "kr-worker" "$(cat "$EVID/report.txt" 2>/dev/null)"
+    # A close that the command line refuses: its words and status, and the run's status.
+    close_fixture refused
+    : >"$DP_STUB_DIR/close-fails"
+    out=$( (exit 0); DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+    check "a refused close sets the run's status" test "$rc" = 6
+    check "the log says the close failed, with its status" has "THE CLOSE COMMAND FAILED (status 5)" "$out"
+    check "and with the command line's words" has "the daemon refused the close" "$out"
+    check "and does not say the session closed" lacks "closed by the command line" "$out"
+    check "the shell is released after the failed close too" test -e "$RUN/release"
+}
+
+# A session that the product has already begun to close (its list state is closing or closed, whatever
+# another session's state is) is not closed again by the leg, and the log says whose closure it was.
+c_leg_run_close_earlier() {
+    begin || return
+    local out rc state
+    for state in closing closed; do
+        close_fixture "earlier-$state"
+        printf '%s\n' "{\"sessions\":[{\"session_id\":\"s-0\",\"state\":\"live\"},{\"session_id\":\"s-1\",\"state\":\"$state\"}]}" >"$DP_STUB_DIR/list-answer"
+        out=$( (exit 0); DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+        check "$state: the run ends with status 0" test "$rc" = 0
+        check "$state: the list asked for closed sessions too" has "kr list --json --include-closed" "$(calls)"
+        check "$state: the leg does not close it again" lacks "kr close" "$(calls)"
+        check "$state: the log says the session was already $state" has "SESSION WAS ALREADY $state WHEN THE LEG READ IT" "$out"
+        check "$state: the log gives the state before the close" has "state before the close: $state" "$out"
+        check "$state: the shell is released" test -e "$RUN/release"
+    done
+}
+
+# What the group guard refuses or cannot read holds the shell: the close is not asked for and the shell
+# is not released, since its exit would make the product stop the group and what is in it.
+c_leg_run_close_held() {
+    begin || return
+    local out rc
+    close_fixture foreign
+    printf '%s\n' '{"sessions":[{"session_id":"s-1","state":"live"}]}' >"$DP_STUB_DIR/list-answer"
+    answer ps "900 900 /bin/bash half.sh
+905 900 /bin/waiting-child 1"
+    out=$( (exit 0); DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+    check "a foreign process in the group: the run's status is set" test "$rc" != 0
+    check "the stop is named" has "STOP GROUP HOLDS A FOREIGN PROCESS" "$out"
+    check "no close was asked for" lacks "kr close" "$(calls)"
+    check "the shell is not released" test ! -e "$RUN/release"
+    check "the log says the shell is held" has "THE SHELL IS HELD" "$out"
+    close_fixture unread
+    printf '%s\n' '{"sessions":[{"session_id":"s-1","state":"live"}]}' >"$DP_STUB_DIR/list-answer"
+    : >"$DP_STUB_DIR/answer-ps"
+    printf '%s\n' 1 >"$DP_STUB_DIR/status-ps"
+    out=$( (exit 0); DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+    check "an unreadable group: the run's status is set" test "$rc" != 0
+    check "the unread table is named" has "STOP THE PROCESS TABLE COULD NOT BE READ" "$out"
+    check "no close was asked for (unread)" lacks "kr close" "$(calls)"
+    check "the shell is not released (unread)" test ! -e "$RUN/release"
+}
+
+# A daemon whose end is not confirmed sets the run's status, and keeps an earlier status.
+c_leg_run_close_daemon() {
+    begin || return
+    local out rc
+    close_fixture daemon
+    printf '%s\n' '{"sessions":[{"session_id":"s-1","state":"closing"}]}' >"$DP_STUB_DIR/list-answer"
+    dpid=4242
+    answer ps "$DAEMON --runtime-dir $RUN/r --state-dir $RUN/s"
+    out=$( (exit 0); DP_END_WAIT=1 DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+    check "a daemon that does not end sets the run's status" test "$rc" = 6
+    check "the stop is named" has "STOP daemon 4242 did not end" "$out"
+    out=$( (exit 4); DP_END_WAIT=1 DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+    check "an earlier status is kept" test "$rc" = 4
+}
+
+# The worker of the session: its number goes to the evidence, and a refusal goes to the log as well.
+c_leg_run_worker_child() {
+    begin || return
+    local out rc
+    leg_functions workerchild
+    dpid=400
+    answer ps '  500   400 /w/kr-worker --x
+  502   400 /bin/other'
+    WORKER=/w/kr-worker
+    out=$(worker_child_evidence); rc=$?
+    check "a worker that is the daemon's child: accepted" test "$rc" = 0
+    check "its number is in the evidence" test "$(cat "$EVID/worker-child.txt")" = 500
+    dpid=999
+    out=$(worker_child_evidence); rc=$?
+    check "no worker of the daemon: refused" test "$rc" = 1
+    check "the stop is in the log" has "STOP NO WORKER IS A CHILD OF THE DAEMON" "$out"
+    check "the stop is in the evidence" has "STOP NO WORKER IS A CHILD OF THE DAEMON" "$(cat "$EVID/worker-child.txt")"
+}
+
+# Each browser's process group is recorded at the capture, and after both closed the members of those
+# groups are listed (a helper whose arguments do not name the profile folder is found that way). A
+# browser in the session shell's own group has no group of its own: nothing is listed for it.
+c_leg_run_browser_groups() {
+    begin || return
+    local out rc
+    leg_functions groups
+    dpid=59000; shell_pgid=59896
+    : >"$RUN/ready-chromium"; : >"$RUN/closed-chromium"
+    printf '\211PNG\r\n\032\n' >"$EVID/chromium-window.png"
+    cp "$EVID/chromium-window.png" "$EVID/chromium-screen.png"
+    answer peekaboo '{"data":{"windows":[{"window_id":7}]}}'
+    answer ps "59896 59000 59896 /bin/bash half.sh
+70000 59896 70000 /x/chromium --user-data-dir=$RUN/profiles/chromium
+70001 70000 70000 /x/chromium --type=renderer --user-data-dir=$RUN/profiles/chromium
+70003 70000 70000 /x/chromium-helper --type=gpu-process"
+    DP_PAGE_WAIT=5 capture chromium >"$C/groups.out" 2>&1; rc=$?
+    check "the browser is complete" test "$rc" = 0
+    check "its process group is recorded" test "$(cat "$EVID/chromium-group.txt" 2>/dev/null)" = 70000
+    out=$(report_remaining_browsers)
+    check "the listing by the profile folder holds the main process" has "70000 59896" "$out"
+    check "the members of the browser's group are listed" has "70003" "$out"
+    check "the helper is listed under the group's heading" has "chromium-helper" "$(cat "$EVID/after-close-groups.txt" 2>/dev/null)"
+    check "browser processes are reported as remaining" has "BROWSER PROCESSES REMAIN" "$out"
+    check "no bare awk or session shell line is in the group listing" lacks "half.sh" "$(cat "$EVID/after-close-groups.txt" 2>/dev/null)"
+    # A browser in the session shell's own group.
+    leg_functions shared
+    dpid=59000; shell_pgid=59896
+    printf '%s\n' 59896 >"$EVID/firefox-group.txt"
+    out=$(report_remaining_browsers)
+    check "a browser in the shell's group: the group is not listed" lacks "half.sh" "$out"
+    check "and the log says the group is shared" has "shares the session shell's group" "$out"
+}
+
+CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_group_unknown c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_daemon_survives c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_node_scripts_load c_leg_run_script_words c_leg_run_own_awk c_leg_run_worker_ends c_leg_run_unknown_table c_leg_run_close_order c_leg_run_close_earlier c_leg_run_close_held c_leg_run_close_daemon c_leg_run_worker_child c_leg_run_browser_groups c_scan c_scan_refusal_stops"
 
 # guard tag = the case that must notice its removal
 ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png private-dir-form=c_private_dir_form private-dir-owner=c_private_dir_owner private-dir-mode=c_private_dir_mode leg-private-dirs=c_leg_run_not_private page-failed-mark=c_leg_run_script_words script-ended=c_leg_run_script_words script-words=c_leg_run_script_words own-awk=c_leg_run_own_awk wait-for-workers=c_leg_run_worker_ends"
