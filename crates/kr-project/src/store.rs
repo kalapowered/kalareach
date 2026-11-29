@@ -2514,13 +2514,17 @@ impl Store {
 pub fn outcome_of(record: &RetainedAction) -> RetainedOutcome {
     match (&record.result, &record.error_code) {
         (Some(result), _) => RetainedOutcome::Ok(result.clone()),
-        (None, Some(code)) => RetainedOutcome::Error {
-            code: code.parse().unwrap_or(ErrorCode::OutcomeUnknown),
-            detail: record
-                .error_detail
-                .clone()
-                .unwrap_or_else(|| format!("action {} was recorded as {code}", record.action_id)),
-        },
+        (None, Some(code)) => {
+            let failure = kr_protocol::error::KeptFailure::read(code, |shown| {
+                record.error_detail.clone().unwrap_or_else(|| {
+                    format!("action {} was recorded as {shown}", record.action_id)
+                })
+            });
+            RetainedOutcome::Error {
+                code: failure.code,
+                detail: failure.detail,
+            }
+        }
         (None, None) => RetainedOutcome::Error {
             code: ErrorCode::OutcomeUnknown,
             detail: format!(
