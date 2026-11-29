@@ -1945,7 +1945,7 @@ fn contained() -> bool {
 
 /// The line that says a case did not run.
 fn skipped(case: &str) {
-    println!("SKIPPED outside the contained form: {case}");
+    println!("skipped: outside the contained form, {case}");
 }
 
 /// A step started under the bounded runner, whose script leaves a descendant that holds the read

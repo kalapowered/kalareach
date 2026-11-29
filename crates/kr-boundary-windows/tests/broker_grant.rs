@@ -740,7 +740,7 @@ fn broker_grant_gives_the_config_none_of_the_seven_write_rights() {
         None => {}
         Some(code) => {
             println!(
-                "NOT SHOWN: the token that holds the group cannot read the config, error {code}"
+                "not exercised: the token that holds the group cannot read the config, error {code}"
             );
             return;
         }
@@ -908,7 +908,7 @@ fn broker_grant_gives_no_right_to_write_add_or_delete_in_a_state_or_in_the_hooks
     let control = project.root.join("src").join("by-the-group.txt");
     if let Some(code) = create_as(&boundary.primary, &control) {
         println!(
-            "NOT SHOWN: the token that holds the group cannot make a file in an ordinary folder, error {code}"
+            "not exercised: the token that holds the group cannot make a file in an ordinary folder, error {code}"
         );
         return;
     }
@@ -1045,7 +1045,7 @@ fn broker_grant_returns_while_a_holder_has_not_answered_the_break_of_its_lock() 
     let lock = match Lock::on(&held) {
         Ok(lock) => lock,
         Err(why) => {
-            println!("NOT SHOWN: {why}");
+            println!("not exercised: {why}");
             return;
         }
     };
