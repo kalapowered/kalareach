@@ -4709,4 +4709,154 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+
+    /// A code that a later build writes and no build here defines.
+    const A_CODE_FROM_A_LATER_BUILD: &str = "A_CODE_FROM_A_LATER_BUILD";
+
+    /// What a refusal of a later build says, each with what a device is told of it: a clause with a
+    /// quoted command and a place after it, a place with nothing before it, and words that name
+    /// nothing of the host, which a device is told as they stand.
+    fn said_under_a_later_code() -> [(&'static str, Option<String>); 3] {
+        [
+            (
+                "the host could not make the session's directory: run `kr host repair --all` and \
+                 read /Users/someone/.local/state/kr/log",
+                Some(format!(
+                    "the host could not make the session's directory; {WHY_NOT_SHOWN}"
+                )),
+            ),
+            (
+                "/Users/someone/.local/state/kr/registry.sqlite3 is locked: run `kr host repair`",
+                Some(format!(
+                    "the host could not complete this request (the request failed on the host); \
+                     {WHY_NOT_SHOWN}"
+                )),
+            ),
+            ("the later build refused this request", None),
+        ]
+    }
+
+    /// An error as a build that defines its `code` writes it: the three members every error has.
+    fn written_under(code: &str, message: &str) -> CanonicalValue {
+        let text = |text: &str| CanonicalValue::Text(text.to_owned());
+        rebuilt(vec![
+            ("code".to_owned(), text(code)),
+            ("message".to_owned(), text(message)),
+            ("retry".to_owned(), text("no_retry")),
+        ])
+    }
+
+    /// `error` as the member `key` of a record that has another member beside it.
+    fn as_a_member(key: &str, error: CanonicalValue) -> CanonicalValue {
+        rebuilt(vec![
+            (key.to_owned(), error),
+            ("answered".to_owned(), CanonicalValue::Bool(true)),
+        ])
+    }
+
+    fn a_result(value: CanonicalValue) -> ControlFrame {
+        ControlFrame::Response(Response {
+            request_id: RequestId::new(9),
+            outcome: Outcome::Ok(ParamsValue::new(value)),
+        })
+    }
+
+    fn an_announcement(payload: CanonicalValue) -> ControlFrame {
+        ControlFrame::Notification(Notification {
+            stream_id: StreamId::new("s").expect("a stream"),
+            sequence: kr_protocol::ids::EventSequence::new(1),
+            event_type: EventType::new(kr_protocol::session::SESSION_CLOSED_EVENT)
+                .expect("an event type"),
+            payload: ParamsValue::new(payload),
+        })
+    }
+
+    /// Each refusal of a later build as `carry` puts it on a frame, with the frame a device is to
+    /// be given: the same frame with the message told as a defined code's is, or the frame itself
+    /// where the message names nothing.
+    fn under_a_later_code(
+        carry: impl Fn(CanonicalValue) -> ControlFrame,
+    ) -> Vec<(&'static str, ControlFrame, ControlFrame)> {
+        said_under_a_later_code()
+            .into_iter()
+            .map(|(said, told)| {
+                let carried = carry(written_under(A_CODE_FROM_A_LATER_BUILD, said));
+                let given = match &told {
+                    None => carried.clone(),
+                    Some(told) => carry(written_under(A_CODE_FROM_A_LATER_BUILD, told)),
+                };
+                (said, carried, given)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_error_in_a_result_under_a_code_no_build_defines_is_told_as_a_defined_code_is() {
+        for (said, carried, given) in
+            under_a_later_code(|error| a_result(as_a_member("presentation_error", error)))
+        {
+            assert_eq!(frame_for_a_device(&carried).into_owned(), given, "{said}");
+        }
+    }
+
+    #[test]
+    fn an_error_in_a_notification_under_a_code_no_build_defines_is_told_as_a_defined_code_is() {
+        for (said, carried, given) in
+            under_a_later_code(|error| an_announcement(as_a_member("error", error)))
+        {
+            assert_eq!(frame_for_a_device(&carried).into_owned(), given, "{said}");
+        }
+    }
+
+    #[test]
+    fn an_outcome_that_is_an_error_under_a_code_no_build_defines_is_told_as_a_defined_code_is() {
+        for (said, carried, given) in under_a_later_code(a_result) {
+            assert_eq!(frame_for_a_device(&carried).into_owned(), given, "{said}");
+        }
+        for (said, told) in said_under_a_later_code() {
+            assert_eq!(
+                shown_value(&written_under(A_CODE_FROM_A_LATER_BUILD, said)),
+                told.map(|told| written_under(A_CODE_FROM_A_LATER_BUILD, &told)),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_map_is_taken_for_an_error_only_under_a_code_word_as_the_wire_spells_one() {
+        let said = said_under_a_later_code()[0].0;
+        let too_long = "T".repeat(65);
+        for word in [
+            "not a word",
+            "",
+            "lower_case",
+            "9_FROM_A_DIGIT",
+            "_FROM_A_MARK",
+            "WITH-A-DASH",
+            "NEWLINE_AT_THE_END\n",
+            too_long.as_str(),
+        ] {
+            assert_eq!(shown_value(&written_under(word, said)), None, "{word:?}");
+        }
+        let longest = "L".repeat(64);
+        for word in ["A", "A_1", longest.as_str(), A_CODE_FROM_A_LATER_BUILD] {
+            assert!(
+                shown_value(&written_under(word, said)).is_some(),
+                "{word:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_defined_code_is_given_its_own_sentence_and_not_the_one_for_a_code_no_build_defines() {
+        let said = said_under_a_later_code()[1].0;
+        let code = ErrorCode::ResourceUnavailable;
+        assert_eq!(
+            shown_value(&written_under(code.as_str(), said)),
+            Some(written_under(
+                code.as_str(),
+                &sentence_for(code, WHY_NOT_SHOWN)
+            ))
+        );
+    }
 }
