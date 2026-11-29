@@ -64,6 +64,7 @@ use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
 };
 use kr_protocol::envelope::{ActionTarget, ControlFrame, Outcome, ParamsValue, Request};
+use kr_protocol::identity::ProcessStartIdentity;
 use kr_protocol::ids::{
     ActionId, AttachmentId, BuildId, EnvironmentId, InputLeaseEpoch, InputSequence, PluginId,
     RepositoryGeneration, RequestId, SessionEpoch, SessionId, SourceEventHandle,
@@ -656,6 +657,8 @@ impl Drop for Reader {
 
 /// The plugin host, serving one binding of the fixture package.
 struct PluginHost {
+    /// The identifier and start the plugin host's descriptor recorded.
+    identity: ProcessStartIdentity,
     pid: u32,
     label: String,
     _client: PluginClient,
@@ -793,7 +796,8 @@ impl PluginHost {
         )
         .await
         .map_err(|error| format!("the plugin host did not start: {error}"))?;
-        let pid = u32::try_from(descriptor.process_start_identity.pid.get())
+        let identity = descriptor.process_start_identity.clone();
+        let pid = u32::try_from(identity.pid.get())
             .map_err(|_| "the plugin host's process identifier".to_owned())?;
         let label = label
             .lock()
@@ -812,11 +816,12 @@ impl PluginHost {
         let client = match client {
             Ok(client) => client,
             Err(failure) => {
-                end_plugin_host(&environment, pid, &label);
+                end_plugin_host(&environment, &identity, &label);
                 return Err(failure);
             }
         };
         let started = Self {
+            identity,
             pid,
             label,
             _client: client,
@@ -919,20 +924,23 @@ impl PluginHost {
 
     /// Ends the plugin host, and what the service manager keeps of it.
     fn end(self, environment: &EnvironmentPaths) {
-        end_plugin_host(environment, self.pid, &self.label);
+        end_plugin_host(environment, &self.identity, &self.label);
     }
 }
 
-/// Ends a plugin host by the process identifier this run recorded, waiting up to ten seconds for it
-/// to go, and retires its job and its descriptor.
-fn end_plugin_host(environment: &EnvironmentPaths, pid: u32, label: &str) {
-    let _ = std::process::Command::new("/bin/kill")
-        .arg("-KILL")
-        .arg(pid.to_string())
-        .status();
+/// Ends a plugin host by the identifier and start this run recorded, so that a process that has
+/// taken the host's number since is left alone, waiting up to ten seconds for the host to go, and
+/// retires its job and its descriptor.
+fn end_plugin_host(environment: &EnvironmentPaths, identity: &ProcessStartIdentity, label: &str) {
+    let _ = kr_ipc::identity::stop_process(identity, kr_ipc::identity::Stop::Kill);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while process::running(pid) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+    if let Ok(pid) = u32::try_from(identity.pid.get()) {
+        while process::running(pid)
+            && kr_ipc::identity::process_state(identity) == kr_ipc::identity::ProcessState::Running
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     let _ = kr_controller::supervision::retire_service_job(&environment.jobs_dir(), label);
     let _ = launcher::retire_descriptor(environment, &HostProtocol::V3);
@@ -1803,4 +1811,82 @@ async fn stress(host: &Host, run: &mut Run) -> Result<Figures, String> {
         not_live,
         plugin_cache,
     })
+}
+
+/// A process this case starts to stand where a plugin host stood. It is a program that only waits.
+fn stand_in_process() -> std::process::Child {
+    std::process::Command::new("/bin/sleep")
+        .arg("600")
+        .spawn()
+        .expect("a stand-in process starts")
+}
+
+/// Writes a descriptor where the launcher publishes one, so that a case can see it retired.
+fn published_descriptor(environment: &EnvironmentPaths) -> PathBuf {
+    let path = launcher::descriptor_path(environment, &HostProtocol::V3);
+    std::fs::create_dir_all(path.parent().expect("the descriptor has a directory"))
+        .expect("the descriptor's directory is made");
+    std::fs::write(&path, b"{}").expect("the descriptor is written");
+    path
+}
+
+/// Ending a plugin host whose number a different process now holds leaves that process running,
+/// and still retires the host's descriptor.
+///
+/// It signals a process, so it runs only where the process table is the job's own, and the
+/// process it signals at worst is the one this case started.
+#[test]
+#[ignore = "signals a process; runs only in a process namespace of its own"]
+fn ending_a_plugin_host_leaves_a_process_that_took_its_number_alone() {
+    let tree = teardown::Tree::create().without_service_manager();
+    let environment = tree.environment();
+    let descriptor = published_descriptor(&environment);
+    let mut stranger = stand_in_process();
+    let read = kr_ipc::identity::process_start_identity(stranger.id())
+        .expect("the stand-in's identity is read");
+    // What the descriptor recorded of the host that has gone: the same number, another start.
+    let recorded =
+        ProcessStartIdentity::new(read.pid.get(), read.source, read.start_value.get() + 1);
+
+    end_plugin_host(&environment, &recorded, "not-a-job");
+
+    let alive = process::running(stranger.id());
+    let retired = !descriptor.exists();
+    stranger.kill().expect("the stand-in is ended");
+    stranger.wait().expect("the stand-in is collected");
+    assert!(
+        alive,
+        "ending a host by a recorded identity must leave a process that holds its number alone"
+    );
+    assert!(retired, "the host's descriptor is retired all the same");
+}
+
+/// Ending a plugin host ends the process whose identifier and start were recorded, and retires its
+/// descriptor.
+///
+/// It signals a process, so it runs only where the process table is the job's own, and the
+/// process it signals is the one this case started.
+#[test]
+#[ignore = "signals a process; runs only in a process namespace of its own"]
+fn ending_a_plugin_host_ends_the_process_it_recorded() {
+    let tree = teardown::Tree::create().without_service_manager();
+    let environment = tree.environment();
+    let descriptor = published_descriptor(&environment);
+    let mut host = stand_in_process();
+    let recorded = kr_ipc::identity::process_start_identity(host.id())
+        .expect("the stand-in's identity is read");
+
+    end_plugin_host(&environment, &recorded, "not-a-job");
+
+    // Collecting the stand-in answers only once it has ended.
+    let ended = host
+        .try_wait()
+        .expect("the stand-in's state is read")
+        .is_some();
+    if !ended {
+        host.kill().expect("the stand-in is ended");
+        host.wait().expect("the stand-in is collected");
+    }
+    assert!(ended, "ending a host by its recorded identity ends it");
+    assert!(!descriptor.exists(), "the host's descriptor is retired");
 }
