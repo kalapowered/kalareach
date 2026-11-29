@@ -298,7 +298,9 @@ it writes no working tree. A node fails with the reason, before anything is read
 other destination, asks for a preflight only, or names a reference. It fails, writing nothing, when
 the destination no longer holds what the node expects. It reads unknown when the host cannot say
 what the apply came to. A node that succeeds starts the workflows that trigger on `diff.applied`.
-On Windows the kind is refused by name, as the command kinds are.
+On Windows an apply node installs and its revision can be enabled, and the node fails by name
+when it is dispatched, since this host does not carry the kind out there. The command kinds are
+different: Windows refuses a definition that holds one when it is installed.
 
 A journal that holds an enabled revision with an `apply_diff` node when a daemon of this release
 first opens it has that revision paused, for every workflow that has one. The node was stored
@@ -306,12 +308,16 @@ before the host could carry the kind out, so it applies only after the owner ena
 with `workflow.enable`. A paired device cannot resume a paused revision that has an apply node,
 its own included: `workflow.enable` refuses it and says only the owner resumes it. A device can
 still pause one. Runs stay where the pause found them. A run waiting for a place waits until the
-owner enables the revision, and a run that was running ends paused and stays paused after the
-enable. A `workflow.run` of a paused revision is refused as paused.
+owner enables the revision. A run that was running is recovered when the daemon starts. It ends
+paused, and stays paused after the enable, when the recovery reaches its apply node before the
+owner enables the revision. When the owner enables the revision first, the recovered run carries
+on and its apply node applies, on the owner's act. A `workflow.run` of a paused revision is
+refused as paused.
 
 The pause does not put every apply behind a new act of the owner. A revision that was never
-paused applies when it is triggered, and a paired device whose grant covers the apply can install
-a copy of a revision and enable it under that grant. "The owner" means any program that runs as
+paused applies when it is triggered, a paired device can make the first enable of a disabled
+revision that was never paused, and a paired device whose grant covers the apply can install a
+copy of a revision and enable it under that grant. "The owner" means any program that runs as
 the host's account and reaches the local socket. On a host that only an organisation manages, the
 owner's `workflow.enable` needs a current membership lease. While the lease has lapsed nobody can
 resume a held revision until a lease is presented, and the organisation's paired devices cannot
