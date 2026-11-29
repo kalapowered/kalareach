@@ -1034,6 +1034,18 @@ impl Observing {
         if request.expected_rate_version.as_deref() != Some(self.rate_version.as_str()) {
             return Some("the start names a rate version this run did not approve".to_owned());
         }
+        // A reasoning budget is held beside the call's own hold, and this run's limit on units counts
+        // the call alone: a start that carries a budget could hold more than the run may spend. This
+        // case asks for none, so a start that carries one is not its own.
+        if request
+            .reasoning_budget_minor
+            .is_some_and(|budget| budget > 0)
+        {
+            return Some(
+                "the start carries a reasoning budget, which this run's limit does not count"
+                    .to_owned(),
+            );
+        }
         None
     }
 
@@ -1132,18 +1144,27 @@ impl VoiceProviderService for Observing {
                     call_id: None,
                 })));
             }
-            self.seen().requested.push(request.duration_seconds);
             // The service is asked to hold the call to the figures this run accepted. The guard above
             // is the first line against a rate that moved; the service's own compare is the second,
             // for a rate that moves after the guard's read. The guard stops every start that has no
-            // accepted quote, so a start that goes on has one.
+            // accepted quote, so a start that goes on has one. A start that somehow has none ends
+            // here, before anything is sent: sent without the figures it would be bound to the rate
+            // version alone, which is the start this wrapper exists to stop.
+            let Some(accepted_rate) = self
+                .accepted
+                .lock()
+                .expect("the accepted quote")
+                .as_ref()
+                .map(Quote::accepted_rate)
+            else {
+                self.seen()
+                    .blocked
+                    .push("no quote was accepted before the start".to_owned());
+                return Err(ClientError::Withheld);
+            };
+            self.seen().requested.push(request.duration_seconds);
             let accepting = VoiceSessionRequest {
-                accepted_rate: self
-                    .accepted
-                    .lock()
-                    .expect("the accepted quote")
-                    .as_ref()
-                    .map(Quote::accepted_rate),
+                accepted_rate: Some(accepted_rate),
                 ..request.clone()
             };
             let answer = self.inner.dispatch(attempt, &accepting).await?;
@@ -2828,6 +2849,81 @@ mod tests {
         }
     }
 
+    /// A service that quotes the terms' own rate and counts the starts it is asked for. Every start
+    /// it is asked for fails, so a start that reaches it is seen and holds nothing.
+    #[derive(Debug, Default)]
+    struct Counting {
+        starts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Counting {
+        fn starts(&self) -> usize {
+            self.starts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl VoiceProviderService for Counting {
+        fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
+            Box::pin(async {
+                Ok(VoiceProviderTerms::Managed(
+                    serde_json::from_value(serde_json::json!({
+                        "enabled": true,
+                        "model": "gpt-live-1",
+                        "disclosure": [],
+                        "admissionNote": "",
+                        "delegationNote": "",
+                        "alternatives": [],
+                        "rate": {
+                            "version": "2026-09",
+                            "minorUnitsPerSecond": "1",
+                            "minimumSeconds": 15,
+                            "currency": "usd"
+                        },
+                        "maximumSessionSeconds": 1800,
+                        "minimumRequestSeconds": 60,
+                        "heartbeatSeconds": 20,
+                        "contextBytes": 500
+                    }))
+                    .expect("metadata that reads"),
+                ))
+            })
+        }
+
+        fn account_bound(&self) -> bool {
+            true
+        }
+
+        fn begin<'a>(&'a self, _: &'a VoiceSessionRequest) -> ServiceFuture<'a, StartAttempt> {
+            Box::pin(async { Ok(StartAttempt::none()) })
+        }
+
+        fn abandon<'a>(&'a self, _: StartAttempt) -> ServiceFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn dispatch<'a>(
+            &'a self,
+            _: StartAttempt,
+            _: &'a VoiceSessionRequest,
+        ) -> ServiceFuture<'a, VoiceStart> {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn close<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, VoiceClosure> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn call_is_open<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, bool> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn provider(&self) -> String {
+            "counting".to_owned()
+        }
+    }
+
     /// A start request for `seconds` that names `version` as the rate it expects.
     fn start_request(seconds: u32, version: &str) -> VoiceSessionRequest {
         VoiceSessionRequest {
@@ -2865,6 +2961,58 @@ mod tests {
             seen.blocked[0]
         );
         assert!(seen.requested.is_empty(), "no start was sent on");
+    }
+
+    /// G3: a start that carries a reasoning budget is stopped on this machine. The guard counts the
+    /// call's seconds at the quoted price against the most the run may spend, and a reasoning budget
+    /// is held beside that hold, so a start at the limit with any budget would hold more than the run
+    /// allows. A start with no budget, or a budget of nothing, is sent on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_with_a_reasoning_budget_is_stopped_on_this_machine() {
+        let stand_in = StandIn::start().await;
+        let service = Arc::new(Counting::default());
+        let observing = Observing::new(
+            Arc::clone(&service) as Arc<dyn VoiceProviderService>,
+            &terms_for(&stand_in),
+        );
+        observing.accept(Quote {
+            version: "2026-09".to_owned(),
+            minor_units_per_second: 1,
+            request_minimum_seconds: 60,
+            billing_minimum_seconds: 15,
+            currency: "usd".to_owned(),
+        });
+        // The run may spend 60 units and 60 seconds at 1 a second is 60: the start is at the limit.
+        for budget in [None, Some(0)] {
+            let mut request = start_request(60, "2026-09");
+            request.reasoning_budget_minor = budget;
+            let _ = observing.dispatch(StartAttempt::none(), &request).await;
+        }
+        assert_eq!(service.starts(), 2, "a start without a budget is sent on");
+        assert!(observing.seen().blocked.is_empty());
+
+        for budget in [1, 500, u64::MAX] {
+            let mut request = start_request(60, "2026-09");
+            request.reasoning_budget_minor = Some(budget);
+
+            let answer = observing.dispatch(StartAttempt::none(), &request).await;
+
+            assert!(
+                matches!(answer, Ok(VoiceStart::Refused(_))),
+                "a refusal is an answer: {answer:?}"
+            );
+        }
+        let seen = observing.seen();
+        assert_eq!(seen.blocked.len(), 3);
+        assert!(
+            seen.blocked
+                .iter()
+                .all(|why| why.contains("reasoning budget")),
+            "{:?}",
+            seen.blocked
+        );
+        assert_eq!(service.starts(), 2, "no start with a budget was sent on");
+        assert_eq!(seen.requested.len(), 2);
     }
 
     /// Red 23: the start guard's own bounds. A start for fewer seconds than the service accepts, for
