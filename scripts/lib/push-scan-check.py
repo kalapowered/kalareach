@@ -326,6 +326,52 @@ class PushScan(unittest.TestCase):
         self.assertIn("scan refused reason=linked-output", said)
         self.assertFalse((dangling.raw.parent / "nowhere").exists())
 
+    def test_a_linked_output_folder_is_refused_when_it_is_named_with_trailing_components(self):
+        for tail in ("/", "/."):
+            c = self.case()
+            elsewhere = self.case()
+            same_name = elsewhere.put(elsewhere.raw, "good.log", "a file that is not ours")
+            earlier = elsewhere.put(elsewhere.raw, "bad.log", "another file that is not ours")
+            c.put(c.raw, "good.log", "fine")
+            c.put(c.raw, "bad.log", "mail " + EMAIL)
+            os.symlink(elsewhere.raw, c.out)
+            said = []
+            arguments = ["--raw", str(c.raw), "--out", str(c.out) + tail, "--state", str(c.state)]
+            code = push_scan.main(arguments + ["--sender", str(c.sender)], adb_with(""), said.append)
+            lines = "\n".join(said)
+            self.assertEqual(code, 2, (tail, lines))
+            self.assertIn("scan refused reason=linked-output", lines, tail)
+            self.assertEqual(
+                sorted(path.name for path in elsewhere.raw.iterdir()), ["bad.log", "good.log"], tail
+            )
+            self.assertEqual(same_name.read_text(), "a file that is not ours", tail)
+            self.assertEqual(earlier.read_text(), "another file that is not ours", tail)
+
+    def test_a_linked_raw_or_state_root_is_refused_when_it_is_named_with_trailing_components(self):
+        for flag in ("--raw", "--state"):
+            for tail in ("/", "/."):
+                c = self.case()
+                elsewhere = self.case()
+                elsewhere.put(elsewhere.raw, "inside.log", "fine")
+                elsewhere.put(elsewhere.raw, "push.log", "fine")
+                linked = c.raw if flag == "--raw" else c.state
+                shutil.rmtree(linked)
+                os.symlink(elsewhere.raw, linked)
+                arguments = {"--raw": str(c.raw), "--out": str(c.out), "--state": str(c.state)}
+                arguments[flag] += tail
+                said = []
+                code = push_scan.main(
+                    [part for pair in arguments.items() for part in pair], adb_with(""), said.append
+                )
+                lines = "\n".join(said)
+                self.assertEqual((code, c.copied()), (2, []), (flag, tail, lines))
+                self.assertIn("scan refused reason=linked-root", lines, (flag, tail))
+                self.assertEqual(
+                    sorted(path.name for path in elsewhere.raw.iterdir()),
+                    ["inside.log", "push.log"],
+                    (flag, tail),
+                )
+
     def test_a_state_path_that_cannot_be_looked_at_is_kept_back_and_not_taken_for_absent(self):
         everything = ["push.log", "send-gate.log", "wrangler-logs", "registry", "tmp", "push/v3/observability"]
         for label, parts, held, copied in (

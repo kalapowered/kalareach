@@ -16,7 +16,8 @@ expects a folder or a file hold back what is under it; only a path that is not t
 Nothing is written through a link at the destination, whether at the file or at a folder above it.
 A copy that an earlier run left for a file or a folder that is now held back is removed, with what
 is in it, and no link is followed to remove it. The raw folder must be a folder, and neither it nor
-the state folder nor the output folder may be a link: the scan refuses to run.
+the state folder nor the output folder may be a link, with or without a trailing `/` or `/.` in
+its name: the scan refuses to run.
 
 The marks are a private-key header, a Google access token's prefix, any 32-character run of the
 sender key's base64 body (also across the line ends a log writes the key with), the key's id, the
@@ -214,6 +215,10 @@ def drop_earlier_copy(out, name):
 
 
 def scan(raw, out, state, sender, in_place, token, say):
+    # A link that is named with a trailing "/" or "/." is looked at through, so the roots are named
+    # without them (a lexical clean-up: no link is resolved, and the cleaned name is the one used).
+    raw = os.path.normpath(raw)
+    state = os.path.normpath(state) if state else state
     if os.path.islink(raw) or (state and os.path.islink(state)):
         raise ScanRefused("linked-root")
     if not os.path.isdir(raw):
@@ -314,17 +319,16 @@ def main(argv, runner=subprocess.run, write=print):
     ) != bool(options.app):
         write("scan refused reason=usage")
         return 2
+    out = os.path.normpath(options.out)  # a root is named without a trailing "/" or "/."
     try:
-        if os.path.islink(options.out):
+        if os.path.islink(out):
             raise ScanRefused("linked-output")
         token = (
             phone_token(options.adb, options.serial, options.app, runner) if options.adb else None
         )
         write(f"scan token-scan={'yes' if token else 'no'}")
-        os.makedirs(options.out, mode=0o700, exist_ok=True)
-        return scan(
-            options.raw, options.out, options.state, options.sender, options.in_place, token, write
-        )
+        os.makedirs(out, mode=0o700, exist_ok=True)
+        return scan(options.raw, out, options.state, options.sender, options.in_place, token, write)
     except ScanRefused as refusal:
         write(f"scan refused reason={refusal}")
         return 2
