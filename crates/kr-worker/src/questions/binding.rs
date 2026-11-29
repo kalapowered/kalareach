@@ -2183,16 +2183,22 @@ mod tests {
     /// The processes of the process group `group` that the process table at `table` lists, each
     /// with the letter of its state: `Z` for one that has ended and waits to be collected. The
     /// table of the namespace the case runs in is `/proc`.
+    ///
+    /// An entry that ended since the listing is passed over. Anything else the table does not
+    /// give up, and any text that is not a name and three fields, is an error: the table is then
+    /// not known to be complete, and the process that a case left could be the one it hides. Two
+    /// limits: a process that makes a group of its own is not found by its group, and a leader
+    /// that has ended while another thread of its process runs is listed as ended.
     #[cfg(target_os = "linux")]
     fn members_of_group(
         table: &std::path::Path,
         group: u32,
     ) -> std::result::Result<Vec<(u32, u8)>, String> {
         let mut found = Vec::new();
-        for entry in std::fs::read_dir(table)
-            .map_err(|error| format!("{}: {error}", table.display()))?
-            .flatten()
+        for entry in
+            std::fs::read_dir(table).map_err(|error| format!("{}: {error}", table.display()))?
         {
+            let entry = entry.map_err(|error| format!("{}: {error}", table.display()))?;
             let Some(pid) = entry
                 .file_name()
                 .to_str()
@@ -2200,21 +2206,40 @@ mod tests {
             else {
                 continue;
             };
-            // A process that ended since the listing has no file.
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-                continue;
+            let path = entry.path().join("stat");
+            // Read as bytes: the command's name may hold any byte.
+            let stat = match std::fs::read(&path) {
+                Ok(stat) => stat,
+                // A process that ended since the listing has no file, or none the kernel will read.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(format!("{}: {error}", path.display())),
             };
-            // The command's name is in parentheses and may hold any byte: the fields that matter
-            // follow its last one, as the state, the parent and the group.
-            let Some((_, fields)) = stat.rsplit_once(')') else {
-                continue;
+            // The fields that matter follow the last parenthesis, as the state, the parent and the
+            // group: the name between the parentheses may hold one itself.
+            let fields = stat
+                .iter()
+                .rposition(|byte| *byte == b')')
+                .map(|at| String::from_utf8_lossy(&stat[at + 1..]).into_owned());
+            let understood = || {
+                let fields = fields.as_deref()?;
+                let mut fields = fields.split_whitespace();
+                let state = fields.next()?;
+                fields.next()?;
+                Some((state.as_bytes()[0], fields.next()?.parse::<u32>().ok()?))
             };
-            let mut fields = fields.split_whitespace();
-            let (state, _parent, process_group) = (fields.next(), fields.next(), fields.next());
-            if let (Some(state), Some(process_group)) = (state, process_group)
-                && process_group.parse().ok() == Some(group)
-            {
-                found.push((pid, state.as_bytes()[0]));
+            let Some((state, process_group)) = understood() else {
+                return Err(format!(
+                    "{}: no name, state, parent and group",
+                    path.display()
+                ));
+            };
+            if process_group == group {
+                found.push((pid, state));
             }
         }
         Ok(found)
