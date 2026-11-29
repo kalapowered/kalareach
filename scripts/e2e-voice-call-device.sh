@@ -352,6 +352,15 @@ end_own_instance() {
     return "$rc"
 }
 
+# The capture-silenced mode's client refuses a call that is not one of the leg's forms and writes the
+# refusal in the leg's folder. A refused call is a call the leg did not make, so a run whose client
+# refused any call fails. Returns 2 then.
+leg_refusals() {
+    [ -n "$leg_dir" ] && [ -s "$leg_dir/refused.log" ] || return 0
+    say "the run's adb client refused a call: $(head -n 1 "$leg_dir/refused.log"); see $leg_dir/refused.log"
+    return 2
+}
+
 # Ends the run, then the emulator: once its device was shown to be KalaReach's, it is asked to stop
 # through its serial, and is ended by its pid when it does not stop (an emulator not yet shown to be
 # is ended by its pid alone).
@@ -361,6 +370,7 @@ finish() {
         trap '' TERM INT HUP
         end_run
         end_own_instance || status=2
+        leg_refusals || status=2
         exit "$status"
     fi
     end_run

@@ -801,6 +801,33 @@ same "S7 the end's check fails for another console port in the words" "$(s_confi
 same "S8 the proof's test (1) reads the start under LC_ALL=C" "$(s_proof_locale "$s_start")" "0"
 same "S9 the end's check reads the start under LC_ALL=C" "$(s_confirmed_locale "$s_start")" "0"
 
+# ---- K: the run fails when the client refused a call ----
+# They start nothing and signal nothing: `leg_refusals` is cut from the call script and run in a subshell with a
+# leg folder of its own and a `say` that records what it is told.
+cut_function "$call_script" leg_refusals >"$work/refusals.sh"
+k_said="$work/k-said"
+# shellcheck disable=SC2034,SC2154  # leg_dir and say are read by the call script's function, cut at run time
+k_run() { # <the leg's folder, empty for none>: the status of leg_refusals and the number of lines it said
+    : >"$k_said"
+    (
+        leg_dir="$1"
+        say() { printf '%s\n' "$*" >>"$k_said"; }
+        # shellcheck disable=SC1090
+        . "$work/refusals.sh"
+        leg_refusals
+        rc=$?
+        printf '%s:%s' "$rc" "$(lines_of "$k_said")"
+    )
+}
+k_dir="$(mktemp -d "$work/k.XXXXXX")"
+same "K1 no leg folder (another mode): the run is not failed and nothing is said" "$(k_run "")" "0:0"
+same "K2 a leg folder with no refusal log: the run is not failed and nothing is said" "$(k_run "$k_dir")" "0:0"
+: >"$k_dir/refused.log"
+same "K3 an empty refusal log: the run is not failed and nothing is said" "$(k_run "$k_dir")" "0:0"
+printf 'one refusal\n' >"$k_dir/refused.log"
+same "K4 a refusal log with a line: the run fails with status 2 and says so once" "$(k_run "$k_dir")" "2:1"
+same "K5 what it says names the refusal log" "$(grep -c -F "$k_dir/refused.log" "$k_said")" "1"
+
 # ---- H: the launcher ----
 # H7: the launcher's text.
 same "H7 the launcher's first line holds -I" "$(head -1 "$hold_prog" | grep -c -E '^#!/usr/bin/env -S python3 -I$')" "1"
@@ -1049,6 +1076,7 @@ own_end_fns="$work/own-end-fns.sh"
     cut_function "$call_script" end_run
     cut_function "$call_script" own_emulator_confirmed
     cut_function "$call_script" end_own_instance
+    cut_function "$call_script" leg_refusals
     cut_function "$call_script" finish
 } >"$own_end_fns"
 # The start's lines from the folder's making to the open of descriptor 8, as a function.
@@ -1353,7 +1381,8 @@ l1_cases() {
 # one, and first records whether descriptor 8 is still open. The case's inputs: <l2_emu> the stand-in's mode or
 # `none`, <l2_psmode> real, start, words, port, first-only, pad (`ps` pads each start to 28 characters, as macOS does)
 # or empty (the logged start is empty), <l2_hold> skip (the holder was not started), neither,
-# gone, unconfirmed or late (the word comes after 2 s), <l2_entry>, <l2_wait> the seconds the end waits for the emulator.
+# gone, unconfirmed or late (the word comes after 2 s), <l2_entry>, <l2_wait> the seconds the end waits for the emulator,
+# <l2_refused> 1 when the client's refusal log holds a line when the run ends.
 l2_ps() {
     local line count
     line="$(command ps "$@")" || return $?
@@ -1402,6 +1431,7 @@ l2_run() {
         leg_dir="$cdir/leg" hold_started=0
         export KR_LEG_DIR="$cdir/leg"
         mkdir -p "$harness"
+        if [ "$l2_refused" = 1 ]; then printf 'one refusal\n' >"$leg_dir/refused.log"; fi
         # shellcheck disable=SC1090
         . "$own_end_fns"
         say() { printf '%s\n' "$*" >>"$cdir/rec/say"; }
@@ -1452,6 +1482,7 @@ l2_got() {
 }
 l2_cases() {
     local label want
+    l2_refused=0
     while IFS='|' read -r label l2_emu l2_psmode l2_hold l2_entry l2_wait want; do
         l2_run
         same "L2 $label" "$(l2_got)" "$want"
@@ -1473,6 +1504,11 @@ the holder was not started: no wait, the status stays 0|none|real|skip|0|2|0:0:0
 the holder was not started: no wait, the status stays 143|none|real|skip|143|2|143:0:0:0:0:0:0:-
 an emulator not confirmed and a holder that reports late: both ends run, status 2|record-term|words|late|0|2|2:0:1:0:0:0:0:closed,
 LIST
+    # The client refused a call during the run: nothing else is wrong, and the run ends with status 2 and says so.
+    l2_refused=1 l2_emu=none l2_psmode=real l2_hold=skip l2_entry=0 l2_wait=2
+    l2_run
+    same "L2 a run whose client refused a call ends with status 2 and says so" "$(l2_got):$(l2_said 'refused a call')" "2:0:0:0:0:0:1:-:1"
+    l2_refused=0
 }
 # R1: a result read that blocks after the action. The stand-in real adb waits 30 s for a call whose words hold
 # `cat kr-probe/` (the lines the application wrote) or `pidof` (whether its process runs) and then answers as it
