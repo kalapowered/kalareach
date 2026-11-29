@@ -687,10 +687,9 @@ fn a_decline_of_a_request_that_offers_a_mode_is_the_outcome_cancelled_even_with_
         Err(Refused::DeclineOnly)
     );
     let mut agent = open(AcpDialect::Qoder);
-    let id = json!(4);
     agent
         .core
-        .decide(&id, &with_mode, Decision::Decline)
+        .decide(4, &with_mode, Decision::Decline)
         .expect("a decline");
     let frames = agent.frames();
     assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
@@ -753,4 +752,149 @@ fn a_request_that_can_only_be_declined_is_shown_with_a_notice() {
         );
         assert!(agent.frames().is_empty(), "and the agent waits for that");
     }
+}
+
+#[test]
+fn a_response_that_has_not_exactly_one_of_result_and_error_does_not_end_a_turn() {
+    let mut agent = open(AcpDialect::Qoder);
+    let prompt = agent.core.submit("go").expect("a prompt");
+    agent.frames();
+    let replied = |events: &[Event]| {
+        events
+            .iter()
+            .any(|event| matches!(event, Event::PromptReply { .. }))
+    };
+    for reply in [
+        json!({"jsonrpc": "2.0", "id": prompt}),
+        json!({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"},
+            "error": {"code": -1, "message": "both"}}),
+        json!({"jsonrpc": "2.0", "id": prompt, "method": 7,
+            "result": {"stopReason": "end_turn"}}),
+    ] {
+        agent.feed(&reply);
+        assert!(!replied(&agent.events()), "{reply}");
+    }
+    agent.feed(&json!({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}}));
+    assert!(
+        replied(&agent.events()),
+        "a whole reply still ends the turn"
+    );
+}
+
+#[test]
+fn a_request_under_an_id_that_is_not_an_integer_is_dropped() {
+    let mut agent = open(AcpDialect::Qoder);
+    let ids = [
+        json!({"a": 1}),
+        json!([1]),
+        json!(true),
+        json!(1.5),
+        json!(-1),
+        json!("7"),
+        json!(null),
+    ];
+    for id in &ids {
+        agent.feed(
+            &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": permission_params("read", &once_and_cancel())}),
+        );
+        assert!(
+            agent.frames().is_empty(),
+            "{id}: nothing is answered under an id the client does not write"
+        );
+        assert!(
+            agent
+                .events()
+                .iter()
+                .all(|event| !matches!(event, Event::Approval { .. })),
+            "{id}: no approval is shown"
+        );
+    }
+    agent.feed(
+        &json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+        "params": permission_params("read", &once_and_cancel())}),
+    );
+    assert!(
+        agent
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::Approval { .. })),
+        "an integer id is taken"
+    );
+}
+
+#[test]
+fn a_frame_with_neither_method_nor_id_counts_as_a_line_that_is_not_json_rpc() {
+    let mut agent = open(AcpDialect::Gemini);
+    for _ in 0..19 {
+        agent
+            .core
+            .receive(br#"{"jsonrpc":"2.0"}"#, agent.clock.now());
+    }
+    assert_eq!(agent.ended(), None);
+    agent
+        .core
+        .receive(br#"{"jsonrpc":"2.0"}"#, agent.clock.now());
+    assert!(
+        agent
+            .ended()
+            .is_some_and(|why| why.contains("not JSON-RPC"))
+    );
+}
+
+/// A reply to the prompt `id`, padded to exactly `bytes` bytes.
+fn reply_of(id: u64, bytes: usize) -> Vec<u8> {
+    let reply = |padding: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"stopReason":"end_turn"}},"padding":"{padding}"}}"#
+        )
+    };
+    let line = reply(&"x".repeat(bytes - reply("").len()));
+    assert_eq!(line.len(), bytes);
+    line.into_bytes()
+}
+
+#[test]
+fn a_line_over_the_frame_bound_given_whole_to_the_core_is_taken_by_its_form() {
+    let mut agent = open(AcpDialect::Gemini);
+    let prompt = agent.core.submit("go").expect("a prompt");
+    agent
+        .core
+        .receive(&reply_of(prompt, MAX_LINE_BYTES), agent.clock.now());
+    assert!(
+        agent
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::PromptReply { .. })),
+        "a reply of exactly the bound is taken"
+    );
+    let prompt = agent.core.submit("again").expect("a prompt");
+    agent
+        .core
+        .receive(&reply_of(prompt, MAX_LINE_BYTES + 1), agent.clock.now());
+    let events = agent.events();
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, Event::PromptReply { .. })),
+        "a reply over the bound is no reply"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Ended(why) if *why == ENDED_OVERSIZE)),
+        "{events:?}"
+    );
+
+    let mut agent = open(AcpDialect::Gemini);
+    let update = format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{SESSION}","update":{{"pad":"{}"}}}}}}"#,
+        "x".repeat(MAX_LINE_BYTES)
+    );
+    agent.core.receive(update.as_bytes(), agent.clock.now());
+    let events = agent.events();
+    assert!(
+        matches!(events.as_slice(), [Event::Notice(_)]),
+        "an update over the bound is skipped with a notice, not {events:?}"
+    );
 }

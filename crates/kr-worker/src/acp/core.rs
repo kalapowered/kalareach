@@ -17,6 +17,7 @@ use kr_transport::clock::ContinuousInstant;
 use serde_json::{Value, json};
 
 use crate::acp::approval::{Answer, Decision, Permission, Refused};
+use crate::acp::frame::{MAX_LINE_BYTES, PREFIX_BYTES};
 use crate::acp::oversize::{Oversize, read_oversized_prefix};
 use crate::acp::text::{TextRefusal, admit};
 
@@ -58,8 +59,8 @@ pub enum Event {
     Update(Value),
     /// An approval request of this session, under the agent's request id.
     Approval {
-        /// The request's id, as the agent wrote it.
-        id: Value,
+        /// The request's id.
+        id: u64,
         /// What the request offers.
         request: Permission,
     },
@@ -207,11 +208,11 @@ impl Core {
         id
     }
 
-    fn respond(&mut self, id: &Value, result: &Value) {
+    fn respond(&mut self, id: u64, result: &Value) {
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
-    fn refuse(&mut self, id: &Value, code: i64, message: &str) {
+    fn refuse(&mut self, id: u64, code: i64, message: &str) {
         self.write(&json!({
             "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message }
         }));
@@ -229,7 +230,7 @@ impl Core {
             self.notices.shown += 1;
             self.events.push_back(Event::Notice(text));
         } else {
-            self.notices.skipped += 1;
+            self.notices.skipped = self.notices.skipped.saturating_add(1);
         }
     }
 
@@ -284,7 +285,7 @@ impl Core {
         match read_oversized_prefix(prefix, self.largest_seen) {
             Oversize::Approval(id) => {
                 self.largest_seen = Some(id);
-                self.respond(&json!(id), &Answer::Cancelled.result());
+                self.respond(id, &Answer::Cancelled.result());
                 self.send_cancel();
                 self.notice("an approval request was too large to show and was cancelled");
             }
@@ -293,29 +294,38 @@ impl Core {
         }
     }
 
-    /// Takes one line of the agent's, whole.
+    /// Takes one line of the agent's, whole. A line over the frame bound is taken by its form, from
+    /// its first bytes, as [`Core::oversized`] takes it.
     pub fn receive(&mut self, line: &[u8], now: ContinuousInstant) {
+        if line.len() > MAX_LINE_BYTES {
+            self.oversized(&line[..PREFIX_BYTES], now);
+            return;
+        }
         if self.is_ended() {
             return;
         }
         self.now = now;
-        let frame = serde_json::from_slice::<Value>(line)
-            .ok()
-            .filter(|frame| frame["jsonrpc"] == "2.0" && frame.is_object());
-        let Some(frame) = frame else {
-            self.unreadable_in_a_row += 1;
-            self.notice("a line that is not a JSON-RPC message was dropped");
-            if self.unreadable_in_a_row >= MAX_UNREADABLE_IN_A_ROW {
-                self.end("too many lines in a row that are not JSON-RPC messages");
-            }
+        let frame = serde_json::from_slice::<Value>(line).unwrap_or_default();
+        let Some(envelope) = Envelope::read(&frame) else {
+            self.unreadable();
             return;
         };
         self.unreadable_in_a_row = 0;
-        match (frame.get("method").and_then(Value::as_str), frame.get("id")) {
-            (Some(method), Some(id)) => self.on_request(method, id, &frame["params"], line.len()),
-            (Some(method), None) => self.on_notification(method, &frame["params"]),
-            (None, Some(id)) => self.on_response(id, &frame, now),
-            (None, None) => self.notice("a message of no kind was dropped"),
+        match envelope {
+            Envelope::Request { method, id } => {
+                self.on_request(method, id, &frame["params"], line.len());
+            }
+            Envelope::Notification { method } => self.on_notification(method, &frame["params"]),
+            Envelope::Response { id } => self.on_response(id, &frame, now),
+        }
+    }
+
+    /// Counts a line that is not a JSON-RPC message the client reads.
+    fn unreadable(&mut self) {
+        self.unreadable_in_a_row += 1;
+        self.notice("a line that is not a JSON-RPC message was dropped");
+        if self.unreadable_in_a_row >= MAX_UNREADABLE_IN_A_ROW {
+            self.end("too many lines in a row that are not JSON-RPC messages");
         }
     }
 
@@ -323,10 +333,8 @@ impl Core {
         self.session_id.is_some() && params["sessionId"].as_str() == self.session_id.as_deref()
     }
 
-    fn on_request(&mut self, method: &str, id: &Value, params: &Value, size: usize) {
-        if let Some(number) = id.as_u64() {
-            self.largest_seen = Some(self.largest_seen.map_or(number, |seen| seen.max(number)));
-        }
+    fn on_request(&mut self, method: &str, id: u64, params: &Value, size: usize) {
+        self.largest_seen = Some(self.largest_seen.map_or(id, |seen| seen.max(id)));
         if method == "session/request_permission" {
             if !self.is_this_session(params) {
                 self.refuse(id, INVALID_PARAMS, "not this session");
@@ -344,10 +352,7 @@ impl Core {
                             "an approval request can only be declined here; use the agent in its terminal for it",
                         );
                     }
-                    self.events.push_back(Event::Approval {
-                        id: id.clone(),
-                        request,
-                    });
+                    self.events.push_back(Event::Approval { id, request });
                 }
             } else {
                 self.refuse(id, INVALID_PARAMS, "not a permission request");
@@ -374,20 +379,19 @@ impl Core {
         }
     }
 
-    fn on_response(&mut self, id: &Value, frame: &Value, now: ContinuousInstant) {
-        let number = id.as_u64();
+    fn on_response(&mut self, id: u64, frame: &Value, now: ContinuousInstant) {
         let failed = frame.get("error").is_some();
-        if number == Some(self.initialize_id) && matches!(self.phase, Phase::Initializing(_)) {
+        if id == self.initialize_id && matches!(self.phase, Phase::Initializing(_)) {
             self.on_initialized(frame, failed, now);
-        } else if number.is_some() && number == self.session_request_id {
+        } else if Some(id) == self.session_request_id {
             self.session_request_id = None;
             self.on_session_opened(frame, failed);
-        } else if number.is_some() && number == self.prompt {
+        } else if Some(id) == self.prompt {
             self.prompt = None;
             self.close_notices();
             let stop_reason = frame["result"]["stopReason"].as_str().map(str::to_owned);
             self.events.push_back(Event::PromptReply {
-                id: number.unwrap_or_default(),
+                id,
                 stop_reason: stop_reason.filter(|_| !failed),
             });
         } else {
@@ -509,12 +513,43 @@ impl Core {
     /// Returns why the answer is not sent.
     pub fn decide(
         &mut self,
-        id: &Value,
+        id: u64,
         request: &Permission,
         decision: Decision,
     ) -> Result<(), Refused> {
         let answer = request.answer(decision)?;
         self.respond(id, &answer.result());
         Ok(())
+    }
+}
+
+/// The kinds of JSON-RPC message the client reads. Both agents number their requests from 0, so an
+/// id is a non-negative integer, and a response carries exactly one of `result` and `error`. A
+/// frame of any other shape is not a message the client can answer.
+enum Envelope<'a> {
+    Request { method: &'a str, id: u64 },
+    Notification { method: &'a str },
+    Response { id: u64 },
+}
+
+impl<'a> Envelope<'a> {
+    fn read(frame: &'a Value) -> Option<Self> {
+        let object = frame.as_object()?;
+        if *object.get("jsonrpc")? != "2.0" {
+            return None;
+        }
+        let method = object.get("method").map(Value::as_str);
+        let id = object.get("id").map(Value::as_u64);
+        match (method, id) {
+            (Some(method), Some(id)) => Some(Self::Request {
+                method: method?,
+                id: id?,
+            }),
+            (Some(method), None) => Some(Self::Notification { method: method? }),
+            (None, Some(id)) if object.contains_key("result") != object.contains_key("error") => {
+                Some(Self::Response { id: id? })
+            }
+            _ => None,
+        }
     }
 }

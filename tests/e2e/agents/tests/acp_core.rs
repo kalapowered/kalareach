@@ -476,7 +476,7 @@ async fn an_approval_the_person_accepts_is_answered_with_the_option_that_allows_
         agent
             .link
             .core()
-            .decide(&id, &request, Decision::Accept)
+            .decide(id, &request, Decision::Accept)
             .expect("an accept of an execute request");
         agent.link.flush().await.expect("the answer is written");
         let events = agent.events_to_the_reply().await;
