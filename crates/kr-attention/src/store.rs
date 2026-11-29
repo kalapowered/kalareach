@@ -1069,11 +1069,18 @@ fn start_source(stored: &str) -> Result<ProcessStartSource> {
 /// `INTEGER NOT NULL` and `INTEGERNOTNULL` are two statements, and what lies between quotes is kept
 /// exactly as written.
 ///
-/// White space is what SQLite's tokenizer reads as such: a space, a tab, a line feed, a form feed
-/// and a carriage return, the characters of class `CC_SPACE` in `aiClass` of `tokenize.c`, which
-/// are those of [`char::is_ascii_whitespace`]. Every other character is kept as it stands: SQLite
-/// reads a character above U+007F, a no-break space among them, as part of a name, so
-/// `INTEGER\u{a0}NOT\u{a0}NULL` is one type word and declares no constraint.
+/// The white space left out is the five characters that start a run of white space in SQLite's
+/// tokenizer: a space, a tab, a line feed, a form feed and a carriage return, the class `CC_SPACE`
+/// in `aiClass` of `tokenize.c`, which are those of [`char::is_ascii_whitespace`]. Every other
+/// character is kept as it stands.
+///
+/// That is narrower than what SQLite passes over: it also accepts a vertical tab inside such a run
+/// (a vertical tab on its own is an illegal token), a byte-order mark (U+FEFF) where a token
+/// starts, and a comment. This step keeps each of them, so a store whose statement holds one is
+/// refused, which is the safe side: every release writes only the five characters, and version
+/// 13's statements hold no comment, quote mark, `-` or `/`. SQLite reads any other character
+/// above U+007F, a no-break space among them, as part of a name, so `INTEGER\u{a0}NOT\u{a0}NULL`
+/// is one type word and declares no constraint, which is why a Unicode space is not left out.
 fn without_layout(statement: &str) -> String {
     let mut text = String::with_capacity(statement.len());
     let mut quoted_until: Option<char> = None;
@@ -2700,13 +2707,18 @@ mod the_layout_of_a_statement {
     #[test]
     fn is_only_the_white_space_that_sqlite_reads_as_such() {
         assert_eq!(without_layout("a \t\n\x0c\r b"), "a b");
-        for other in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}', '\u{b}'] {
+        for other in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}'] {
             assert_ne!(
                 without_layout(&format!("a{other}b")),
                 without_layout("a b"),
-                "{other:?} is part of a word, not a space"
+                "{other:?} is part of a name to SQLite, not a space"
             );
         }
+        assert_ne!(
+            without_layout("a\u{b}b"),
+            without_layout("a b"),
+            "a vertical tab on its own is an illegal token to SQLite, and is no space here"
+        );
     }
 
     #[test]
