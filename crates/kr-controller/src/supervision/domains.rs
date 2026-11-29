@@ -111,7 +111,7 @@ pub(super) const fn profile_home(profile: WorkerProfile) -> Home {
 }
 
 /// The home a service that is not a worker is started in, from what launchd answered when it was
-/// launched, or none when neither domain is there.
+/// launched, or none when neither domain answered `Present`.
 #[must_use]
 pub(super) const fn services_home(gui: DomainAnswer, user: DomainAnswer) -> Option<Home> {
     match (gui, user) {
@@ -134,8 +134,8 @@ pub(super) enum Choice {
 /// Chooses between launchd and the refusing supervisor from the two answers of daemon start.
 ///
 /// A domain that is `Present` is enough for launchd: a launch into the other one is its own
-/// question, put when it is made. With neither `Present` there is no domain to put a worker in,
-/// and nothing else to put it in either.
+/// question, put when it is made. With neither `Present` no domain is confirmed to put a worker
+/// in, and nothing else to put it in either.
 #[must_use]
 pub(super) const fn macos_choice(gui: DomainAnswer, user: DomainAnswer) -> Choice {
     match (gui, user) {

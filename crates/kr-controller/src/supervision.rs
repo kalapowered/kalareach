@@ -43,15 +43,15 @@
 //! environment still has defined, when the daemon starts. The plugin runtime's job is looked at
 //! again when the launcher retires it and at the next launch of the plugin runtime; the daemon's
 //! start does not sweep it. Each domain is read in turn, the graphical one first, until one says
-//! the job runs or cannot be read, and the answer is exact about what is left: after `Gone` there
-//! is no job in either domain and no definition where a definition existed; a job with no
-//! definition here is not one this host loaded, and reads `Gone` without a look. After
-//! `Unsettled` the cleanup may be partly done: a job removed from one domain stays removed, and
-//! the definition stays so that the next look finds what is left. A job whose process is still
-//! running is never removed, because removing it would end that process. The other supervisors
-//! leave no job of this kind behind: a systemd transient service is started with `--collect`, so
-//! the manager drops it once its process has ended, whether that process succeeded or failed, and
-//! the fallback supervisor defines no job at all.
+//! the job runs or cannot be read, or still has the job after its removal, and the answer is exact
+//! about what is left: after `Gone` there is no job in either domain and no definition where a
+//! definition existed; a job with no definition here is not one this host loaded, and reads `Gone`
+//! without a look. After `Unsettled` the cleanup may be partly done: a job removed from one domain
+//! stays removed, and the definition stays so that the next look finds what is left. A job whose
+//! process is still running is never removed, because removing it would end that process. The other
+//! supervisors leave no job of this kind behind: a systemd transient service is started with
+//! `--collect`, so the manager drops it once its process has ended, whether that process succeeded
+//! or failed, and the fallback supervisor defines no job at all.
 //!
 //! The identity the launcher reports is recorded against the reservation before the worker
 //! connects, and the rendezvous compares it with the connecting peer. That is what stops another
