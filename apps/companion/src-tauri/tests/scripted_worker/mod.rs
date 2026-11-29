@@ -455,10 +455,23 @@ impl ScriptedWorker {
                     if controller {
                         // The daemon presents its generation and the worker accepts it, then the
                         // daemon tells the worker what the local owner may do. None of that is a
-                        // call, so the link is the test's only when a call arrives on it.
-                        let Ok(ControlFrame::GenerationToken(token)) =
-                            link.reader.read_message::<ControlFrame>().await
-                        else {
+                        // call, so the link is the test's only when a call arrives on it. A link
+                        // the daemon opens for something other than the authority, as the one it
+                        // reads the session over, declares its role first, and the worker says it
+                        // takes the role by sending it back.
+                        let mut next = link.reader.read_message::<ControlFrame>().await;
+                        if let Ok(ControlFrame::ControllerRole(role)) = next {
+                            if link
+                                .writer
+                                .write_message(&ControlFrame::ControllerRole(role))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            next = link.reader.read_message::<ControlFrame>().await;
+                        }
+                        let Ok(ControlFrame::GenerationToken(token)) = next else {
                             return;
                         };
                         if link
