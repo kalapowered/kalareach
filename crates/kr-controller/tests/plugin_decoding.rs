@@ -25,6 +25,10 @@ use plugin_world::observing::{
 use plugin_world::{PATIENCE, until};
 use std::time::{Duration, Instant};
 
+/// How long a native answer may take to reach the upstream while the plugin runtime is away. The
+/// answer does not wait for the runtime, so this only has to outlast a loaded machine.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+
 /// The latest a case may end the plugin host after it handed the worker the request, for the
 /// worker to be inside its call to the component when the host ends. The worker waits
 /// [`CALL_WAIT`] for the answer and its client allows the round trip on top of that, counted from
@@ -74,6 +78,27 @@ async fn approved(world: &Observing, id: &str) -> PendingResource {
 /// What the native terminal answers a request with.
 fn answer(id: u64) -> serde_json::Value {
     serde_json::json!({ "id": id, "result": { "outcome": "allow" } })
+}
+
+/// Whether the upstream is written an answer to request `id` within `within`.
+async fn answered_within(world: &Observing, id: u64, within: Duration) -> bool {
+    let wanted = format!("\"id\":{id},\"result\"");
+    tokio::time::timeout(within, async {
+        loop {
+            if world
+                .written
+                .lock()
+                .expect("not poisoned")
+                .iter()
+                .any(|line| line.contains(&wanted))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok()
 }
 
 /// Waits until the upstream has been written an answer to request `id`.
@@ -559,8 +584,9 @@ async fn the_gate_or_the_approval(world: &Observing, id: &str) -> Option<HeldDec
 /// The plugin host holds the component inside its decode of the request. The host is ended inside
 /// the worker's wait for the answer, and the replacement's registration waits at the compile gate,
 /// so the runtime stays away. The worker records no failure before the host ends and one when it
-/// does. The terminal answers that request, and the upstream is written the answer once, with the
-/// runtime still away; the request settles and nothing reads it afterwards.
+/// does. The terminal answers that request, and the upstream is written the answer once, within a
+/// short bound and with the runtime still away, so before the replacement is registered; the
+/// request settles and nothing reads it afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_05_07_a_native_answer_reaches_the_server_while_the_plugin_runtime_is_unavailable() {
     let Some(world) =
@@ -602,9 +628,20 @@ async fn kr_req_05_07_a_native_answer_reaches_the_server_while_the_plugin_runtim
     until_the_replacement_waits(&world).await;
 
     world.terminal.write(&answer(31)).await;
-    until_answered(&world, 31).await;
+    let answered_away = answered_within(&world, 31, ANSWER_WITHIN).await;
+    if !answered_away {
+        // The runtime is let back so that the answer can go and the case can end; the case fails
+        // on the order below.
+        world.let_the_decodes_go();
+        world.let_the_compiles_go();
+        until_answered(&world, 31).await;
+    }
     assert!(
-        world.a_compile_is_held(),
+        answered_away,
+        "the upstream was written the answer only after the runtime was let back"
+    );
+    assert!(
+        world.a_compile_is_held() && !world.broker().observation().is_ready(binding(1)),
         "the runtime was back before the upstream was written the answer"
     );
     let answers = answers_to(&world, 31);
@@ -634,7 +671,8 @@ async fn kr_req_05_07_a_native_answer_reaches_the_server_while_the_plugin_runtim
 ///
 /// The decode is held at the plugin host's gate and the host is ended inside the worker's wait. The
 /// request stays pending and uninterpreted, and the upstream is written nothing. The replacement
-/// registers the component, the gate is open for it, and it decodes the request once.
+/// registers the component, the gate is open for it, the worker queues the request to be decoded
+/// again as the component is made ready, and the component decodes it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_05_07_a_request_whose_host_is_killed_during_its_held_decode_is_decoded_after_the_replacement()
  {
@@ -681,8 +719,19 @@ async fn kr_req_05_07_a_request_whose_host_is_killed_during_its_held_decode_is_d
 
     // The replacement registers the component with the gate open, and decodes the request.
     until_the_replacement_waits(&world).await;
+    // The task that asks components stops before it takes a job, so that what the worker queues
+    // for the replacement is counted before anything asks it.
+    let queue = world.broker().decode_queue();
+    let hold = queue.hold();
     world.let_the_decodes_go();
     world.let_the_compiles_go();
+    world.until_ready(1).await;
+    assert_eq!(
+        queue.len(),
+        1,
+        "the request whose host ended was not queued to be decoded again"
+    );
+    hold.release();
     let approval = approved(&world, "41").await;
     assert_eq!(approval.resource_id, stranded.resource_id);
     assert_eq!(approval.request, stranded.request);
