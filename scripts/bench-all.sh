@@ -486,13 +486,34 @@ verdicts() {
 # the record file its figures land in.
 run_step() {
   local step="$1" expected="$2" status logged load_in load_out other_in during ticks_in="" ticks_out
-  local stolen
+  local stolen held_back
   local pair identifier file name gained found line watch reader waited began_read text
   shift 2
   echo
   echo "== $(date '+%T') step $step: $*"
   other_in="$(settle)"
   load_in="$(load_average)"
+  # A host that did not settle is not measured: with --reference-host the step's command does not
+  # start, and the step ends with the status 125 and a problem that says why. Without it the run
+  # measures at whatever load it finds and records it.
+  if [ "$reference" -eq 1 ] && ! quiet "$other_in"; then
+    held_back="the step did not start: other work did not stay under $quiet_processors processors' worth for ten minutes ($(other_words "$other_in"))"
+    echo "  $held_back"
+    printf '%s\n' "$held_back" > "$evidence/$step.log" || lost "$evidence/$step.log"
+    ran="${ran:+$ran }$step"
+    put "$step" status 125
+    put "$step" load_in "${load_in:-unread}"
+    put "$step" load_out "${load_in:-unread}"
+    put "$step" other_in "$other_in"
+    put "$step" other_during "unread: the step did not start"
+    if [ "$stolen_accounted" -eq 0 ]; then
+      put "$step" stolen "not accounted on this platform"
+    else
+      put "$step" stolen unread
+    fi
+    add_problem "$step" - "$held_back"
+    return
+  fi
   if [ "$stolen_accounted" -eq 1 ]; then
     ticks_in="$(cpu_ticks)" || ticks_in=""
   fi

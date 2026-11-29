@@ -1,0 +1,250 @@
+//! `scripts/bench-all.sh`'s steps and guards, run with stand-ins for every program that measures.
+//!
+//! The script takes each figure by running a suite and reading what the suite wrote and printed, so
+//! these checks give it a private `PATH` of stand-in `cargo` and `pnpm` programs and a stand-in
+//! reader of other work, each answering from files the case writes, and read what the script printed
+//! and what it recorded. Nothing here measures anything.
+//!
+//! Unix only: the script is a Unix shell script.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The reader of other work. It prints the reading the case names, once the stop file it is given
+/// exists when it is asked to read through a step.
+const WATCH: &str = r#"#!/bin/sh
+reading=$(cat "$STAND_IN_STATE/reading" 2>/dev/null || echo "0.20 0.10 0.05 threads")
+until=""; ready=""
+while [ $# -gt 0 ]; do
+  case "$1" in --until) until=$2; shift ;; --ready) ready=$2; shift ;; esac
+  shift
+done
+[ -z "$ready" ] || : > "$ready"
+if [ -n "$until" ]; then
+  while [ ! -e "$until" ]; do sleep 0.05; done
+fi
+echo "$reading"
+"#;
+
+/// What a suite does when the script runs it: it marks that it ran, appends the record sections the
+/// case wrote for its step, prints what the case wrote for its step (or one passing test), and
+/// exits as the case says. `$step` is named by the caller of this body.
+const SUITE: &str = r#"
+touch "$STAND_IN_STATE/ran-$step"
+for f in "$STAND_IN_STATE"/rec-"$step".*; do
+  [ -f "$f" ] && cat "$f" >> "$KR_TEST_ARTIFACTS_DIR/${f##*/rec-$step.}"
+done
+if [ -f "$STAND_IN_STATE/out-$step" ]; then cat "$STAND_IN_STATE/out-$step"
+else echo "test result: ok. 1 passed; 0 failed; 0 ignored"; fi
+exit "$(cat "$STAND_IN_STATE/exit-$step" 2>/dev/null || echo 0)"
+"#;
+
+fn cargo() -> String {
+    format!(
+        r#"#!/bin/sh
+echo "$*" >> "$STAND_IN_STATE/calls"
+case "$*" in
+  *--message-format=json*) echo "{{\"executable\":\"$STAND_IN_BIN/kr-perf-watch\"}}"; exit 0 ;;
+  build*|*--no-run*) [ -e "$STAND_IN_STATE/build-fails" ] && exit 1; exit 0 ;;
+esac
+case "$*" in
+  *network_reconnect_time*) step=reconnect_real ;;
+  *kr-term*) step=terminal ;;
+  *kr-client*) step=reconnect ;;
+  *) step=other ;;
+esac
+{SUITE}"#
+    )
+}
+
+fn pnpm() -> String {
+    format!(
+        r#"#!/bin/sh
+echo "pnpm $*" >> "$STAND_IN_STATE/calls"
+case "$*" in
+  *vitest*) step=companion ;;
+  *e2e*) step=companion_e2e ;;
+  *) exit 0 ;;
+esac
+{SUITE}"#
+    )
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the repository")
+}
+
+/// One case's private machine: a copy of the script in a checkout of its own, the stand-ins, and the
+/// folder the stand-ins answer from.
+struct Case {
+    directory: tempfile::TempDir,
+}
+
+/// What one run of the script did.
+struct Run {
+    status: Option<i32>,
+    printed: String,
+    record: String,
+}
+
+impl Case {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().expect("a directory");
+        let root = directory.path().join("checkout");
+        for each in ["checkout/scripts/lib", "state", "bin", "tmp"] {
+            std::fs::create_dir_all(directory.path().join(each)).expect("a directory");
+        }
+        for file in ["scripts/bench-all.sh", "scripts/lib/artifacts-dir.sh"] {
+            std::fs::copy(repository().join(file), root.join(file)).expect("a script");
+        }
+        let bin = directory.path().join("bin");
+        for (name, body) in [
+            ("cargo", cargo()),
+            ("pnpm", pnpm()),
+            ("kr-perf-watch", WATCH.to_owned()),
+        ] {
+            kr_ipc::testing::place_script(&bin.join(name), &body);
+        }
+        Case { directory }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.directory.path().join("state")
+    }
+
+    /// Writes a file the stand-ins read.
+    fn give(&self, name: &str, text: &str) {
+        std::fs::write(self.state().join(name), text).expect("a state file");
+    }
+
+    /// Whether the stand-in suite of `step` ran.
+    fn ran(&self, step: &str) -> bool {
+        self.state().join(format!("ran-{step}")).exists()
+    }
+
+    /// Everything the stand-ins were asked to do, one call a line.
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.state().join("calls")).unwrap_or_default()
+    }
+
+    fn run(&self, arguments: &[&str]) -> Run {
+        let evidence = self.directory.path().join("tmp/evidence");
+        let output = Command::new("/bin/bash")
+            .arg(self.directory.path().join("checkout/scripts/bench-all.sh"))
+            .args(arguments)
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                    self.directory.path().join("bin").display()
+                ),
+            )
+            .env("TMPDIR", self.directory.path().join("tmp"))
+            .env("KR_TEST_ARTIFACTS_DIR", &evidence)
+            .env("STAND_IN_STATE", self.state())
+            .env("STAND_IN_BIN", self.directory.path().join("bin"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the script runs");
+        Run {
+            status: output.status.code(),
+            printed: format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            record: std::fs::read_to_string(evidence.join("bench-all.md")).unwrap_or_default(),
+        }
+    }
+}
+
+/// A record section a passing terminal measurement leaves.
+const TERMINAL_RECORD: &str = "## KR-PERF-007 terminal output\n\n  verdict           met\n\n";
+
+const BUSY: &str = "2.50 1.00 0.05 threads";
+
+// B11: a settle that fails starts no measurement.
+
+#[test]
+fn a_busy_settle_under_the_reference_host_starts_no_measurement() {
+    let case = Case::new();
+    case.give("reading", BUSY);
+    case.give("rec-terminal.kr-term-output-handling.md", TERMINAL_RECORD);
+    let run = case.run(&["--reference-host", "--only", "terminal"]);
+    assert!(
+        !case.ran("terminal"),
+        "the measured command started on a busy host"
+    );
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.printed.contains("the step did not start: other work did not stay under 1.0 processors' worth for ten minutes"),
+        "{}",
+        run.printed
+    );
+    assert!(
+        run.record.contains("step terminal  exit 125"),
+        "{}",
+        run.record
+    );
+    assert!(
+        run.record
+            .contains("outcome           not met: terminal exit 125; the step did not start:"),
+        "{}",
+        run.record
+    );
+    assert!(
+        run.record.contains("reference figure  no"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn an_unread_settle_under_the_reference_host_starts_no_measurement() {
+    let case = Case::new();
+    case.give("reading", "unread: the reader failed");
+    let run = case.run(&["--reference-host", "--only", "terminal"]);
+    assert!(
+        !case.ran("terminal"),
+        "the measured command started on an unread host"
+    );
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.record.contains("step terminal  exit 125"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn a_quiet_settle_under_the_reference_host_starts_the_measurement() {
+    let case = Case::new();
+    case.give("rec-terminal.kr-term-output-handling.md", TERMINAL_RECORD);
+    let run = case.run(&["--reference-host", "--only", "terminal"]);
+    assert!(case.ran("terminal"), "{}", run.printed);
+    assert!(
+        !run.printed.contains("the step did not start"),
+        "{}",
+        run.printed
+    );
+}
+
+#[test]
+fn a_busy_settle_without_the_reference_host_still_measures() {
+    let case = Case::new();
+    case.give("reading", BUSY);
+    case.give("rec-terminal.kr-term-output-handling.md", TERMINAL_RECORD);
+    let run = case.run(&["--only", "terminal"]);
+    assert!(case.ran("terminal"), "{}", run.printed);
+    assert!(
+        !run.printed.contains("the step did not start"),
+        "{}",
+        run.printed
+    );
+    assert!(!case.calls().is_empty());
+}
