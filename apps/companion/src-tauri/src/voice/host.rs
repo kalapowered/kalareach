@@ -275,6 +275,11 @@ pub(super) async fn revoke_over(
                 words: error.message,
             },
         },
+        // The host refused the connection itself, for its bound or at its admission: it answered
+        // none of this stop, so it is not told as the host's refusal of the stop.
+        Ok(Err(error)) if Unopened::of_connection(session, &error).is_some() => HostEnd::NotTold {
+            words: error.to_string(),
+        },
         Ok(Err(kr_client::ClientError::Host(error))) => {
             if error.code == kr_protocol::error::ErrorCode::UnknownSession {
                 HostEnd::NotHeld {

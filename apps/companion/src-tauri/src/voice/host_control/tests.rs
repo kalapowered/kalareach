@@ -677,3 +677,76 @@ async fn a_look_ends_at_its_next_turn_when_the_news_has_offered_the_word_meanwhi
     evidence.offer(VoiceProviderClose::Confirmed);
     assert_eq!(evidence.get(), Some(VoiceProviderClose::Unconfirmed));
 }
+
+/// A host's refusal of the connection itself, which the session keeps, is a lost connection to a
+/// write: the host answered none of it. The same codes answered under the request's own identifier
+/// are the host's refusal of that request.
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn a_refusal_of_the_connection_is_told_as_a_lost_connection_and_a_refusal_of_the_request_is_not()
+ {
+    use crate::contact::tests::{answering_session, refused_session};
+    use kr_protocol::error::ErrorCode;
+
+    let environment = EnvironmentId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
+    let params = kr_protocol::voice_host::VoiceControlParams {
+        voice_session_id: voice_session(),
+        arm: kr_protocol::voice_host::VoiceControlArm::Heartbeat {
+            after_seq: U64::new(0),
+        },
+    };
+    for code in [ErrorCode::PermissionDenied, ErrorCode::ResourceUnavailable] {
+        let link = SessionLink::new(refused_session(code).await, environment);
+        let written = link
+            .control(ActionId::new(kr_ipc::new_uuid()), &params)
+            .await;
+        assert!(
+            matches!(written, Err(WriteError::Unknown)),
+            "the host refused the connection with {code:?}: {:?}",
+            written.as_ref().err()
+        );
+        let link = SessionLink::new(answering_session(code), environment);
+        let written = link
+            .control(ActionId::new(kr_ipc::new_uuid()), &params)
+            .await;
+        assert!(
+            matches!(written, Err(WriteError::Refused(_))),
+            "the host refused the request with {code:?}: {:?}",
+            written.as_ref().err()
+        );
+    }
+}
+
+/// The same for a stop: a refusal of the connection is not told as the host's refusal of the stop,
+/// and the refusals of the stop itself keep their words.
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn a_stop_is_not_told_as_refused_when_the_host_refused_the_connection() {
+    use crate::contact::tests::{answering_session, refused_session};
+    use crate::voice::host::revoke_over;
+    use crate::voice::view::HostEnd;
+    use kr_protocol::error::ErrorCode;
+
+    let environment = EnvironmentId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
+    let within = Duration::from_secs(5);
+    for code in [ErrorCode::PermissionDenied, ErrorCode::ResourceUnavailable] {
+        let session = refused_session(code).await;
+        let asked = revoke_over(&session, environment, voice_session(), within).await;
+        assert!(
+            matches!(asked.end, HostEnd::NotTold { .. }),
+            "the host refused the connection with {code:?}"
+        );
+    }
+    let session = answering_session(ErrorCode::UnknownSession);
+    let asked = revoke_over(&session, environment, voice_session(), within).await;
+    assert!(
+        matches!(asked.end, HostEnd::NotHeld { .. }),
+        "the host holds no such session"
+    );
+    let session = answering_session(ErrorCode::PermissionDenied);
+    let asked = revoke_over(&session, environment, voice_session(), within).await;
+    assert!(
+        matches!(asked.end, HostEnd::Refused { .. }),
+        "the host refused the stop"
+    );
+}

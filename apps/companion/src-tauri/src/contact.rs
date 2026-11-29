@@ -2393,7 +2393,7 @@ pub mod tests {
 
     /// A session whose host refused the connection with `code`: the first error the host answered
     /// with request identifier zero, which the session keeps.
-    async fn refused_session(code: kr_protocol::error::ErrorCode) -> Arc<Session> {
+    pub(crate) async fn refused_session(code: kr_protocol::error::ErrorCode) -> Arc<Session> {
         let refusal = kr_protocol::error::ProtocolError::new(code, "the host will not have it");
         let session = Session::start(Arc::new(Silent {
             id: ConnectionId::new(Uuid::from_bytes([30; 16])),
@@ -2412,6 +2412,99 @@ pub mod tests {
             .await
             .expect("the session ended with the host's refusal");
         Arc::new(session)
+    }
+
+    /// A connection that answers each request and each mutation with an error of `code` under the
+    /// request's own identifier, as a host refuses one request and keeps the connection.
+    #[derive(Debug)]
+    struct Answering {
+        code: kr_protocol::error::ErrorCode,
+        replies: tokio::sync::mpsc::UnboundedSender<ControlFrame>,
+        received: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ControlFrame>>,
+    }
+
+    impl ControlTransport for Answering {
+        fn host_states_placement_reading(&self) -> bool {
+            false
+        }
+
+        fn connection_id(&self) -> ConnectionId {
+            ConnectionId::new(Uuid::from_bytes([31; 16]))
+        }
+
+        fn limits(&self) -> ReceiveLimits {
+            ReceiveLimits::default()
+        }
+
+        fn initial_action_window(&self) -> ActionWindow {
+            ActionWindow {
+                action_window_id: ActionWindowId::new("window-1").expect("a window"),
+                connection_id: self.connection_id(),
+                boot_epoch: BootEpoch::new(1),
+                issued_at_ms: TimestampMs::new(1),
+                valid_for_ms: DurationMs::new(60_000),
+            }
+        }
+
+        fn ended_by_this_device(&self) -> Option<kr_client::transport::DeviceEnd> {
+            None
+        }
+
+        fn send<'a>(&'a self, frame: &'a ControlFrame) -> TransportFuture<'a, ()> {
+            let request_id = match frame {
+                ControlFrame::Request(request) => Some(request.request_id),
+                ControlFrame::Mutation(mutation) => Some(mutation.request_id),
+                _ => None,
+            };
+            if let Some(request_id) = request_id {
+                let _ =
+                    self.replies
+                        .send(ControlFrame::Response(kr_protocol::envelope::Response {
+                            request_id,
+                            outcome: kr_protocol::envelope::Outcome::Error(
+                                kr_protocol::error::ProtocolError::new(
+                                    self.code,
+                                    "the host will not do this one",
+                                ),
+                            ),
+                        }));
+            }
+            Box::pin(async { Ok(()) })
+        }
+
+        fn claim_receiver(&self) -> ClientResult<()> {
+            Ok(())
+        }
+
+        fn stream_opener(&self) -> Option<Arc<dyn kr_client::transport::StreamOpener>> {
+            None
+        }
+
+        fn recv(&self) -> TransportFuture<'_, Option<ControlFrame>> {
+            Box::pin(async move { Ok(self.received.lock().await.recv().await) })
+        }
+
+        fn revoke_streams(&self) {}
+
+        fn close(&self) {}
+
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    /// A session whose host answers each request with `code` under the request's own identifier:
+    /// a refusal of that request, which keeps the connection and is no refusal of the connection.
+    pub(crate) fn answering_session(code: kr_protocol::error::ErrorCode) -> Arc<Session> {
+        let (replies, received) = tokio::sync::mpsc::unbounded_channel();
+        Arc::new(
+            Session::start(Arc::new(Answering {
+                code,
+                replies,
+                received: tokio::sync::Mutex::new(received),
+            }))
+            .expect("a session"),
+        )
     }
 
     fn host(byte: u8) -> DeviceId {
