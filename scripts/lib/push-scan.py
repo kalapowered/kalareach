@@ -10,11 +10,13 @@ folder where the inventory below names one, for the marks of a credential, and c
 not copied. Nothing printed names a value: a line holds a file's name relative to its folder and the
 kind of mark.
 
-What is copied is the bytes that were checked: a file is read once. A folder that cannot be read and
-a link where the inventory expects a folder or a file hold back what is under it. Nothing is written
-through a link at the destination, whether at the file or at a folder above it. A copy that an
-earlier run left for a file that is now held back is removed. The raw folder must be a folder, and
-neither it nor the state folder may be a link: the scan refuses to run.
+What is copied is the bytes that were checked: a file is read once. A folder that cannot be read, a
+path that cannot be looked at (a folder above it cannot be searched) and a link where the inventory
+expects a folder or a file hold back what is under it; only a path that is not there is absent.
+Nothing is written through a link at the destination, whether at the file or at a folder above it.
+A copy that an earlier run left for a file or a folder that is now held back is removed, with what
+is in it, and no link is followed to remove it. The raw folder must be a folder, and neither it nor
+the state folder nor the output folder may be a link: the scan refuses to run.
 
 The marks are a private-key header, a Google access token's prefix, any 32-character run of the
 sender key's base64 body (also across the line ends a log writes the key with), the key's id, the
@@ -39,6 +41,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 
@@ -152,10 +156,24 @@ def walk(root, unreadable):
                 yield os.path.relpath(path, root), path
 
 
-def linked_below(base, relative):
-    """Whether any part of `relative`, taken from `base` down, is a link."""
-    parts = os.path.normpath(relative).split(os.sep)
-    return any(os.path.islink(os.path.join(base, *parts[: at + 1])) for at in range(len(parts)))
+def lookup(base, relative):
+    """What `relative` is, taken from `base` down: "absent", "linked", "unreadable" or "present".
+
+    Only a part that is not there makes the path absent. A part that cannot be looked at, as one
+    below a folder that cannot be searched, makes it unreadable: that is not an absence.
+    """
+    here = base
+    for part in os.path.normpath(relative).split(os.sep):
+        here = os.path.join(here, part)
+        try:
+            mode = os.lstat(here).st_mode
+        except FileNotFoundError:
+            return "absent"
+        except OSError:
+            return "unreadable"
+        if stat.S_ISLNK(mode):
+            return "linked"
+    return "present"
 
 
 def copy_clean(data, out, name):
@@ -163,7 +181,7 @@ def copy_clean(data, out, name):
 
     Nothing is written through a link: not at the file, and not at a folder above it.
     """
-    if linked_below(out, name):
+    if lookup(out, name) == "linked":
         return "destination-is-a-link"
     destination = os.path.join(out, name)
     try:
@@ -177,13 +195,22 @@ def copy_clean(data, out, name):
 
 
 def drop_earlier_copy(out, name):
-    """Removes the copy of `name` that an earlier run left in `out`, when it is a plain file."""
+    """Removes the copy of `name` that an earlier run left in `out`: a plain file, or a folder with
+    what is in it. A link at `name` or above it is left alone, a link inside a folder is removed as a
+    link, and the output folder itself (a name that is `.` or leaves it) is never removed.
+    """
+    if os.path.isabs(name) or os.path.normpath(name).split(os.sep)[0] in (".", ".."):
+        return
     path = os.path.join(out, name)
-    if not linked_below(out, name) and os.path.isfile(path):
-        try:
+    if lookup(out, name) != "present":
+        return
+    try:
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        elif os.path.isfile(path):
             os.unlink(path)
-        except OSError:
-            pass
+    except OSError:
+        pass
 
 
 def scan(raw, out, state, sender, in_place, token, say):
@@ -202,27 +229,35 @@ def scan(raw, out, state, sender, in_place, token, say):
         say(f"scan hit file={name} kind={kind}")
         kept.add(name)
 
-    for name, path in walk(raw, lambda name: refuse(name, "unreadable")):
+    def hold_back(name, kind):  # a raw entry that is not copied: no earlier copy of it stays
+        refuse(name, kind)
+        drop_earlier_copy(out, name)
+
+    for name, path in walk(raw, lambda name: hold_back(name, "unreadable")):
         if is_plain(path):
             to_copy.append((path, name))
         else:
-            refuse(name, "not-a-plain-file")
-            drop_earlier_copy(out, name)
+            hold_back(name, "not-a-plain-file")
     if state:
         for name, target in STATE_LOGS.items():
-            if os.path.lexists(os.path.join(state, name)):
-                path = os.path.join(state, name)
-                if is_plain(path):
-                    to_copy.append((path, target))
-                else:
-                    refuse(name, "not-a-plain-file")
-                    drop_earlier_copy(out, target)
+            where = lookup(state, name)
+            if where == "absent":
+                continue
+            path = os.path.join(state, name)
+            if where == "present" and is_plain(path):
+                to_copy.append((path, target))
+            else:
+                refuse(name, "unreadable" if where == "unreadable" else "not-a-plain-file")
+                drop_earlier_copy(out, target)
         for folder in STATE_FOLDERS:
             count = 0
             root = os.path.join(state, folder)
-            if linked_below(state, folder):
+            where = lookup(state, folder)
+            if where == "linked":
                 refuse(folder, "linked-folder")
-            elif os.path.lexists(root):
+            elif where == "unreadable":
+                refuse(folder, "unreadable")
+            elif where == "present":
                 for name, path in walk(
                     root, lambda name: refuse(os.path.normpath(os.path.join(folder, name)), "unreadable")
                 ):
@@ -233,21 +268,22 @@ def scan(raw, out, state, sender, in_place, token, say):
                         refuse(os.path.join(folder, name), "not-a-plain-file")
             say(f"scan listed folder={folder} files={count}")
     for path in in_place:
-        if os.path.lexists(path):
+        where = lookup(os.path.dirname(path) or ".", os.path.basename(path))
+        if where == "unreadable":
+            refuse(os.path.basename(path), "unreadable")
+        elif where != "absent":
             to_read.append((path, os.path.basename(path)))
 
     copied = 0
     for path, name in to_copy:
         text = read_whole(path)
         if text is None:
-            refuse(name, "unreadable")
-            drop_earlier_copy(out, name)
+            hold_back(name, "unreadable")
             continue
         kinds = kinds_in(text, exact, windows)
         for kind in kinds:
-            refuse(name, kind)
+            hold_back(name, kind)
         if kinds:
-            drop_earlier_copy(out, name)
             continue
         # The bytes that were checked are the bytes that are written: the file is not read again.
         refusal = copy_clean(text.encode("latin-1"), out, name)
@@ -279,6 +315,8 @@ def main(argv, runner=subprocess.run, write=print):
         write("scan refused reason=usage")
         return 2
     try:
+        if os.path.islink(options.out):
+            raise ScanRefused("linked-output")
         token = (
             phone_token(options.adb, options.serial, options.app, runner) if options.adb else None
         )

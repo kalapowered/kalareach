@@ -305,6 +305,94 @@ class PushScan(unittest.TestCase):
         self.assertFalse(earlier.exists(), said)
         self.assertEqual(c.copied(), ["good.log"])
 
+    def test_a_linked_output_folder_refuses_the_scan_and_nothing_is_written_through_it(self):
+        c = self.case()
+        elsewhere = self.case()
+        keep = elsewhere.put(elsewhere.raw, "keep.txt", "keep")
+        earlier = elsewhere.put(elsewhere.raw, "bad.log", "a file that is not ours")
+        c.put(c.raw, "good.log", "fine")
+        c.put(c.raw, "bad.log", "mail " + EMAIL)
+        os.symlink(elsewhere.raw, c.out)
+        code, said = c.scan("--sender", str(c.sender))
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan refused reason=linked-output", said)
+        self.assertEqual(sorted(path.name for path in elsewhere.raw.iterdir()), ["bad.log", "keep.txt"])
+        self.assertEqual((keep.read_text(), earlier.read_text()), ("keep", "a file that is not ours"))
+        dangling = self.case()
+        os.symlink(dangling.raw.parent / "nowhere", dangling.out)
+        dangling.put(dangling.raw, "good.log", "fine")
+        code, said = dangling.scan()
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan refused reason=linked-output", said)
+        self.assertFalse((dangling.raw.parent / "nowhere").exists())
+
+    def test_a_state_path_that_cannot_be_looked_at_is_kept_back_and_not_taken_for_absent(self):
+        everything = ["push.log", "send-gate.log", "wrangler-logs", "registry", "tmp", "push/v3/observability"]
+        for label, parts, held, copied in (
+            ("state", (), everything, ["fine.log"]),
+            ("push", ("push",), ["push/v3/observability"], ["fine.log", "gateway.log"]),
+            ("v3", ("push", "v3"), ["push/v3/observability"], ["fine.log", "gateway.log"]),
+        ):
+            with self.subTest(label):
+                c = self.case()
+                c.put(c.raw, "fine.log", "fine")
+                c.put(c.state, "push.log", "the gateway\n")
+                c.put(c.state, "push/v3/observability/trace", "id " + KEY_ID)
+                folder = c.state.joinpath(*parts)
+                os.chmod(folder, 0)
+                self.addCleanup(os.chmod, folder, 0o700)
+                code, said = c.scan("--sender", str(c.sender))
+                self.assertEqual(code, 2, said)
+                for name in held:
+                    self.assertIn(f"scan hit file={name} kind=unreadable", said)
+                self.assertEqual(c.copied(), copied, said)
+
+    def test_what_an_earlier_run_copied_for_a_folder_that_is_held_back_goes_and_no_link_is_followed(self):
+        c = self.case()
+        elsewhere = self.case()
+        c.put(c.raw, "fine.log", "fine")
+        c.put(c.raw, "locked/inside.log", "fine")
+        c.put(c.raw, "driving-test.xcresult/Info.plist", "fine")
+        c.put(c.raw, "driving-test.xcresult/Data/data.0", "fine")
+        code, said = c.scan()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(len(c.copied()), 4, said)
+        # The next run: one folder cannot be read, a result bundle is now a link, and a folder of the
+        # artefacts is a link to a place that is not ours.
+        os.chmod(c.raw / "locked", 0)
+        self.addCleanup(os.chmod, c.raw / "locked", 0o700)
+        shutil.rmtree(c.raw / "driving-test.xcresult")
+        os.symlink(elsewhere.raw, c.raw / "driving-test.xcresult")
+        c.put(c.raw, "shared/inside.log", "fine")
+        os.chmod(c.raw / "shared", 0)
+        self.addCleanup(os.chmod, c.raw / "shared", 0o700)
+        keep = elsewhere.put(elsewhere.raw, "x.txt", "keep")
+        os.symlink(elsewhere.raw, c.out / "shared")
+        c.said.clear()
+        code, said = c.scan()
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan hit file=locked kind=unreadable", said)
+        self.assertIn("scan hit file=driving-test.xcresult kind=not-a-plain-file", said)
+        self.assertIn("scan hit file=shared kind=unreadable", said)
+        self.assertFalse((c.out / "locked").exists(), said)
+        self.assertFalse((c.out / "driving-test.xcresult").exists(), said)
+        self.assertEqual((c.out / "fine.log").read_text(), "fine")
+        self.assertTrue((c.out / "shared").is_symlink())
+        self.assertEqual(keep.read_text(), "keep")
+        self.assertEqual(sorted(path.name for path in elsewhere.raw.iterdir()), ["x.txt"])
+
+    def test_a_raw_folder_that_cannot_be_listed_removes_nothing_of_the_artefacts(self):
+        c = self.case()
+        c.put(c.out, "run.log", "this run's log")
+        c.put(c.out, "earlier/inside.log", "an earlier run")
+        c.put(c.raw, "x.log", "fine")
+        os.chmod(c.raw, 0)
+        self.addCleanup(os.chmod, c.raw, 0o700)
+        code, said = c.scan()
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan hit file=. kind=unreadable", said)
+        self.assertEqual(c.copied(), ["earlier/inside.log", "run.log"])
+
     def test_copies_are_private(self):
         c = self.case()
         c.put(c.raw, "a/b.log", "fine")
