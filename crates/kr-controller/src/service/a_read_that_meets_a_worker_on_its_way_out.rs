@@ -123,6 +123,9 @@ pub(super) struct Scripted {
     /// Whether it answers a prompt it accepts as a retained answer, as a worker answers an action
     /// it already holds a receipt for.
     retains_prompt_answers: AtomicBool,
+    /// The words with which it refuses every prompt it is forwarded, once a test has set them, as
+    /// an upstream's refusal that quotes what it was sent.
+    prompt_refusal_words: std::sync::Mutex<Option<String>>,
 }
 
 /// The agents a scripted worker says its session runs, and what it says of them.
@@ -244,6 +247,7 @@ impl Scripted {
             agent_reads: std::sync::Mutex::new(Vec::new()),
             fences_prompts: AtomicBool::new(false),
             retains_prompt_answers: AtomicBool::new(false),
+            prompt_refusal_words: std::sync::Mutex::new(None),
         })
     }
 
@@ -286,13 +290,30 @@ impl Scripted {
         self.retains_prompt_answers.store(true, Ordering::Release);
     }
 
-    /// The refusal this worker gives a prompt it is forwarded, when it gives one: the authority it
-    /// was validated under is older than the one this worker has installed, or its target is bound
-    /// to a revision that its agents have moved on from.
+    /// Has this worker refuse every prompt it is forwarded with `INVALID_ARGUMENT` and `words`, as
+    /// an upstream whose refusal quotes the prompt it was sent.
+    pub(super) fn refuses_prompts_saying(&self, words: &str) {
+        *self
+            .prompt_refusal_words
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(words.to_owned());
+    }
+
+    /// The refusal this worker gives a prompt it is forwarded, when it gives one: it was told to
+    /// refuse every prompt, the authority it was validated under is older than the one this worker
+    /// has installed, or its target is bound to a revision that its agents have moved on from.
     fn refusal_of_prompt(
         &self,
         forwarded: &kr_protocol::local::ForwardedMutation,
     ) -> Option<ProtocolError> {
+        if let Some(words) = self
+            .prompt_refusal_words
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Some(ProtocolError::new(ErrorCode::InvalidArgument, words));
+        }
         if self.fences_prompts.load(Ordering::Acquire)
             && let (Some(installed), Some(validated)) = (
                 self.installed_revision(),

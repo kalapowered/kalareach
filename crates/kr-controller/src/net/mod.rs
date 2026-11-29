@@ -2648,7 +2648,8 @@ impl Controller {
     ///
     /// Returns the refusal of the lease, of the link, of the feed or of the worker, and
     /// [`ControllerError::Uncertain`] for an answer that this prompt did not earn: one the worker
-    /// read from the receipt of an earlier attempt.
+    /// read from the receipt of an earlier attempt. A worker's refusal keeps its code and carries
+    /// words of this host's own.
     pub(crate) async fn prompt_remote_session(
         self: &Arc<Self>,
         mutation: &kr_protocol::envelope::MutationRequest,
@@ -2699,7 +2700,13 @@ impl Controller {
         }
         match answered.response.outcome {
             kr_protocol::envelope::Outcome::Ok(value) => Ok(value),
-            kr_protocol::envelope::Outcome::Error(error) => Err(ControllerError::refused(&error)),
+            // The worker's code is kept and its words are not: they are its upstream's, may quote
+            // the prompt that was sent, and are retained with the refusal by a host that keeps no
+            // prompt text.
+            kr_protocol::envelope::Outcome::Error(error) => Err(ControllerError::Refused {
+                code: error.code,
+                detail: "the session's worker refused the prompt".to_owned(),
+            }),
         }
     }
 

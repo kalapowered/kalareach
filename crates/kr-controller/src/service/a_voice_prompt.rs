@@ -196,6 +196,22 @@ impl Talk {
         }
     }
 
+    /// The refusal the host kept under the claim of `mutation`: nothing when it kept none.
+    fn kept_refusal(&self, mutation: &MutationRequest) -> Option<(ErrorCode, String)> {
+        let actor_id = self.device.principal();
+        let digest = kr_protocol::digest::mutation_digest(mutation, &actor_id).expect("a digest");
+        match self
+            .controller
+            .sharing()
+            .grants()
+            .recorded_action(&actor_id, mutation.action_id, &digest)
+            .expect("the store reads")
+        {
+            Some(crate::grants::ActionRecord::Refused { code, detail }) => Some((code, detail)),
+            _ => None,
+        }
+    }
+
     /// Composes a prompt of `text` and checks that it was held and read back.
     async fn composes(&self, name: &str, text: &str) -> MutationRequest {
         let composing = self.composing(name, text);
@@ -577,6 +593,55 @@ async fn a_worker_that_answers_a_prompt_from_a_receipt_leaves_it_uncertain() {
         "a retained answer is not told as handed over: {error}"
     );
     assert_eq!(talk.prompts().len(), 1, "the prompt was sent once");
+    talk.world.serving.abort();
+}
+
+/// KR-REQ-15.21: a worker that refuses a prompt in words that quote it is told to the person as the
+/// refusal its code names, and what the host keeps of that refusal holds none of the prompt: a
+/// repeat of the confirmation is answered under the same code, with the words of this host, and no
+/// second frame reaches the worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_that_refuses_a_prompt_in_words_that_quote_it_leaves_them_out_of_the_record() {
+    let talk = Talk::start().await;
+    talk.script
+        .refuses_prompts_saying("invalid prompt: fix the docs");
+    talk.composes("item_compose", "fix the docs").await;
+    let sending = talk.confirming("item_send", CONFIRM_AT);
+
+    let refused = talk
+        .submit(&sending)
+        .await
+        .expect_err("the worker refuses the prompt");
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{refused}");
+    assert_eq!(
+        talk.prompts().len(),
+        1,
+        "the prompt reached the worker once"
+    );
+
+    let (code, detail) = talk
+        .kept_refusal(&sending)
+        .expect("the host keeps the refusal under the delegation's claim");
+    assert_eq!(code, ErrorCode::InvalidArgument, "{detail}");
+    assert!(
+        !detail.contains("fix the docs"),
+        "the kept refusal holds the prompt: {detail}"
+    );
+
+    let repeated = talk
+        .submit(&sending)
+        .await
+        .expect_err("the kept refusal answers the repeat");
+    assert_eq!(repeated.code(), ErrorCode::InvalidArgument, "{repeated}");
+    assert!(
+        !repeated.to_string().contains("fix the docs"),
+        "the repeat's answer holds the prompt: {repeated}"
+    );
+    assert_eq!(
+        talk.prompts().len(),
+        1,
+        "no second frame reached the worker"
+    );
     talk.world.serving.abort();
 }
 
