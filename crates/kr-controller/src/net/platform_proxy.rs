@@ -762,6 +762,8 @@ mod tests {
         let unreadable = Raw::Unreadable(Source::Platform);
         let (release, released) = std::sync::mpsc::channel::<()>();
 
+        let answered = Arc::new(AtomicBool::new(false));
+        let store_answered = Arc::clone(&answered);
         let began = Instant::now();
         let first = platform_read_within(
             &GATE,
@@ -770,8 +772,13 @@ mod tests {
             move || {
                 // The store does not answer until the case lets it (or five seconds pass).
                 let _ = released.recv_timeout(Duration::from_secs(5));
+                store_answered.store(true, Ordering::SeqCst);
                 Raw::NoReader
             },
+        );
+        assert!(
+            !answered.load(Ordering::SeqCst),
+            "the read answered before the store did: it waited for the store and not for the bound"
         );
         assert!(
             first == unreadable,
