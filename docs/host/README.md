@@ -6288,7 +6288,9 @@ what it removes is exactly the thing a person cannot check for themselves.
   service keeps each published attachment's file, the PNG thumbnail it made of an image and the text
   of each draft, while the mode is on and after it, and privacy cleanup removes none of this. An
   attachment goes by the transfer sweep, as the [transfer reference](../transfer/README.md) says, and
-  a paired device is refused `download.begin`. Sync is the clients' own record.
+  a paired device is refused `download.begin`. A paired device is also refused `session.images` while the
+  mode is on, and the list holds no image sent before the mode last took effect or under an earlier
+  privacy state. Sync is the clients' own record.
 * **The live screen stays as it is.** Turning privacy mode on does not clear or change the screen: a
   terminal attached to the session, and a paired device, still draw what is on it, and its rows
   leave it as new output pushes them off. A row that was on the screen when the mode went on is
@@ -8916,7 +8918,9 @@ permits those exact decisions and not the conversation they came from.
 File and attachment bytes need their own `files.read`, a second question from the screen and the
 history bound. No method serves a paired device or the holder of a share the bytes of a file or an
 attachment: the download methods are refused to a device by name (*Pairing and the host's owner*),
-and an attachment's thumbnail is returned only to the actor that owns the upload. An agent reads an
+and an attachment's thumbnail is returned to the actor that owns the upload and, in the session
+image list, to a paired device that holds `session.view` and `files.read` over the session (*Listing
+a session's images* in the transfer reference). An agent reads an
 attachment only through the read grant over its one file, and a file only beneath a directory that
 its connector's `filesystem.read` was granted. What a program prints is session content, and a
 page of retained output serves it under `session.view` and the history bound, a file's text that

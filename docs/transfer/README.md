@@ -259,17 +259,19 @@ nothing. The list does not serve the original files.
 
 A grant whose history has no lower bound reaches no attachment, and the host refuses the list to
 its device as `PERMISSION_DENIED`. With a bound, an image sent before it is not listed and one sent
-at it is. The list also starts no earlier than the moment privacy mode last took effect, and it
-holds only images sent under the privacy state that stands now. Turning privacy mode on or off
+at it is. The list starts after the moment privacy mode last took effect, so an image sent at that
+moment is not listed, and it holds only images sent under the privacy state that stands now. Turning privacy mode on or off
 therefore hides every image sent before the change. The files and their records stay as they were.
 While privacy mode is on, the list is refused as `RESOURCE_UNAVAILABLE`.
 
 The host looks at the session in its registry before it reads the list and again after reading it.
 A session that has closed is refused as `SESSION_CLOSED`, and one the host does not run as
-`UNKNOWN_SESSION`. A session that closes while a page is read gets no page. The same holds between
-the read and the write of the answer: if privacy mode changes in that time, the host sends
-`RESOURCE_UNAVAILABLE` in place of the page, and if the device's authority ends, it sends the
-refusal for that instead.
+`UNKNOWN_SESSION`. A session that closes before the second look gets no page. The second look is the host's last
+check of the session, so a session that closes after it, while the answer is written, still gets
+the page that was read. Between the read and the write of the answer, a change of privacy mode
+makes the host send `RESOURCE_UNAVAILABLE` in place of the page, and a grant that is revoked in
+that time makes it send the refusal for that instead. If the device's registration is withdrawn,
+the host closes the connection and sends nothing.
 
 ## Storage layout
 
