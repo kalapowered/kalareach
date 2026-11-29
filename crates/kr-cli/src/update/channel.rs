@@ -262,6 +262,8 @@ impl Transport for Reader {
             failed(TransportErrorKind::Other, Cause::NoAnswer)
         })?;
         let status = answer.status();
+        // A 407 is read as the proxy's, whoever sent it: a channel that answers 407 itself is
+        // named as a proxy that asks for a login.
         if status.as_u16() == 407 {
             self.proxy_asked.store(true, Ordering::SeqCst);
         }
