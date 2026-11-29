@@ -660,11 +660,14 @@ fn end_group(
     }
 }
 
-/// The failure of a step whose program the runner could not hold. `ESRCH` and `EINVAL` say that the
-/// program was collected before it could be held, while a group of its number may still live on: a
-/// loss, and nothing is called on the number. Any other error is a refusal: the program is already
-/// running, and nothing has collected it, so it is ended through the child's handle and collected
-/// within `END_BOUND`. No group is signalled in either case, and the step does not go on by number.
+/// The failure of a step whose program the runner could not hold. `ESRCH`, `EINVAL` and `ENOENT` say
+/// that the number no longer names the program as a thread-group leader that the runner can hold:
+/// the program was collected before it could be held, and a group of its number may still live on or
+/// a thread of another process may have the number now. That is a loss: nothing is called on the
+/// number, no group is signalled, and nothing is reported as ended, because the runner cannot tell
+/// what the number names. Any other error is a refusal: the program is already running, and nothing
+/// has collected it, so it is ended through the child's handle and collected within `END_BOUND`. No
+/// group is signalled in either case, and the step does not go on by number.
 fn unheld(
     step: &str,
     child: &mut std::process::Child,
@@ -674,7 +677,7 @@ fn unheld(
     use rustix::io::Errno;
     let by = Instant::now() + END_BOUND;
     let mut left = Vec::new();
-    if matches!(error, Errno::SRCH | Errno::INVAL) {
+    if matches!(error, Errno::SRCH | Errno::INVAL | Errno::NOENT) {
         left.push(
             "the program had been collected by another wait before it could be held".to_owned(),
         );
@@ -723,8 +726,9 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
 /// child has its number: another wait has collected the program, or an ignored `SIGCHLD` did when it
 /// ended. Then the number may name any process, so the runner makes no call on it, neither a signal
 /// nor a collect, waits for the outputs within `END_BOUND` and returns the failure. The hold is
-/// taken first, through `open`; an open that gives `ESRCH` or `EINVAL` is that same loss, and any
-/// other error refuses the step, whose program is then ended by its number (see [`unheld`]).
+/// taken first, through `open`; an open that gives `ESRCH`, `EINVAL` or `ENOENT` is that same loss,
+/// and any other error refuses the step, whose program is then ended by its number (see
+/// [`unheld`]).
 fn run_step(
     command: &mut Command,
     bound: Duration,
