@@ -4690,6 +4690,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "url",
+ "windows-registry",
 ]
 
 [[package]]

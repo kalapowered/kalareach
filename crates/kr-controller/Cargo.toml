@@ -115,6 +115,9 @@ rustix = { workspace = true, features = ["fs", "process", "pty"] }
 exacl.workspace = true
 system-configuration.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true
+
 [dev-dependencies]
 # The reference bridge the tests drive the worker's endpoint with.
 kr-shell-integration = { workspace = true, features = ["testing"] }

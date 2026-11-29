@@ -1,0 +1,425 @@
+//! A Windows user's Internet settings, read from the registry.
+//!
+//! The reader asks for a fixed list of values and copies what it finds into plain data
+//! ([`WindowsSettings`]), which [`super::route_of`] interprets in the same code on every platform.
+//! The hive and the path of every key are parameters ([`Locations`]), so that a test reads a
+//! scratch key through the same code that reads the machine's own.
+//!
+//! A key or value that does not exist is absent. Any other error, access denied included, makes
+//! the whole read unreadable: the host then cannot say what the machine sets, and its route closes.
+//! WinINET's proxy password is kept in the Credential Manager, never in these values, and is not
+//! read.
+
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type, Value};
+
+use super::{PlatformSettings, Raw, Reading, Setting, Source, WindowsSettings};
+
+/// The Internet settings of a user and, below it, the connection settings.
+const USER_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+/// The policy that says whether the settings are the user's or the machine's.
+const POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+/// The Internet settings of a machine, read when the policy makes them per machine.
+const MACHINE_SETTINGS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+/// The subkey that holds the connection settings.
+const CONNECTIONS: &str = "Connections";
+
+/// The longest value, in bytes, that is read as a setting. A longer value reads as an unreadable
+/// setting: what a person sets here is a few lines.
+const VALUE_LIMIT: usize = 64 * 1024;
+
+/// A registry root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hive {
+    /// `HKEY_CURRENT_USER`.
+    CurrentUser,
+    /// `HKEY_LOCAL_MACHINE`.
+    LocalMachine,
+}
+
+/// A key: a root and the path below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The root.
+    pub hive: Hive,
+    /// The path below the root.
+    pub path: String,
+}
+
+/// Where the reader looks: the user's settings, the policy that may make the settings the
+/// machine's, and the machine's settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locations {
+    /// The user's Internet settings.
+    pub user: Place,
+    /// The key that holds `ProxySettingsPerUser`.
+    pub policy: Place,
+    /// The machine's Internet settings.
+    pub machine: Place,
+}
+
+impl Locations {
+    /// The keys of the machine this daemon runs on.
+    #[must_use]
+    pub fn of_this_machine() -> Self {
+        let place = |hive, path: &str| Place {
+            hive,
+            path: path.to_owned(),
+        };
+        Self {
+            user: place(Hive::CurrentUser, USER_SETTINGS),
+            policy: place(Hive::LocalMachine, POLICY),
+            machine: place(Hive::LocalMachine, MACHINE_SETTINGS),
+        }
+    }
+}
+
+/// The settings of the registry at `locations`.
+#[derive(Clone, Debug)]
+pub struct Registry {
+    locations: Locations,
+}
+
+impl Registry {
+    /// A reader of the keys at `locations`.
+    #[must_use]
+    pub const fn at(locations: Locations) -> Self {
+        Self { locations }
+    }
+}
+
+impl PlatformSettings for Registry {
+    fn read(&self) -> Reading {
+        Reading::Read(read(&self.locations))
+    }
+}
+
+/// Reads the settings at `locations`: the machine's where the policy `ProxySettingsPerUser` is 0,
+/// the user's otherwise.
+pub(super) fn read(locations: &Locations) -> Raw {
+    let unreadable = |per_machine| {
+        Raw::Unreadable(if per_machine {
+            Source::WindowsMachine
+        } else {
+            Source::WindowsUser
+        })
+    };
+    let Ok(per_machine) = per_machine(&locations.policy) else {
+        return unreadable(false);
+    };
+    let place = if per_machine {
+        &locations.machine
+    } else {
+        &locations.user
+    };
+    settings(place, per_machine).map_or_else(|()| unreadable(per_machine), Raw::Windows)
+}
+
+/// Whether the policy makes the settings the machine's: `ProxySettingsPerUser` is 0. Absent, or any
+/// other number, leaves them the user's.
+fn per_machine(policy: &Place) -> Result<bool, ()> {
+    let key = open(policy)?;
+    Ok(match number(key.as_ref(), "ProxySettingsPerUser")? {
+        Setting::Set(number) => number == 0,
+        Setting::Absent => false,
+        // A policy that cannot be told is not read as leaving the settings the user's.
+        Setting::WrongType => return Err(()),
+    })
+}
+
+fn settings(place: &Place, per_machine: bool) -> Result<WindowsSettings, ()> {
+    let key = open(place)?;
+    let connections = match &key {
+        Some(key) => open_below(key, CONNECTIONS)?,
+        None => None,
+    };
+    Ok(WindowsSettings {
+        per_machine,
+        proxy_enable: number(key.as_ref(), "ProxyEnable")?,
+        proxy_server: text(key.as_ref(), "ProxyServer")?,
+        proxy_override: text(key.as_ref(), "ProxyOverride")?,
+        auto_config_url: text(key.as_ref(), "AutoConfigURL")?,
+        connections_blob: bytes(connections.as_ref(), "DefaultConnectionSettings")?,
+    })
+}
+
+/// Opens the key at `place` for reading: `None` when it does not exist.
+fn open(place: &Place) -> Result<Option<Key>, ()> {
+    let root = match place.hive {
+        Hive::CurrentUser => CURRENT_USER,
+        Hive::LocalMachine => LOCAL_MACHINE,
+    };
+    found(root.open(&place.path))
+}
+
+/// Opens the subkey `name` of `key` for reading: `None` when it does not exist.
+fn open_below(key: &Key, name: &str) -> Result<Option<Key>, ()> {
+    found(key.open(name))
+}
+
+/// `None` for an error that says the key or the value does not exist, an error for any other.
+fn found<T>(result: windows_registry::Result<T>) -> Result<Option<T>, ()> {
+    match result {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if is_absent(error.code().0) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// Whether an `HRESULT` is `ERROR_FILE_NOT_FOUND` or `ERROR_PATH_NOT_FOUND`.
+const fn is_absent(code: i32) -> bool {
+    matches!(code as u32, 0x8007_0002 | 0x8007_0003)
+}
+
+/// The value `name` of `key`, with its type: `None` when it does not exist, and an error for any
+/// other failure or for a value longer than [`VALUE_LIMIT`].
+fn value(key: Option<&Key>, name: &str) -> Result<Option<Value>, ()> {
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    match found(key.get_value(name))? {
+        Some(value) if value.len() > VALUE_LIMIT => Err(()),
+        value => Ok(value),
+    }
+}
+
+fn number(key: Option<&Key>, name: &str) -> Result<Setting<u32>, ()> {
+    Ok(match value(key, name)? {
+        None => Setting::Absent,
+        Some(value) if value.ty() == Type::U32 => <[u8; 4]>::try_from(&*value)
+            .map_or(Setting::WrongType, |bytes| {
+                Setting::Set(u32::from_le_bytes(bytes))
+            }),
+        Some(_) => Setting::WrongType,
+    })
+}
+
+fn text(key: Option<&Key>, name: &str) -> Result<Setting<String>, ()> {
+    Ok(match value(key, name)? {
+        None => Setting::Absent,
+        Some(value) if matches!(value.ty(), Type::String | Type::ExpandString) => {
+            String::try_from(value).map_or(Setting::WrongType, Setting::Set)
+        }
+        Some(_) => Setting::WrongType,
+    })
+}
+
+fn bytes(key: Option<&Key>, name: &str) -> Result<Setting<Vec<u8>>, ()> {
+    Ok(match value(key, name)? {
+        None => Setting::Absent,
+        Some(value) if value.ty() == Type::Bytes => Setting::Set(value.to_vec()),
+        Some(_) => Setting::WrongType,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Followed, Reason, route_of};
+    use super::*;
+    use kr_protocol::hostinfo::configuration::NetworkSelection;
+    use kr_protocol::scalars::Nullable;
+
+    /// A scratch key under `HKCU\Software\KalaReachTests\<unique id>`, removed with its subkeys
+    /// when the guard is dropped, whatever the case did. It is the only thing a case here writes.
+    struct Scratch {
+        path: String,
+    }
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let path = format!(
+                r"Software\KalaReachTests\{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            CURRENT_USER.create(&path).expect("a scratch key");
+            Self { path }
+        }
+
+        /// The key `name` below the scratch key, created.
+        fn key(&self, name: &str) -> Key {
+            CURRENT_USER
+                .create(format!(r"{}\{name}", self.path))
+                .expect("a scratch subkey")
+        }
+
+        fn place(&self, name: &str) -> Place {
+            Place {
+                hive: Hive::CurrentUser,
+                path: format!(r"{}\{name}", self.path),
+            }
+        }
+
+        /// Three places of this scratch key standing for the user's settings, the policy and the
+        /// machine's settings.
+        fn locations(&self) -> Locations {
+            Locations {
+                user: self.place("user"),
+                policy: self.place("policy"),
+                machine: self.place("machine"),
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.path);
+        }
+    }
+
+    fn following() -> NetworkSelection {
+        NetworkSelection {
+            platform_proxy: Nullable::some(true),
+            ..NetworkSelection::default()
+        }
+    }
+
+    fn route(locations: &Locations) -> Followed {
+        route_of(&following(), &Registry::at(locations.clone()).read())
+    }
+
+    /// KR-REQ-10.02: the reader gives the values of a key through the parameters it is given, each
+    /// by its own name and type, and the interpretation of what it read is the one every platform
+    /// shares: a manual proxy is the route, a script closes it, and a value of the wrong type is
+    /// not followed.
+    #[test]
+    fn the_registry_gives_the_values_of_the_key_it_is_given() {
+        let scratch = Scratch::new();
+        let locations = scratch.locations();
+        // No key at all: absent, and nothing named is direct.
+        assert!(matches!(route(&locations), Followed::Direct(..)));
+
+        let user = scratch.key("user");
+        user.set_u32("ProxyEnable", 1).expect("sets");
+        user.set_string("ProxyServer", "proxy.example.com:8080")
+            .expect("sets");
+        user.set_string("ProxyOverride", "<local>").expect("sets");
+        // A key that holds neither the manual proxy's switch nor its server reads as the plain
+        // values say, whatever else the machine holds elsewhere.
+        match route(&locations) {
+            Followed::Through(proxy, notes, Source::WindowsUser) => {
+                assert_eq!(proxy.to_string(), "http://proxy.example.com:8080/");
+                assert!(notes.bypass_list);
+            }
+            other => panic!("expected the proxy: {other:?}"),
+        }
+
+        // Another name is not read: the value under a name the reader does not ask for is no proxy.
+        user.remove_value("ProxyServer").expect("removes");
+        user.set_string("ProxyServers", "proxy.example.com:8080")
+            .expect("sets");
+        assert!(matches!(
+            route(&locations),
+            Followed::Closed(closed) if closed.reason == Reason::Unreadable
+        ));
+
+        // A script closes the route.
+        user.set_string("AutoConfigURL", "http://config.example.com/proxy.pac")
+            .expect("sets");
+        assert!(matches!(
+            route(&locations),
+            Followed::Closed(closed) if closed.reason == Reason::Pac
+        ));
+        user.remove_value("AutoConfigURL").expect("removes");
+
+        // A value of the wrong type is not followed and not direct.
+        user.set_string("ProxyEnable", "1").expect("sets");
+        assert!(matches!(
+            route(&locations),
+            Followed::Closed(closed) if closed.reason == Reason::Unreadable
+        ));
+        user.set_u32("ProxyEnable", 0).expect("sets");
+        assert!(matches!(route(&locations), Followed::Direct(..)));
+    }
+
+    /// KR-REQ-10.02: a blob in the connection settings is read as bytes, and the build recognises
+    /// no layout of one yet: it never establishes direct, and it leaves what the plain values name.
+    #[test]
+    fn the_connection_settings_blob_is_read_and_says_nothing() {
+        let scratch = Scratch::new();
+        let locations = scratch.locations();
+        let user = scratch.key("user");
+        let connections = scratch.key(r"user\Connections");
+        connections
+            .set_bytes(
+                "DefaultConnectionSettings",
+                Type::Bytes,
+                &[0x46, 0, 0, 0, 7, 0],
+            )
+            .expect("sets");
+        assert!(matches!(
+            route(&locations),
+            Followed::Closed(closed) if closed.reason == Reason::Unreadable
+        ));
+        user.set_u32("ProxyEnable", 1).expect("sets");
+        user.set_string("ProxyServer", "proxy.example.com:8080")
+            .expect("sets");
+        assert!(matches!(route(&locations), Followed::Through(..)));
+        // A blob of another type is an unrecognised blob, not an unreadable key.
+        connections
+            .set_string("DefaultConnectionSettings", "text")
+            .expect("sets");
+        assert!(matches!(route(&locations), Followed::Through(..)));
+    }
+
+    /// KR-REQ-10.02: where the policy `ProxySettingsPerUser` is 0 the machine's key is read, and
+    /// every sentence says the machine's settings; any other number, or none, leaves the user's.
+    #[test]
+    fn the_policy_that_makes_the_settings_the_machines_moves_the_read_to_the_machines_key() {
+        let scratch = Scratch::new();
+        let locations = scratch.locations();
+        let user = scratch.key("user");
+        user.set_u32("ProxyEnable", 1).expect("sets");
+        user.set_string("ProxyServer", "user.example.com:8080")
+            .expect("sets");
+        let machine = scratch.key("machine");
+        machine.set_u32("ProxyEnable", 1).expect("sets");
+        machine
+            .set_string("ProxyServer", "machine.example.com:8080")
+            .expect("sets");
+        let policy = scratch.key("policy");
+
+        let proxy_of = |source: Source, expected: &str| match route(&locations) {
+            Followed::Through(proxy, _, from) => {
+                assert_eq!(from, source);
+                assert_eq!(proxy.to_string(), expected);
+            }
+            other => panic!("expected the proxy: {other:?}"),
+        };
+        // No policy: the user's.
+        proxy_of(Source::WindowsUser, "http://user.example.com:8080/");
+        // The policy says the settings are per user.
+        policy.set_u32("ProxySettingsPerUser", 1).expect("sets");
+        proxy_of(Source::WindowsUser, "http://user.example.com:8080/");
+        // The policy says they are the machine's.
+        policy.set_u32("ProxySettingsPerUser", 0).expect("sets");
+        proxy_of(Source::WindowsMachine, "http://machine.example.com:8080/");
+        // A policy of the wrong type is not read as leaving the settings the user's.
+        policy
+            .set_string("ProxySettingsPerUser", "0")
+            .expect("sets");
+        assert!(matches!(
+            route(&locations),
+            Followed::Closed(closed) if closed.reason == Reason::Unreadable
+        ));
+    }
+
+    /// KR-REQ-10.02: a value longer than the reader accepts is an unreadable setting, so a key
+    /// that holds one closes the route and is never read as naming nothing.
+    #[test]
+    fn a_value_longer_than_a_setting_can_be_is_not_read() {
+        let scratch = Scratch::new();
+        let locations = scratch.locations();
+        let user = scratch.key("user");
+        user.set_u32("ProxyEnable", 1).expect("sets");
+        user.set_string("ProxyServer", "a".repeat(VALUE_LIMIT))
+            .expect("sets");
+        assert!(matches!(
+            route(&locations),
+            Followed::Closed(closed) if closed.reason == Reason::Unreadable
+        ));
+    }
+}
