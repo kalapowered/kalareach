@@ -1746,7 +1746,12 @@ test.describe('the first-start assistant', () => {
       const fade = edge.content !== 'none' && edge.display !== 'none' ? parseFloat(edge.height) : 0
       const enabled = Array.from(bar.querySelectorAll('button')).filter((each) => !each.disabled)
       return {
-        label: (active.getAttribute('data-testid') ?? active.textContent ?? active.tagName).trim().slice(0, 40),
+        label: (
+          active.getAttribute('data-testid') ||
+          active.getAttribute('aria-label') ||
+          active.textContent?.trim() ||
+          active.tagName
+        ).slice(0, 40),
         inBar: bar.contains(active),
         inMain: main.contains(active),
         inRail: active.closest('.setup-rail') !== null,
@@ -1795,7 +1800,14 @@ test.describe('the first-start assistant', () => {
             each.getAttribute('tabindex') !== '-1' &&
             each.checkVisibility({ visibilityProperty: true })
         )
-        .map((each) => (each.getAttribute('data-testid') ?? each.textContent ?? each.tagName).trim().slice(0, 40))
+        .map((each) =>
+          (
+            each.getAttribute('data-testid') ||
+            each.getAttribute('aria-label') ||
+            each.textContent?.trim() ||
+            each.tagName
+          ).slice(0, 40)
+        )
     })
   }
 
@@ -1889,6 +1901,8 @@ test.describe('the first-start assistant', () => {
     const found: string[] = []
     const expected = (await reachableInMain(page)).sort()
     expect(expected.length, 'the controls of the step that the page holds').toBeGreaterThan(2)
+    // A finding names its control: a control that the walk names by nothing could not be found again.
+    expect(expected, 'a control of the step that the walk names by an empty string').not.toContain('')
     for (const direction of ['forward', 'back'] as const) {
       const stops = (await walkFocus(page, direction === 'back', option)).filter((each) => each.inMain && !each.inBar)
       expect(
