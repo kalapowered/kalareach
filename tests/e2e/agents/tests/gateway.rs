@@ -4972,6 +4972,35 @@ fn probe_only_mode(setup: Setup, asked: bool, real_asked: bool) -> Result<bool, 
     Ok(true)
 }
 
+/// Whether the run starts the agent with the person's login. The choice of the agent's entry and
+/// the route's account, ledger and keys are both made for this one answer: a case that runs with no
+/// login starts none, and a probe-only run starts no agent.
+fn starts_with_a_login(setup: Setup, probe_only: bool) -> bool {
+    !setup.no_login && !probe_only
+}
+
+/// A start asks for a login unless the case runs with none or the run is probe-only, whichever the
+/// other is.
+#[test]
+fn a_start_asks_for_a_login_unless_the_case_has_none_or_the_run_is_probe_only() {
+    for (no_login, probe_only, login) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+    ] {
+        let setup = Setup {
+            no_login,
+            ..Setup::default()
+        };
+        assert_eq!(
+            starts_with_a_login(setup, probe_only),
+            login,
+            "no_login {no_login}, probe_only {probe_only}"
+        );
+    }
+}
+
 /// [`run_case`], with the run `setup` asks for.
 fn run_case_in(
     setup: Setup,
@@ -5004,7 +5033,7 @@ fn run_case_in(
         let probe_only =
             probe_only_mode(setup, asked, real_asked).unwrap_or_else(|why| panic!("{why}"));
         (
-            Chosen::from_environment(!setup.no_login && !probe_only),
+            Chosen::from_environment(starts_with_a_login(setup, probe_only)),
             probe_only,
         )
     }) {
@@ -5147,7 +5176,12 @@ fn run_case_with(
     let subject = chosen.subject.clone();
     let route = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // A probe-only run has no login, whatever the case's own mode is.
-        Route::acquire(chosen, case, !setup.no_login && !probe_only, probe_only)
+        Route::acquire(
+            chosen,
+            case,
+            starts_with_a_login(setup, probe_only),
+            probe_only,
+        )
     })) {
         Ok(route) => route,
         Err(panic) => {
