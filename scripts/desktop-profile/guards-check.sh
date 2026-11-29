@@ -763,7 +763,7 @@ DAEMON_STUB
 # runs them, inside the repository, so the repository's module type applies to them.
 c_node_scripts_load() {
     begin || return
-    local f name found=0 out
+    local f name found=0 out resolved
     check "a node is on the search path" test -n "$REAL_NODE"
     check "the folder sits under the repository's package.json, which says the type is module" has '"type": "module"' "$(cat "$DP_DIR/../../package.json" 2>/dev/null)"
     [ -n "$REAL_NODE" ] || return 0
@@ -774,13 +774,18 @@ require('fs').appendFileSync(process.env.DP_STUB_LOG, 'playwright loaded\n');
 const refuse = { launchPersistentContext: async () => { throw new Error('no browser in this check'); }, executablePath: () => '' };
 module.exports = { chromium: refuse, firefox: refuse };
 PLAYWRIGHT_STUB
+    # A real Playwright must not be reachable through the account's search path, or a stand-in that
+    # failed to be written would let a real browser open here: the search path is cleared, and the
+    # package that resolves must be the stand-in inside this case's folder.
+    resolved=$(NODE_PATH='' DP_PW=$C/pw dp_run 30 "$REAL_NODE" -e "process.stdout.write(require.resolve('playwright', { paths: [process.env.DP_PW] }))" 2>&1)
+    check "the package that resolves is the stand-in inside the case folder" has "$(realpath_of "$C/pw")/node_modules/playwright/" "$resolved"
     for f in "$DP_DIR"/*.js "$DP_DIR"/*.cjs "$DP_DIR"/*.mjs; do
         [ -e "$f" ] || continue
         name=${f##*/}
         found=$((found + 1))
         mkdir -p "$C/run-$name"
         : >"$DP_STUB_LOG"
-        out=$(DP_PW=$C/pw DP_CAMOUFOX='' dp_run 60 "$REAL_NODE" "$f" "$C/run-$name" 2>&1)
+        out=$(NODE_PATH='' DP_PW=$C/pw DP_CAMOUFOX='' dp_run 60 "$REAL_NODE" "$f" "$C/run-$name" 2>&1)
         check "$name loads and reaches the Playwright package" has "playwright loaded" "$(calls)"
         check "$name's own words hold no module error" lacks "ES module scope" "$out"
         check "$name runs to its first mark" test -e "$C/run-$name/failed-chromium"
