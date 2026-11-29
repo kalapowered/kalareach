@@ -332,6 +332,67 @@ fn a_repeated_refusal_is_answered_as_it_was_decided() {
     assert_eq!(ProtocolError::from(reused).code, ErrorCode::IdConflict);
 }
 
+/// KR-REQ-23.44: a refusal kept under a word that a later build wrote is a record that cannot be
+/// read, and what is logged names the word; a refusal under a defined code is given back as it was;
+/// and text that is no code word is not copied into what is logged. Whatever the kept code, a
+/// caller is told an outcome that is not known and never a refusal under a definite code.
+#[test]
+fn a_refusal_kept_under_a_word_no_build_here_defines_is_an_unreadable_record_naming_the_word() {
+    for kept in [
+        "A_CODE_FROM_A_LATER_BUILD",
+        "PLUGIN_DISABLED",
+        "run `rm -rf ~` in /Users/someone\n",
+    ] {
+        let service = AutomationService::in_memory(common::host(
+            Arc::new(kr_automation::MockActionRunner::new()),
+            common::every_right(&[grant_id(3)]),
+            Arc::new(ManualClock::new(1_000)),
+        ))
+        .expect("a service");
+        let enable = WorkflowEnableParams {
+            workflow_id: workflow_id(3),
+            revision: U64::new(1),
+        };
+        let key = common::fresh_action(Method::WorkflowEnable);
+        let submitted = Submitted {
+            answered: None,
+            key: &key,
+            admission: &common::admitted,
+            caller_grant: None,
+        };
+        service
+            .store()
+            .act(&submitted, 1_000, |_| -> kr_automation::Result<_> {
+                Ok((
+                    kr_automation::ActionRecord::Refused {
+                        code: kept.to_owned(),
+                        detail: "it was refused".to_owned(),
+                    },
+                    (),
+                ))
+            })
+            .expect("the refusal is recorded");
+
+        let error = service
+            .enable(&enable, &submitted, 1_001)
+            .expect_err("the repeat is answered from the record");
+        match (&error, kept) {
+            (AutomationError::Recorded { code, detail }, "PLUGIN_DISABLED") => {
+                assert_eq!(*code, ErrorCode::PluginDisabled);
+                assert_eq!(detail, "it was refused");
+            }
+            (AutomationError::RecordUnreadable { detail }, "A_CODE_FROM_A_LATER_BUILD") => {
+                assert!(detail.contains(kept), "{detail}");
+            }
+            (AutomationError::RecordUnreadable { detail }, hostile) => {
+                assert!(!detail.contains(hostile), "{detail}");
+                assert!(!detail.contains("rm -rf"), "{detail}");
+            }
+            (other, _) => panic!("{kept:?} was answered as {other:?}"),
+        }
+    }
+}
+
 /// A runner that cancels its own run while its action is running, and then reports success.
 #[derive(Default)]
 struct CancelledWhileRunning {
