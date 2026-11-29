@@ -89,10 +89,32 @@ const VIEWS: readonly View[] = [
     }
   },
   {
-    name: 'session',
+    name: 'session conversation',
     open: async (page) => {
       await nav('Sessions')(page)
       await page.locator('[data-testid^="session-row-"]').first().click()
+      await page.getByTestId('conversation-scroll').waitFor()
+    }
+  },
+  // The session's other two panes, which a walk of the conversation does not reach: the program's
+  // output, which is one pane that takes focus itself, and the raw terminal where the view only looks
+  // (a terminal that is controlled gives the keyboard to the program; the cases below take it).
+  {
+    name: 'session output',
+    open: async (page) => {
+      await nav('Sessions')(page)
+      await page.locator('[data-testid^="session-row-"]').first().click()
+      await page.getByRole('tab', { name: 'Output' }).click()
+      await page.getByTestId('output-scroll').waitFor()
+    }
+  },
+  {
+    name: 'session terminal',
+    open: async (page) => {
+      await nav('Sessions')(page)
+      await page.locator('[data-testid^="session-row-"]').first().click()
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await page.getByTestId('raw-terminal').waitFor()
     }
   }
 ]
@@ -637,6 +659,60 @@ test.describe('keyboard focus below the sticky top bar', () => {
       expect(read.bottom, "the cursor's cell lies above the window's foot").toBeLessThanOrEqual(read.height + 0.5)
     })
   }
+
+  // A pane that scrolls inside the page takes the same margin on what is in it, and the margin
+  // applies in the pane as well as in the page. With the pane's top under the bar and a control
+  // scrolled under the bar inside the pane, focus from the keyboard brings the control below the bar
+  // and inside what the pane shows of itself, which the window alone does not say.
+  test('shows a control in the conversation pane whole when the pane and the control lie under the top bar, 480 wide', async ({
+    page,
+    browserName
+  }) => {
+    await openView(page, VIEWS[8], 480, WINDOW_HEIGHT, LARGEST)
+    const controlSelector = '[data-testid="conversation-scroll"] button'
+    const before = await page.evaluate((selector) => {
+      const control = document.querySelector<HTMLElement>(selector)
+      const reachable = Array.from(
+        document.getElementById('main')?.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]') ?? []
+      ).filter((each) => !each.matches(':disabled') && each.getAttribute('tabindex') !== '-1')
+      const at = control === null ? -1 : reachable.indexOf(control)
+      if (control === null || at < 1) throw new Error('the conversation holds no control that a control comes before')
+      // The control that comes before it takes focus without a scroll, so the key is what moves it.
+      reachable[at - 1].focus({ preventScroll: true })
+      return reachable[at - 1].tagName
+    }, controlSelector)
+    expect(before, 'the control before the one under test').not.toBe('')
+    // The pane's top lies 100 px above the bar's lower edge, and the pane is scrolled until the control
+    // lies 40 px above it: the control is under the bar and inside the pane.
+    await placeBelowBar(page, '[data-testid="conversation-scroll"]', -100)
+    await page.evaluate((selector) => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="conversation-scroll"]')
+      const control = document.querySelector<HTMLElement>(selector)
+      const bar = document.querySelector('.topbar')
+      if (!pane || !control || !bar) throw new Error('the page has no conversation pane, control or top bar')
+      pane.scrollTop += control.getBoundingClientRect().top - (bar.getBoundingClientRect().bottom - 40)
+    }, controlSelector)
+    await frames(page)
+    const under = await page.evaluate((selector) => {
+      const control = document.querySelector(selector)?.getBoundingClientRect()
+      const bar = document.querySelector('.topbar')?.getBoundingClientRect()
+      return { control: control?.top ?? 0, line: bar?.bottom ?? 0 }
+    }, controlSelector)
+    expect(under.control, 'the control lies under the top bar before the key').toBeLessThan(under.line)
+    // WebKit on a Mac reaches a button with Option held, as in the walks.
+    await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
+    await frames(page)
+    const stop = await focusedStop(page)
+    expect(stop?.label, 'the control that the key reached').toBe('the reconnect notes')
+    if (stop === null) throw new Error('focus was lost from the page')
+    const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the bar's lower edge ${stop.lineTop.toFixed(1)}, the pane shows ${stop.clipTop.toFixed(1)} to ${stop.clipBottom.toFixed(1)}`
+    expect(stop.top, `the control's ring starts below the top bar and inside the pane (${sizes})`).toBeGreaterThanOrEqual(
+      Math.max(stop.lineTop, stop.clipTop) - 0.5
+    )
+    expect(stop.bottom, `the control's ring ends above the window's foot and inside the pane (${sizes})`).toBeLessThanOrEqual(
+      Math.min(stop.innerHeight, stop.clipBottom) + 0.5
+    )
+  })
 
   // A sheet lies over the page and the top bar and scrolls inside itself: what is in one keeps no room
   // for the bar, which a scroll inside the sheet would otherwise hold above it.
