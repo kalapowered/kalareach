@@ -183,25 +183,27 @@ function asAction(capability: string): string {
   return label.charAt(0).toLowerCase() + label.slice(1)
 }
 
-/** What a moment is called where the host gave none that can be read. */
-const A_MOMENT_AGO = 'a moment ago'
+/**
+ * What a moment is called where the host gave none that can be read: the command line's own words
+ * for it. Never "a moment ago", which reads as a result from just now.
+ */
+const UNSHOWN_MOMENT = 'a time that cannot be shown'
 
 /**
  * A moment the host gave in milliseconds, as the person's own clock writes it: `14:02`, and
  * `26 Nov 14:02` when the day is not today's.
  *
  * `now` and `zone` are the reader's own and are given only by a case, which needs a clock that does
- * not move. A host that gave no time, or one that is not a number, is "a moment ago", which is
- * what the page said before it had a time to say.
+ * not move. A host that gave no time, or one that is not a number, is "a time that cannot be shown".
  */
 export function momentOf(
   milliseconds: string | null,
   now: number = Date.now(),
   zone?: string
 ): string {
-  if (milliseconds === null) return A_MOMENT_AGO
+  if (milliseconds === null) return UNSHOWN_MOMENT
   const found = new Date(Number(milliseconds))
-  if (Number.isNaN(found.getTime())) return A_MOMENT_AGO
+  if (Number.isNaN(found.getTime())) return UNSHOWN_MOMENT
   const time = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
@@ -228,9 +230,7 @@ export function momentOf(
 /**
  * The line that dates a retained result, wherever the page lists one: when the check that produced
  * it ran, in the reader's own clock. An answer that no check produced has no time and gets none.
- *
- * A time that cannot be read is said so, and never as "a moment ago", which reads as a result from
- * just now.
+ * A time that cannot be read is said so by [`momentOf`].
  *
  * `now` and `zone` are the reader's own and are given only by a case that needs a clock that does
  * not move.
@@ -241,8 +241,7 @@ export function checkedAt(
   zone?: string
 ): string | null {
   if (record.evidence_source !== 'disclosed_probe') return null
-  const moment = momentOf(record.observed_at_ms, now, zone)
-  return `Checked at ${moment === A_MOMENT_AGO ? 'a time that cannot be shown' : moment}`
+  return `Checked at ${momentOf(record.observed_at_ms, now, zone)}`
 }
 
 /** What produced an answer, in words. */
