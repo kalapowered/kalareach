@@ -477,6 +477,18 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  shim: the public contract may change with a level move until public 1.0 freezes \
                  at the first client release (`docs/releases/packages.md`).",
         },
+        Compatible {
+            at: "WorkerReady.gateway_peer_check",
+            reason: "A member that is absent from the wire unless a Windows worker's check of its \
+                 host finished within its bound. A worker of the retained level never writes it, \
+                 and this build's daemon reads a report without it as a host whose check is not \
+                 known, which is what that level's worker gave. A report that carries the member \
+                 is written only by a worker of this build, once, to the daemon of the same \
+                 release that started it, and a daemon does not adopt a worker of a level it does \
+                 not retain, so no daemon that cannot read the member meets one. No client was \
+                 released, so there is no shim: the public contract may change with a level move until public 1.0 \
+                 freezes at the first client release (`docs/releases/packages.md`).",
+        },
     ],
 )
 .with_public_majors(include_str!("../retained/0.78/PUBLIC_MAJORS"))];

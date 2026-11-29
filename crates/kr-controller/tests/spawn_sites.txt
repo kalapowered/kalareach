@@ -57,6 +57,7 @@ helper | submit_within | crates/kr-worker/src/service.rs | runs the caller's rec
 helper | start_thread | crates/kr-describe/src/supervise.rs | starts a named thread for the caller's closure
 helper | detached | crates/kr-worker/src/ | starts a task for the caller's future and returns its handle
 helper | say_by | crates/kr-ipc/src/testing.rs | starts a named thread that runs the caller's write and sends its result, and waits for that result for a bound
+helper | start_with | crates/kr-worker/src/peer_check.rs | runs the caller's probe on a thread of its own and sends its answer to a receiver that the caller waits on no later than a bound
 
 crates/kr-client/src/chunks.rs | LocalCarrier::connect | tokio::spawn | read_lane | 1 | request | - | bound(guard at crates/kr-client/src/chunks.rs:645); the carrier owns the lane's reader task and its Drop aborts it, so whatever owns the carrier ends the task
 crates/kr-client/src/input.rs | InputLane::after_keys | tokio::spawn | async{take_sender} | 1 | supervised-later | 36 | waits for the host's answer to one request that the lane's writer sent and hands it on the returned channel, on a task of its own so that the writer does not wait for the answer; the lane's Drop aborts the lane's own tasks and this one is not among them; it lives until the host answers or the session's connection ends (the session's end, its drop included, tells every waiter that no answer comes), and it holds no deadline of its own
@@ -420,6 +421,8 @@ crates/kr-worker/src/diagnostics.rs | Writer::offer | .spawn | closure{write_lin
 crates/kr-worker/src/fence/bridge.rs | BridgeServer::serve | tokio::spawn | write_outbound | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/local_gate.rs | LocalWrites::withdraw_soon | tokio::spawn | async{withdraw} | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/owned_writer.rs | OwnedWriter::start | .spawn | closure{.recv_timeout} | 1 | other_crate | - | worker program: linked; the worker runs it
+crates/kr-worker/src/peer_check.rs | PeerCheck::start | Self::start_with | closure{forced} | 1 | other_crate | - | worker program: linked; a Windows worker's own check of its host, run on the thread that `start_with` starts: it takes a case's forced answer first, which only a build with the testing feature has, and then asks the system once
+crates/kr-worker/src/peer_check.rs | PeerCheck::start_with | .spawn | closure{probe} | 1 | other_crate | - | worker program: linked; the worker runs it on a thread that it never joins: the thread ends with the probe's own system calls, the worker stops waiting for it at its bound, and a worker that ends first leaves it
 crates/kr-worker/src/plugin_decoding.rs | decoder | tokio::spawn | decode | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/plugin_runtime.rs | link | tokio::spawn | crate::plugin_decoding::decoder | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/plugin_runtime.rs | link | tokio::spawn | crate::plugin_observation::pump | 1 | other_crate | - | worker program: linked; the worker runs it

@@ -60,6 +60,7 @@ use std::time::Duration;
 
 use async_io::{Async, IoSafe};
 use kr_protocol::identity::ProcessStartIdentity;
+use kr_protocol::worker::GatewayPeerCheck;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt as _};
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
@@ -580,20 +581,75 @@ fn run_the_hook_after_the_bind(path: &Path) {
     }
 }
 
+/// Why the probe did not pass: the class the worker reports and the words the establish path writes.
+///
+/// The class is built where the failure is met, from what the system answered, and the words are
+/// the probe's own sentence for it. Only the words reach an error on this host; only the class
+/// reaches the daemon.
+#[derive(Clone, Debug)]
+struct PeerRefusal {
+    class: GatewayPeerCheck,
+    detail: String,
+}
+
+impl PeerRefusal {
+    fn new(class: GatewayPeerCheck, detail: String) -> Self {
+        Self { class, detail }
+    }
+}
+
 /// What the probe found, once for this process.
-static PROBE: OnceLock<Result<(), String>> = OnceLock::new();
+static PROBE: OnceLock<Result<(), PeerRefusal>> = OnceLock::new();
+
+/// What the control call that names a connection's peer answered.
+enum PeerAnswer {
+    /// The system named this process.
+    Named(u32),
+    /// The call failed, or a case made it fail.
+    CallFailed(std::io::Error),
+    /// The call answered and named no process.
+    NoProcess,
+    /// The socket's handle is not one the call can be given.
+    NotAHandle,
+}
+
+/// What a case makes the control call answer, in place of the build's answer.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Debug)]
+enum Forced {
+    /// An error, with these words.
+    Fails(String),
+    /// A success that names no process.
+    NamesNoProcess,
+    /// A success that names this process number.
+    Names(u32),
+}
 
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// What a case makes the probe say on its own thread, in place of the build's answer.
-    static FORCED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static FORCED: std::cell::RefCell<Option<Forced>> = const { std::cell::RefCell::new(None) };
 }
 
-/// What a case that forces the control call to fail holds while it does: the failure is put back as
+/// How many times a probe has run without a case forcing its answer, in this process.
+#[cfg(any(test, feature = "testing"))]
+static PROBE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times a probe has run in this process without a case forcing its answer.
+///
+/// The process asks once, whoever asks: the start of a worker, the bind of a gateway's socket and
+/// the route a launch is judged by read one cell, so after the first of them the count stays at one.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn probe_runs() -> usize {
+    PROBE_RUNS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// What a case that forces the control call's answer holds while it does: the answer is put back as
 /// it was when this is dropped.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Debug)]
-pub struct ForcedProbeFailure(Option<String>);
+pub struct ForcedProbeFailure(Option<Forced>);
 
 #[cfg(any(test, feature = "testing"))]
 impl Drop for ForcedProbeFailure {
@@ -606,12 +662,42 @@ impl Drop for ForcedProbeFailure {
 /// value returned is dropped, whatever the build answers.
 ///
 /// The probe runs for real and says what it says of a failed call, so a case shows the refusal this
-/// module writes, and not words the case wrote. While a failure is forced the probe is neither read
+/// module writes, and not words the case wrote. While an answer is forced the probe is neither read
 /// from the cache nor kept in it.
 #[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn force_the_ioctl_to_fail(detail: &str) -> ForcedProbeFailure {
-    ForcedProbeFailure(FORCED.with(|forced| forced.borrow_mut().replace(detail.to_owned())))
+    force(Forced::Fails(detail.to_owned()))
+}
+
+/// As [`force_the_ioctl_to_fail`], for a control call that succeeds and names no process.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn force_the_ioctl_to_name_no_process() -> ForcedProbeFailure {
+    force(Forced::NamesNoProcess)
+}
+
+/// As [`force_the_ioctl_to_fail`], for a control call that succeeds and names process `pid`, which
+/// is a refusal unless it is this process.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn force_the_ioctl_to_name(pid: u32) -> ForcedProbeFailure {
+    force(Forced::Names(pid))
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn force(answer: Forced) -> ForcedProbeFailure {
+    ForcedProbeFailure(FORCED.with(|forced| forced.borrow_mut().replace(answer)))
+}
+
+/// What this thread's forced answer is, to be put on a thread that runs the probe for it.
+///
+/// A forced answer is this thread's alone, so the thread a worker starts its probe on takes it with
+/// the work: without it a case that forces an answer would see the build's, and show nothing.
+#[cfg(any(test, feature = "testing"))]
+pub fn the_forced_answer_of_this_thread() -> impl FnOnce() -> ForcedProbeFailure + Send + 'static {
+    let answer = FORCED.with(|forced| forced.borrow().clone());
+    move || ForcedProbeFailure(FORCED.with(|forced| forced.replace(answer)))
 }
 
 /// Says whether this Windows build names the process at the other end of a Unix-domain socket.
@@ -625,6 +711,35 @@ pub fn force_the_ioctl_to_fail(detail: &str) -> ForcedProbeFailure {
 ///
 /// Returns the refusal, which names the control call and the Windows build.
 pub fn gateway_socket_names_its_peers() -> Result<(), String> {
+    the_probe().map_err(|refusal| refusal.detail)
+}
+
+/// Runs a probe of its own now, as a case's control, and says what it found.
+///
+/// It reads and writes nothing the process kept, and the probe it runs is counted by
+/// [`probe_runs`], so a case that expects one answer for the process can tell a read of the kept
+/// answer from a new probe, and show that a new probe would have found something else.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn a_fresh_probe_for_a_case() -> GatewayPeerCheck {
+    match probe() {
+        Ok(()) => GatewayPeerCheck::Passed,
+        Err(refusal) => refusal.class,
+    }
+}
+
+/// What the probe found, as the class a worker reports: the same answer as
+/// [`gateway_socket_names_its_peers`], read from the same cell.
+#[must_use]
+pub fn gateway_peer_check() -> GatewayPeerCheck {
+    match the_probe() {
+        Ok(()) => GatewayPeerCheck::Passed,
+        Err(refusal) => refusal.class,
+    }
+}
+
+/// The probe's answer: the one this process kept, or the thread's own while a case forces one.
+fn the_probe() -> Result<(), PeerRefusal> {
     #[cfg(any(test, feature = "testing"))]
     if FORCED.with(|forced| forced.borrow().is_some()) {
         return probe();
@@ -633,12 +748,16 @@ pub fn gateway_socket_names_its_peers() -> Result<(), String> {
 }
 
 /// Runs the probe in a folder of its own below the temporary directory, which it removes.
-fn probe() -> Result<(), String> {
+fn probe() -> Result<(), PeerRefusal> {
     probe_in(&std::env::temp_dir())
 }
 
 /// Runs the probe in a folder of its own below `base`, which it removes.
-fn probe_in(base: &Path) -> Result<(), String> {
+fn probe_in(base: &Path) -> Result<(), PeerRefusal> {
+    #[cfg(any(test, feature = "testing"))]
+    if FORCED.with(|forced| forced.borrow().is_none()) {
+        PROBE_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let name: String = kr_ipc::new_uuid()
         .to_string()
         .chars()
@@ -647,11 +766,14 @@ fn probe_in(base: &Path) -> Result<(), String> {
         .collect();
     let directory = base.join(format!("kr-q-{name}"));
     kr_ipc::paths::create_private_directory(&directory).map_err(|error| {
-        format!(
-            "the folder {} for asking this Windows build ({}) which process connects to a \
-             Unix-domain socket could not be made: {error}",
-            directory.display(),
-            windows_build()
+        PeerRefusal::new(
+            GatewayPeerCheck::ProbeNotMade,
+            format!(
+                "the folder {} for asking this Windows build ({}) which process connects to a \
+                 Unix-domain socket could not be made: {error}",
+                directory.display(),
+                windows_build()
+            ),
         )
     })?;
     // The folder is opened as itself, and what is removed is removed through handles: the socket
@@ -662,11 +784,14 @@ fn probe_in(base: &Path) -> Result<(), String> {
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
     )
     .map_err(|error| {
-        format!(
-            "the folder {} for asking this Windows build ({}) which process connects to a \
-             Unix-domain socket could not be opened: {error}",
-            directory.display(),
-            windows_build()
+        PeerRefusal::new(
+            GatewayPeerCheck::ProbeNotMade,
+            format!(
+                "the folder {} for asking this Windows build ({}) which process connects to a \
+                 Unix-domain socket could not be opened: {error}",
+                directory.display(),
+                windows_build()
+            ),
         )
     })?;
     let socket = directory.join("p.sock");
@@ -686,32 +811,33 @@ fn probe_in(base: &Path) -> Result<(), String> {
 fn prove_the_build_names_a_peer(
     path: &Path,
     kept: &mut Option<std::fs::File>,
-) -> Result<(), String> {
+) -> Result<(), PeerRefusal> {
     let build = windows_build();
     let own = std::process::id();
+    let not_made = |detail: String| PeerRefusal::new(GatewayPeerCheck::ProbeNotMade, detail);
     match path.to_str() {
         None => {
-            return Err(format!(
+            return Err(not_made(format!(
                 "the probe's socket path {} is not text",
                 path.display()
-            ));
+            )));
         }
         Some(text) if text.len() > WINDOWS_SOCKET_PATH_LIMIT => {
-            return Err(format!(
+            return Err(not_made(format!(
                 "the temporary directory leaves no room for the socket that asks this Windows \
                  build ({build}) which process connects to a Unix-domain socket: {text} is {} \
                  bytes and at most {WINDOWS_SOCKET_PATH_LIMIT} can be bound",
                 text.len()
-            ));
+            )));
         }
         Some(_) => {}
     }
     let listener = bind_uninheritable(path).map_err(|error| {
-        format!(
+        not_made(format!(
             "a Unix-domain socket could not be bound at {} on this Windows build ({build}): \
              {error}",
             path.display()
-        )
+        ))
     })?;
     // The file the bind made is opened at once and kept, so that what the probe removes is the
     // object that handle names and never what another process puts at the path afterwards.
@@ -719,49 +845,73 @@ fn prove_the_build_names_a_peer(
         .ok()
         .filter(|file| file::reparse_tag_of(file).ok() == Some(Some(IO_REPARSE_TAG_AF_UNIX)));
     let _client = connect_uninheritable(path).map_err(|error| {
-        format!(
+        not_made(format!(
             "the probe's socket at {} could not be connected to on this Windows build ({build}): \
              {error}",
             path.display()
-        )
+        ))
     })?;
+    let other = |detail: String| PeerRefusal::new(GatewayPeerCheck::Other, detail);
     listener.set_nonblocking(true).map_err(|error| {
-        format!(
+        other(format!(
             "the probe's socket could not be made non-blocking on this Windows build ({build}): \
              {error}"
-        )
+        ))
     })?;
     let accepted = accept_within_the_wait(&listener).map_err(|error| {
-        format!(
+        other(format!(
             "the probe's socket did not accept its own connection on this Windows build \
              ({build}): {error}"
-        )
+        ))
     })?;
-    match peer_process_of(&accepted) {
-        Ok(pid) if pid == own => Ok(()),
-        Ok(pid) => Err(format!(
-            "this Windows build ({build}) answered SIO_AF_UNIX_GETPEERPID with process {pid} for a \
-             connection from process {own}, so the process at the other end of a Unix-domain \
-             socket cannot be told by it"
+    match peer_answer_of(&accepted) {
+        PeerAnswer::Named(pid) if pid == own => Ok(()),
+        PeerAnswer::Named(pid) => Err(PeerRefusal::new(
+            GatewayPeerCheck::NamesOtherProcess,
+            format!(
+                "this Windows build ({build}) answered SIO_AF_UNIX_GETPEERPID with process {pid} \
+                 for a connection from process {own}, so the process at the other end of a \
+                 Unix-domain socket cannot be told by it"
+            ),
         )),
-        Err(error) => Err(format!(
-            "this Windows build ({build}) does not answer SIO_AF_UNIX_GETPEERPID ({error}), so the \
-             process at the other end of a Unix-domain socket cannot be named"
+        PeerAnswer::NoProcess => Err(PeerRefusal::new(
+            GatewayPeerCheck::NamesNoProcess,
+            format!(
+                "this Windows build ({build}) answered SIO_AF_UNIX_GETPEERPID and named no \
+                 process, so the process at the other end of a Unix-domain socket cannot be named"
+            ),
         )),
+        PeerAnswer::CallFailed(error) => Err(PeerRefusal::new(
+            GatewayPeerCheck::CallFailed,
+            format!(
+                "this Windows build ({build}) does not answer SIO_AF_UNIX_GETPEERPID ({error}), \
+                 so the process at the other end of a Unix-domain socket cannot be named"
+            ),
+        )),
+        PeerAnswer::NotAHandle => Err(other(format!(
+            "the probe's accepted socket on this Windows build ({build}) is not a handle the \
+             control call can be given"
+        ))),
     }
 }
 
-/// Asks the kernel for the process at the other end of a connected socket.
+/// Asks the kernel for the process at the other end of a connected socket, and says what it
+/// answered.
 ///
 /// The count of bytes the call returns is not read: an older build answers with a valid process and
 /// a count of zero. What is refused is no process.
-fn peer_process_of(socket: &impl AsRawSocket) -> std::io::Result<u32> {
+fn peer_answer_of(socket: &impl AsRawSocket) -> PeerAnswer {
     #[cfg(any(test, feature = "testing"))]
     if let Some(forced) = FORCED.with(|forced| forced.borrow().clone()) {
-        return Err(std::io::Error::other(forced));
+        return match forced {
+            Forced::Fails(detail) => PeerAnswer::CallFailed(std::io::Error::other(detail)),
+            Forced::NamesNoProcess => PeerAnswer::NoProcess,
+            Forced::Names(pid) => PeerAnswer::Named(pid),
+        };
     }
-    let raw = usize::try_from(socket.as_raw_socket())
-        .map_err(|_| std::io::Error::other("a socket handle that is not a handle"))?;
+    let Ok(raw) = usize::try_from(socket.as_raw_socket()) else {
+        return PeerAnswer::NotAHandle;
+    };
     let mut pid = 0_u32;
     let mut returned = 0_u32;
     let size = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(0);
@@ -782,12 +932,26 @@ fn peer_process_of(socket: &impl AsRawSocket) -> std::io::Result<u32> {
         )
     };
     if status != 0 {
-        return Err(std::io::Error::last_os_error());
+        return PeerAnswer::CallFailed(std::io::Error::last_os_error());
     }
     if pid == 0 {
-        return Err(std::io::Error::other("the answer names no process"));
+        return PeerAnswer::NoProcess;
     }
-    Ok(pid)
+    PeerAnswer::Named(pid)
+}
+
+/// Asks the kernel for the process at the other end of a connected socket.
+///
+/// What is refused is no process, an error from the call, and a handle the call cannot be given.
+fn peer_process_of(socket: &impl AsRawSocket) -> std::io::Result<u32> {
+    match peer_answer_of(socket) {
+        PeerAnswer::Named(pid) => Ok(pid),
+        PeerAnswer::CallFailed(error) => Err(error),
+        PeerAnswer::NoProcess => Err(std::io::Error::other("the answer names no process")),
+        PeerAnswer::NotAHandle => Err(std::io::Error::other(
+            "a socket handle that is not a handle",
+        )),
+    }
 }
 
 /// The Windows build this is, as the system states it.
@@ -1120,6 +1284,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         outcome.expect("this build names its peers");
         assert!(left.is_empty(), "the probe left {left:?}");
+    }
+
+    /// A worker states the class its probe found at each place the probe can fail, from the one
+    /// answer the system gave and nothing else: an error status, a success that names no process,
+    /// and a success that names another process each give their own class, and a build that
+    /// answers as it should gives `passed`. The forced answers reach the thread the worker's check
+    /// runs on, so the report is the class the probe built and not the build's.
+    #[tokio::test]
+    async fn a_windows_worker_states_the_class_its_probe_found_at_each_site() {
+        use crate::peer_check::PeerCheck;
+
+        let stated = |check: PeerCheck| async move { check.report().await };
+        assert_eq!(
+            stated(PeerCheck::start()).await,
+            Some(GatewayPeerCheck::Passed),
+            "a build that names its peers is stated as passed"
+        );
+        {
+            let _forced = force_the_ioctl_to_fail("the answer is an error status");
+            assert_eq!(
+                stated(PeerCheck::start()).await,
+                Some(GatewayPeerCheck::CallFailed)
+            );
+        }
+        {
+            let _forced = force_the_ioctl_to_name_no_process();
+            assert_eq!(
+                stated(PeerCheck::start()).await,
+                Some(GatewayPeerCheck::NamesNoProcess),
+                "process 0 is a success that names no process, and is no failed call"
+            );
+        }
+        {
+            let _forced = force_the_ioctl_to_name(std::process::id().wrapping_add(1));
+            assert_eq!(
+                stated(PeerCheck::start()).await,
+                Some(GatewayPeerCheck::NamesOtherProcess),
+                "another process is named, and is neither a failed call nor no process"
+            );
+        }
+        assert_eq!(
+            stated(PeerCheck::start()).await,
+            Some(GatewayPeerCheck::Passed),
+            "nothing a case forced stays on this thread or in the kept answer"
+        );
+    }
+
+    /// A probe that cannot set up the socket it asks with says so as its own class, and not as a
+    /// build that does not name its peers: its folder cannot be made, or the path it would bind is
+    /// longer than a socket's path may be.
+    #[test]
+    fn a_probe_that_cannot_be_set_up_is_probe_not_made() {
+        let missing = std::env::temp_dir()
+            .join(format!("kr-t-{}", kr_ipc::new_uuid()))
+            .join("below");
+        let refusal = probe_in(&missing).expect_err("a folder cannot be made below nothing");
+        assert_eq!(refusal.class, GatewayPeerCheck::ProbeNotMade);
+
+        let long = Directory::new();
+        let base = long.0.join("x".repeat(WINDOWS_SOCKET_PATH_LIMIT));
+        kr_ipc::paths::create_private_directory(&base).expect("a long folder is made");
+        let refusal = probe_in(&base).expect_err("a path over the limit cannot be bound");
+        assert_eq!(refusal.class, GatewayPeerCheck::ProbeNotMade);
+        assert!(
+            refusal.detail.contains("leaves no room"),
+            "{}",
+            refusal.detail
+        );
     }
 
     /// A build whose control call fails binds nothing: the refusal is the probe's own words, naming

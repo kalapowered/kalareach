@@ -1125,6 +1125,7 @@ pub async fn hosted_running(
             shell_path: kr_worker::testing::posix_shell(),
             dimensions: session.geometry().dimensions,
             session: Box::new(session.summary()),
+            gateway_peer_check: None,
         }
     };
     writer

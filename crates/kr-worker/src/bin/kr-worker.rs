@@ -49,7 +49,7 @@ use kr_protocol::session::{
     ClosureReason, DisplayNumber, SessionCreateParams, SessionEnvironmentSources, ShellMode,
     WorkingDirectorySource,
 };
-use kr_protocol::worker::{ReservationId, WorkerLaunchSpec, WorkerReady};
+use kr_protocol::worker::{GatewayPeerCheck, ReservationId, WorkerLaunchSpec, WorkerReady};
 use kr_shell_integration::host::HostError;
 use kr_shell_integration::host::endpoint::HostEndpoint;
 use kr_shell_integration::host::package::{PackageFault, ShellPackage, StartupMode};
@@ -261,6 +261,10 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         return Err("the launch specification does not match the reservation".into());
     }
+    // A Windows host's own check of whether the system names a socket's peer starts here, on a
+    // thread of its own, while the shell starts. The report waits for it only until its bound, and
+    // a refusal stops nothing: the class is stated to the daemon and nothing branches on it.
+    let peer_check = kr_worker::peer_check::PeerCheck::start();
     // The first snapshot of plugin admissions follows the specification, in the parts it
     // announced, before anything else does. It is applied before the shell starts: each admitted
     // package is read and checked here, and the connectors among them are what the shell's first
@@ -527,7 +531,8 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(feature = "testing")]
     hold_ready_for_a_test().await;
-    let ready = ready_report(session_id, &endpoint, &runtime.session())?;
+    let peer_check = peer_check.report().await;
+    let ready = ready_report(session_id, &endpoint, &runtime.session(), peer_check)?;
     // A ready report that does not arrive must not end the session. The shell is running, the
     // endpoint is bound, and the controller recovers by verifying this worker with a challenge
     // rather than by starting a second one.
@@ -594,7 +599,8 @@ async fn hold_failure_report_for_a_test() {
     }
 }
 
-/// What this worker reports to the daemon that started it once its root shell is running.
+/// What this worker reports to the daemon that started it once its root shell is running, with what
+/// its own check of the host found when that finished in time.
 ///
 /// # Errors
 ///
@@ -603,6 +609,7 @@ fn ready_report(
     session_id: SessionId,
     endpoint: &Endpoint,
     session: &kr_worker::session::Session,
+    gateway_peer_check: Option<GatewayPeerCheck>,
 ) -> Result<WorkerReady, &'static str> {
     Ok(WorkerReady {
         session_id,
@@ -615,6 +622,7 @@ fn ready_report(
         shell_path: session.config().shell.program.clone(),
         dimensions: session.geometry().dimensions,
         session: Box::new(session.summary()),
+        gateway_peer_check,
     })
 }
 
@@ -1178,7 +1186,7 @@ mod tests {
             .worker_endpoint(DisplayNumber::new(1))
             .expect("an endpoint");
 
-        let report = super::ready_report(session_id, &endpoint, &session).expect("a report");
+        let report = super::ready_report(session_id, &endpoint, &session, None).expect("a report");
         let CanonicalValue::Map(written) = ParamsValue::from_typed(&report)
             .expect("the report encodes")
             .into_value()
@@ -1192,6 +1200,29 @@ mod tests {
             written.get("session"),
             Some(&described),
             "the report carries the session as its own worker describes it"
+        );
+        assert!(
+            written.get("gateway_peer_check").is_none(),
+            "a report of a worker that has no check to state leaves the member out"
+        );
+
+        let stated = super::ready_report(
+            session_id,
+            &endpoint,
+            &session,
+            Some(kr_protocol::worker::GatewayPeerCheck::CallFailed),
+        )
+        .expect("a report");
+        let CanonicalValue::Map(written) = ParamsValue::from_typed(&stated)
+            .expect("the report encodes")
+            .into_value()
+        else {
+            panic!("a report is a map of its members");
+        };
+        assert_eq!(
+            written.get("gateway_peer_check"),
+            Some(&CanonicalValue::text("call_failed")),
+            "the report states the class its worker's check found"
         );
     }
 

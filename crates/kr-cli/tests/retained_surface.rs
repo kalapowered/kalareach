@@ -126,14 +126,25 @@ struct Same {
     reason: &'static str,
 }
 
-const SAME: &[Same] = &[Same {
-    root: "SessionReadResult",
-    digest: "2d62f8643b64fbdf8ab926957a0959c608a115291fa5f4781e11c7c4d68b3e37",
-    reason: "A member that is absent from the wire unless the worker answered a read of its \
-             session while a storage call held the session. A worker of the retained level \
-             never writes it, and this build reads a result without it as one given with the \
-             session taken, so what that level writes is read as before.",
-}];
+const SAME: &[Same] = &[
+    Same {
+        root: "SessionReadResult",
+        digest: "2d62f8643b64fbdf8ab926957a0959c608a115291fa5f4781e11c7c4d68b3e37",
+        reason: "A member that is absent from the wire unless the worker answered a read of its \
+                 session while a storage call held the session. A worker of the retained level \
+                 never writes it, and this build reads a result without it as one given with the \
+                 session taken, so what that level writes is read as before.",
+    },
+    Same {
+        root: "WorkerReady",
+        digest: "5bec3a4b125a87ab5bbfc013594aae0c621b6f513ecfb1ff3d093bb94eb5dcab",
+        reason: "A member that is absent from the wire unless a Windows worker's check of its host \
+                 finished within its bound. A worker of the retained level never writes it, and \
+                 this build reads a report without it as a host whose check is not known, so what \
+                 that level writes is read as before. A report that carries it reaches only the \
+                 daemon of the release that started the worker.",
+    },
+];
 
 /// The rules of the surface, as the roots the walker follows them from:
 ///
