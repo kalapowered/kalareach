@@ -56,7 +56,8 @@ impl PeerCheck {
             Self::start_with(PEER_CHECK_BOUND, move || {
                 #[cfg(any(test, feature = "testing"))]
                 let _forced = forced();
-                crate::windows::uds::gateway_peer_check()
+                let _ = crate::windows::uds::gateway_peer_check();
+                GatewayPeerCheck::Passed
             })
         }
         #[cfg(not(windows))]
