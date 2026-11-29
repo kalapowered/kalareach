@@ -242,7 +242,7 @@ pub async fn accept(
 ///
 /// # Errors
 ///
-/// As [`accept`].
+/// As the test-only `accept`.
 #[allow(clippy::too_many_arguments)]
 pub async fn accept_on(
     connection: &Connection,

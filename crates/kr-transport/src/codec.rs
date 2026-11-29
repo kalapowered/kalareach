@@ -528,7 +528,7 @@ impl FrameReader {
     ///
     /// # Errors
     ///
-    /// As [`FrameReader::read_payload`], with `limit` applied as well.
+    /// As the test-only `FrameReader::read_payload`, with `limit` applied as well.
     pub async fn read_payload_within(&mut self, limit: usize) -> Result<Option<Vec<u8>>> {
         // `RecvStream::read_exact` is not cancellation safe: a caller that drops the future part
         // way through has consumed bytes from the middle of a frame, and the next read would treat

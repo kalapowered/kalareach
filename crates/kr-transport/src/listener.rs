@@ -1,10 +1,11 @@
 //! One call that puts a host on the network.
 //!
-//! The controller's integration with this crate is [`register`] and nothing else. It hands over a
-//! configuration, its transport identity and one implementation of [`HostHandler`], and gets back
-//! a [`NetworkListener`] it can shut down. Everything between an incoming QUIC connection and an
-//! authorised control stream happens here: the handshake, the pre-authorisation surface, the
-//! keepalive, the action-window renewal, and the revocation that follows a lost control stream.
+//! The controller's integration with this crate is [`register_with_clock`] and nothing else. It
+//! hands over a configuration, its transport identity, one implementation of [`HostHandler`] and
+//! its clock, and gets back a [`NetworkListener`] it can shut down. Everything between an incoming
+//! QUIC connection and an authorised control stream happens here: the handshake, the
+//! pre-authorisation surface, the keepalive, the action-window renewal, and the revocation that
+//! follows a lost control stream.
 //!
 //! Keeping that in one call is deliberate. The rules a connection has to obey are not the kind of
 //! thing a host should be able to get subtly wrong by wiring the pieces itself.
@@ -1004,7 +1005,7 @@ pub async fn register<H: HostHandler>(
 ///
 /// # Errors
 ///
-/// As [`register`].
+/// As the test-only `register`.
 pub async fn register_with_clock<H: HostHandler>(
     config: ListenerConfig,
     identity: Arc<LocalIdentity>,

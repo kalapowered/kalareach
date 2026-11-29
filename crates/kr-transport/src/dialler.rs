@@ -217,7 +217,7 @@ impl DeviceEndpoint {
     /// # Errors
     ///
     /// Returns [`TransportError::Configuration`] when the configuration names a relay or a
-    /// discovery service, or as [`crate::endpoint::bind_dialer`] does, and
+    /// discovery service, or as the test-only `crate::endpoint::bind_dialer` does, and
     /// [`TransportError::Bind`] when the socket cannot be bound.
     pub async fn bind(
         config: &EndpointConfig,

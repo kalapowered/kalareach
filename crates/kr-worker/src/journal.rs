@@ -1758,7 +1758,7 @@ impl Journal {
     /// later receipt can still settle: a fresh request for the same subject is not held back by it
     /// ([`Self::uncertain_for_subject`]), and every other unknown receipt holds as it always did.
     /// The provenance is written in the same transaction, because an action records how it reached
-    /// the application whatever became of it (`Self::channel_end_provenance`).
+    /// the application whatever became of it (the test-only `Self::channel_end_provenance`).
     ///
     /// # Errors
     ///

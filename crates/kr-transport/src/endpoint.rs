@@ -200,12 +200,13 @@ fn refuse_a_login(config: &EndpointConfig) -> Result<()> {
 /// Builds the endpoint that serves the host's network, and the closer that owns its end.
 ///
 /// A proxy that holds a login is reached through a loopback front that the closer holds; see
-/// [`crate::front`]. The endpoint listens for KalaReach connections, as [`bind_listener`] does.
+/// [`crate::front`]. The endpoint listens for KalaReach connections, as the test-only
+/// `bind_listener` does.
 ///
 /// # Errors
 ///
-/// As [`bind_listener`], and [`TransportError::Configuration`] when the proxy holds a login and
-/// the configuration names no opener for the front.
+/// As the test-only `bind_listener`, and [`TransportError::Configuration`] when the proxy holds a
+/// login and the configuration names no opener for the front.
 pub async fn bind_network(
     config: &EndpointConfig,
     identity: &TransportIdentityKeyPair,

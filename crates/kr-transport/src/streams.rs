@@ -264,7 +264,7 @@ impl DataStream {
     ///
     /// # Errors
     ///
-    /// As [`DataStream::read_payload`].
+    /// As the test-only `DataStream::read_payload`.
     pub async fn read_message<T: kr_protocol::wire::WireMessage>(&mut self) -> Result<Option<T>> {
         self.reader.read_message().await
     }
@@ -324,7 +324,7 @@ impl DataReader {
     ///
     /// # Errors
     ///
-    /// As [`DataReader::read_payload`].
+    /// As the test-only `DataReader::read_payload`.
     pub async fn read_message<T: kr_protocol::wire::WireMessage>(&mut self) -> Result<Option<T>> {
         if self.handle.is_revoked() {
             return Err(TransportError::ControlLost);
