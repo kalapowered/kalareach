@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2154,SC1090,SC1091,SC2329,SC2034,SC2016,SC2018,SC2019,SC2086
+# shellcheck disable=SC2154,SC1090,SC1091,SC2329,SC2034,SC2016,SC2018,SC2019,SC2086,SC2030,SC2031
 # The dry check of the desktop profile leg: nothing here reaches a real tool of the leg.
 #
 #   guards-check.sh scan    the scan of the folder's scripts
@@ -19,6 +19,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/programs.sh"
 unset KR_ALLOW_ACCOUNT_LAUNCHD KR_MANAGER_STAND_IN DP_STUBS
 REAL_PS=/bin/ps
+REAL_NODE=$(command -v node || true)
 mode=${1:-all}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/dp-check.XXXXXX") || exit 2
 echo "== work folder $WORK"
@@ -463,6 +464,10 @@ py|proc.terminate()
 py|import os; os.system("x")
 js|process.kill(1)
 js|const c = require('child_process')
+cjs|process.kill(1)
+cjs|const c = require('child_process')
+mjs|process.kill(1)
+mjs|import { spawn } from 'node:child_process'
 BAD
     scan_text ok1 '"$KILL" -TERM "$n"'; rc=$?
     check "accepted: the signal program through its variable" test "$rc" = 0
@@ -668,7 +673,154 @@ DAEMON_STUB
     check "the command line's message is in the stop" has "the daemon is not listening" "$out"
 }
 
-CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_scan"
+# ---- the node scripts, the verdict and the process listing ----------------------------------
+
+# Every node script of the folder is started as `node <script> <run folder>` and finds Playwright
+# through DP_PW. Here a stand-in package takes Playwright's place: it records that it was loaded and
+# refuses to open a browser, so nothing opens and nothing is fetched. The scripts run where the leg
+# runs them, inside the repository, so the repository's module type applies to them.
+c_node_scripts_load() {
+    begin || return
+    local f name found=0 out
+    check "a node is on the search path" test -n "$REAL_NODE"
+    check "the folder sits under the repository's package.json, which says the type is module" has '"type": "module"' "$(cat "$DP_DIR/../../package.json" 2>/dev/null)"
+    [ -n "$REAL_NODE" ] || return 0
+    mkdir -p "$C/pw/node_modules/playwright"
+    printf '%s\n' '{"name": "playwright", "version": "0.0.0", "main": "index.js"}' >"$C/pw/node_modules/playwright/package.json"
+    cat >"$C/pw/node_modules/playwright/index.js" <<'PLAYWRIGHT_STUB'
+require('fs').appendFileSync(process.env.DP_STUB_LOG, 'playwright loaded\n');
+const refuse = { launchPersistentContext: async () => { throw new Error('no browser in this check'); }, executablePath: () => '' };
+module.exports = { chromium: refuse, firefox: refuse };
+PLAYWRIGHT_STUB
+    for f in "$DP_DIR"/*.js "$DP_DIR"/*.cjs "$DP_DIR"/*.mjs; do
+        [ -e "$f" ] || continue
+        name=${f##*/}
+        found=$((found + 1))
+        mkdir -p "$C/run-$name"
+        : >"$DP_STUB_LOG"
+        out=$(DP_PW=$C/pw DP_CAMOUFOX='' dp_run 60 "$REAL_NODE" "$f" "$C/run-$name" 2>&1)
+        check "$name loads and reaches the Playwright package" has "playwright loaded" "$(calls)"
+        check "$name's own words hold no module error" lacks "ES module scope" "$out"
+        check "$name runs to its first mark" test -e "$C/run-$name/failed-chromium"
+    done
+    check "the folder holds a node script" test "$found" -gt 0
+}
+
+# Loads the leg's functions (the file runs nothing when it is sourced) over a fresh run folder.
+leg_functions() { # leg_functions <name>: sets RUN and EVID
+    export DP_RUN=$C/run-$1
+    mkdir -p "$DP_RUN/evidence"
+    . "$DP_DIR/leg-run.sh"
+    trap - EXIT
+}
+
+# A browsers script that ends before its first mark (here: the module error of the hosted run) must
+# give a verdict with the script's own words, at once, and no claim about a browser that never started.
+c_leg_run_script_words() {
+    begin || return
+    local started took verdict rc
+    leg_functions crashed
+    cat >"$EVID/browsers.log" <<'SCRIPT_LOG'
+file:///work/scripts/desktop-profile/browsers.js:9
+const fs = require('fs');
+           ^
+
+ReferenceError: require is not defined in ES module scope, you can use import instead
+This file is being treated as an ES module because it has a '.js' file extension and a package.json contains "type": "module". To treat it as a CommonJS script, rename it to use the '.cjs' file extension.
+    at file:///work/scripts/desktop-profile/browsers.js:9:12
+SCRIPT_LOG
+    echo 1 >"$EVID/browsers.status"
+    : >"$RUN/browsers-done"
+    started=$SECONDS
+    DP_PAGE_WAIT=15 capture chromium >"$C/crashed.out" 2>&1; rc=$?
+    took=$((SECONDS - started))
+    verdict=$(cat "$EVID/chromium-verdict.txt" 2>/dev/null)
+    check "the browser is not complete" test "$rc" != 0
+    check "the verdict does not wait for the page wait" test "$took" -lt 6
+    check "the verdict holds the script's own error line" has "ReferenceError: require is not defined in ES module scope" "$verdict"
+    check "the verdict holds the script's exit status" has "status 1" "$verdict"
+    check "the verdict is not an empty reason" lacks "()" "$verdict"
+    check "no claim about a browser that did not close, since none started" lacks "did not close" "$verdict"
+    # The script's own mark for the browser: its words, while the script runs on to the next browser.
+    leg_functions refused
+    printf '%s\n' "browserType.launchPersistentContext: Executable doesn't exist at /x/chromium" >"$RUN/failed-chromium"
+    started=$SECONDS
+    DP_PAGE_WAIT=15 capture chromium >"$C/refused.out" 2>&1; rc=$?
+    took=$((SECONDS - started))
+    verdict=$(cat "$EVID/chromium-verdict.txt" 2>/dev/null)
+    check "a browser that did not start is not complete" test "$rc" != 0
+    check "the verdict does not wait for the page wait while the script runs on" test "$took" -lt 6
+    check "the verdict holds the script's mark for the browser" has "Executable doesn't exist" "$verdict"
+    check "no claim about a browser that did not close, since none started (marked)" lacks "did not close" "$verdict"
+}
+
+# A worker ends some seconds after the close was accepted (its shell, then its attachments), and the
+# daemon may be gone by then. The leg reads the table until nothing names the run folder, within a
+# bound, and lists what remains. It signals nothing.
+c_leg_run_worker_ends() {
+    begin || return
+    local out started took
+    leg_functions ending
+    cat >"$DP_STUBS/ps" <<'PS_STUB'
+#!/bin/sh
+n=$(cat "$DP_STUB_DIR/ps-reads" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" >"$DP_STUB_DIR/ps-reads"
+printf 'ps %s\n' "$*" >>"$DP_STUB_LOG"
+if [ "$n" -le "$DP_STUB_WORKER_READS" ]; then cat "$DP_STUB_DIR/worker-line"; fi
+PS_STUB
+    chmod +x "$DP_STUBS/ps"
+    printf '%s\n' "59891     1 59891 /bin/kr-worker --session x --runtime-dir $RUN/r --state-dir $RUN/s" >"$DP_STUBS/worker-line"
+    # A worker that ends on its own after three reads.
+    export DP_STUB_WORKER_READS=3
+    started=$SECONDS
+    out=$(DP_QUIET_WAIT=30 list_run_processes)
+    took=$((SECONDS - started))
+    check "a worker that ends within the bound is not listed" lacks "kr-worker" "$out"
+    check "its listing is empty" is_empty_file "$EVID/processes-naming-the-run.txt"
+    check "the table was read again while the worker stood" test "$(cat "$DP_STUB_DIR/ps-reads")" -ge 4
+    check "the leg did not wait out the bound" test "$took" -lt 15
+    # A worker that never ends: listed after the bound, and left alone.
+    echo 0 >"$DP_STUB_DIR/ps-reads"
+    export DP_STUB_WORKER_READS=100000
+    started=$SECONDS
+    out=$(DP_QUIET_WAIT=3 list_run_processes)
+    took=$((SECONDS - started))
+    check "a worker that stays is listed after the bound" has "kr-worker" "$out"
+    check "the bound was waited" test "$took" -ge 3
+    check "and no longer than the bound and a read" test "$took" -lt 12
+    check "nothing was signalled" lacks "kill" "$(calls)"
+}
+
+# The leg's own readers name the folders in their arguments; a table taken while they ran holds them
+# (the table of the hosted run held both lines below). They are no browser and no leftover process.
+c_leg_run_own_awk() {
+    begin || return
+    local out pid
+    leg_functions table
+    answer ps "98468 59517   891 awk -v p $RUN/profiles
+98631 59517   891 awk -v r $RUN
+59891     1 59891 /bin/kr-worker --session x --runtime-dir $RUN/r --state-dir $RUN/s"
+    out=$(report_remaining_browsers)
+    check "no browser process remains where only the leg's own awk names the profile folders" lacks "BROWSER PROCESSES REMAIN" "$out"
+    check "the profile folders' listing is empty" is_empty_file "$EVID/after-close-processes.txt"
+    out=$(naming_processes "$RUN")
+    check "the process that names the run folder is listed" has "59891" "$out"
+    check "the leg's own awk is not listed beside it" lacks "awk -v" "$out"
+    answer ps "98470 59517   891 awk -v p $RUN/profiles/chromium"
+    pid=$(browser_main_pid chromium)
+    check "the leg's own awk is not a browser's main process" test -z "$pid"
+    answer ps "98470 59517   891 awk -v p $RUN/profiles/chromium
+70001 70000 70000 /x/chromium --type=renderer --user-data-dir=$RUN/profiles/chromium
+70000 59896 59896 /x/chromium --user-data-dir=$RUN/profiles/chromium"
+    pid=$(browser_main_pid chromium)
+    check "a real browser's main process is found beside the leg's awk" test "$pid" = 70000
+    out=$(report_remaining_browsers)
+    check "a real browser process that remains is still reported" has "BROWSER PROCESSES REMAIN" "$out"
+    check "and listed" has "70000" "$(cat "$EVID/after-close-processes.txt")"
+}
+
+CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_node_scripts_load c_leg_run_script_words c_leg_run_own_awk c_leg_run_worker_ends c_scan"
 
 # guard tag = the case that must notice its removal
 ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png private-dir-form=c_private_dir_form private-dir-owner=c_private_dir_owner private-dir-mode=c_private_dir_mode leg-private-dirs=c_leg_run_not_private"

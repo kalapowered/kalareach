@@ -9,7 +9,7 @@
 # session; 5 a browser is not complete. A failure keeps the FIRST status; a cleanup step that fails
 # changes the status only when the run had none.
 set -u
-DP_DIR=$(cd "$(dirname "$0")" && pwd)
+DP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export DP_DIR
 . "$DP_DIR/programs.sh"
 . "$DP_DIR/leg-guards.sh"
@@ -56,9 +56,7 @@ cleanup() {
         if [ -n "$dpid" ]; then
             guard_end_daemon "$dpid" "$DAEMON" "$RUN" || note 6
         fi
-        "$PS" -axo pid=,ppid=,pgid=,command= | awk -v r="$RUN" 'index($0, r)' >"$EVID/processes-naming-the-run.txt" 2>&1
-        echo "== processes that still name the run folder (read, not ended):"
-        cat "$EVID/processes-naming-the-run.txt"
+        list_run_processes
     fi
     echo "== exit status $status"
     exit "$status"
@@ -139,9 +137,7 @@ main() {
         capture "$name" || verdicts=5
     done
     wait_file "$RUN/browsers-done" 180 || echo "the browsers script did not finish"
-    echo "== processes that name the profile folders after both browsers were closed:"
-    "$PS" -axo pid=,ppid=,pgid=,command= | awk -v p="$RUN/profiles" 'index($0, p)' | tee "$EVID/after-close-processes.txt"
-    [ -s "$EVID/after-close-processes.txt" ] && echo "BROWSER PROCESSES REMAIN (listed above; Playwright owns their end, the leg leaves them)"
+    report_remaining_browsers
     [ ! -f "$RUN/camoufox.txt" ] || cp "$RUN/camoufox.txt" "$EVID/camoufox.txt"
     cp "$RUN"/ready-* "$RUN"/closed-* "$EVID"/ 2>/dev/null
     report
@@ -154,20 +150,44 @@ wait_file() { # wait_file <file> <seconds>
     [ -e "$1" ]
 }
 
+# Waits for the page of the browser called $1 to load: true at its ready mark, false after $2 seconds.
+wait_page() {
+    wait_file "$RUN/ready-$1" "$2"
+}
+
+# The processes whose command line names $1: pid, parent, group and command, one per line.
+naming_processes() {
+    "$PS" -axo pid=,ppid=,pgid=,command= | awk -v p="$1" 'index($0, p)'
+}
+
+# After the daemon has ended: the processes that still name the run folder, read and not ended.
+list_run_processes() {
+    naming_processes "$RUN" >"$EVID/processes-naming-the-run.txt" 2>&1
+    echo "== processes that still name the run folder (read, not ended):"
+    cat "$EVID/processes-naming-the-run.txt"
+}
+
+# After both browsers were closed: the processes that still name the profile folders.
+report_remaining_browsers() {
+    echo "== processes that name the profile folders after both browsers were closed:"
+    naming_processes "$RUN/profiles" | tee "$EVID/after-close-processes.txt"
+    [ -s "$EVID/after-close-processes.txt" ] && echo "BROWSER PROCESSES REMAIN (listed above; Playwright owns their end, the leg leaves them)"
+}
+
 # The main process of the browser called $1: its arguments name the profile folder, and it is not a
 # helper (a Chromium helper has --type= or is the crash handler, a Firefox one -contentproc).
 browser_main_pid() {
-    "$PS" -axo pid=,command= | awk -v p="$RUN/profiles/$1" 'index($0, p) && !index($0, "--type=") && !index($0, "-contentproc") && !index($0, "crashpad") {print $1; exit}'
+    naming_processes "$RUN/profiles/$1" | awk '!index($0, "--type=") && !index($0, "-contentproc") && !index($0, "crashpad") {print $1; exit}'
 }
 
 # Reads and pictures for one browser, from outside the session. Writes its verdict to the evidence.
 capture() {
     local name=$1 pid why="" verdict
-    if ! wait_file "$RUN/ready-$name" 600; then
+    if ! wait_page "$name" "${DP_PAGE_WAIT:-600}"; then
         why="the page did not load ($(head -c 200 "$RUN/failed-$name" 2>/dev/null | tr '\n' ' '))"
     else
         pid=$(browser_main_pid "$name")
-        "$PS" -axo pid=,ppid=,pgid=,command= | awk -v p="$RUN/profiles/$name" 'index($0, p)' >"$EVID/$name-processes.txt"
+        naming_processes "$RUN/profiles/$name" >"$EVID/$name-processes.txt"
         if [ -z "$pid" ]; then why="no process of the browser was found by its profile folder"; fi
         if [ -n "$pid" ]; then
             guard_chain "$pid" "$dpid" >"$EVID/$name-chain.txt" 2>&1 || why="$why; the browser's parents do not reach the daemon"
@@ -198,5 +218,8 @@ report() {
     } | tee "$EVID/report.txt"
 }
 
-main
-exit $?
+# Sourced by the check for its functions, the file runs nothing.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main
+    exit $?
+fi
