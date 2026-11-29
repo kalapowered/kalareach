@@ -1822,7 +1822,7 @@ pub const TABLE: &[Group] = &[
     },
     Group {
         class: Class::Kept {
-            reason: "the position of one item in the news of one voice call on the host's own key, and the last position a device says it received: the call numbers its own news from one in the order it records an item, drops the items a heartbeat acknowledged and, past the most it keeps, the oldest one, which the next answer says with `dropped`, so the number counts only that call's own items, each a happening of the call (a delegation its side channel heard, a write the provider refused, how far a context send has come, the call's end); a heartbeat is answered only to the device that started the call, and another device is refused",
+            reason: "the position of one item in the news of one voice call on the host's own key, and the last position a device says it received: the call numbers its own news from one in the order it records an item, drops the items a heartbeat acknowledged and, past the most it keeps, the oldest one, which the next answer says with `dropped`, and a newer progress item of a context send takes the place of that send's older one, so a gap that `dropped` does not tell is that send's own earlier progress, which the newer item states, so the number counts only that call's own items, each a happening of the call (a delegation its side channel heard, a write the provider refused, how far a context send has come, the call's end); a heartbeat is answered only to the device that started the call, and another device is refused",
             readers: "the device that started the call, through voice.control",
             unread_holders: &[],
         },
@@ -1832,7 +1832,7 @@ pub const TABLE: &[Group] = &[
     },
     Group {
         class: Class::Kept {
-            reason: "where in one call a delegation was heard, in milliseconds from the call's start, as the provider's own event states it: the host copies the number from that event into the news item and into the `heard` answer for the device that started the call, and `voice.delegate` takes the same number back and refuses one past the call's own elapsed time, so it is a point on that call's own timeline and not a position in a sequence the host recorded",
+            reason: "where in one call a delegation was heard, in milliseconds from the call's start, as the provider's own event states it: the host copies the number from that event into the news item and into the `heard` answer for the device that started the call, and `voice.delegate` takes the same number back and refuses one above the call's elapsed time plus a tolerance of 20,000 ms (one heartbeat interval, since the offset is the provider's clock and the comparison is the host's), so it is a point on that call's own timeline and not a position in a sequence the host recorded",
             readers: "the device that started the call, through voice.control and the news of its heartbeats",
             unread_holders: &[],
         },
@@ -1846,7 +1846,7 @@ pub const TABLE: &[Group] = &[
     },
     Group {
         class: Class::Kept {
-            reason: "how many rows of the host's own-key call file one forgetting deleted: the file holds one row for each call the host placed on the owner's own key, and no key, no session description and nothing a person said, so the count is of the host's own calls and no session dates it; a reader learns from it how many such calls the host still held, and that is the named limit of this row",
+            reason: "how many rows of the host's own-key call file one forgetting deleted: the file holds one row for each call the host placed on the owner's own key until the host confirms that the call closed, and no key, no session description and nothing a person said, so the count is of the host's own calls and no session dates it; a reader learns from it how many such calls the host still held, and that is the named limit of this row",
             readers: "a caller that holds host.manage, through voice.credential.forget_calls and the command line's `kr voice credential forget-calls`",
             unread_holders: &[],
         },
