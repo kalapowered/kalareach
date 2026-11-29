@@ -1,0 +1,320 @@
+name: proof-subset
+
+# Proof workflow made from core-ci.yml at 6b2daefd3490889749cc0557c6c435a057827aa0.
+# Jobs: companion (each as core-ci defines it), run on a push to this branch alone.
+on:
+  push:
+    branches: ["proof/r329-companion"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  companion:
+    name: companion
+    strategy:
+      fail-fast: false
+      # A manual run started with the macOS jobs turned off has no macOS leg at all, rather than a
+      # leg whose steps are skipped and which would then read as passed. Every other run has both.
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    # The tests here run where the account is the run's alone, so the cases that load a launchd job
+    # run, as they do in the macos job; a run that does not ask for that launchd stands them down.
+    env:
+      KR_ALLOW_ACCOUNT_LAUNCHD: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # The disk as the image arrives, and from here to the last report the lowest free space in
+      # each stretch of the job, on the macOS leg.
+      - name: What the disk holds
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: bash scripts/disk-report.sh begin "the image as it arrives"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      - name: Install Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          cache: pnpm
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Use the Ubuntu archive hosts
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: bash scripts/ubuntu-archive-hosts.sh
+
+      # What the desktop shell links against on Linux: the WebView, its dependencies and the
+      # window toolkit. macOS has its own in the system. The install goes through
+      # scripts/apt-install.sh, with a deadline of 30 minutes. The rust job installs the same list,
+      # and the two stay equal so that the two jobs share one set of archives.
+      - name: Restore the desktop packages' archives
+        id: desktop-archives
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the desktop build dependencies
+        id: desktop-install
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/apt-install.sh --deadline 1800 --archive ~/.cache/kalareach/apt/desktop \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+
+      - name: Save the desktop packages' archives
+        if: github.ref == 'refs/heads/main' && runner.os == 'Linux' && steps.desktop-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/desktop
+          key: apt-v1-desktop-ubuntu-24.04-${{ runner.arch }}-${{ steps.desktop-install.outputs.entry }}
+
+      - name: Restore the cargo cache
+        uses: ./.github/actions/cargo-cache-restore
+        with:
+          name: ${{ runner.os == 'Linux' && 'linux' || 'macos' }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint and type-check the interface
+        run: |
+          pnpm -C apps/companion lint
+          pnpm -C apps/companion typecheck
+
+      # The unit and component tests, and the semantic-display measurement. Each measurement prints
+      # its figure and its verdict, so a run that fell short leaves the number behind.
+      - name: Test the interface
+        run: pnpm -C apps/companion test
+
+      - name: Build the interface
+        run: pnpm -C apps/companion build
+
+      # The native backend's case `a_created_sessions_identifier_is_one_the_page_can_open`
+      # (apps/companion/src-tauri/tests/local_host.rs) creates a session, which starts the product's
+      # own worker program. A run of this package's tests builds no other package's program.
+      - name: Build the worker the native backend's session case starts
+        run: cargo build --locked -p kr-worker
+
+      # The three desktop checks, which a worker is asked for only when it is bound to a desktop:
+      # a screen image, the front application's accessibility tree through System Events, and an
+      # application started and left open. Performed, they act on the desktop of the machine they
+      # run on, so the case that watches them is ignored in every ordinary run and refuses to run
+      # anywhere but on a GitHub-hosted runner, whose desktop belongs to the run. This step runs it
+      # here, on the macOS leg, with the grants the runner image holds for the programs the checks
+      # run. It shows what the checks do to an application of its own with a focused text field, to
+      # the session's terminal, to a file and its directory, and to the application the launch
+      # starts, which it leaves open. It stands before the steps that open windows of this job's
+      # own.
+      - name: A desktop-bound worker's checks leave the runner's desktop as they found it, bar the instance the launch leaves open
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 30
+        run: cargo test --locked -p kr-worker --test desktop_hosted -- --nocapture --ignored --exact a_desktop_bound_workers_checks_leave_the_other_application_the_terminal_and_the_files_as_they_were
+
+      # The permissions script ends its daemon through its own job table, by the job's text, and that
+      # rests on how the shell macOS ships (/bin/bash 3.2.57) keeps and signals its jobs. This step
+      # shows it on stand-in jobs the check starts itself, on this runner's own shell. It signals
+      # only those stand-ins and the helper's own records of them.
+      - name: The shell this system ships ends a job through its own table and nothing else
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        run: |
+          /bin/bash --version | head -n 1
+          /bin/bash scripts/lib/owned-processes-check.sh
+
+      # The backend, its boundary, and the shared client's upload sequence. Its `host_events` check
+      # opens a real window, and on this runner's Linux leg that takes a display: the check starts
+      # an `Xvfb` of its own, which the image carries. A runner without one would let the check
+      # stand down with a printed reason and pass, so here a missing display fails it.
+      - name: Test the native backend
+        env:
+          KR_REQUIRE_VIRTUAL_DISPLAY: "1"
+        run: cargo test --locked -p companion-tauri -p kr-client
+
+      - name: What the disk holds after the native backend's tests
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh step "the native backend's tests"
+
+      # A collection key belongs in the operating system's own credential store, and on this system
+      # that is the login keychain. The one test that writes to it is ignored in an ordinary run and
+      # fails before it writes unless the run sets the switch that says it may, because on a
+      # person's machine that keychain is their own, so it runs here with --ignored and the switch
+      # is set here and on no other step. What the test writes is named for the run and taken away
+      # before the test finishes. The step above ran the same suite, where this test is ignored.
+      # The Linux half of this matrix has the Secret Service leg in the job that starts a bus for
+      # it, so this step is this platform's alone.
+      - name: A collection key is kept in this runner's credential store
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          KR_TEST_PLATFORM_SECRET_STORE: "1"
+        run: |
+          cargo test --locked -p kr-client --lib -- --nocapture --ignored --exact \
+            sync::keys::tests::a_key_kept_in_the_platform_store_is_read_back_from_it_and_taken_away_again
+
+      # Playwright's own `--with-deps` runs `apt-get update` and `apt-get install` with no bound, and
+      # a mirror has kept the install going at 33 kB/s for 18 minutes and then failed it. On Linux
+      # the packages are installed through scripts/apt-install.sh instead, from the list that the
+      # pinned release's dry run prints against the indexes the script has just updated, with a
+      # deadline of an hour: the 104 MB it needed at that rate take 53 minutes. The browsers
+      # themselves come from Playwright's own host, in the step after.
+      - name: Restore the browsers' system packages' archives
+        id: playwright-archives
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/playwright
+          key: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-
+
+      - name: Install the system packages of the browsers
+        id: playwright-install
+        if: runner.os == 'Linux'
+        run: bash scripts/apt-install.sh --deadline 3600 --archive ~/.cache/kalareach/apt/playwright --names-from scripts/playwright-system-packages.sh
+
+      - name: Save the browsers' system packages' archives
+        if: github.ref == 'refs/heads/main' && runner.os == 'Linux' && steps.playwright-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/kalareach/apt/playwright
+          key: apt-v1-playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright-install.outputs.entry }}
+
+      - name: Install the browsers the end-to-end run drives
+        run: pnpm -C apps/companion exec playwright install chromium webkit
+
+      - name: Drive the built interface
+        env:
+          KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+        run: pnpm -C apps/companion e2e
+
+      # Section 21 collects the tests' screenshots into the run's evidence. A run that drove the
+      # interface and kept no picture of it, or whose pictures went to the runner's temporary
+      # directory and were lost with it, is a failure here and not an empty upload.
+      - name: The screenshots are in the evidence directory
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          bash scripts/check-test-evidence.sh "$kr_artifacts" companion-screenshots
+
+      - name: What the disk holds after the browsers' run
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh step "the browsers' run"
+
+      # The desktop application itself, compiled the way it is shipped: the production bundle, and
+      # the feature that makes the binary serve it from inside itself rather than from a
+      # development server.
+      - name: Build the desktop application
+        id: desktop-build
+        run: |
+          pnpm -C apps/companion build
+          cargo build --locked -p companion-tauri --release --features custom-protocol
+
+      # The operating system's own part of the application, which a browser test cannot reach: the
+      # window the shell opens and the menu bar it gives the application, operated through the
+      # accessibility interface of the hosted runner's desktop and held to the state the window
+      # reports. The built executable is the one that was just linked, so a build that failed leaves
+      # nothing to operate and the failure is the build's alone. The step has 20 minutes: its script
+      # waits up to five deadlines of 180 seconds, 900 in all, and a run that waits that long should
+      # still reach its own error line; the step took 0.2 minutes at most in 38 hosted runs (run
+      # 45170429337).
+      - name: Operate the desktop application's native window controls
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.desktop-build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          bash scripts/desktop-controls-macos.sh target/release/kalareach-companion "$kr_artifacts/desktop-controls/window.png"
+
+      # The figures, the traces and the screenshots the run produced, kept whether it passed or not.
+      # A run that kept nothing fails: the guard above names the pictures a browser run must leave.
+      - name: Keep the end-to-end evidence
+        id: keep-the-end-to-end-evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: companion-evidence-${{ matrix.os }}
+          path: /tmp/kr-test-artifacts
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the end-to-end evidence, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-end-to-end-evidence.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the end-to-end evidence, second try
+        if: ${{ !cancelled() && steps.keep-the-end-to-end-evidence.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: companion-evidence-${{ matrix.os }}
+          path: /tmp/kr-test-artifacts
+          if-no-files-found: error
+
+      - name: What the disk has left
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bash scripts/disk-report.sh end "what the disk has left"
