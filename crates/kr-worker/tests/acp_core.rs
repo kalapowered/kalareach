@@ -238,6 +238,20 @@ fn an_answer_is_proceed_once_or_cancel_and_never_a_duplicate_a_persistent_a_mode
         persistent_only.answer(Decision::Accept),
         Err(Refused::DeclineOnly)
     );
+    let persistent_kinds = offered(&[
+        ("proceed_once", "allow_always"),
+        ("cancel", "reject_always"),
+    ]);
+    assert!(!persistent_kinds.can_accept());
+    assert_eq!(
+        persistent_kinds.answer(Decision::Accept),
+        Err(Refused::DeclineOnly)
+    );
+    assert_eq!(
+        persistent_kinds.answer(Decision::Decline),
+        Ok(Answer::Cancelled),
+        "an id under a kind that outlasts the call is not selected"
+    );
     let other_id = offered(&[("run", "allow_once"), ("cancel", "reject_once")]);
     assert!(!other_id.can_accept());
     assert_eq!(
