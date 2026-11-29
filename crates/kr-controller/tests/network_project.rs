@@ -7369,6 +7369,117 @@ async fn the_route_of_a_materialisation_by_a_shown_number_holds_the_request_the_
     recorded.stop().await;
 }
 
+/// KR-REQ-10.49: a repeat of a materialisation by a shown number, sent after the version it names
+/// has left the device's reach, is told the outcome is not known, as the repeat of any action that
+/// was carried out is. The host cannot turn the number back, so no record answers the repeat, and
+/// the route, which holds the request as the device sent it, shows the action was claimed. Were the
+/// route to hold the request with the host's own number, the repeat would be told its action
+/// identifier was used for another request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    windows,
+    ignore = "this platform runs no Git, so the daemon refuses every repository operation this case needs"
+)]
+async fn a_repeat_of_a_materialisation_whose_number_no_longer_turns_back_is_told_the_outcome_is_unknown()
+ {
+    use kr_protocol::changeset::{ChangesetMaterializeResult, VersionRef};
+    use kr_protocol::ids::ChangeSetVersion;
+
+    let _place = take_a_place().await;
+    let mut recorded = Recorded::start().await;
+    let env = recorded.host.environment_id;
+    let service = recorded.host.controller().changesets().service().clone();
+    // A change set of its own, which no pin holds, so that a version of it can be deleted.
+    let change_set_id = captured_into(&mut recorded, Nullable::null())
+        .await
+        .version
+        .change_set_id;
+    for _ in 0..2 {
+        captured_into(&mut recorded, Nullable::some(change_set_id)).await;
+    }
+    let dates: Vec<u64> = (1..=3)
+        .map(|number| {
+            service
+                .record(change_set_id, Some(ChangeSetVersion::new(number)))
+                .expect("the version is recorded")
+                .captured_at_ms
+                .get()
+        })
+        .collect();
+    assert!(dates[0] < dates[1] && dates[1] < dates[2], "{dates:?}");
+    // The history of the device reaches back to the second version, which is the first it is shown.
+    let bound = kr_protocol::scalars::TimestampMs::new(dates[1]);
+    let offset = recorded
+        .host
+        .controller()
+        .attention()
+        .change_set_offset(change_set_id, bound.get())
+        .expect("the host draws the offset of this change set and bound");
+    let (device, record, _session) = recorded
+        .paired(|grant| grant.history.lower_bound_ms = Nullable::some(bound))
+        .await;
+
+    let shown = VersionRef {
+        change_set_id,
+        version: ChangeSetVersion::new(2 + offset),
+    };
+    let params = materialise_of(shown);
+    let target = kr_protocol::envelope::ActionTarget::environment(env);
+    let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
+    let one = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
+    one.claim();
+    let window = one.action_window_id();
+    let made: ChangesetMaterializeResult = typed(
+        &one.mutate_in(
+            window.clone(),
+            Method::ChangesetMaterialize,
+            action,
+            target.clone(),
+            &params,
+        )
+        .await
+        .expect("the device has the version written out by the number it was shown"),
+    );
+    one.close();
+
+    // A released materialisation holds nothing, so the second version can be deleted, and the first
+    // version the history reaches is then the third: the number the device was shown names no
+    // version it can be told of any more.
+    kr_changeset::materialise::release(&service, made.materialisation.materialisation_id)
+        .expect("the materialisation is released");
+    service
+        .delete_version(change_set_id, ChangeSetVersion::new(2), None)
+        .expect("nothing holds the second version");
+    assert_eq!(
+        service
+            .reach_floor(change_set_id, bound)
+            .expect("the floor is read")
+            .map(|floor| floor.get()),
+        Some(3),
+        "the history now reaches the third version first"
+    );
+
+    let again = net_support::RawDevice::connect(&recorded.host, &device, &record).await;
+    again.claim();
+    let refused = again
+        .mutate_in(
+            window,
+            Method::ChangesetMaterialize,
+            action,
+            target,
+            &params,
+        )
+        .await
+        .expect_err("a number that no longer turns back is not served again");
+    assert_eq!(
+        refused.code,
+        ErrorCode::OutcomeUnknown,
+        "the repeat of an action that was carried out is told its outcome is not known: {refused:?}"
+    );
+    again.close();
+    recorded.stop().await;
+}
+
 /// The owner captures a version into `change_set_id`, or into a new change set that nothing pins
 /// when none is named.
 async fn captured_into(
