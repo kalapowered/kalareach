@@ -478,7 +478,15 @@ mod tests {
     fn kr_req_07_53_a_wait_for_the_server_is_cut_at_a_moment_and_not_at_a_length() {
         let job = EndsWithCase(AgentJob::create().expect("a job"));
         let process = Mutex::new(waiting(&job.0));
-        assert!(!ended_by(&process, std::time::Instant::now()));
+        // The program runs for about two minutes, so the answer alone does not tell a wait of no
+        // length from one of a few seconds: the time the call takes does.
+        let moment = std::time::Instant::now();
+        assert!(!ended_by(&process, moment));
+        assert!(
+            moment.elapsed() < Duration::from_secs(5),
+            "a moment that had passed was waited for: the call took {:?}",
+            moment.elapsed()
+        );
         assert!(
             still_running(&process),
             "the wait that was not made ended nothing"
