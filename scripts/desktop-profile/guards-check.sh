@@ -7,6 +7,7 @@
 #   guards-check.sh rows    every guard line removed in turn from a copy of the folder; a row is
 #                           killed when a failed assertion inside its named case says so
 #   guards-check.sh all     the three (the default)
+# The scan runs first in every mode; a refusal ends the check before anything is sourced or run.
 #
 # Trust boundary. This file, scan.py, mutate.py and the real Python interpreter are outside any
 # mutation. Every program the leg acts on (DP_TARGETS in programs.sh, the signal program included)
@@ -16,11 +17,27 @@
 # fixture process ends when a file the case writes appears, or at its own limit.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+mode=${1:-all}
+case "$mode" in
+    scan|cases|rows|all) ;;
+    *) echo "usage: guards-check.sh [scan|cases|rows|all]"; echo "== check exit status 2"; exit 2 ;;
+esac
+# The scan comes first and alone. Nothing of the folder is sourced or run unless the scan accepts the
+# whole folder: a refusal ends the check here, before any case, baseline or row. The interpreter is
+# named in this file because programs.sh, which names it for the folder, is one of the files scanned.
+echo "== scan of the folder"
+if /usr/bin/python3 -I "$HERE/scan.py" "$HERE"; then
+    echo "scan: clean"
+else
+    echo "scan: REFUSED: nothing of the folder was sourced, and no case or row was run"
+    echo "== check exit status 1"
+    exit 1
+fi
+[ "$mode" != scan ] || { echo "== check exit status 0"; exit 0; }
 . "$HERE/programs.sh"
 unset KR_ALLOW_ACCOUNT_LAUNCHD KR_MANAGER_STAND_IN DP_STUBS
 REAL_PS=/bin/ps
 REAL_NODE=$(command -v node || true)
-mode=${1:-all}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/dp-check.XXXXXX") || exit 2
 echo "== work folder $WORK"
 
@@ -1100,13 +1117,6 @@ run_case() { # run_case <case> <folder under test> <row label>: output in $WORK/
     ( CASE=$1; DP_DIR=$2; ROW=$3; export DP_DIR; "$1" ) >"$WORK/$3.$1.out" 2>&1
 }
 
-do_scan() {
-    echo "== scan of the folder"
-    if "$PY" -I "$HERE/scan.py" "$HERE"; then echo "scan: clean"; return 0; fi
-    echo "scan: REFUSED"
-    return 1
-}
-
 do_cases() {
     local c passed=0 failed=0 oks fails
     echo "== cases"
@@ -1173,11 +1183,9 @@ do_rows() {
 
 status=0
 case "$mode" in
-    scan) do_scan || status=1 ;;
-    cases) do_scan || status=1; do_cases || status=1 ;;
+    cases) do_cases || status=1 ;;
     rows) do_rows || status=1 ;;
-    all) do_scan || status=1; do_cases || status=1; do_rows || status=1 ;;
-    *) echo "usage: guards-check.sh [scan|cases|rows|all]"; status=2 ;;
+    all) do_cases || status=1; do_rows || status=1 ;;
 esac
 echo "== check exit status $status"
 exit "$status"
