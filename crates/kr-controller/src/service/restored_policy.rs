@@ -19,14 +19,20 @@ use crate::error::{ControllerError, Result};
 use crate::grants::RemoteRefusal;
 use crate::grants::restored::{self, Found, Kept, Owed, Target};
 
-/// What a host that reads an authority feed owes a confirmation, said once for both remedies.
-macro_rules! feed_note {
+/// What a host that reads an authority feed owes a confirmation, up to what this check says of it.
+macro_rules! feed_note_owed {
     () => {
         "A host that reads an authority feed refuses the confirmation until a scan of this run has \
          read the feed through and written what it owes, so that a \
          device an owner revoked through the feed since the copy is not served by a confirmation \
-         made earlier; this check says when that is still owed, and the host asks its feed again \
-         by itself. Where a request waits for this host to decide who may manage it, because its \
+         made earlier; this check says when that is still owed"
+    };
+}
+
+/// What a person does about a confirmation that waits for a host that cannot reach its feed.
+macro_rules! feed_note_rest {
+    () => {
+        "Where a request waits for this host to decide who may manage it, because its \
          clock lost its continuity, reboot the machine, which ends that, so that the host judges \
          the request again. A host that cannot reach its feed is confirmed by taking \
          `authority.origin` out of the configuration document and starting the daemon again, once \
@@ -34,6 +40,44 @@ macro_rules! feed_note {
          feed, so it serves every device an owner revoked through the feed since the copy that \
          the list does not name until the person has revoked it at this machine, and learns no \
          remote revocation while it reads none; revoke those devices at this machine first. "
+    };
+}
+
+/// What a host that reads an authority feed owes a confirmation, said once for the remedies of a
+/// host whose scans read it.
+macro_rules! feed_note {
+    () => {
+        concat!(
+            feed_note_owed!(),
+            ", and the host asks its feed again by itself. ",
+            feed_note_rest!()
+        )
+    };
+}
+
+/// As [`feed_note`], for a host whose route to its services is closed: no scan reads its feed in
+/// this run, so it does not ask again by itself.
+macro_rules! feed_note_closed_route {
+    () => {
+        concat!(
+            feed_note_owed!(),
+            ". This host's route is closed, so no scan reads its feed in this run: it asks its \
+             feed only after it starts again with the route open. ",
+            feed_note_rest!()
+        )
+    };
+}
+
+/// As [`feed_note`], for a host that started over a configuration document it could not use: it
+/// does not know which feed to read, so no scan reads one in this run.
+macro_rules! feed_note_unknown_feed {
+    () => {
+        concat!(
+            feed_note_owed!(),
+            ". This host does not know which feed to read, so no scan reads one in this run: it \
+             asks its feed only after it starts again over a configuration document it can use. ",
+            feed_note_rest!()
+        )
     };
 }
 
@@ -153,7 +197,7 @@ const CLOSED_ROUTE_REMEDY: &str = concat!(
      run. Follow the remedy of the configuration-proxy check and run `kr host stop`; the daemon \
      asks its feed by itself once its route is open. ",
     unread_feed_steps!(),
-    feed_note!(),
+    feed_note_closed_route!(),
     exclusive_note!()
 );
 
@@ -165,7 +209,7 @@ const UNKNOWN_FEED_REMEDY: &str = concat!(
      right (the check of that document says how) and run `kr host stop`; the daemon reads the \
      document again and, where it names an authority feed, asks it by itself. ",
     unread_feed_steps!(),
-    feed_note!(),
+    feed_note_unknown_feed!(),
     exclusive_note!()
 );
 
@@ -262,6 +306,26 @@ impl FeedUnread {
                  device an owner revoked through the feed since the copy would be served once \
                  the wait ends",
             ),
+        }
+    }
+
+    /// The clause of the check that says when the steps that keep an owner device are given, for a
+    /// list that names every owner device: no scan reads a feed in this run, so the steps wait for
+    /// the start after the cause is put right.
+    const fn the_steps_that_keep_one_are_given(&self) -> &'static str {
+        match self {
+            Self::ClosedRoute(_) => {
+                "; these are every owner device of this host, so do not revoke all of them: the \
+                 steps that keep one are given once this host has started again with its route \
+                 open, a scan of that run has read the authority feed through and the host has \
+                 caught up with it"
+            }
+            Self::NotKnown => {
+                "; these are every owner device of this host, so do not revoke all of them: the \
+                 steps that keep one are given once this host has started again over a \
+                 configuration document it can use, a scan of that run has read the authority \
+                 feed through and the host has caught up with it"
+            }
         }
     }
 
@@ -1016,11 +1080,15 @@ impl Controller {
                     None => detail,
                 };
                 if owed.every_owner && (behind || not_compared) {
-                    detail.stated(
-                        "; these are every owner device of this host, so do not revoke all of \
-                         them: the steps that keep one are given once a scan of this run has read \
-                         the authority feed through and the host has caught up with it",
-                    )
+                    detail.stated(match &owed.feed_unread {
+                        Some(cause) => cause.the_steps_that_keep_one_are_given(),
+                        None => {
+                            "; these are every owner device of this host, so do not revoke all \
+                             of them: the steps that keep one are given once a scan of this run \
+                             has read the authority feed through and the host has caught up \
+                             with it"
+                        }
+                    })
                 } else if owed.every_owner && owed.making_room {
                     detail.stated(
                         "; these are every owner device of this host and the list is full, so do \
