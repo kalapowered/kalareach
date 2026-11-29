@@ -942,12 +942,42 @@ impl super::output::FrameSink for Withdrawing {
     fn close(&self) {}
 }
 
+/// A stream that raises the authority feed's refusal as a frame is handed to it, after the write's
+/// outer checks and before the attempt's first question, counts the frames it is handed, and
+/// records them.
+#[derive(Debug)]
+struct Refusing {
+    recording: Arc<Recording>,
+    controller: Arc<crate::service::Controller>,
+    handed: Arc<AtomicU32>,
+}
+
+impl super::output::FrameSink for Refusing {
+    fn send_while<'a>(
+        &'a self,
+        frame: &'a ControlFrame,
+        admits: kr_transport::codec::Admission<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = kr_transport::Result<bool>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.handed.fetch_add(1, Ordering::SeqCst);
+            self.controller
+                .raise_the_unverified_withdrawal_refusal()
+                .await;
+            super::output::FrameSink::send_while(&self.recording, frame, admits).await
+        })
+    }
+
+    fn close(&self) {}
+}
+
 /// KR-REQ-09.09: a page is handed to the stream only while the authority behind it stands at the
 /// write. The control is written whole, and the decision of a plain pairing grant holds no bound
 /// of its own to run out. A registration withdrawn before the write is asked ends the connection
 /// before the feed is read at all, and one withdrawn after the feed is read ends it with the
 /// stream handed nothing. A refusal the feed raises after the copies leaves the connection
-/// standing and hands the stream a refusal in the page's place.
+/// standing and hands the stream a refusal in the page's place, and one the feed raises as the
+/// attempt begins stops it before the copies are taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_page_is_not_written_once_the_authority_behind_it_ends() {
     let fx = fixture().await;
@@ -991,6 +1021,13 @@ async fn a_page_is_not_written_once_the_authority_behind_it_ends() {
         "a refusal is written in its place: {frames:?}"
     );
 
+    // The refusal stands once raised, and a read it holds is answered with a refusal: it is lifted,
+    // so that the steps below read a page.
+    controller
+        .settle_unverified_withdrawals(None)
+        .await
+        .expect("the refusal is lifted");
+
     // Withdrawn as the write begins: nothing is read after the first fence.
     let recording = Arc::new(Recording::default());
     let connection_id = Arc::default();
@@ -1019,5 +1056,67 @@ async fn a_page_is_not_written_once_the_authority_behind_it_ends() {
         "the stream is handed nothing"
     );
     assert!(arrived.try_recv().is_err(), "the feed was never read");
+
+    // The feed's refusal rises as the write begins: the first ask of the feed stops the page's
+    // attempt before the copies are taken, and the refusal that takes the page's place is the
+    // frame whose attempt reaches the pause.
+    let recording = Arc::new(Recording::default());
+    let handed = Arc::new(AtomicU32::new(0));
+    let sink = Refusing {
+        recording: Arc::clone(&recording),
+        controller: Arc::clone(controller),
+        handed: Arc::clone(&handed),
+    };
+    let device = holding_grant(controller, 84, fx.grant(&BOTH, Some(0)));
+    let connection =
+        super::RemoteConnection::for_test_writing_to(controller, device, Box::new(sink));
+    let answered = connection
+        .answer_now(ControlFrame::Request(request_for(fx.session(), None)))
+        .await
+        .expect("the read is answered");
+    let page = answered.frame().clone();
+    assert!(
+        matches!(
+            page,
+            ControlFrame::Response(Response {
+                outcome: Outcome::Ok(_),
+                ..
+            })
+        ),
+        "the read is answered with a page: {page:?}"
+    );
+    let (arrived, go) = controller.pause_after_the_feed_is_read();
+    let writing =
+        tokio::spawn(async move { connection.write_answer(connection.output(), answered).await });
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(WAIT))
+        .await
+        .expect("the wait ends")
+        .expect("the refusal that takes the page's place reaches the place it is stopped at");
+    assert_eq!(
+        handed.load(Ordering::SeqCst),
+        2,
+        "the page's attempt ended at the first ask of the feed, before the copies were taken"
+    );
+    go.send(()).expect("the writer goes on");
+    let stood = tokio::time::timeout(WAIT, writing)
+        .await
+        .expect("the write ends within the wait")
+        .expect("the write ends");
+    assert!(stood, "the connection stands: only the page was stopped");
+    let frames = recording.frames();
+    assert!(
+        !frames.contains(&page),
+        "the page was not written: {frames:?}"
+    );
+    assert!(
+        matches!(
+            frames.as_slice(),
+            [ControlFrame::Response(Response {
+                outcome: Outcome::Error(_),
+                ..
+            })]
+        ),
+        "a refusal is written in its place: {frames:?}"
+    );
     fx.world.serving.abort();
 }

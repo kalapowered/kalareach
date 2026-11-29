@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -288,6 +288,18 @@ fn a_served_file(harness: &Harness, name: &str) -> TransferId {
     file
 }
 
+/// The cells of one row, as text.
+fn cells(row: &rusqlite::Row<'_>, width: usize) -> rusqlite::Result<Vec<String>> {
+    (0..width)
+        .map(|index| {
+            Ok(match row.get_ref(index)? {
+                rusqlite::types::ValueRef::Blob(bytes) => format!("{bytes:?}"),
+                other => format!("{other:?}"),
+            })
+        })
+        .collect()
+}
+
 /// Every row of `table` of the database at `path`, as text.
 fn rows(path: &std::path::Path, table: &str) -> Vec<Vec<String>> {
     let connection = Connection::open(path).expect("opens");
@@ -296,19 +308,54 @@ fn rows(path: &std::path::Path, table: &str) -> Vec<Vec<String>> {
         .expect("prepares");
     let width = statement.column_count();
     statement
-        .query_map([], |row| {
-            (0..width)
-                .map(|index| {
-                    Ok(match row.get_ref(index)? {
-                        rusqlite::types::ValueRef::Blob(bytes) => format!("{bytes:?}"),
-                        other => format!("{other:?}"),
-                    })
-                })
-                .collect()
-        })
+        .query_map([], |row| cells(row, width))
         .expect("reads")
         .collect::<Result<_, _>>()
         .expect("rows")
+}
+
+/// Every row of every table of every store the journal's folder holds, as text, the tables SQLite
+/// keeps for its own sequences among them. The key is the store's file name and the table's name;
+/// the rows of a table are sorted.
+fn everything_stored(harness: &Harness) -> BTreeMap<(String, String), Vec<Vec<String>>> {
+    let folder = journal_path(harness)
+        .parent()
+        .expect("the journal lies in a folder")
+        .to_path_buf();
+    let mut stored = BTreeMap::new();
+    for entry in std::fs::read_dir(&folder).expect("reads the folder") {
+        let path = entry.expect("an entry").path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if !(name.ends_with(".sqlite") || name.ends_with(".sqlite3")) {
+            continue;
+        }
+        let connection = Connection::open(&path).expect("opens");
+        let tables: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .expect("prepares")
+            .query_map([], |row| row.get(0))
+            .expect("reads")
+            .collect::<Result<_, _>>()
+            .expect("names");
+        for table in tables {
+            let mut statement = connection
+                .prepare(&format!("SELECT * FROM \"{table}\""))
+                .expect("prepares");
+            let width = statement.column_count();
+            let mut found: Vec<Vec<String>> = statement
+                .query_map([], |row| cells(row, width))
+                .expect("reads")
+                .collect::<Result<_, _>>()
+                .expect("rows");
+            found.sort();
+            stored.insert((name.clone(), table), found);
+        }
+    }
+    stored
 }
 
 /// KR-REQ-13.22: a file a prompt carried to a session is listed with the moment of that prompt and
@@ -506,9 +553,10 @@ fn a_listed_file_stays_listed_whatever_happens_to_its_binding() {
 }
 
 /// KR-REQ-13.22: what happens to an offer after the prompt that carried its file changes nothing the
-/// list reads. The same settled report again is answered as it stands and writes no row of the
-/// journal or of the markers; a report that differs, one from another action, a claim, and a prompt
-/// while an offer is in flight are refused and write nothing either.
+/// list reads. The same settled report again is answered as it stands and changes no row of any
+/// table of the journal or of the stores beside it, nor any sequence; a report that differs, one
+/// from another action, a claim, and a prompt while an offer is in flight are refused and write
+/// no marker either.
 #[test]
 fn an_offer_after_a_prompt_changes_nothing_the_list_reads() {
     let harness = Harness::create();
@@ -539,14 +587,19 @@ fn an_offer_after_a_prompt_changes_nothing_the_list_reads() {
         "the file the offer did not name is listed"
     );
 
-    let stands = |harness: &Harness| {
-        (
-            ["uploads", "drafts", "draft_attachments", "draft_prompts"]
-                .map(|table| rows(&journal_path(harness), table)),
-            rows(&side_path(harness), "prompt_markers"),
-        )
-    };
-    let recorded = stands(&harness);
+    let recorded = everything_stored(&harness);
+    for table in [
+        "events",
+        "grants",
+        "prompt_marker_restart",
+        "sqlite_sequence",
+    ] {
+        assert!(
+            recorded.keys().any(|(_, stored)| stored == table),
+            "the comparison reads {table}"
+        );
+    }
+    let markers = rows(&side_path(&harness), "prompt_markers");
 
     assert_eq!(
         harness
@@ -554,7 +607,11 @@ fn an_offer_after_a_prompt_changes_nothing_the_list_reads() {
             .expect("the same report again"),
         InsertionState::AcceptedByAgent
     );
-    assert_eq!(stands(&harness), recorded, "the repeat wrote nothing");
+    assert_eq!(
+        everything_stored(&harness),
+        recorded,
+        "the repeat wrote nothing to any table of any store"
+    );
 
     let other = harness
         .report(
@@ -606,10 +663,9 @@ fn an_offer_after_a_prompt_changes_nothing_the_list_reads() {
     assert_eq!(refused.code(), ErrorCode::DraftConflict);
 
     assert_eq!(list(&harness, 2, 0), before, "nothing the list reads moved");
-    assert!(!ids(&before).contains(&in_flight));
     assert_eq!(
-        stands(&harness).1,
-        recorded.1,
+        rows(&side_path(&harness), "prompt_markers"),
+        markers,
         "no marker was written by any of them"
     );
 }
