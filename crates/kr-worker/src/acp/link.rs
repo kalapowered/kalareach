@@ -16,6 +16,8 @@ pub struct Link<R, W> {
     core: Core,
     clock: Arc<dyn ContinuousClock>,
     done: bool,
+    /// Frames taken from the core and not yet written, newline included.
+    unwritten: Vec<u8>,
 }
 
 impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Link<R, W> {
@@ -27,6 +29,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Link<R, W> {
             core,
             clock,
             done: false,
+            unwritten: Vec::new(),
         }
     }
 
@@ -36,25 +39,38 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Link<R, W> {
     }
 
     /// Ends the agent when a step of the handshake has had its deadline. The caller calls it from
-    /// its own timer.
+    /// its own timer, after it drops the wait of [`Link::next_event`] that held the link.
     pub fn expire(&mut self) {
         self.core.expire(self.clock.now());
     }
 
     /// Writes the frames the core has ready, one to a line.
     ///
+    /// Cancel safe: a frame is written once and whole. What a dropped call did not write stays in
+    /// the link, and the next call writes it first.
+    ///
     /// # Errors
     ///
     /// Returns the error of the write.
     pub async fn flush(&mut self) -> std::io::Result<()> {
-        for mut frame in self.core.take_frames() {
-            frame.push(b'\n');
-            self.writer.write_all(&frame).await?;
+        for frame in self.core.take_frames() {
+            self.unwritten.extend_from_slice(&frame);
+            self.unwritten.push(b'\n');
+        }
+        while !self.unwritten.is_empty() {
+            let written = self.writer.write(&self.unwritten).await?;
+            if written == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            self.unwritten.drain(..written);
         }
         self.writer.flush().await
     }
 
     /// Reads until something happens. Returns none after the event that ends the agent.
+    ///
+    /// Cancel safe: a caller drops the wait to serve a timer or a person's action, and the next
+    /// call loses no byte of the agent's output and no frame of the client's.
     ///
     /// # Errors
     ///
