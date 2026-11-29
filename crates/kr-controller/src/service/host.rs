@@ -1066,6 +1066,7 @@ impl Controller {
         // integration, from the admissions in force and the configuration this reading accepted.
         let (integrations_check, integrations) = self.command_integration_report(enabled).await;
         checks.push(integrations_check);
+        checks.extend(self.peer_check_line(cfg!(windows)).await);
         checks.push(
             self.catalogue
                 .native_bridges_check(tokio::time::Instant::now() + DOCTOR_READS)
@@ -1080,6 +1081,21 @@ impl Controller {
             } else {
                 kr_protocol::metrics::HostMetrics::Withheld
             }))
+    }
+
+    /// The doctor's line about the peer check each running session's worker stated at its start.
+    ///
+    /// It is made from what the directory holds of the workers' own reports and from nothing this
+    /// daemon asks of the system: a worker that stated nothing, and every worker a daemon that
+    /// started again adopted, is not known.
+    pub(super) async fn peer_check_line(&self, windows: bool) -> Option<DoctorCheck> {
+        let stated: Vec<_> = self
+            .directory_workers()
+            .await
+            .into_iter()
+            .map(|worker| worker.gateway_peer_check)
+            .collect();
+        crate::peer_check::check(windows, &stated)
     }
 
     /// What this host has measured about itself: the daemon's own counts and the counts of each

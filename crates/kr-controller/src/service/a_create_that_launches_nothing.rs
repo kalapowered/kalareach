@@ -1264,6 +1264,49 @@ async fn a_ready_report_with_a_check_reaches_the_directory() {
     }
 }
 
+/// The doctor's line about the peer check is made from the reports the daemon recorded: each class
+/// a worker stated is counted once, a worker that stated nothing is not known, and a host that is
+/// not a Windows host has no line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_doctor_reads_the_checks_the_reports_stated() {
+    use kr_protocol::hostinfo::DoctorStatus;
+    use kr_protocol::worker::GatewayPeerCheck;
+
+    let (temp, controller, _asked) = daemon().await;
+    let environment = temp.environment();
+    assert_eq!(
+        controller.peer_check_line(true).await,
+        None,
+        "no running session, no line"
+    );
+    for check in [
+        Some(GatewayPeerCheck::Passed),
+        Some(GatewayPeerCheck::CallFailed),
+        None,
+    ] {
+        record_a_report_stating(&controller, &environment, check).await;
+    }
+    let line = controller
+        .peer_check_line(true)
+        .await
+        .expect("a Windows host with running sessions has a line");
+    assert_eq!(line.status, DoctorStatus::Warning);
+    let detail = line.detail();
+    assert!(
+        detail.contains("(SIO_AF_UNIX_GETPEERPID) failed, in 1 of the running sessions"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("passed in 1 of the running sessions"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("is not known in 1 of the running sessions"),
+        "{detail}"
+    );
+    assert_eq!(controller.peer_check_line(false).await, None);
+}
+
 /// Records the ready report of a new worker, which states `check` of its host, and returns its
 /// session.
 async fn record_a_report_stating(
