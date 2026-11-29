@@ -3327,16 +3327,16 @@ jobs:
   # error line; the application took 2.9 minutes at most (run 44320859061). The steps that only set
   # up or read, none of which took more than 2.4 minutes, have 5, and the disk's free-up 8, as in the
   # macOS jobs; the evidence upload has 3, its pause 2 and its second try 3. The step that runs the
-  # package's unit tests has 10, an estimate: no hosted run of it exists yet, and a run on a Mac took
-  # 40 seconds with a cold build; the first hosted run sets it to twice its time, rounded up. All the
-  # limits add up to 170 of the job's 173 minutes, which leaves 3 for the set-up and clean-up that no
-  # step limit counts. The whole job took 38.9 minutes at most (run 44746966889), before this step.
+  # package's unit tests has 2: it took 52 seconds (run 46197454585), and its limit is twice that
+  # time, rounded up. All the limits add up to 162 of the job's 165 minutes, which
+  # leaves 3 for the set-up and clean-up that no step limit counts. The whole job took 38.9 minutes at
+  # most (run 44746966889), before this step.
   ios:
     name: ios
     # Skipped, and shown as skipped, only in a manual run that turns off both the macOS jobs and this one.
     if: github.event_name != 'workflow_dispatch' || inputs.macos || inputs.ios
     runs-on: macos-15
-    timeout-minutes: 173
+    timeout-minutes: 165
     steps:
       - name: Check out
         timeout-minutes: 5
@@ -3488,7 +3488,7 @@ jobs:
       # the steps above did, so that each answer is read on its own.
       - name: Run the session package's unit tests
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           . scripts/lib/artifacts-dir.sh
