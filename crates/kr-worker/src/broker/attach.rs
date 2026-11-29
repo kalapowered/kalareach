@@ -34,7 +34,7 @@
 //! be a plain one from a native terminal. The connection is claimed, and
 //! `Broker::open_launched_connection` admits it against the private exchange the backend holds.
 //!
-//! `NativeGateway::serve` then carries that connection. It registers the connection's own dispatch
+//! [`NativeGateway::serve`] then carries that connection. It registers the connection's own dispatch
 //! as the one the broker hands admissions to, subscribes the connection to the resolutions of the
 //! instance it speaks for, and reads both ends until one closes. The connection is then closed and
 //! its subscription withdrawn.
@@ -603,25 +603,6 @@ impl NativeGateway {
         })
     }
 
-    /// Accepts one bridge, authenticates it, admits it and starts its owner.
-    ///
-    /// The `client` end is the native terminal the person is looking at. Frames the upstream sends
-    /// go to it, and its own answers come back through the same owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BrokerError::PermissionDenied`] when the connection is not the launch this host
-    /// made, or carries anything a browser would have added; and whatever the broker refuses when
-    /// it admits the connection.
-    pub async fn accept<CR, CW>(&self, client_reader: CR, client_writer: CW) -> Result<Attached>
-    where
-        CR: tokio::io::AsyncRead + Unpin + Send + 'static,
-        CW: tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-        let accepted = self.endpoint.accept().await?;
-        self.admit(accepted, client_reader, client_writer).await
-    }
-
     /// Accepts one connection from a native bridge the launched application started, and admits it.
     ///
     /// The product does not call it. Its backend joins these steps in its own accept loop, where a
@@ -858,74 +839,21 @@ impl NativeGateway {
         })
     }
 
-    /// Everything after the accept, for one connection.
-    async fn admit<CR, CW>(
-        &self,
-        accepted: Accepted,
-        client_reader: CR,
-        client_writer: CW,
-    ) -> Result<Attached>
-    where
-        CR: tokio::io::AsyncRead + Unpin + Send + 'static,
-        CW: tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-        let Accepted { peer, stream } = accepted;
-        let (mut upstream_reader, upstream_writer) = split_stream(stream);
-        let (frame, held) = self.first_frame(&mut upstream_reader).await?;
-        let FirstFrame::Hello(hello, credential) = frame else {
-            return Err(BrokerError::denied(
-                "this connection presents a launch, and this endpoint serves a launched backend",
-            ));
-        };
-        // Anything a browser would have added disqualifies the connection before its credential is
-        // even compared: section 12 serves no browser on this listener.
-        reject_browser_origin(
-            hello
-                .headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str())),
-        )?;
-        // The identity a bridge presents is read back from the operating system rather than
-        // believed. A bridge that named a process it is not is then refused by the comparison
-        // below instead of having its own account of itself compared with the launch.
-        let read = presented_process(&hello)?;
-        let presented = BridgeHello {
-            credential: kr_crypto::secret::SecretVec::new(credential.clone()),
-            process: read,
-            environment_session_id: hello.session.clone(),
-        };
-        let registration = self.registration.get().ok_or_else(|| {
-            BrokerError::denied("this endpoint has not launched anything to authenticate against")
-        })?;
-        // The owner, the kernel's naming of the process and the process the launch started. The
-        // private exchange is the broker's own record and is checked where that record lives, in
-        // the admission immediately below, so the credential never leaves it.
-        registration.authenticate_peer(&presented, &peer)?;
-        // The identity the connection is admitted under is the kernel's.
-        let identity = peer.process().clone();
-        let connection = self.broker.open_native_connection(
-            self.launch.application_instance_id,
-            &credential,
-            &identity,
-            &self.launch.plugin_id,
-            &self.launch.installed_protocol_version,
-        )?;
-        let _ = identity;
-        self.serve(
-            connection,
-            self.launch.framing,
-            upstream_reader,
-            upstream_writer,
-            client_reader,
-            client_writer,
-            held,
-        )
-    }
-
     /// Starts one admitted connection's owner and the task that supervises it, framing the
     /// upstream's and the client's messages as `framing` says.
+    ///
+    /// The connection is one the broker has admitted: the program's own gateway socket admits with
+    /// `Broker::open_launched_connection`, and this host's own tests with
+    /// `Broker::open_native_connection`. This registers the connection's dispatch and its
+    /// subscription, reads both ends until one closes, and then closes the connection and withdraws
+    /// the subscription.
+    ///
+    /// # Errors
+    ///
+    /// Returns what refuses the connection's dispatch, or the instance's transport, when it is
+    /// registered, after closing the connection again.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn serve<UR, UW, CR, CW>(
+    pub fn serve<UR, UW, CR, CW>(
         &self,
         connection: GatewayConnectionId,
         framing: Framing,
@@ -1327,30 +1255,6 @@ fn decode_credential(text: &str) -> Result<Vec<u8>> {
         );
     }
     Ok(bytes)
-}
-
-/// Builds the hello frame a bridge writes, for the forwarder and for tests that stand in for one.
-///
-/// It is here rather than in the forwarder because the shape belongs to the host that reads it:
-/// one definition, so a bridge and this listener cannot drift apart.
-#[must_use]
-pub fn hello_frame(
-    credential: &str,
-    process: &ProcessStartIdentity,
-    session: Option<&str>,
-    headers: &BTreeMap<String, String>,
-) -> Vec<u8> {
-    serde_json::json!({
-        "kr_hello": {
-            "credential": credential,
-            "pid": process.pid.get(),
-            "start": process.start_value.get(),
-            "session": session,
-            "headers": headers,
-        }
-    })
-    .to_string()
-    .into_bytes()
 }
 
 #[cfg(test)]

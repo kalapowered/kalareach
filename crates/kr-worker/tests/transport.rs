@@ -2325,19 +2325,9 @@ async fn kr_req_12_12_an_operation_larger_than_the_connection_carries_is_refused
     assert!(sent.is_empty(), "the upstream was sent {sent:?}");
 }
 
-/// A broker with nothing registered yet, for a launch that will register the instance itself.
-///
-/// The production composition is what registers the instance, with the process it actually
-/// started. Nothing here pretends to have launched anything.
-fn broker_for_launch() -> Arc<Broker> {
-    Arc::new(Broker::open(None, session(), JournalHealth::shared()).expect("the broker opens"))
-}
-
-/// A broker that expects this process on its connections, for the tests that stand in for a bridge.
-///
-/// The launch itself is proved by the test that starts the forwarder. These two are about what
-/// happens to a connection once one reaches the endpoint, so the process the kernel names is this
-/// one and the instance's record says so.
+/// A broker that expects this process on its connections: the instance's record says that the
+/// process the kernel names is this one.
+#[cfg(unix)]
 fn broker_expecting_this_process() -> (Arc<Broker>, ProcessStartIdentity) {
     let running = kr_ipc::identity::current_process_start_identity().expect("a process identity");
     let broker = Broker::open(None, session(), JournalHealth::shared()).expect("the broker opens");
@@ -2367,6 +2357,7 @@ fn broker_expecting_this_process() -> (Arc<Broker>, ProcessStartIdentity) {
 }
 
 /// Binds the component whose decoder interprets this connector's approvals.
+#[cfg(unix)]
 fn bind_component(broker: &Broker) {
     broker
         .bind_descriptor(
@@ -2385,58 +2376,6 @@ fn bind_component(broker: &Broker) {
         .expect("the component is bound");
 }
 
-/// The forwarder this host ships, as the build put it beside this test.
-///
-/// The endpoint tests launch a real executable through the same composition production uses, so
-/// the process the kernel names on the accepted socket is a process this host started and not the
-/// test standing in for one. The forwarder is its own package, so the build puts it in the
-/// directory above this test's own executable.
-///
-/// # Panics
-///
-/// Panics, naming where the forwarder should be and how to build it, when the build has not
-/// produced one. A test that returned early instead would report a pass for a launch it never
-/// made. A test run of the whole workspace builds the forwarder, because its own tests start it.
-fn forwarder() -> std::path::PathBuf {
-    let mut directory = std::env::current_exe().expect("the test binary");
-    directory.pop();
-    if directory.file_name().is_some_and(|name| name == "deps") {
-        directory.pop();
-    }
-    let path = directory.join(if cfg!(windows) {
-        "kr-hook.exe"
-    } else {
-        "kr-hook"
-    });
-    assert!(
-        path.is_file(),
-        "this test launches the forwarder and there is none at {}; build it with \
-         `cargo build -p kr-hook`, or run the whole workspace's tests, which build it",
-        path.display()
-    );
-    path
-}
-
-/// The launch profile that starts that forwarder.
-fn forwarder_profile() -> kr_protocol::broker::LaunchProfile {
-    kr_protocol::broker::LaunchProfile {
-        profile_id: kr_protocol::ids::LaunchProfileId::new("lp-1").expect("valid"),
-        environment_id: EnvironmentId::new(Uuid::from_bytes([4; 16])),
-        binary: kr_protocol::broker::BinaryIdentity {
-            resolved_path: forwarder().to_string_lossy().into_owned(),
-            digest: Digest256::from_bytes([3; 32]),
-            version: "0.9.0".to_owned(),
-            distribution: "build".to_owned(),
-        },
-        arguments: vec!["relay".to_owned()],
-        authentication: kr_protocol::broker::AuthenticationState::Authenticated,
-        mode: IntegrationMode::Gateway,
-        ownership: kr_protocol::broker::AgentOwnership::Full,
-        vendor_mode: kr_protocol::scalars::Nullable::null(),
-        resolved_at: TimestampMs::new(1),
-    }
-}
-
 /// The launch one of these endpoints publishes.
 fn launch_for(expected: Option<ProcessStartIdentity>) -> kr_worker::broker::NativeLaunch {
     kr_worker::broker::NativeLaunch {
@@ -2448,331 +2387,6 @@ fn launch_for(expected: Option<ProcessStartIdentity>) -> kr_worker::broker::Nati
         framing: Framing::new(NativeFraming::JsonLines),
         site: EnvironmentId::new(Uuid::from_bytes([4; 16])),
         os_user: "agent-user".to_owned(),
-    }
-}
-
-/// The hello a bridge writes, as hexadecimal over the credential this launch generated.
-fn hello_bytes(process: &ProcessStartIdentity, headers: &[(&str, &str)]) -> Vec<u8> {
-    let credential: String = CREDENTIAL
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let headers = headers
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    let mut frame = kr_worker::broker::hello_frame(&credential, process, Some("ignored"), &headers);
-    frame.push(b'\n');
-    frame
-}
-
-/// The forwarder this host ships, started as a launch starts its agent: with the registration's
-/// path in its environment and its standard streams as pipes this test keeps. It is registered for
-/// the instance with a credential of its own, and the endpoint it connects to is bound and
-/// published once it exists, because the registration names the process the kernel started.
-fn launched_forwarder(
-    broker: &Arc<Broker>,
-    directory: &std::path::Path,
-) -> (kr_worker::broker::NativeGateway, LaunchedForwarder) {
-    let intent = broker
-        .prepare_launch(
-            forwarder_profile(),
-            kr_worker::broker::ForegroundMark::idle(4),
-            None,
-        )
-        .expect("the launch is prepared");
-    let reservation = broker
-        .execute_launch(
-            &intent,
-            &kr_worker::broker::ForegroundMark::idle(4),
-            instance(),
-        )
-        .expect("the launch is executed");
-    let registration = directory.join("registration");
-    let mut forwarder = LaunchedForwarder::start(
-        &reservation.profile().binary.resolved_path,
-        &reservation.profile().arguments,
-        &registration,
-    );
-    let credential = Credential::generate().expect("a credential");
-    credential
-        .write_file(&directory.join("credential"))
-        .expect("the credential is written");
-    let process = ManagedProcess::new(
-        instance(),
-        forwarder.process.clone(),
-        TransportHandle {
-            transport: BrokerTransport::PrivateSocket,
-            application_instance_id: instance(),
-            executable_digest: reservation.profile().binary.digest,
-            process: forwarder.process.clone(),
-        },
-        credential,
-        TimestampMs::new(1),
-    );
-    let registered = reservation
-        .register(IntegrationMode::Gateway, Some(process))
-        .unwrap_or_else(|refused| panic!("the launch is registered: {}", refused.error));
-    let gateway = kr_worker::broker::NativeGateway::bind(
-        Arc::clone(broker),
-        directory,
-        launch_for(Some(forwarder.process.clone())),
-    )
-    .expect("the endpoint binds");
-    kr_ipc::paths::write_owner_only_file(
-        &registration,
-        gateway
-            .registration()
-            .expect("the gateway has a registration")
-            .as_bytes(),
-    )
-    .expect("the registration is published");
-    let _ = registered.commit();
-    forwarder.stdin = forwarder.child.stdin.take();
-    forwarder.stdout = forwarder.child.stdout.take();
-    (gateway, forwarder)
-}
-
-/// The forwarder a test started, the identity the kernel gave it and its standard streams.
-struct LaunchedForwarder {
-    child: ForwarderChild,
-    process: ProcessStartIdentity,
-    stdin: Option<ForwarderInput>,
-    stdout: Option<ForwarderOutput>,
-    #[cfg(windows)]
-    _session: kr_worker::windows::job::SessionJob,
-}
-
-#[cfg(unix)]
-type ForwarderChild = std::process::Child;
-#[cfg(unix)]
-type ForwarderInput = std::process::ChildStdin;
-#[cfg(unix)]
-type ForwarderOutput = std::process::ChildStdout;
-#[cfg(windows)]
-type ForwarderChild = kr_worker::windows::launch::Child;
-#[cfg(windows)]
-type ForwarderInput = kr_worker::windows::launch::StdinPipe;
-#[cfg(windows)]
-type ForwarderOutput = std::fs::File;
-
-impl LaunchedForwarder {
-    #[cfg(unix)]
-    fn start(program: &str, arguments: &[String], registration: &std::path::Path) -> Self {
-        let child = std::process::Command::new(program)
-            .args(arguments)
-            .current_dir(std::env::temp_dir())
-            .env("KR_REGISTRATION", registration)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("the forwarder starts");
-        let process =
-            kr_ipc::identity::started_process_identity(child.id()).expect("the kernel names it");
-        Self {
-            child,
-            process,
-            stdin: None,
-            stdout: None,
-        }
-    }
-
-    #[cfg(windows)]
-    fn start(program: &str, arguments: &[String], registration: &std::path::Path) -> Self {
-        let session = kr_worker::windows::job::SessionJob::create().expect("a session job");
-        let job = Arc::new(kr_worker::windows::job::AgentJob::create().expect("an agent job"));
-        let child = kr_worker::windows::launch::start(&kr_worker::windows::launch::Spec {
-            program: std::path::Path::new(program),
-            arguments,
-            directory: &std::env::temp_dir(),
-            environment: &kr_worker::windows::launch::Environment::of_this_process_with(&[(
-                "KR_REGISTRATION",
-                registration.as_os_str(),
-            )])
-            .expect("an environment"),
-            session: Some(&session),
-            agent: &job,
-            stdin: kr_worker::windows::launch::Stdio::Blocking,
-            stdout: kr_worker::windows::launch::Stdio::Blocking,
-            stderr: kr_worker::windows::launch::Stdio::Null,
-        })
-        .expect("the forwarder starts");
-        let process =
-            kr_ipc::identity::started_process_identity(child.id()).expect("the kernel names it");
-        kr_worker::windows::job::keep_agent(process.clone(), job);
-        Self {
-            child,
-            process,
-            stdin: None,
-            stdout: None,
-            _session: session,
-        }
-    }
-
-    fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// KR-REQ-11.22, KR-REQ-11.32, KR-REQ-11.43, KR-REQ-12.11 and KR-REQ-12.14: a bridge that reaches
-/// the bound endpoint becomes a connection this host serves, end to end.
-///
-/// The launch is composed by [`launched_forwarder`], with the host's own reservation, registration
-/// and endpoint calls; from the bridge's connection on nothing is assembled by the test: the peer
-/// identity is the kernel's, the credential is the launch's, the connection is admitted by the
-/// broker, the dispatch is registered by the composition, and the owner reads both ends.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn kr_req_12_14_a_bridge_that_reaches_the_endpoint_becomes_a_served_connection() {
-    let directory = private_directory();
-    let broker = broker_for_launch();
-
-    // The forwarder is started with the path of the registration in its environment, and
-    // everything it needs is published once it exists: the endpoint it connects to, the private
-    // exchange it presents, and the process identity this host will compare it against.
-    let (gateway, mut launched) = launched_forwarder(&broker, &directory);
-    pin_spelling(&broker, instance(), rich());
-    bind_component(&broker);
-    record_capabilities(&broker);
-    assert!(
-        gateway
-            .registration()
-            .expect("a launch publishes one")
-            .contains("endpoint="),
-        "the file the forwarder reads names where to connect"
-    );
-
-    let (client_here, client_there) = socket_pair();
-    let (client_reads, client_writes) = tokio::io::split(client_here);
-    let mut attached = tokio::time::timeout(
-        LIVENESS_DEADLINE,
-        gateway.accept(client_reads, client_writes),
-    )
-    .await
-    .expect("the forwarder reaches the endpoint")
-    .expect("it is authenticated and admitted");
-    let mut observations = attached
-        .observations
-        .take()
-        .expect("the composition subscribed this connection");
-    let mut client = tokio::io::BufReader::new(client_there);
-
-    // The upstream speaks through the forwarder's own standard input, which is what a launched
-    // agent writes to. The request reaches the native terminal through the owner the composition
-    // started.
-    let mut upstream = launched.stdin.take().expect("the forwarder reads input");
-    std::io::Write::write_all(
-        &mut upstream,
-        b"{\"id\":21,\"method\":\"session/request_permission\",\"params\":{}}\n",
-    )
-    .expect("the agent asks for a permission");
-    std::io::Write::flush(&mut upstream).expect("and it goes");
-    let forwarded = next_line(&mut client).await;
-    assert!(forwarded.contains("session/request_permission"));
-    let resource = broker
-        .pending_resources()
-        .into_iter()
-        .find(|resource| resource.state == PendingState::Pending)
-        .expect("the request was recorded before it was forwarded");
-
-    // The person answers in the terminal. The answer goes back to the agent over the same
-    // connection, and the resource is resolved only once the bytes have gone.
-    client
-        .get_mut()
-        .write_all(b"{\"id\":21,\"result\":{\"outcome\":\"allow\"}}\n")
-        .await
-        .expect("the person answers");
-    let mut answered = String::new();
-    let agent = launched.stdout.take().expect("the forwarder writes output");
-    let mut agent = std::io::BufReader::new(agent);
-    std::io::BufRead::read_line(&mut agent, &mut answered).expect("the agent reads its answer");
-    assert!(
-        answered.contains("\"outcome\":\"allow\""),
-        "the answer reached the agent: {answered}"
-    );
-    let transition = settlement_of(&mut observations, resource.resource_id).await;
-    assert_eq!(transition.state, PendingState::Resolved);
-    assert_eq!(
-        broker
-            .pending(resource.resource_id)
-            .expect("recorded")
-            .state,
-        PendingState::Resolved
-    );
-
-    launched.kill();
-    let _ = std::fs::remove_dir_all(&directory);
-}
-
-/// KR-REQ-11.43 and KR-REQ-12.14: a bridge that is not this launch does not become a connection.
-///
-/// Three refusals, each one of the three things section 11 requires: the private exchange of the
-/// launch, the process the launch started, and a connection carrying anything a browser adds.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn kr_req_11_43_a_wrong_credential_process_or_browser_origin_is_refused() {
-    let running = kr_ipc::identity::current_process_start_identity().expect("a process identity");
-    let stranger = ProcessStartIdentity::new(
-        running.pid.get().saturating_add(100_000),
-        running.source,
-        running.start_value.get(),
-    );
-    for (what, expected, hello) in [
-        ("a credential that is not this launch's", running.clone(), {
-            let wrong: String = [7_u8; 32]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            let mut frame = kr_worker::broker::hello_frame(
-                &wrong,
-                &running,
-                None,
-                &std::collections::BTreeMap::new(),
-            );
-            frame.push(b'\n');
-            frame
-        }),
-        (
-            "a process that is not the one this host launched",
-            stranger,
-            hello_bytes(&running, &[]),
-        ),
-        (
-            "a connection carrying what a browser adds",
-            running.clone(),
-            hello_bytes(&running, &[("origin", "https://example.test")]),
-        ),
-    ] {
-        let directory = private_directory();
-        let (broker, _) = broker_expecting_this_process();
-        let gateway = kr_worker::broker::NativeGateway::bind(
-            Arc::clone(&broker),
-            &directory,
-            launch_for(Some(expected.clone())),
-        )
-        .expect("the endpoint binds");
-        let address = gateway.address().clone();
-        let connecting = tokio::spawn(async move {
-            let mut stream = common::connect_to(&address).await;
-            let _ = stream.write_all(&hello).await;
-            stream
-        });
-        let (client_here, _client_there) = socket_pair();
-        let (client_reads, client_writes) = tokio::io::split(client_here);
-        let refused = gateway
-            .accept(client_reads, client_writes)
-            .await
-            .expect_err(what);
-        assert_eq!(
-            refused.code(),
-            kr_protocol::error::ErrorCode::PermissionDenied,
-            "{what} is refused"
-        );
-        assert!(
-            broker.connection(GatewayConnectionId::new(1)).is_none(),
-            "{what} left no admitted connection behind it"
-        );
-        drop(connecting.await.expect("the connecting task finished"));
-        let _ = std::fs::remove_dir_all(&directory);
     }
 }
 
@@ -5166,13 +4780,13 @@ async fn kr_req_12_11_a_position_from_an_earlier_run_replays_the_stream_again() 
 
 /// KR-REQ-11.32 and section 9: a write that does not finish reports every frame behind it.
 ///
-/// The frames behind a failure are the ones a connection would lose quietly. This runs over the
-/// connection the host actually serves: the endpoint is bound by the host, the bridge is admitted
-/// through the authenticated accept, and the reading, the writing and the teardown are the ones
-/// that composition starts. The bridge then stops reading, so the terminal's own requests queue
-/// behind a write that cannot finish. The connection's own supervision ends it: the writers are
-/// given the teardown deadline and no longer, both readers finish, every identifier this host was
-/// holding is given back, and the terminal is told about each one exactly once.
+/// The frames behind a failure are the ones a connection would lose quietly. This runs over a
+/// connection the host serves: the broker admits it, and the reading, the writing and the teardown
+/// are the ones `serve` starts. The upstream then stops reading, so the terminal's own requests
+/// queue behind a write that cannot finish. The connection's own supervision ends it: the writers
+/// are given the teardown deadline and no longer, both readers finish, every identifier this host
+/// was holding is given back, the broker no longer holds the connection, and the terminal is told
+/// about each one exactly once.
 // Unix only: it fills a socket's buffer, which a named pipe does not have in the same measure.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5196,32 +4810,37 @@ async fn kr_req_11_32_a_failed_write_reports_every_frame_behind_it_and_the_write
     )
     .expect("the endpoint binds")
     .with_teardown_deadline(supervised);
-    let kr_worker::broker::ListenerAddress::PrivateSocket(path) = gateway.address().clone() else {
-        panic!("this platform prefers a private socket");
-    };
 
-    // A bridge that says who it is and then never reads another byte. Everything this host writes
-    // to it fills the socket and stays there.
-    let bridging = tokio::spawn(async move {
-        let mut stream = tokio::net::UnixStream::connect(&path)
-            .await
-            .expect("the bridge connects");
-        stream
-            .write_all(&hello_bytes(&running, &[]))
-            .await
-            .expect("the bridge says who it is");
-        stream
-    });
+    // The broker admits the connection as it admits a terminal's, and it holds it while it is
+    // served.
+    let connection = broker
+        .open_native_connection(instance(), &CREDENTIAL, &running, &package(), "1")
+        .expect("the connection is admitted");
+    assert!(
+        broker.connection(connection).is_some(),
+        "the broker holds the connection while it is served"
+    );
+
+    // An upstream that never reads another byte. Everything this host writes to it fills the
+    // socket and stays there.
+    let (upstream_here, bridge) = tokio::net::UnixStream::pair().expect("a socket pair");
+    let (upstream_reads, upstream_writes) = tokio::io::split(upstream_here);
 
     // The terminal's two directions, so its end of the connection can reach end of file while what
     // this host tells it is still readable.
     let (client_in_here, client_in_there) = tokio::io::duplex(1 << 20);
     let (client_out_here, mut client_out_there) = tokio::io::duplex(1 << 20);
     let mut attached = gateway
-        .accept(client_in_here, client_out_here)
-        .await
-        .expect("the bridge is admitted");
-    let bridge = bridging.await.expect("the bridge task finished");
+        .serve(
+            connection,
+            Framing::new(NativeFraming::JsonLines),
+            upstream_reads,
+            upstream_writes,
+            client_in_here,
+            client_out_here,
+            Vec::new(),
+        )
+        .expect("the connection is served");
     let owner = Arc::clone(&attached.owner);
 
     // Measured from before the first write can start, so the elapsed time below covers every
@@ -5283,6 +4902,10 @@ async fn kr_req_11_32_a_failed_write_reports_every_frame_behind_it_and_the_write
         owner.queued_to_upstream(),
         0,
         "and every byte the abandoned write reserved is refunded"
+    );
+    assert!(
+        broker.connection(connection).is_none(),
+        "the broker no longer holds the connection"
     );
 
     // The terminal is told about each of its own requests, once, under the identifier it used.
