@@ -164,8 +164,9 @@ pub const HARNESS_VALUES: [(&str, &str, &str, &str); 6] = [
 /// the gateway (`gateway-3` is the thread case, which only Codex's entry fills). `account.draft` is
 /// read by every case that starts the agent with the person's login: parts 1, 2a, 3, 4, 6b, 7 and
 /// 7f, and the gateway cases `gateway-1` to `gateway-5`. The probe-only run of 6b starts no agent
-/// and does not read it. `account.turn_line` is also read by every real case of an entry with an
-/// account.
+/// and does not read it. `account.turn_line` is read by every real case with a login, whose turns
+/// are counted by it. A real case with no login, of an entry with no `turn_line`, counts the files
+/// of the agent's record folder instead (`held::audit_end`).
 const NEEDS: [(&str, &[&str]); 14] = [
     ("1", &["account.image_line", "account.draft"]),
     ("2a", &["account.draft"]),

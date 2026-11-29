@@ -10,6 +10,10 @@ pub fn committed() -> serde_json::Value {
 /// The entry of `package` in the committed list, projected so that the driver gets every member it
 /// reads: `missing` is `{}` where the list has none (the entries of kimi-cli and opencode-attach
 /// have no such member), `actions` is not given, and `newer` is kept whatever `$installed` says.
+///
+/// # Panics
+///
+/// Panics where the committed list has no entry for `package`, or where its entry is not a build.
 pub fn build_of(package: &str) -> Build {
     let list = committed();
     let entry = list["builds"]

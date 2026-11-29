@@ -608,14 +608,15 @@ fn an_opencode_program_is_found_as_a_native_terminal_bound_to_neither_of_its_two
 /// profile alone, that profile covers the build's version and the other, whose records name
 /// nothing of the build, does not, so the rank of packages of one publisher chooses the first. The
 /// program is still the person's own agent and runs as typed: it is found running as a native
-/// terminal instance bound to `kalareach/opencode`, whose profile names the version its records
-/// name, with the observation the ceiling gives that profile and no right to act, and no binding
-/// names `kalareach/opencode-attach`. The case above shows the two states in which the packages
-/// still tie: a build that no record names and a build that both packages' records name. A build
-/// that only `opencode-attach`'s records name, or that only `opencode`'s records name at a version
-/// outside its pin, selects `kalareach/opencode-attach`: in the first state its own records alone
-/// cover the build, and in the second a package that declares nothing of a build ranks above one
-/// whose range excludes its version. No ordinary generation makes either state.
+/// terminal instance bound to `kalareach/opencode`, with the observation the ceiling gives that
+/// profile and no right to act. The profile it is observed running names the version its records
+/// name, and no binding names `kalareach/opencode-attach`. The case above shows the two states in
+/// which the packages still tie: a build that no record names and a build that both packages'
+/// records name. A build that only `opencode-attach`'s records name, or that only `opencode`'s
+/// records name at a version outside its pin, selects `kalareach/opencode-attach`: in the first
+/// state its own records alone cover the build, and in the second a package that declares nothing
+/// of a build ranks above one whose range excludes its version. No ordinary generation makes
+/// either state.
 #[test]
 fn an_opencode_build_that_only_the_opencode_profile_names_is_bound_to_it_alone() {
     let mut setup = Setup::new();
