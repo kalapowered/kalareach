@@ -61,7 +61,7 @@ use std::future::Future;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use kr_client::error::ClientError;
 use kr_client::services::ServiceFuture;
@@ -611,6 +611,10 @@ const BALANCE_BEFORE_VARIABLE: &str = "KR_LIVE_VOICE_BALANCE_BEFORE";
 /// from a file that does not exist when the run starts, and that the case then waits for.
 const BALANCE_AFTER_FILE_VARIABLE: &str = "KR_LIVE_VOICE_BALANCE_AFTER_FILE";
 
+/// What a person is told when a call may still be open, and metered, at the service.
+const CALL_MAY_BE_OPEN: &str =
+    "the call may still be open and metered: check the account before anything else";
+
 /// How long the case waits for the file that holds the balance after the call.
 const BALANCE_WAIT: Duration = Duration::from_secs(300);
 
@@ -677,6 +681,12 @@ enum Control {
     /// The file the balance after the call is written to exists already, so what it holds could be
     /// from another call.
     BalanceAfterFileExists,
+    /// The folder the balance after the call is written to is not there, or is not a folder: the
+    /// wait for the file could not end in a number.
+    BalanceAfterFolderMissing,
+    /// The file the balance after the call is written to cannot be looked at for a reason other
+    /// than that it is not there, so its absence is not known.
+    BalanceAfterFileUnchecked,
     /// The terms were read from the environment, and this case creates no call from them until a
     /// phone makes it.
     CreationNeedsAPhone,
@@ -719,6 +729,9 @@ enum Assertion {
     CloseNotConfirmed,
     /// The balance after the call was not given, or is not a number.
     NoBalanceAfter,
+    /// The file that holds the balance after the call was written before the call was stopped, so
+    /// it is not the balance after this call.
+    BalanceAfterBeforeTheStop,
     /// The settled balance is not what the call must leave.
     Settled(Settled),
 }
@@ -742,8 +755,10 @@ enum Failure {
     /// accepted, and answered with the rate as it is now. The request created no new call; an
     /// answer that names an existing call describes that call, whose own hold stands.
     RateMoved { rate: VoiceRate },
-    /// The start answered something other than a running call, or the call could not be stopped.
+    /// The start answered something other than a running call.
     Start(String),
+    /// The call was started and the host's stop of it ended in an error.
+    StopFailed(String),
     /// The call ran and did not show what it must.
     Call(Assertion),
 }
@@ -775,6 +790,14 @@ impl std::fmt::Display for Failure {
                  would run under is no longer the one this run accepted, and is now {rate:?}"
             ),
             Self::Start(why) => write!(formatter, "the call did not run: {why}"),
+            Self::StopFailed(why) => write!(
+                formatter,
+                "the call did not stop, and {CALL_MAY_BE_OPEN}: {why}"
+            ),
+            Self::Call(Assertion::CloseNotConfirmed) => write!(
+                formatter,
+                "the service gave no answer to the close, and {CALL_MAY_BE_OPEN}"
+            ),
             Self::Call(assertion) => write!(formatter, "the call did not show: {assertion:?}"),
         }
     }
@@ -896,8 +919,17 @@ impl LiveTerms {
     /// must not exist, since a result already in it is not one of this call.
     fn from_lookup(lookup: Lookup<'_>) -> Result<Self, Control> {
         let balance_after_file = PathBuf::from(given(lookup, BALANCE_AFTER_FILE_VARIABLE)?);
-        if std::fs::symlink_metadata(&balance_after_file).is_ok() {
-            return Err(Control::BalanceAfterFileExists);
+        let folder = balance_after_file
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if !std::fs::metadata(folder).is_ok_and(|folder| folder.is_dir()) {
+            return Err(Control::BalanceAfterFolderMissing);
+        }
+        match std::fs::symlink_metadata(&balance_after_file) {
+            Ok(_) => return Err(Control::BalanceAfterFileExists),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Control::BalanceAfterFileUnchecked),
         }
         Ok(Self {
             seconds: given_number(lookup, SECONDS_VARIABLE)?,
@@ -1216,6 +1248,8 @@ struct Evidence {
     ceiling: u64,
     /// What the service answered the host's close with.
     closure: VoiceClosure,
+    /// When the host's stop returned: a balance written before it is not this call's.
+    stopped_at: SystemTime,
 }
 
 impl std::fmt::Debug for Evidence {
@@ -1361,9 +1395,10 @@ async fn make_the_call(
         },
     )
     .await
-    .map_err(|error| Failure::Start(format!("the call did not stop: {error:?}")))?
+    .map_err(|error| Failure::StopFailed(format!("{error:?}")))?
     .to_typed::<VoiceStopResult>()
-    .map_err(|error| Failure::Start(format!("an unreadable stop result: {error:?}")))?;
+    .map_err(|error| Failure::StopFailed(format!("an unreadable stop result: {error:?}")))?;
+    let stopped_at = SystemTime::now();
     // A close the service refused or did not answer leaves the call possibly open and metering,
     // which is the finding, and a balance read after it would show nothing of the call's charge.
     if !stopped.broker_notified {
@@ -1387,6 +1422,7 @@ async fn make_the_call(
         quote.clone(),
         *requested_seconds,
         closure,
+        stopped_at,
     ))
 }
 
@@ -1410,12 +1446,19 @@ fn start_failure(error: &ClientError) -> Failure {
 struct Held(u64);
 
 impl Held {
-    fn with(self, quote: Quote, requested_seconds: u32, closure: VoiceClosure) -> Evidence {
+    fn with(
+        self,
+        quote: Quote,
+        requested_seconds: u32,
+        closure: VoiceClosure,
+        stopped_at: SystemTime,
+    ) -> Evidence {
         Evidence {
             quote,
             requested_seconds,
             ceiling: self.0,
             closure,
+            stopped_at,
         }
     }
 }
@@ -1490,8 +1533,8 @@ fn assert_the_settlement(
 /// balance that `balance_after` reads once the call is over.
 async fn live_leg<After, Read>(terms: &LiveTerms, balance_after: After) -> Result<Evidence, Failure>
 where
-    After: FnOnce() -> Read,
-    Read: Future<Output = Option<u64>>,
+    After: FnOnce(SystemTime) -> Read,
+    Read: Future<Output = Result<u64, Assertion>>,
 {
     terms.local_controls().map_err(Failure::Control)?;
     let owner = DeviceKeys::generate().expect("owner keys");
@@ -1502,9 +1545,9 @@ where
     let call = make_the_call(&host, &owner, &clocks, terms).await;
     host.stop().await;
     let evidence = call?;
-    let after = balance_after()
+    let after = balance_after(evidence.stopped_at)
         .await
-        .ok_or(Failure::Call(Assertion::NoBalanceAfter))?;
+        .map_err(Failure::Call)?;
     assert_the_settlement(terms, &evidence, after)
         .map_err(|settled| Failure::Call(Assertion::Settled(settled)))?;
     Ok(evidence)
@@ -1514,16 +1557,29 @@ where
 /// terms name. The file did not exist when the terms were read, so a number in it was written for
 /// this call. The wait starts after the call is over and the host is down, and the file is named
 /// first, since the run's output shows it only with `--nocapture`.
-async fn balance_read_after_the_call(file: PathBuf) -> Option<u64> {
+async fn balance_read_after_the_call(
+    file: PathBuf,
+    stopped_at: SystemTime,
+) -> Result<u64, Assertion> {
     eprintln!(
         "waiting up to {} s for the balance after the call in {}",
         BALANCE_WAIT.as_secs(),
         file.display()
     );
     if !appears(&file, BALANCE_WAIT).await {
-        return None;
+        return Err(Assertion::NoBalanceAfter);
     }
-    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    // A file written before the call was stopped cannot hold the balance after it.
+    let written = std::fs::metadata(&file)
+        .and_then(|file| file.modified())
+        .map_err(|_| Assertion::NoBalanceAfter)?;
+    if written < stopped_at {
+        return Err(Assertion::BalanceAfterBeforeTheStop);
+    }
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .ok_or(Assertion::NoBalanceAfter)
 }
 
 /// KR-REQ-23.51 and 15.01: a call made through the host under a real account is held, metered and
@@ -1590,9 +1646,11 @@ async fn a_phone_runs_a_live_call_through_the_managed_voice_service() {
         .map_err(Failure::Control)
         .unwrap_or_else(|failure| panic!("{failure}"));
     let after = terms.balance_after_file.clone();
-    let evidence = live_leg(&terms, || balance_read_after_the_call(after))
-        .await
-        .unwrap_or_else(|failure| panic!("{failure}"));
+    let evidence = live_leg(&terms, |stopped| {
+        balance_read_after_the_call(after, stopped)
+    })
+    .await
+    .unwrap_or_else(|failure| panic!("{failure}"));
     eprintln!(
         "live call at {}: {} s asked for, hold {} units, closure {} s metered, {}",
         terms.origin,
@@ -1686,8 +1744,8 @@ mod tests {
     /// A leg whose balance after the call is the stand-in's ledger, or the balance before where
     /// the stand-in keeps none and so settles nothing.
     async fn leg(terms: &LiveTerms, stand_in: &StandIn) -> Result<Evidence, Failure> {
-        live_leg(terms, || async {
-            Some(stand_in.balance().unwrap_or(terms.balance_before))
+        live_leg(terms, |_| async {
+            Ok(stand_in.balance().unwrap_or(terms.balance_before))
         })
         .await
     }
@@ -2799,7 +2857,7 @@ mod tests {
         let stand_in = StandIn::start().await;
         let terms = terms_for(&stand_in);
 
-        let failure = live_leg(&terms, || async { Some(985) })
+        let failure = live_leg(&terms, |_| async { Ok(985) })
             .await
             .expect_err("metering that is not final");
 
@@ -2839,7 +2897,7 @@ mod tests {
         stand_in.keep_a_ledger(1_000, 20);
         let terms = terms_for(&stand_in);
 
-        let rose = live_leg(&terms, || async { Some(1_001) })
+        let rose = live_leg(&terms, |_| async { Ok(1_001) })
             .await
             .expect_err("a rise");
         assert_eq!(
@@ -2853,7 +2911,7 @@ mod tests {
         let stand_in = StandIn::start().await;
         stand_in.keep_a_ledger(1_000, 20);
         let terms = terms_for(&stand_in);
-        let too_much = live_leg(&terms, || async { Some(939) })
+        let too_much = live_leg(&terms, |_| async { Ok(939) })
             .await
             .expect_err("more than the hold");
         assert_eq!(
@@ -3340,6 +3398,127 @@ mod tests {
             "{blocked:?}"
         );
         assert_eq!(service.starts(), 0, "the service was not asked to start");
+    }
+
+    /// Red 29: the folder of the file for the balance after the call must be there, and the file
+    /// must be a thing that can be looked at: a missing folder is refused at once, with its own
+    /// control, and not after the whole wait; so is a path below a file, and a file in a folder that
+    /// cannot be searched, whose absence is not known.
+    #[test]
+    fn the_folder_of_the_balance_after_file_must_be_there_and_searchable() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let mut variables = environment(directory.path(), "http://127.0.0.1:8787");
+
+        variables.insert(
+            BALANCE_AFTER_FILE_VARIABLE,
+            directory
+                .path()
+                .join("missing")
+                .join("after")
+                .display()
+                .to_string(),
+        );
+        assert_eq!(
+            terms_from(&variables).expect_err("no folder"),
+            Control::BalanceAfterFolderMissing
+        );
+
+        let plain = directory.path().join("plain");
+        write_private(&plain, "980");
+        variables.insert(
+            BALANCE_AFTER_FILE_VARIABLE,
+            plain.join("after").display().to_string(),
+        );
+        assert_eq!(
+            terms_from(&variables).expect_err("a file is no folder"),
+            Control::BalanceAfterFolderMissing
+        );
+
+        let locked = directory.path().join("locked");
+        std::fs::create_dir(&locked).expect("a folder");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("a folder nobody may search");
+        // A user who can search it anyway (the owner of the machine's files) shows nothing here.
+        let searchable = std::fs::read_dir(&locked).is_ok();
+        variables.insert(
+            BALANCE_AFTER_FILE_VARIABLE,
+            locked.join("after").display().to_string(),
+        );
+        let unchecked = terms_from(&variables);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+            .expect("the folder is put back");
+        if !searchable {
+            assert_eq!(
+                unchecked.expect_err("absence is not known"),
+                Control::BalanceAfterFileUnchecked
+            );
+        }
+
+        variables.insert(
+            BALANCE_AFTER_FILE_VARIABLE,
+            directory.path().join("after").display().to_string(),
+        );
+        terms_from(&variables).expect("a folder that is there takes the file");
+    }
+
+    /// Red 30: a balance written before the call was stopped is not the balance after it, and a
+    /// balance written after the stop is read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_balance_written_before_the_stop_is_not_the_balance_after_the_call() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = directory.path().join("after");
+        write_private(&file, "980");
+
+        let before = SystemTime::now() + Duration::from_secs(60);
+        assert_eq!(
+            balance_read_after_the_call(file.clone(), before).await,
+            Err(Assertion::BalanceAfterBeforeTheStop)
+        );
+        let after = SystemTime::now() - Duration::from_secs(60);
+        assert_eq!(balance_read_after_the_call(file, after).await, Ok(980));
+    }
+
+    /// Red 31: every failure after which the call may still be open and metered says to check the
+    /// account, the stop that ended in an error and the close that was not confirmed as well as an
+    /// outcome that is not known.
+    #[test]
+    fn a_call_that_may_still_be_open_says_to_check_the_account() {
+        for failure in [
+            Failure::Unknown("lost".to_owned()),
+            Failure::StopFailed("refused".to_owned()),
+            Failure::Call(Assertion::CloseNotConfirmed),
+        ] {
+            assert!(
+                failure
+                    .to_string()
+                    .contains("check the account before anything else"),
+                "{failure}"
+            );
+        }
+    }
+
+    /// Red 32: the stand-in refuses a creation that names no rate version, or an empty one, as the
+    /// service does, as an invalid request and not as a changed rate, and holds nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_ins_creation_without_a_rate_version_is_invalid_and_holds_nothing() {
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+
+        for body in [
+            serde_json::json!({"offerSdp": "v=0\r\n", "durationSeconds": 60}),
+            serde_json::json!({
+                "offerSdp": "v=0\r\n",
+                "durationSeconds": 60,
+                "expectedRateVersion": ""
+            }),
+        ] {
+            let answer = post(stand_in.origin(), "/api/voice/sessions", &body.to_string()).await;
+
+            assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+            assert!(answer.contains("INVALID_REQUEST"), "{answer}");
+            assert!(!answer.contains("rate_changed"), "{answer}");
+            assert_eq!(stand_in.held(), None, "a refused creation holds nothing");
+        }
     }
 
     /// Red 24: an origin that is not on this machine fails the leg at the named local control, before
