@@ -10949,18 +10949,22 @@ async fn a_paired_device_cannot_resume_a_paused_apply_workflow_and_the_owner_can
             .await
             .expect("a device installs under its own grant");
     }
-    call(&session, environment_id, Method::WorkflowEnable, &apply)
-        .await
-        .expect("(i) a device enables an apply revision that was never paused");
+    let first = call(&session, environment_id, Method::WorkflowEnable, &apply).await;
+    assert!(
+        first.is_ok(),
+        "(i) a device enables an apply revision that was never paused: {first:?}"
+    );
     call(&session, environment_id, Method::WorkflowEnable, &plain)
         .await
         .expect("a device enables a revision with no apply node");
     call(&session, environment_id, Method::WorkflowPause, &plain)
         .await
         .expect("a device pauses it");
-    call(&session, environment_id, Method::WorkflowEnable, &plain)
-        .await
-        .expect("(iii) a device resumes a paused revision that has no apply node");
+    let resumed = call(&session, environment_id, Method::WorkflowEnable, &plain).await;
+    assert!(
+        resumed.is_ok(),
+        "(iii) a device resumes a paused revision that has no apply node: {resumed:?}"
+    );
     assert!(!is_paused(&session, &plain).await);
 
     // The apply revision is paused; the device cannot resume it.
