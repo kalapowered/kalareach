@@ -2730,9 +2730,15 @@ fn the_status_of_a_step_is_the_status_of_its_program() {
 /// was collected before it could be held and that its group was not signalled. Three passes give the
 /// open as a stand-in that collects the program and then answers with the error. The fourth asks the
 /// kernel for the open after the collection, while a descendant keeps the group alive, and prints
-/// what the kernel answered. The program leaves a descendant that writes a file two seconds on, which
-/// a signal to the group would end. This case ends processes, so it runs only in a PID namespace
-/// other than the machine's first and elsewhere passes after a line that says it did not run.
+/// what the kernel answered. The program leaves a descendant that waits for a release file, for at
+/// most about 100 seconds, and then writes a file, which a signal to the group would end. The
+/// descendant is forked before the program exits and the case releases it only once the runner has
+/// returned, so the group is alive at the open whatever the runner's pace, and the late file shows
+/// that nothing signalled it. The fourth pass opens after a collection on purpose: the live
+/// descendant keeps the number, so the open cannot name another process. That is why this case may
+/// run beside other cases and the one that signals after a collection may not. This case ends
+/// processes, so it runs only in a PID namespace other than the machine's first and elsewhere
+/// passes after a line that says it did not run.
 #[test]
 fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
     const CASE: &str = "a_program_collected_before_it_could_be_held_is_not_ended_by_its_number";
@@ -2749,14 +2755,15 @@ fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
     ] {
         let directory = tempfile::tempdir().expect("a directory");
         let late = directory.path().join("late");
+        let release = directory.path().join("release");
         let mut command = Command::new("bash");
         command
             .args([
                 "-c",
-                r#"( sleep 2; echo late > "$1" ) >/dev/null 2>&1 & exit 0"#,
+                r#"( n=0; while [ ! -e "$2" ] && [ "$n" -lt 1000 ]; do sleep 0.1; n=$((n + 1)); done; echo late > "$1" ) >/dev/null 2>&1 & exit 0"#,
                 "bash",
             ])
-            .arg(&late);
+            .args([&late, &release]);
         let outcome = run_apart(
             command,
             "the unheld step",
@@ -2786,6 +2793,8 @@ fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
         let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
             panic!("the bounded runner did not return");
         };
+        // The runner has returned: the descendant, held until now, may write its file.
+        std::fs::write(&release, b"").expect("the release file");
         assert!(
             run.is_err(),
             "a step whose program was collected before it was held was reported as ended: {label}"
