@@ -9072,9 +9072,10 @@ async fn before_this_run_has_compared_its_feed_the_route_that_keeps_an_owner_is_
         check.detail().contains(&kept.to_string())
             && check.detail().contains("route to its services is closed")
             && check.detail().contains(
-                "the steps that keep one are given once a scan of this run has read the \
-                 authority feed through"
+                "the steps that keep one are given once this host has started again with its \
+                 route open, a scan of that run has read the authority feed through"
             )
+            && !check.detail().contains("a scan of this run has read")
             && !check.detail().contains("the remedy gives the steps"),
         "the doctor says the closed route and promises no steps now: {}",
         check.detail()
@@ -9087,8 +9088,16 @@ async fn before_this_run_has_compared_its_feed_the_route_that_keeps_an_owner_is_
     );
     assert!(
         !remedy.contains("pair a new owner device")
-            && !remedy.contains("catches up with its authority feed by itself"),
+            && !remedy.contains("catches up with its authority feed by itself")
+            && !remedy.contains("asks its feed again by itself"),
         "no pairing route and no catch-up by itself: {remedy}"
+    );
+    assert!(
+        remedy.contains(
+            "no scan reads its feed in this run: it asks its feed only after it starts again \
+             with the route open"
+        ),
+        "the note says when a closed route's feed is asked: {remedy}"
     );
 
     let rig = rig
@@ -9121,9 +9130,11 @@ async fn before_this_run_has_compared_its_feed_the_route_that_keeps_an_owner_is_
     assert!(
         check.detail().contains(&kept.to_string())
             && check.detail().contains(
-                "the steps that keep one are given once a scan of this run has read the \
-                 authority feed through"
+                "the steps that keep one are given once this host has started again over a \
+                 configuration document it can use, a scan of that run has read the authority \
+                 feed through"
             )
+            && !check.detail().contains("a scan of this run has read")
             && !check.detail().contains("the remedy gives the steps"),
         "the doctor promises no steps now: {}",
         check.detail()
@@ -9136,8 +9147,16 @@ async fn before_this_run_has_compared_its_feed_the_route_that_keeps_an_owner_is_
     );
     assert!(
         !remedy.contains("pair a new owner device")
-            && !remedy.contains("catches up with its authority feed by itself"),
+            && !remedy.contains("catches up with its authority feed by itself")
+            && !remedy.contains("asks its feed again by itself"),
         "no pairing route and no catch-up by itself: {remedy}"
+    );
+    assert!(
+        remedy.contains(
+            "no scan reads one in this run: it asks its feed only after it starts again over \
+             a configuration document it can use"
+        ),
+        "the note says when an unknown feed is asked: {remedy}"
     );
 
     // An open start with the feed reachable reads it through, and the route comes back.
