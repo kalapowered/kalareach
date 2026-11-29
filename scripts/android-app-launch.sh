@@ -452,10 +452,13 @@ quiet_note=""
 quiet_newest_kill="-"
 quiet_covered="-"
 quiet_looks=0
+quiet_full_look=0
+quiet_last_note=""
 quiet_shown=0
 # One look at the device, which says what it found when it is not quiet, on the first look and on
 # every tenth after it. A call of adb that failed or was cut by its bound is not a look: its output
-# is dropped whole, and it neither becomes the note nor moves what the looks have covered. The
+# is dropped whole, and it neither becomes the note nor moves what the looks have covered; the note
+# of the last look read whole then says how many calls failed after it. The
 # commands of the look are joined by `&&`, so that one that fails ends the call with its status: the
 # read of the oldest line cannot hide a read of the whole log that failed.
 device_is_quiet() {
@@ -465,7 +468,9 @@ device_is_quiet() {
         answer="$(printf '%s\n' "$raw" | tr -d '\r' | python3 -I -c "$quiet_program" "$quiet_span" "$quiet_floor_mib" "$quiet_newest_kill" "$quiet_covered")"
         status=$?
         { IFS= read -r note; IFS= read -r newest; IFS= read -r covered; IFS= read -r shown; } <<< "$answer"
-        quiet_note="${note:-the device gave no answer}"
+        quiet_full_look=$quiet_looks
+        quiet_last_note="${note:-the device gave no answer}"
+        quiet_note="$quiet_last_note"
         [ -z "$newest" ] || quiet_newest_kill="$newest"
         [ -z "$covered" ] || quiet_covered="$covered"
         # The first line of the log, as the device prints it, shows the format that the program reads.
@@ -475,7 +480,11 @@ device_is_quiet() {
         fi
     else
         status=1
-        [ -n "$quiet_note" ] || quiet_note="the device gave no answer"
+        if [ -n "$quiet_last_note" ]; then
+            quiet_note="$quiet_last_note; calls to the device that failed since then: $((quiet_looks - quiet_full_look))"
+        else
+            quiet_note="the device gave no answer"
+        fi
     fi
     [ "$status" -ne 0 ] || return 0
     [ $(((quiet_looks - 1) % 10)) -ne 0 ] || say "waiting for the device to be quiet: $quiet_note"
