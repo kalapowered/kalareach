@@ -60,7 +60,8 @@ pub const PROCESS_MASK: u32 =
     SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | READ_CONTROL;
 /// What a thread's list gives them. The query right of a thread is `0x0800`, where the same right
 /// of a process is `0x1000`, which as a thread right would let a thread be resumed.
-pub const THREAD_MASK: u32 = SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION | READ_CONTROL;
+pub const THREAD_MASK: u32 =
+    SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION | READ_CONTROL | 0x0008;
 /// What the token object's list gives the account and the system.
 pub const TOKEN_MASK: u32 = TOKEN_QUERY | READ_CONTROL;
 
