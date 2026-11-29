@@ -154,10 +154,9 @@ echo
 #
 # Only the end of the survivor check removes the run root, and only when no process of this run is
 # left and the records are kept. A run that a signal ends, and one that stops before that check (a
-# build that fails), leaves the run root in the temporary folder. Its name is the reader's name
-# for an evidence directory, but the records of the measurements that ended are in the caller's
-# directory, and the exit trap appends there the record files that it finds in the run root's own
-# evidence folder (KILL leaves the cut measurement's records in it).
+# build that fails), leaves the run root in the temporary folder. The records of the measurements
+# that ended are in the caller's directory, and the exit trap appends there the record files that
+# it finds in the run root's own evidence folder (KILL leaves the cut measurement's records in it).
 #
 # The run root is a directory that the reader makes for this run, in the temporary folder as the
 # reader reads and checks it. The reader runs in a subshell with the variable not set, so that it
@@ -173,6 +172,16 @@ echo
 # the run too, before this script removes or makes anything, with one line of its own that names
 # the temporary folder quoted, so that the line feed shows. The reader's lines of this second read
 # are not printed then: the one about the evidence directory would be false, as the run stops.
+#
+# The reader names its directory `kr-test-artifacts.` and six characters, 24 bytes, and the suites
+# make their hosts below the run root. A Unix socket path is limited to 103 bytes on macOS, where the
+# temporary folder is 57 bytes once the reader has resolved it (`/private/var/folders/...`) and the
+# longest endpoint the suites use is 32 bytes below the run root (`/kr-<8 characters>/r/<8
+# characters>/w20.sock`): a run root of 24 bytes leaves no room for the first session's endpoint,
+# and one of 11 leaves three bytes to spare for the twentieth's. So the run root is renamed, in
+# the folder the reader made it in, to `kr-p.` and the six characters that the reader chose, which
+# keeps it unique to this run and in the folder the reader checked. A name that is taken, or a
+# directory that the reader named differently, leaves it as the reader made it.
 # Nothing is written outside the run root and the caller's directory.
 # shellcheck source=scripts/lib/artifacts-dir.sh
 . "$root/scripts/lib/artifacts-dir.sh"
@@ -189,6 +198,14 @@ case "${made#*$'\n'}" in
     ;;
 esac
 run_root="${made##*$'\n'}"
+case "${run_root##*/}" in
+  kr-test-artifacts.*)
+    shorter="${run_root%/*}/kr-p.${run_root##*.}"
+    if [ ! -e "$shorter" ] && mv "$run_root" "$shorter"; then
+      run_root="$shorter"
+    fi
+    ;;
+esac
 export TMPDIR="$run_root"
 run_evidence="$run_root/evidence"
 export KR_TEST_ARTIFACTS_DIR="$run_evidence"

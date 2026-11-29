@@ -1,9 +1,9 @@
 //! Where `scripts/performance.sh` leaves the records of its measurements.
 //!
 //! The script gives its suites a temporary folder of its own, the run root, which the shell reader
-//! makes for it, and the suites read the evidence directory through their own reader, which accepts
-//! a folder inside that temporary folder and inside `/tmp`. A directory that the caller named under
-//! the caller's own temporary folder is
+//! makes for it and the script renames to a shorter name, and the suites read the evidence
+//! directory through their own reader, which accepts a folder inside that temporary folder and
+//! inside `/tmp`. A directory that the caller named under the caller's own temporary folder is
 //! outside both, so the suites record under the run root and the script appends what they recorded
 //! to the caller's directory before the run root goes. Where no directory is named, the script
 //! makes one under the caller's temporary folder and says where it is.
@@ -42,6 +42,10 @@ use std::time::Duration;
 
 /// The variable that makes the stand-in measurement record its section.
 const CHILD: &str = "KR_STAND_IN_CHILD";
+
+/// The variable that names a file in which the stand-in measurement writes the temporary folder it
+/// was given.
+const SEEN: &str = "KR_STAND_IN_SEEN";
 
 /// The stand-in for `cargo`: every build and every suite succeeds at once, and each measurement
 /// runs this test program, which records a section. Where `KR_STAND_IN_HOLD` names a folder, the
@@ -91,6 +95,16 @@ fn the_stand_in_measurement() {
             "a stand-in measurement",
             &["a figure".to_owned()],
         );
+        // Where a check asks, the temporary folder that this measurement was given.
+        if let Some(seen) = std::env::var_os(SEEN) {
+            std::fs::write(
+                seen,
+                std::env::var_os("TMPDIR")
+                    .unwrap_or_default()
+                    .as_encoded_bytes(),
+            )
+            .expect("the check's file");
+        }
     }
 }
 
@@ -401,6 +415,40 @@ fn the_run_root_is_made_without_the_readers_line_about_the_evidence_directory() 
         sections(&Path::new(places[0]).join("performance.md")),
         4,
         "the place that the script says is the place of the records: {words}"
+    );
+}
+
+/// The suites are given a run root whose name is short. A Unix socket path is limited to 103 bytes on
+/// macOS, where the temporary folder is 57 bytes once it is resolved (`/private/var/folders/...`)
+/// and a host that a suite makes below the run root adds 32 for the longest endpoint the suites use
+/// (`/kr-<8 characters>/r/<8 characters>/w20.sock`): the reader's own name for a directory, 24
+/// bytes, left no room for the endpoint of a twentieth session, and not for the first one's. A name
+/// of 14 bytes is the longest that fits the twentieth's, and this holds it to 12.
+#[test]
+fn the_suites_are_given_a_run_root_with_a_short_name_below_the_callers_temporary_folder() {
+    let temporary = tempfile::tempdir().expect("a temporary folder");
+    let seen = temporary.path().join("seen");
+    let output = script(temporary.path(), None)
+        .env(SEEN, &seen)
+        .output()
+        .expect("the script runs");
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let given = PathBuf::from(std::fs::read_to_string(&seen).expect("the measurement says it"));
+    let name = given.file_name().expect("a name").to_string_lossy();
+    assert_eq!(
+        given.parent(),
+        Some(temporary.path().canonicalize().expect("resolves").as_path()),
+        "the suites' temporary folder {given:?} is not directly below the caller's"
+    );
+    assert!(
+        name.starts_with("kr-") && name.len() <= 12,
+        "the suites' temporary folder {given:?} has a name of {} bytes, which is more than 12",
+        name.len()
     );
 }
 
