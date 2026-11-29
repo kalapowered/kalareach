@@ -4587,29 +4587,6 @@ mod tests {
         let connection = Connection::open(directory.path().join(WORKFLOW_DB_NAME)).expect("opens");
         assert_eq!(tables(&connection), before);
     }
-}
-
-/// A journal whose previous holder is still letting go of its index opens at once, and holds what
-/// that holder committed. A journal is written in the rollback mode, so it has an index only when
-/// an earlier build left it in write-ahead mode, which is the one a store keeps until it is told
-/// otherwise; this stands one in that mode.
-#[cfg(all(test, windows))]
-mod a_previous_holder_that_is_letting_go {
-    use super::*;
-
-    #[test]
-    fn the_open_succeeds_and_reads_what_the_previous_holder_committed() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let database = directory.path().join(WORKFLOW_DB_NAME);
-        kr_flush::release::assert_an_open_succeeds_while_a_holder_maps_the_index(&database, || {
-            let opened = WorkflowStore::open(directory.path()).map(drop);
-            // The mode an earlier build left it in. Asked for after every open, so that the next
-            // open meets an index.
-            let _ = Connection::open(&database)
-                .and_then(|connection| connection.pragma_update(None, "journal_mode", "WAL"));
-            opened
-        });
-    }
 
     /// KR-REQ-18.04: an install that raises the journal and holds the revisions already in it does
     /// both in the install's own transaction. When the hold fails, the new revision is not stored,
@@ -4667,5 +4644,28 @@ mod a_previous_holder_that_is_letting_go {
             }],
             vec![],
         )
+    }
+}
+
+/// A journal whose previous holder is still letting go of its index opens at once, and holds what
+/// that holder committed. A journal is written in the rollback mode, so it has an index only when
+/// an earlier build left it in write-ahead mode, which is the one a store keeps until it is told
+/// otherwise; this stands one in that mode.
+#[cfg(all(test, windows))]
+mod a_previous_holder_that_is_letting_go {
+    use super::*;
+
+    #[test]
+    fn the_open_succeeds_and_reads_what_the_previous_holder_committed() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let database = directory.path().join(WORKFLOW_DB_NAME);
+        kr_flush::release::assert_an_open_succeeds_while_a_holder_maps_the_index(&database, || {
+            let opened = WorkflowStore::open(directory.path()).map(drop);
+            // The mode an earlier build left it in. Asked for after every open, so that the next
+            // open meets an index.
+            let _ = Connection::open(&database)
+                .and_then(|connection| connection.pragma_update(None, "journal_mode", "WAL"));
+            opened
+        });
     }
 }
