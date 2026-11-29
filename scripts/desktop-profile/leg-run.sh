@@ -5,9 +5,11 @@
 # from outside the session. Needs DP_DIR (this folder, derived), DP_RUN (an existing empty folder),
 # DP_BIN (the built programs), DP_NODE, DP_PW (the Playwright install), DP_PEEKABOO.
 #
-# Exit status: 0 when both browsers are complete; 3 the daemon did not start; 4 a STOP or no
-# session; 5 a browser is not complete. A failure keeps the FIRST status; a cleanup step that fails
-# changes the status only when the run had none.
+# Exit status: 0 when both browsers are complete; 1 the group guard refused or could not read at the
+# end, so the session was neither closed nor released; 3 the daemon did not start; 4 a STOP or no
+# session; 5 a browser is not complete; 6 a cleanup step failed or a read was unknown. A failure keeps
+# the FIRST status: the one main returned, else one that main noted (an unreadable table at the end of
+# the browsers' step), else one that a cleanup step set.
 set -u
 DP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export DP_DIR
@@ -38,10 +40,13 @@ session_state() {
 # The end of the run, on every exit. The session is closed by the command line, only when the product
 # has not begun its own closure and its shell's group holds nothing foreign; the shell is let go only
 # AFTER that close was answered (its exit would start the product's own closure first), and not at all
-# when the group read refuses or fails (the product would then stop the group and what is in it).
-# The daemon is ended, the table is listed, and the report is written last.
+# when the group read refuses or fails (the product would then stop the group and what is in it). A
+# held shell lasts as long as the job: only its own bound (900 s before `go`, 1800 s after the script)
+# would end it and start the product's closure, and the hosted job ends before that.
+# The daemon is ended, the table is listed, and the report is written last. A status that main
+# returned is the first failure and is kept; a status that main only noted is kept when it returned 0.
 cleanup() {
-    status=$?
+    main_status=$?; [ "$main_status" -eq 0 ] || status=$main_status  # guard:status-kept
     trap '' EXIT
     if [ -n "$RUN_STARTED" ]; then
         released=yes
@@ -70,7 +75,7 @@ cleanup() {
                 else
                     note "$rc"
                     released=no  # guard:hold-on-refusal
-                    echo "THE SHELL IS HELD, NOT RELEASED: it ends by its own bound, and the leg asks for nothing more of the session"
+                    echo "THE SHELL IS HELD, NOT RELEASED: it is left for the job's end, and the leg asks for nothing more of the session"
                 fi
             fi
         fi
@@ -245,7 +250,8 @@ quiet_now() {
     out=$(naming_processes "$RUN") && [ -z "$out" ]
 }
 
-# Reads the table until it is quiet, or $1 seconds have passed, and sets quiet_took. This is an
+# Reads the table until it is quiet, or $1 seconds have passed, and sets quiet_took and quiet_why
+# (quiet: a read showed nothing; bound: none did before the bound). This is an
 # observation window, not a promise about the product: after a close is accepted a worker waits for
 # the closure's confirmations (5 s), the shell's grace (5 s) and drain (2 s), its servers (10 s), the
 # closure notices (5 s) and its diagnostics (2 s), about 29 s together, and then for its output to be
@@ -253,12 +259,17 @@ quiet_now() {
 # proof of a leak. A table that cannot be read is not quiet. The leg only reads.
 wait_quiet() {
     local start=$SECONDS end=$((SECONDS + $1))
-    while [ "$SECONDS" -lt "$end" ] && ! quiet_now; do sleep 1; done  # guard:wait-for-workers
+    quiet_why=bound
+    while [ "$SECONDS" -lt "$end" ]; do
+        if quiet_now; then quiet_why=quiet; break; fi  # guard:wait-for-workers
+        sleep 1
+    done
     quiet_took=$((SECONDS - start))
 }
 
-# After the daemon has ended: the processes that still name the run folder, read and not ended, with
-# how long the poll waited and why it stopped. A final read that fails is unknown evidence.
+# After the daemon's end was asked for: the processes that still name the run folder, read and not
+# ended, with how long the poll waited and why it stopped (the reason of the poll, not of the final
+# read). A final read that fails is unknown evidence.
 list_run_processes() {
     local listed rc
     wait_quiet "${DP_QUIET_WAIT:-60}"
@@ -273,7 +284,11 @@ list_run_processes() {
         : >"$EVID/processes-naming-the-run.txt"
         echo "== processes that still name the run folder (read, not ended): none"
     else
-        echo "== waited $quiet_took s: the bound of ${DP_QUIET_WAIT:-60} s passed"
+        if [ "$quiet_why" = quiet ]; then
+            echo "== waited $quiet_took s: the poll stopped on a read that showed nothing, and the final read shows a process"
+        else
+            echo "== waited $quiet_took s: the bound of ${DP_QUIET_WAIT:-60} s passed"
+        fi
         printf '%s\n' "$listed" >"$EVID/processes-naming-the-run.txt"
         echo "== processes that still name the run folder (read, not ended):"
         cat "$EVID/processes-naming-the-run.txt"
@@ -320,10 +335,6 @@ browser_main_line() {
     printf '%s\n' "$table" | awk '!index($0, "--type=") && !index($0, "-contentproc") && !index($0, "crashpad") {print; exit}'
 }
 
-browser_main_pid() {
-    browser_main_line "$1" | awk '{print $1}'
-}
-
 # Reads and pictures for one browser, from outside the session. Writes its verdict to the evidence.
 capture() {
     local name=$1 pid line why="" verdict loaded=no
@@ -357,8 +368,15 @@ capture() {
     [ -z "$why" ]
 }
 
+# One list of the report: "not read" when its file was never written (an early stop), "none" when it
+# was written and is empty, else its lines.
+report_list() {
+    if [ ! -e "$1" ]; then echo "not read"; elif [ -s "$1" ]; then cat "$1"; else echo "none"; fi
+}
+
 # The row's evidence, written by the end of the run after the last listing: the verdicts, what remained
-# when the browsers' step ended, and what still named the run folder after the daemon's end.
+# when the browsers' step ended, and what named the run folder at the last listing (taken after the
+# cleanup's close and daemon steps, whether or not the daemon ended).
 report() {
     {
         echo "browsers half, row evidence"
@@ -366,11 +384,11 @@ report() {
         cat "$EVID/chromium-verdict.txt" "$EVID/firefox-verdict.txt" 2>/dev/null
         echo "camoufox: $(cat "$EVID/camoufox.txt" 2>/dev/null)"
         echo "processes that named the profile folders when the browsers' step ended:"
-        cat "$EVID/after-close-processes.txt" 2>/dev/null
+        report_list "$EVID/after-close-processes.txt"
         echo "members of the browsers' own process groups when the browsers' step ended:"
-        cat "$EVID/after-close-groups.txt" 2>/dev/null
-        echo "processes that still named the run folder after the daemon's end:"
-        cat "$EVID/processes-naming-the-run.txt" 2>/dev/null
+        report_list "$EVID/after-close-groups.txt"
+        echo "processes that named the run folder at the last listing:"
+        report_list "$EVID/processes-naming-the-run.txt"
         echo "not covered by this leg: the simulator half, the Parallels guest, the shipped launchd path"
     } | tee "$EVID/report.txt"
 }
