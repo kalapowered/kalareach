@@ -932,6 +932,39 @@ fn the_command_prefixes_are_refused_whatever_the_members_list_holds() {
     assert!(agent.frames().is_empty());
 }
 
+const OVERSIZED_UPDATE: &[u8] =
+    br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s"#;
+
+#[test]
+fn a_recognised_oversized_message_starts_the_count_of_lines_that_are_not_json_rpc_again() {
+    let forms: [(&str, Vec<u8>); 2] = [
+        ("an update", OVERSIZED_UPDATE.to_vec()),
+        ("an approval", approval_prefix("0")),
+    ];
+    for (form, prefix) in forms {
+        let mut agent = open(AcpDialect::Gemini);
+        for _ in 0..19 {
+            agent.core.receive(b"not json", agent.clock.now());
+        }
+        agent.oversized(&prefix);
+        for _ in 0..19 {
+            agent.core.receive(b"not json", agent.clock.now());
+        }
+        assert_eq!(
+            agent.ended(),
+            None,
+            "{form}: nineteen lines, {form} and nineteen lines are not twenty in a row"
+        );
+        agent.core.receive(b"not json", agent.clock.now());
+        assert!(
+            agent
+                .ended()
+                .is_some_and(|why| why.contains("not JSON-RPC")),
+            "{form}: the twentieth line after it ends the agent"
+        );
+    }
+}
+
 #[test]
 fn a_response_whose_error_is_not_an_object_with_a_code_and_a_message_changes_nothing() {
     let mut agent = open(AcpDialect::Qoder);

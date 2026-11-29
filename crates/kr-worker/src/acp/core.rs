@@ -276,7 +276,9 @@ impl Core {
         self.end("the agent's output ended");
     }
 
-    /// Takes a line of the agent's that is over the frame bound, from its kept prefix.
+    /// Takes a line of the agent's that is over the frame bound, from its kept prefix. An approval
+    /// request or an update that the prefix shows is a message, so it ends a run of lines that are
+    /// not JSON-RPC messages.
     pub fn oversized(&mut self, prefix: &[u8], now: ContinuousInstant) {
         if self.is_ended() {
             return;
@@ -284,12 +286,16 @@ impl Core {
         self.now = now;
         match read_oversized_prefix(prefix, self.largest_seen) {
             Oversize::Approval(id) => {
+                self.unreadable_in_a_row = 0;
                 self.largest_seen = Some(id);
                 self.respond(id, &Answer::Cancelled.result());
                 self.send_cancel();
                 self.notice("an approval request was too large to show and was cancelled");
             }
-            Oversize::Update => self.notice("an update was too large to read and was skipped"),
+            Oversize::Update => {
+                self.unreadable_in_a_row = 0;
+                self.notice("an update was too large to read and was skipped");
+            }
             Oversize::Unreadable => self.end("an oversized message that could not be read"),
         }
     }
