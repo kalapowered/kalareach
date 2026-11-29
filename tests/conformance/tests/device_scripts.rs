@@ -3078,6 +3078,21 @@ fn what_the_gateways_stop_answered_is_said_in_plain_words_and_never_as_it_came()
         !push_artefacts(&run).join("gateway-stop.json").exists(),
         "the answer holds a mark, so it is not copied"
     );
+    // The driver's own longest refusal is a plain word and is said as it is.
+    let refusal = push_run(Setup {
+        driver: Some((
+            DRIVER_STARTS,
+            r#"echo '{"step":"stop","running":[{"name":"push","group":4242,"why":"leader-gone-members-remain"}]}'; exit 1"#,
+        )),
+        ..Setup::default()
+    });
+    assert!(
+        refusal
+            .output
+            .contains("name=push group=4242 why=leader-gone-members-remain"),
+        "{}",
+        refusal.output
+    );
 }
 
 #[test]

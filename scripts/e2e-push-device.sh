@@ -171,14 +171,16 @@ gateway_origin="http://127.0.0.1:$gateway_port"
 
 # What the gateway's `stop` said it could not end, as plain words only: each running deployment's
 # name, group and reason when each is a short lower-case word or a number, and `unreadable` for
-# anything else. The answer itself is raw output that has not been scanned, so it is not printed.
+# anything else. A word is at most 31 characters: the driver's longest refusal is 26, and a word
+# shorter than the scan's 32-character window cannot hold a window of a key. The answer itself is raw
+# output that has not been scanned, so it is not printed.
 stop_reasons() { # <the file the answer is in>
     python3 - "$1" <<'PY'
 import json
 import re
 import sys
 
-WORD = re.compile(r"[a-z][a-z0-9-]{0,23}")
+WORD = re.compile(r"[a-z][a-z0-9-]{0,30}")
 NUMBER = re.compile(r"[0-9]{1,10}")
 try:
     with open(sys.argv[1], encoding="utf-8") as answer:
@@ -1340,7 +1342,11 @@ pump_ios() { # <udid>
                 fi
                 want_ios foreground && place=foreground
             fi
-            say "message $n handed over; the banner was read"
+            if [ -s "$harness/banner-$n.txt" ]; then
+                say "message $n handed over; the banner was read"
+            else
+                say "message $n handed over; no banner was read"
+            fi
             if [ -s "$harness/banner-$n.txt" ] && ! grep -q 'kr-marker-4f1c9a' "$harness/banner-$n.txt" \
                 && grep -q -F -f "$harness/banner-expect-$n.txt" "$harness/banner-$n.txt"; then
                 : >"$harness/shown-$n"
@@ -1534,6 +1540,9 @@ run_ios() {
     local out="$raw/xcodebuild.log" test_status=0 result_bundle="$raw/driving-test.xcresult"
     # xcodebuild refuses a result bundle that is already there.
     /bin/rm -rf "${result_bundle:?}"
+    # The artefacts folder keeps no bundle of an earlier run: after a pass there is none, and after a
+    # failure the scan writes this run's bundle into an empty place, never into the earlier one.
+    /bin/rm -rf "${artefacts:?}/driving-test.xcresult"
     ( TEST_RUNNER_KR_PUSH_DIR="$harness" xcodebuild test-without-building -xctestrun "$plan" \
         -destination "platform=iOS Simulator,id=$udid" -only-testing:KalaReachUITests/PushDeviceTests \
         -resultBundlePath "$result_bundle" \
