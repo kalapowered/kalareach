@@ -46,6 +46,12 @@ pub const LOCK_FILE: &str = "desktop-host-login.lock";
 const NO_WRITER: &str =
     "the login item is written on macOS and Linux; this system has no writer for it";
 
+/// Said where `kr host login-item start` is run on a system whose login item starts the daemon
+/// itself.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const START_ONLY_ON_WINDOWS: &str = "kr host login-item start is the command a Windows login entry \
+     runs; on this system the login item starts the control daemon itself";
+
 /// Refuses on a system that is not macOS or Linux, before anything is read or selected.
 ///
 /// # Errors
@@ -72,6 +78,11 @@ pub fn run(paths: &HostPaths, command: &LoginItemCommand, json: bool) -> Result<
             LoginItemCommand::Status => writer::status(paths, json),
             LoginItemCommand::Install => writer::install(paths, json),
             LoginItemCommand::Remove => writer::remove(paths, json),
+            // The Windows entry's command lives in `startup`; here the daemon is started by the
+            // login item's own file, and kr starts nothing.
+            LoginItemCommand::Start(_) => Err(writer::Stopped::Plain(CliError::Usage(
+                kr_client::shown::Shown::said(START_ONLY_ON_WINDOWS),
+            ))),
         };
         match ended {
             Ok(()) => Ok(Completion::Done),

@@ -1522,7 +1522,8 @@ pub enum HostCommand {
     ///
     /// It is a launch agent file on macOS and an autostart entry on Linux, offered apart from the
     /// headless host `kr host startup` chooses, the shell startup entry and the terminal profile.
-    /// Nothing starts now, and a daemon that is running is never ended.
+    /// `status`, `install` and `remove` start nothing now, and a daemon that is running is never
+    /// ended; `start` is the command a Windows login entry runs at logon.
     ///
     /// A daemon that already serves this environment holds its lock, so the login item's daemon
     /// exits. On macOS that login has no desktop host until the other daemon ends and you log in
@@ -2008,6 +2009,23 @@ pub enum LoginItemCommand {
     Install,
     /// Take out the login item kr wrote, and only that file.
     Remove,
+    /// Start this installation's control daemon through the scheduled task that `kr host startup
+    /// --set standalone` registers: the command a Windows login entry runs when you log in.
+    ///
+    /// It refuses, with nothing claimed or run, where the environment is not this installation's
+    /// own, where the account's roots are not the ones this shell has, or where the document does
+    /// not choose `standalone`. A daemon that already answers is left as it is. On macOS and Linux
+    /// the login item starts the daemon itself and this command is refused.
+    Start(LoginItemStart),
+}
+
+/// `kr host login-item start`.
+#[derive(Args)]
+pub struct LoginItemStart {
+    /// The environment the entry was written for. Any environment but this installation's own is
+    /// refused.
+    #[arg(long)]
+    pub environment: String,
 }
 
 /// `kr host power`.

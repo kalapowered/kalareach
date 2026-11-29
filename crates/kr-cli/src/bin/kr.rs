@@ -229,12 +229,13 @@ async fn run(cli: Cli) -> Result<Completion> {
     {
         match kr_cli::update::admit::admit(&tree, installer).await? {}
     }
-    // A system with no writer for the login item refuses before any path or variable is read.
+    // A system with no writer for the login item refuses before any path or variable is read. The
+    // start command is not the writer's: a system that has none refuses it by itself.
     if matches!(
         &cli.command,
         Command::Host(kr_cli::cli::HostArguments {
-            command: HostCommand::LoginItem(_)
-        })
+            command: HostCommand::LoginItem(arguments)
+        }) if !matches!(arguments.command, kr_cli::cli::LoginItemCommand::Start(_))
     ) {
         kr_cli::login_item::refuse_without_a_writer()?;
     }
@@ -1463,9 +1464,14 @@ async fn run(cli: Cli) -> Result<Completion> {
             HostCommand::TerminalProfile(arguments) => {
                 kr_cli::terminal_profile::run(&paths, &arguments, cli.json)
             }
-            HostCommand::LoginItem(arguments) => {
-                kr_cli::login_item::run(&paths, &arguments.command, cli.json)
-            }
+            HostCommand::LoginItem(arguments) => match &arguments.command {
+                #[cfg(windows)]
+                kr_cli::cli::LoginItemCommand::Start(start) => {
+                    kr_cli::startup::login_start(&paths, &start.environment).await?;
+                    Ok(Completion::Done)
+                }
+                command => kr_cli::login_item::run(&paths, command, cli.json),
+            },
             HostCommand::ImportJournals => kr_cli::import::run(&paths, cli.json),
             HostCommand::RepairGrants(arguments) => {
                 kr_cli::repair::run(&paths, &arguments, cli.json)

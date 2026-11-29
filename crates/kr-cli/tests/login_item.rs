@@ -1866,8 +1866,9 @@ mod written {
         let whole = format!(
             "{opening}. It is a launch agent file on macOS and an autostart entry on Linux, \
              offered apart from the headless host `kr host startup` chooses, the shell startup \
-             entry and the terminal profile. Nothing starts now, and a daemon that is running is \
-             never ended. A daemon that already serves this environment holds its lock, so the \
+             entry and the terminal profile. `status`, `install` and `remove` start nothing now, \
+             and a daemon that is running is never ended; `start` is the command a Windows login \
+             entry runs at logon. A daemon that already serves this environment holds its lock, so the \
              login item's daemon exits. On macOS that login has no desktop host until the other \
              daemon ends and you log in again; on Linux the other daemon serves desktop workers. \
              macOS 13 and later may list the item under Login Items, where you can switch it off; \

@@ -989,6 +989,136 @@ pub async fn start_by_service(
     Ok(started)
 }
 
+/// Why the Windows login entry's start is refused before anything is claimed: the environment the
+/// entry was written for is not this installation's own, or the document does not choose the
+/// standalone start, which is the scheduled task the entry asks. `own` is the environment this
+/// installation has recorded, `None` where it has none.
+#[cfg(any(windows, test))]
+fn login_start_refusal(
+    asked: kr_protocol::ids::EnvironmentId,
+    own: Option<kr_protocol::ids::EnvironmentId>,
+    chosen: Option<ControllerStartup>,
+) -> Option<Shown> {
+    let Some(own) = own else {
+        return Some(shown!(
+            "this installation has no environment of its own, so nothing was started for \
+             environment {}",
+            asked
+        ));
+    };
+    if asked != own {
+        return Some(shown!(
+            "the login entry was written for environment {}, and this installation's own is {}; \
+             nothing was started",
+            asked,
+            own
+        ));
+    }
+    (chosen != Some(ControllerStartup::Standalone)).then(|| {
+        shown!(
+            "the login entry starts the control daemon through the standalone start, and \
+             environment {} does not choose it; nothing was started; {}",
+            own,
+            task::SETUP_ACTION
+        )
+    })
+}
+
+/// The first variable that decides where this installation keeps its files whose value in this
+/// shell is not the one the account gives a process it starts: the entry runs under the account's
+/// values, so the task a start asks for would serve other roots than the ones this command found.
+/// `account` is the account's environment with its names in capitals.
+#[cfg(windows)]
+fn root_not_the_accounts(
+    account: &std::collections::BTreeMap<String, String>,
+) -> Option<&'static str> {
+    ["KR_RUNTIME_DIR", "KR_STATE_DIR", "LOCALAPPDATA"]
+        .into_iter()
+        .find(|name| {
+            let shell = std::env::var(name).ok();
+            match (shell.as_deref(), account.get(*name).map(String::as_str)) {
+                (None, None) => false,
+                (Some(shell), Some(given)) => !crate::update::same_place(shell, given),
+                _ => true,
+            }
+        })
+}
+
+/// Adds one line to the environment's `controller.log` through the checked append, when its state
+/// directory is there: a refusal never makes the directory or the file for an environment, and a
+/// log that cannot be used leaves the words to the command's own failure.
+#[cfg(windows)]
+fn note_in_the_log(environment: &EnvironmentPaths, line: &str) {
+    use std::io::Write as _;
+
+    if !environment.state_dir().is_dir() {
+        return;
+    }
+    let path = environment.state_dir().join(LOG_FILE);
+    if let Ok(mut file) = Log::opened(&path, kr_ipc::starter::LogAccess::Append) {
+        let _ = writeln!(file, "kr host login-item start: {line}");
+    }
+}
+
+/// `kr host login-item start`, what the Windows login entry runs when the account logs on: the
+/// start of this installation's control daemon through its scheduled task, as `kr new` makes it.
+///
+/// Every refusal comes before a claim is left or the task is run: an environment that is not this
+/// installation's own (named from the recorded identity, which this never makes), roots that are
+/// not the account's, and a document that does not choose the standalone start. A refusal for
+/// this installation's own environment is also one line in its `controller.log`; one for another
+/// environment goes to standard error alone, never to that environment's log. A daemon that
+/// already answers is left as it is. The entry runs once per logon and nothing retries it.
+///
+/// # Errors
+///
+/// Returns the refusal or what the start returns for a task that is not this installation's or a
+/// daemon that did not answer.
+#[cfg(windows)]
+pub async fn login_start(paths: &HostPaths, asked: &str) -> Result<()> {
+    let asked = asked
+        .parse::<kr_protocol::ids::EnvironmentId>()
+        .map_err(|_| {
+            CliError::Usage(Shown::said(
+                "the environment given is not an environment identifier",
+            ))
+        })?;
+    let own = paths.recorded_environment_id()?;
+    let chosen = own.and_then(|id| Chosen::read(&paths.environment(id)).controller);
+    let refusal = login_start_refusal(asked, own, chosen).or_else(|| {
+        match kr_ipc::starter::account_environment() {
+            Ok(account) => root_not_the_accounts(&account).map(|name| {
+                shown!(
+                    "{} in this shell is not the one the account gives a process it starts; \
+                     nothing was started",
+                    name
+                )
+            }),
+            Err(error) => Some(shown!(
+                "the account's environment could not be read: {}; nothing was started",
+                Shown::io(&error)
+            )),
+        }
+    });
+    if let Some(words) = refusal {
+        if own == Some(asked) {
+            note_in_the_log(&paths.environment(asked), &words.to_string());
+        }
+        return Err(CliError::HostUnavailable(words));
+    }
+    let environment = KnownEnvironment {
+        environment_id: asked,
+        paths: paths.environment(asked),
+    };
+    match start_by_service(&environment, &[]).await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            note_in_the_log(&environment.paths, &error.to_string());
+            Err(error)
+        }
+    }
+}
+
 /// The client of a daemon found by a look that listed no other major than this command's: the
 /// daemon states this command's major, or the look would not have admitted it.
 pub(crate) fn ours(listed: Listed) -> Result<LocalClient> {
@@ -4432,6 +4562,34 @@ mod tests {
             "no start was made, and no requested daemon may still start"
         );
         let _connection = daemon.await.expect("the daemon answered once");
+    }
+
+    /// KR-REQ-26.04: the login entry's start goes on only for this installation's own environment
+    /// and a document that chooses the standalone start; every other case is refused before
+    /// anything is claimed, and the refusal for a document names the action that sets it up.
+    #[test]
+    fn the_login_entry_start_goes_on_only_for_this_installations_own_environment_and_the_standalone_start()
+     {
+        use kr_protocol::ids::EnvironmentId;
+
+        let own = EnvironmentId::new(kr_ipc::new_uuid());
+        let other = EnvironmentId::new(kr_ipc::new_uuid());
+        let standalone = Some(ControllerStartup::Standalone);
+        assert!(login_start_refusal(own, Some(own), standalone).is_none());
+        assert!(
+            login_start_refusal(other, Some(own), standalone).is_some(),
+            "an environment that is not this installation's own"
+        );
+        assert!(
+            login_start_refusal(own, None, standalone).is_some(),
+            "an installation with no environment of its own"
+        );
+        for chosen in [None, Some(ControllerStartup::Service)] {
+            let said = login_start_refusal(own, Some(own), chosen)
+                .expect("a document that does not choose the standalone start")
+                .to_string();
+            assert!(said.contains(task::SETUP_ACTION), "{said}");
+        }
     }
 
     /// A way of starting this build does not know is refused by naming the ones it does, and what
