@@ -265,7 +265,7 @@ async fn every_stored_apply_revision_that_is_enabled_is_paused_when_the_journal_
                 planted(1, 2, WorkflowActionKind::ApplyDiff, true, false),
                 // Already paused: stays so, with no second event.
                 planted(2, 1, WorkflowActionKind::ApplyDiff, true, true),
-                // Disabled: the owner's first enable is an ordinary enable.
+                // Disabled and never paused: its first enable is an ordinary enable.
                 planted(3, 1, WorkflowActionKind::ApplyDiff, false, false),
                 // No apply node.
                 planted(4, 1, WorkflowActionKind::RunTests, true, false),

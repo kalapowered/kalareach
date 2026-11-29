@@ -883,9 +883,10 @@ impl<'c> Journal<'c> {
     /// belongs to, and says whether any revision carries one.
     ///
     /// Every revision of a workflow is judged, not only the newest: a derived trigger matches any
-    /// enabled, unpaused revision. A disabled revision is left as it is, since its first enable is
-    /// the owner's act, and so is one already paused. A revision whose stored definition cannot be
-    /// read is not judged: nothing can dispatch it either.
+    /// enabled, unpaused revision. A disabled revision is left as it is, since nothing dispatches
+    /// it before an enable, and so is one already paused. The first enable of a disabled revision
+    /// that was never paused is an ordinary enable, and a paired device may make it. A revision
+    /// whose stored definition cannot be read is not judged: nothing can dispatch it either.
     fn hold_apply_revisions(&self, now_ms: u64) -> Result<bool> {
         let mut carried = false;
         let mut to_pause = Vec::new();
