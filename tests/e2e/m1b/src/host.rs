@@ -2803,6 +2803,42 @@ mod shutdown_tests {
         assert_eq!(worker_session("/tmp/kr-a/b/kr-worker", program), None);
     }
 
+    /// The processes of the process group `group` that have not ended, read from the process table
+    /// of the namespace the case runs in. A process that has ended and waits to be collected is not
+    /// one.
+    #[cfg(target_os = "linux")]
+    fn running_in_group(group: u32) -> Vec<u32> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir("/proc")
+            .expect("the process table")
+            .flatten()
+        {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            // A process that ended since the listing has no file.
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                continue;
+            };
+            // The command's name is in parentheses and may hold any byte: the fields that matter
+            // follow its last one, as the state, the parent and the group.
+            let Some((_, fields)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = fields.split_whitespace();
+            let (state, _parent, process_group) = (fields.next(), fields.next(), fields.next());
+            if state != Some("Z") && process_group.and_then(|text| text.parse().ok()) == Some(group)
+            {
+                found.push(pid);
+            }
+        }
+        found
+    }
+
     /// Ends the stand-in's process group when the case ends, passed or failed: the shell's `sleep` is
     /// another process, and it outlives the shell.
     struct StandIn(std::process::Child);
@@ -4635,6 +4671,7 @@ mod shutdown_tests {
                 &kr_ipc::new_uuid().to_string(),
             ])
             .stdin(Stdio::null())
+            .process_group(0)
             .spawn()
             .expect("a process standing for a worker");
         let host = killed_stand_in_host(&run, Restart::Declared, |_| {});
@@ -4650,6 +4687,14 @@ mod shutdown_tests {
         );
         let _ = worker.kill();
         let _ = worker.wait();
+        #[cfg(target_os = "linux")]
+        {
+            let left = running_in_group(worker.id());
+            assert!(
+                left.is_empty(),
+                "the case left processes of its group running: {left:?}"
+            );
+        }
         drop(host);
         drop(run);
         std::fs::remove_dir_all(&root).expect("clean up");
