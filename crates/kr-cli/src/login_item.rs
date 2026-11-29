@@ -31,6 +31,11 @@ pub const WRITTEN: Written = Written {
     version: 1,
 };
 
+/// The version of the record up to which this build reads it as it finds it, without writing it: a
+/// record of a file kind at this version is read as one at [`WRITTEN`]'s version, and a record that
+/// names another kind is refused whole. The release's manifest lists it as `reads_through`.
+pub const READS_THROUGH: u32 = 2;
+
 /// The file in an environment's state directory that records the login item kr wrote.
 pub const RECORD_FILE: &str = "desktop-host-login.json";
 

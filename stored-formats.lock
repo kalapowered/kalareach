@@ -318,7 +318,8 @@
           "absent": 0
         },
         "version": 1,
-        "migrates_from": 0
+        "migrates_from": 0,
+        "reads_through": 2
       },
       "digest": "f10d37e9fd23a8a8524ea1900df914d43f7dd422d86b952cc2ddae1203cf4004",
       "kept": [

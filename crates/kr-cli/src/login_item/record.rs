@@ -10,6 +10,7 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::{Deserialize, Serialize};
 
+use super::READS_THROUGH;
 use super::render::Kind;
 
 /// The version of the record this build writes and reads.
@@ -231,13 +232,21 @@ pub(super) fn read(
             ));
         }
     };
-    let record: Record = serde_json::from_slice(&bytes).map_err(|error| {
+    let mut record: Record = serde_json::from_slice(&bytes).map_err(|error| {
         shown!(
             "the record {} cannot be used: it is not one this build writes: {}",
             *said,
             Shown::json(&error)
         )
     })?;
+    // The release after this one writes version 2: the same fields, and a kind this build does not
+    // have. A record of a kind this build has is read as its own version, so every write of it
+    // stamps `VERSION`, and `status` writes nothing. A record that names the new kind failed the
+    // parse above and is refused whole. Remove this arm with `READS_THROUGH` when that release
+    // takes this one's place.
+    if record.version == READS_THROUGH {
+        record.version = VERSION;
+    }
     if record.version != VERSION {
         return Err(shown!(
             "the record {} cannot be used: it is at version {}, which this build does not read",

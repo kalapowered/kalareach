@@ -1404,13 +1404,18 @@ pub fn table() -> Vec<Store> {
         Store {
             levels: None,
             writers: Writers::Barred(&kr_cli::login_item::WRITTEN),
-            entry: entry(
-                kr_cli::login_item::WRITTEN.store,
-                StoreScope::Environment,
-                kr_cli::login_item::RECORD_FILE,
-                member("version", 0),
-                kr_cli::login_item::WRITTEN.version,
-                0,
+            // This release reads the record as the release after it writes it, with a kind this
+            // release does not know refused whole, and writes version 1.
+            entry: reading_through(
+                entry(
+                    kr_cli::login_item::WRITTEN.store,
+                    StoreScope::Environment,
+                    kr_cli::login_item::RECORD_FILE,
+                    member("version", 0),
+                    kr_cli::login_item::WRITTEN.version,
+                    0,
+                ),
+                kr_cli::login_item::READS_THROUGH,
             ),
             owned: Vec::new(),
             kept: vec![

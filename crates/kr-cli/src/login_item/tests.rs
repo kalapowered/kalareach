@@ -1035,6 +1035,65 @@ fn every_word_of_exec_is_quoted_and_these_characters_are_refused() {
     );
 }
 
+/// Writes `record` into the tree's record file as the release after this one writes it: the same
+/// fields at version 2.
+fn leave_at_version_two(tree: &Tree) -> Vec<u8> {
+    let mut value = serde_json::to_value(tree.record().expect("a record")).expect("a value");
+    value["version"] = 2.into();
+    let bytes = serde_json::to_vec_pretty(&value).expect("encodes");
+    write_owner_only(&record::path(&tree.state()), &bytes, 0o600);
+    bytes
+}
+
+fn version_on_disk(tree: &Tree) -> u64 {
+    let held: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record::path(&tree.state())).expect("a record"))
+            .expect("a record in JSON");
+    held["version"].as_u64().expect("a version")
+}
+
+#[test]
+fn a_record_at_version_2_reads_as_version_1_and_status_leaves_the_file_as_it_is() {
+    let (tree, _) = Tree::published();
+    assert_eq!(tree.record().expect("a record").version, 1);
+    let held = leave_at_version_two(&tree);
+    let record = tree.record().expect("a record at version 2 is read");
+    assert_eq!(record.version, 1, "it is read as this build's version");
+    assert_eq!(record.contents, OLD);
+    assert!(record.pending.is_none());
+    assert_eq!(
+        std::fs::read(record::path(&tree.state())).expect("the record"),
+        held,
+        "reading writes nothing"
+    );
+}
+
+#[test]
+fn a_removal_of_a_record_at_version_2_that_stops_after_its_first_write_stays_at_version_1() {
+    let (tree, _) = Tree::published();
+    leave_at_version_two(&tree);
+    let mut run = tree.run("", tree.record());
+    steps::run_all(&mut run, &REMOVE[..1]).unwrap_or_else(|_| panic!("the first step runs"));
+    assert_eq!(version_on_disk(&tree), 1, "the first write of a removal");
+    assert!(tree.record().expect("a record").pending.is_some());
+}
+
+#[test]
+fn a_failed_publication_over_a_record_at_version_2_takes_the_record_back_at_version_1() {
+    let (tree, _) = Tree::published();
+    std::fs::remove_file(tree.file()).expect("the file goes");
+    std::fs::remove_dir(tree.directory()).expect("the directory goes");
+    std::fs::write(tree.directory(), b"a file").expect("a file where the directory belongs");
+    leave_at_version_two(&tree);
+    let before = tree.record();
+    assert_eq!(before.as_ref().map(|record| record.version), Some(1));
+    let mut run = tree.run(OLD, before);
+    let error = steps::run_all(&mut run, &PUBLISH).expect_err("the directory fails");
+    let failure = steps::fail(&mut run, Operation::Publish, error);
+    assert!(matches!(failure.tail, Tail::TookBack));
+    assert_eq!(version_on_disk(&tree), 1, "the record that was put back");
+}
+
 #[test]
 fn a_record_whose_paths_are_not_this_logins_own_is_refused_whole() {
     let tree = Tree::new();
@@ -1057,6 +1116,10 @@ fn a_record_whose_paths_are_not_this_logins_own_is_refused_whole() {
         value
     };
     assert!(read(&json(&|_| {})).is_none(), "the good record reads");
+    assert!(
+        read(&json(&|v| v["version"] = 2.into())).is_none(),
+        "so does the same record at the version the release after this one writes"
+    );
     let pending = |operation: &str, extra: serde_json::Value| {
         json(&|value| {
             let mut pending = serde_json::json!({ "operation": operation });
@@ -1067,7 +1130,14 @@ fn a_record_whose_paths_are_not_this_logins_own_is_refused_whole() {
         })
     };
     let bad = [
-        json(&|v| v["version"] = 2.into()),
+        json(&|v| v["version"] = 3.into()),
+        json(&|v| v["version"] = 0.into()),
+        // The kind a later release adds is refused whole at the version that release writes: the
+        // text is not one this build's kinds parse.
+        json(&|v| {
+            v["version"] = 2.into();
+            v["kind"] = "run_value".into();
+        }),
         json(&|v| v["unknown"] = 1.into()),
         json(&|v| {
             v["kind"] = if Kind::current() == Kind::LaunchAgent {

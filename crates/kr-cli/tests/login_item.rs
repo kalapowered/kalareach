@@ -2230,7 +2230,11 @@ mod written {
         let outside = setup.root.join("outside");
         std::fs::write(&outside, b"not kr's\n").expect("an outside file");
         let records = [
-            mutate(&|v| v["version"] = 2.into()),
+            mutate(&|v| v["version"] = 3.into()),
+            mutate(&|v| {
+                v["version"] = 2.into();
+                v["kind"] = "run_value".into();
+            }),
             mutate(&|v| v["extra"] = 1.into()),
             b"not json".to_vec(),
             mutate(&|v| {
@@ -2263,6 +2267,50 @@ mod written {
             );
             assert_eq!(std::fs::read(&outside).expect("kept"), b"not kr's\n");
         }
+    }
+
+    /// The record as the release after this one writes it: the same fields at version 2.
+    fn leave_at_version_two(setup: &Setup) -> Vec<u8> {
+        let mut record = setup.record();
+        record["version"] = 2.into();
+        let bytes = serde_json::to_vec_pretty(&record).expect("encodes");
+        let path = setup.record_path().expect("a path");
+        std::fs::write(&path, &bytes).expect("a record");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+        bytes
+    }
+
+    #[test]
+    fn a_record_at_version_2_is_read_as_this_builds_and_every_write_leaves_version_1() {
+        // status and a second install read it and change nothing
+        let setup = Setup::new();
+        setup.ok("install");
+        let held = leave_at_version_two(&setup);
+        let before = setup.snapshot();
+        assert_eq!(status_word(&setup), "installed");
+        assert!(setup.snapshot() == before, "status changes nothing");
+        assert!(
+            setup.ok("install").contains("already installed"),
+            "the item is the one the record vouches for"
+        );
+        assert_eq!(setup.record_bytes().as_deref(), Some(held.as_slice()));
+        // an install that fails after it read the record puts the record back at version 1
+        let item = setup.item();
+        let directory = item.parent().expect("a directory").to_owned();
+        std::fs::remove_file(&item).expect("the file goes");
+        std::fs::remove_dir(&directory).expect("the directory goes");
+        std::fs::write(&directory, b"a file where the directory belongs\n").expect("a file");
+        let said = setup.refused("install");
+        assert!(said.contains("kr took back its record"), "{said}");
+        assert_eq!(setup.record()["version"], 1, "the record put back");
+        // a removal takes out the item and the record
+        let setup = Setup::new();
+        setup.ok("install");
+        let item = setup.item();
+        leave_at_version_two(&setup);
+        setup.ok("remove");
+        assert!(!item.exists(), "the file is taken out");
+        assert!(setup.record_bytes().is_none(), "and the record");
     }
 
     #[test]
