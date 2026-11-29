@@ -1526,6 +1526,7 @@ async fn reported(script: &Arc<Scripted>, admitted: bool) -> Silent {
         shell_path: "/bin/zsh".to_owned(),
         dimensions: INVISIBLE_DEFAULT_DIMENSIONS,
         session: Box::new(script.answer(session_id).session),
+        gateway_peer_check: None,
     };
     let worker = if admitted {
         controller

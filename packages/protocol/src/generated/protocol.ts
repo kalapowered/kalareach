@@ -1089,6 +1089,18 @@ export type PaletteRequest =
  */
 export type PalettePreset = 'light' | 'dark'
 /**
+ * What a Windows worker's own check of its host found: whether the control call that names the
+ * process at the other end of a Unix-domain socket answers there, and if not, which part of the
+ * check stopped.
+ *
+ * A gateway's socket admits a program by the process the system names at its other end, so a host
+ * that cannot name one serves no gateway, and a command integration that needs one runs without it.
+ * The worker asks once, at its start, and states the answer in its ready report. Each class says
+ * what the check met and none says anything of the build beyond that.
+ */
+export type GatewayPeerCheck =
+  'passed' | 'call_failed' | 'names_no_process' | 'names_other_process' | 'probe_not_made' | 'other'
+/**
  * What the foreground of a session is doing.
  *
  * Application state is reported separately from the lifecycle state and from transport
@@ -9632,6 +9644,15 @@ export interface WorkerReady {
    * The worker's private endpoint.
    */
   endpoint: string
+  /**
+   * What this worker's own check of its host found, when it made one in time.
+   *
+   * Absent from the wire when absent: a worker that is not a Windows worker states none, and a
+   * Windows worker whose check had not finished by its bound states none, so the daemon reads
+   * the host as not known and never as passed. The daemon keeps it in memory only, so a daemon
+   * that starts again reads every worker it adopts as not known until that worker starts again.
+   */
+  gateway_peer_check?: GatewayPeerCheck | null
   root_process: ProcessStartIdentity2
   session: SessionSummary
   /**

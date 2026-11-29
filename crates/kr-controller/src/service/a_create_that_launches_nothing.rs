@@ -1103,6 +1103,7 @@ async fn a_report_does_not_wait_for_a_look_at_another_reservation() {
         session: Box::new(
             super::a_close_a_worker_never_answers::read_result(ready.session_id).session,
         ),
+        gateway_peer_check: None,
     };
 
     // The look starts first and is still inside the silent worker's challenge.
@@ -1176,6 +1177,7 @@ async fn a_report_waits_for_a_look_at_its_own_reservation() {
         session: Box::new(
             super::a_close_a_worker_never_answers::read_result(reservation.session_id).session,
         ),
+        gateway_peer_check: None,
     };
 
     // The look starts first and is inside this reservation's challenge.
@@ -1406,6 +1408,7 @@ async fn a_workers_desktop_identity_is_recorded_from_its_report_and_read_back_af
         shell_path: "/bin/zsh".to_owned(),
         dimensions: kr_protocol::session::INVISIBLE_DEFAULT_DIMENSIONS,
         session: Box::new(session),
+        gateway_peer_check: None,
     };
     controller
         .record_ready(reservation.reservation_id, &claim, &report)

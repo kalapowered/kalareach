@@ -1687,6 +1687,42 @@ async fn kr_req_07_45_a_build_that_cannot_name_a_sockets_peer_establishes_nothin
     );
 }
 
+/// KR-REQ-07.45: an establish reads the answer the worker's own check kept, and runs no probe of its
+/// own. The worker's start reads the process's one answer first, as a Windows worker does; the
+/// count of probes that ran is then the same after an establish, and the establish's refusal, where
+/// it has one, is not the probe's.
+#[cfg(windows)]
+#[tokio::test]
+async fn kr_req_07_45_an_establish_reads_the_answer_the_workers_check_kept() {
+    let setup = Setup::shaped(
+        &fixture::Shape::codex_backend(),
+        &["bin", "codex"],
+        |config| config,
+    );
+    let integration = codex_integration();
+    assert_eq!(
+        kr_worker::peer_check::PeerCheck::start().report().await,
+        Some(kr_protocol::worker::GatewayPeerCheck::Passed),
+        "the worker's check read the build's answer"
+    );
+    let kept = kr_worker::windows::uds::probe_runs();
+    assert_eq!(kept, 1, "one probe ran for the process");
+    let launch = invocation_adding(&["codex"], &["--remote", "{gateway}"]);
+    let why = setup
+        .backends
+        .establish(&request(&setup, &launch, &integration, 1))
+        .expect_err("no gateway is run on this platform yet");
+    assert!(
+        !why.contains("SIO_AF_UNIX_GETPEERPID"),
+        "the answer the check kept was a pass, so the refusal is not the probe's: {why}"
+    );
+    assert_eq!(
+        kr_worker::windows::uds::probe_runs(),
+        kept,
+        "an establish reads the kept answer and runs no probe"
+    );
+}
+
 /// Gives the program a launcher is started from the role it plays; it does nothing in an ordinary
 /// run.
 #[cfg(windows)]

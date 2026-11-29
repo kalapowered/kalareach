@@ -430,6 +430,32 @@ pub struct PrivacyLaunch {
     pub enabled: bool,
 }
 
+/// What a Windows worker's own check of its host found: whether the control call that names the
+/// process at the other end of a Unix-domain socket answers there, and if not, which part of the
+/// check stopped.
+///
+/// A gateway's socket admits a program by the process the system names at its other end, so a host
+/// that cannot name one serves no gateway, and a command integration that needs one runs without it.
+/// The worker asks once, at its start, and states the answer in its ready report. Each class says
+/// what the check met and none says anything of the build beyond that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayPeerCheck {
+    /// The control call named the process that connected, and it was the worker itself.
+    Passed,
+    /// The control call failed: the system answered it with an error.
+    CallFailed,
+    /// The control call answered and named no process.
+    NamesNoProcess,
+    /// The control call named a process other than the one that connected.
+    NamesOtherProcess,
+    /// The check could not set up the socket it asks with: its folder, its path, its bind or its
+    /// connection.
+    ProbeNotMade,
+    /// The check failed in a way that none of the other classes names.
+    Other,
+}
+
 /// What a worker reports once its root shell is running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -452,6 +478,14 @@ pub struct WorkerReady {
     // Boxed so the control frame that carries the report is no larger than the others; the wire
     // carries the description itself.
     pub session: Box<crate::session::SessionSummary>,
+    /// What this worker's own check of its host found, when it made one in time.
+    ///
+    /// Absent from the wire when absent: a worker that is not a Windows worker states none, and a
+    /// Windows worker whose check had not finished by its bound states none, so the daemon reads
+    /// the host as not known and never as passed. The daemon keeps it in memory only, so a daemon
+    /// that starts again reads every worker it adopts as not known until that worker starts again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_peer_check: Option<GatewayPeerCheck>,
 }
 
 /// A worker's challenge to a controller that wants to speak for a generation.
@@ -736,6 +770,7 @@ pub struct WorkerBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::envelope::ParamsValue;
     use crate::identity::{BootIdentitySource, ProcessStartSource};
     use crate::scalars::Bytes;
 
@@ -804,32 +839,10 @@ mod tests {
     /// own installation, so no report of another shape reaches a reader.
     #[test]
     fn a_ready_report_carries_its_workers_description_of_its_session() {
-        use crate::envelope::ParamsValue;
-        use crate::identity::DesktopBinding;
-        use crate::session::{Dimensions, SessionState, SessionSummary, ShellMode};
+        use crate::session::{Dimensions, SessionSummary};
 
         let session_id = SessionId::new(Uuid::from_bytes([9; 16]));
-        let described = SessionSummary {
-            session_id,
-            session_epoch: SessionEpoch::V1,
-            environment_id: EnvironmentId::new(Uuid::from_bytes([8; 16])),
-            display_number: DisplayNumber::new(1),
-            state: SessionState::Live,
-            shell_mode: ShellMode::NativeCompat,
-            shell_path: "/bin/sh".to_owned(),
-            cwd: "/work".to_owned(),
-            worker_profile: WorkerProfile::HeadlessUser,
-            desktop: DesktopBinding::none(),
-            created_at_ms: TimestampMs::new(1),
-            dimensions: Dimensions::new(80, 24),
-            attachment_count: U64::ZERO,
-            application_state: Nullable::null(),
-            root_process: Nullable::some(start()),
-            closure: Nullable::null(),
-            environment_sources: None,
-            root: None,
-            application: None,
-        };
+        let described = a_session_summary(session_id);
         let report = |described: Option<&SessionSummary>| {
             let mut entries = vec![
                 ("session_id".to_owned(), encoded(&session_id)),
@@ -856,6 +869,152 @@ mod tests {
         assert!(
             report(None).to_typed::<WorkerReady>().is_err(),
             "a report without its worker's description is refused"
+        );
+    }
+
+    /// The classes of the peer check and the word each is written as.
+    const PEER_CHECK_WORDS: [(GatewayPeerCheck, &str); 6] = [
+        (GatewayPeerCheck::Passed, "passed"),
+        (GatewayPeerCheck::CallFailed, "call_failed"),
+        (GatewayPeerCheck::NamesNoProcess, "names_no_process"),
+        (GatewayPeerCheck::NamesOtherProcess, "names_other_process"),
+        (GatewayPeerCheck::ProbeNotMade, "probe_not_made"),
+        (GatewayPeerCheck::Other, "other"),
+    ];
+
+    /// A running session as its worker describes it.
+    fn a_session_summary(session_id: SessionId) -> crate::session::SessionSummary {
+        use crate::identity::DesktopBinding;
+        use crate::session::{Dimensions, SessionState, SessionSummary, ShellMode};
+
+        SessionSummary {
+            session_id,
+            session_epoch: SessionEpoch::V1,
+            environment_id: EnvironmentId::new(Uuid::from_bytes([8; 16])),
+            display_number: DisplayNumber::new(1),
+            state: SessionState::Live,
+            shell_mode: ShellMode::NativeCompat,
+            shell_path: "/bin/sh".to_owned(),
+            cwd: "/work".to_owned(),
+            worker_profile: WorkerProfile::HeadlessUser,
+            desktop: DesktopBinding::none(),
+            created_at_ms: TimestampMs::new(1),
+            dimensions: Dimensions::new(80, 24),
+            attachment_count: U64::ZERO,
+            application_state: Nullable::null(),
+            root_process: Nullable::some(start()),
+            closure: Nullable::null(),
+            environment_sources: None,
+            root: None,
+            application: None,
+        }
+    }
+
+    /// A ready report that states `check`, as a worker writes it.
+    fn a_ready_report(check: Option<GatewayPeerCheck>) -> WorkerReady {
+        let session_id = SessionId::new(Uuid::from_bytes([9; 16]));
+        WorkerReady {
+            session_id,
+            endpoint: "/run/w1.sock".to_owned(),
+            root_process: start(),
+            shell_path: "/bin/sh".to_owned(),
+            dimensions: crate::session::Dimensions::new(80, 24),
+            session: Box::new(a_session_summary(session_id)),
+            gateway_peer_check: check,
+        }
+    }
+
+    /// The members of `report` as they stand on the wire, and the report's wire value with the
+    /// member `name` set to `value` as a writer that states it would write it.
+    fn written_with(report: &WorkerReady, name: &str, value: CanonicalValue) -> ParamsValue {
+        let CanonicalValue::Map(written) = encoded(report) else {
+            panic!("a report is a map of its members");
+        };
+        let mut entries: Vec<_> = written
+            .into_entries()
+            .into_iter()
+            .filter(|(key, _)| key != name)
+            .collect();
+        entries.push((name.to_owned(), value));
+        ParamsValue::new(CanonicalValue::Map(
+            kr_cbor::CanonicalMap::from_entries(entries).expect("a report's members"),
+        ))
+    }
+
+    /// A worker states the class of its peer check as the word of that class, and a daemon reads
+    /// the same class back: each class is one word on the wire and the member is the report's own.
+    #[test]
+    fn a_ready_report_that_states_the_peer_check_round_trips() {
+        for (class, word) in PEER_CHECK_WORDS {
+            let report = a_ready_report(Some(class));
+            let written = ParamsValue::from_typed(&report).expect("the report encodes");
+            let CanonicalValue::Map(members) = written.clone().into_value() else {
+                panic!("a report is a map of its members");
+            };
+            assert_eq!(
+                members.get("gateway_peer_check"),
+                Some(&CanonicalValue::text(word)),
+                "the class {class:?} is written as {word}"
+            );
+            let read: WorkerReady = written
+                .to_typed()
+                .expect("a report that states a class reads");
+            assert_eq!(
+                read, report,
+                "the class {word} comes back as it was written"
+            );
+        }
+    }
+
+    /// A report that does not state the check, from a worker that made none or whose probe was cut,
+    /// leaves the member out of the wire and reads with it unset, so the daemon takes it as not
+    /// known.
+    #[test]
+    fn a_ready_report_without_it_decodes_with_it_unset() {
+        let report = a_ready_report(None);
+        let written = ParamsValue::from_typed(&report).expect("the report encodes");
+        let CanonicalValue::Map(members) = written.clone().into_value() else {
+            panic!("a report is a map of its members");
+        };
+        assert!(
+            members.get("gateway_peer_check").is_none(),
+            "an unset member is left out of the wire"
+        );
+        let read: WorkerReady = written.to_typed().expect("a report without it reads");
+        assert_eq!(read.gateway_peer_check, None);
+    }
+
+    /// A member stated as null is refused for what it is, a member the decoder would write
+    /// differently, and not as an unknown member: the member is known and is left out when unset.
+    #[test]
+    fn a_peer_check_stated_as_null_is_refused_as_non_canonical() {
+        let stated = written_with(
+            &a_ready_report(None),
+            "gateway_peer_check",
+            CanonicalValue::Null,
+        );
+        assert!(
+            matches!(
+                stated.to_typed::<WorkerReady>(),
+                Err(kr_cbor::CborError::NonCanonical)
+            ),
+            "null is refused as non-canonical: {:?}",
+            stated.to_typed::<WorkerReady>().err()
+        );
+    }
+
+    /// A class that no reader knows is refused, so a new class is a change of the level and no
+    /// reader takes a word it cannot name for one it can.
+    #[test]
+    fn an_unknown_class_is_refused() {
+        let stated = written_with(
+            &a_ready_report(None),
+            "gateway_peer_check",
+            CanonicalValue::text("unsupported_build"),
+        );
+        assert!(
+            stated.to_typed::<WorkerReady>().is_err(),
+            "a class that is not one of the six is refused"
         );
     }
 
@@ -951,8 +1110,6 @@ mod tests {
 
     #[test]
     fn a_launch_specification_carries_the_privacy_state_its_worker_starts_under() {
-        use crate::envelope::ParamsValue;
-
         let private = specification(PrivacyLaunch {
             generation: U64::new(3),
             enabled: true,

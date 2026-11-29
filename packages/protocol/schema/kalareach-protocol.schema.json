@@ -18272,6 +18272,41 @@
       "minLength": 1,
       "type": "string"
     },
+    "GatewayPeerCheck": {
+      "description": "What a Windows worker's own check of its host found: whether the control call that names the\nprocess at the other end of a Unix-domain socket answers there, and if not, which part of the\ncheck stopped.\n\nA gateway's socket admits a program by the process the system names at its other end, so a host\nthat cannot name one serves no gateway, and a command integration that needs one runs without it.\nThe worker asks once, at its start, and states the answer in its ready report. Each class says\nwhat the check met and none says anything of the build beyond that.",
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "The control call named the process that connected, and it was the worker itself.",
+          "type": "string"
+        },
+        {
+          "const": "call_failed",
+          "description": "The control call failed: the system answered it with an error.",
+          "type": "string"
+        },
+        {
+          "const": "names_no_process",
+          "description": "The control call answered and named no process.",
+          "type": "string"
+        },
+        {
+          "const": "names_other_process",
+          "description": "The control call named a process other than the one that connected.",
+          "type": "string"
+        },
+        {
+          "const": "probe_not_made",
+          "description": "The check could not set up the socket it asks with: its folder, its path, its bind or its\nconnection.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "The check failed in a way that none of the other classes names.",
+          "type": "string"
+        }
+      ]
+    },
     "GenerationAccepted": {
       "additionalProperties": false,
       "description": "A worker's answer to a generation token.",
@@ -45727,6 +45762,17 @@
         "endpoint": {
           "description": "The worker's private endpoint.",
           "type": "string"
+        },
+        "gateway_peer_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GatewayPeerCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this worker's own check of its host found, when it made one in time.\n\nAbsent from the wire when absent: a worker that is not a Windows worker states none, and a\nWindows worker whose check had not finished by its bound states none, so the daemon reads\nthe host as not known and never as passed. The daemon keeps it in memory only, so a daemon\nthat starts again reads every worker it adopts as not known until that worker starts again."
         },
         "root_process": {
           "$ref": "#/$defs/ProcessStartIdentity",
