@@ -964,7 +964,7 @@ async fn shown_off_the_async_thread(
                 request_id,
                 ProtocolError::new(
                     ErrorCode::OutcomeUnknown,
-                    "this host performed the action and could not state its answer to a paired \
+                    "this host carried out the request and could not state its answer to a paired \
                      device",
                 ),
             )
