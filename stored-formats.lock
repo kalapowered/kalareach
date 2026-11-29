@@ -69,7 +69,8 @@
           "table": "attention_schema"
         },
         "version": 13,
-        "migrates_from": 9
+        "migrates_from": 9,
+        "reads_through": 14
       },
       "digest": "439131d20dfd7297d3620e1ce64f0ed84aa2e836e958365523d5876ddd338cf0",
       "kept": [

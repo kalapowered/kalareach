@@ -6116,6 +6116,94 @@ async fn a_rollback_over_the_attention_store_at_this_builds_version_is_refused_b
     }
 }
 
+/// KR-REQ-26.10, KR-REQ-26.13: a rollback over an attention store that a later release left at the
+/// schema after this build's goes back to a release that lists the store as this build's own entry
+/// does, read through that schema, and leaves the store as it found it, with the daemon of this build
+/// opening it. A release that lists only the schema this build writes refuses it, and a store at the
+/// schema after the one this build reads through is refused by both, naming the store and the schema
+/// it is at, with nothing switched.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_over_an_attention_store_at_the_schema_after_this_builds_goes_back_only_to_a_release_that_reads_through_it()
+ {
+    let writes = u32::try_from(kr_attention::store::SCHEMA_VERSION).expect("a small number");
+    let reads =
+        u32::try_from(kr_attention::store::READS_THROUGH_SCHEMA_VERSION).expect("a small number");
+    let lowest = u32::try_from(kr_attention::store::OLDEST_SCHEMA_VERSION).expect("small");
+    for (recorded, lists_this_builds_entry) in [(reads, true), (reads, false), (reads + 1, true)] {
+        let mut host = Host::bare();
+        let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+        host.install(&two);
+        let controller = host.store.stable(Program::Controller);
+        host.start_daemon(&controller).await;
+        assert!(
+            host.stop_the_daemon().await,
+            "the daemon is stopped through its own door"
+        );
+        let store = host
+            .tree
+            .environment()
+            .state_dir()
+            .join("attention.sqlite3");
+        rusqlite::Connection::open(&store)
+            .expect("the attention store")
+            .execute("UPDATE attention_schema SET version = ?1", [recorded])
+            .expect("the schema a later release recorded");
+        let version = || -> i64 {
+            rusqlite::Connection::open_with_flags(
+                &store,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .expect("the attention store")
+            .query_row("SELECT version FROM attention_schema", [], |row| row.get(0))
+            .expect("the version")
+        };
+        let one = if lists_this_builds_entry {
+            Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1)
+        } else {
+            Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(reading_a_store_at(
+                "attention",
+                lowest,
+                writes,
+            ))
+        };
+        host.put(&one);
+
+        let (output, said) = host.roll_back_to(&one);
+        if recorded == reads && lists_this_builds_entry {
+            assert!(
+                output.status.success(),
+                "a release that reads the schema through goes back: {said} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                host.store.current().expect("reads"),
+                Some(one.name().clone())
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(1), "{said}");
+            let message = said["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains("attention")
+                    && message.contains(&host.tree.environment_id().to_string())
+                    && message.contains(&format!("schema version {recorded}")),
+                "the refusal names the attention store and the schema it is at: {said}"
+            );
+            assert_eq!(
+                host.store.current().expect("reads"),
+                Some(two.name().clone()),
+                "nothing was switched"
+            );
+        }
+        assert_eq!(
+            version(),
+            i64::from(recorded),
+            "the store is as it was found"
+        );
+    }
+}
+
 /// A transfers journal as a build that kept each draft's binding revision in a column of the journal
 /// wrote it: at schema version 6, with a draft that names an application under revision 7, and with no
 /// store of binding revisions beside it.
@@ -11948,8 +12036,9 @@ fn stores_with_the_privacy_record_listed_at(version: u32) -> Vec<ReleaseStore> {
         .collect()
 }
 
-/// KR-REQ-26.10, KR-REQ-26.13, KR-REQ-12.06, KR-REQ-24.29: the release lists the backup store at
-/// schema version 9, the registry at schema version 26, the configuration document at version 6 and
+/// KR-REQ-26.10, KR-REQ-26.13, KR-REQ-12.06, KR-REQ-24.29: the release lists the attention store at
+/// schema version 14, the backup store at schema version 9, the registry at schema version 26,
+/// the configuration document at version 6 and
 /// the transfers journal at version 6 as read through, and no other store. The release after this one
 /// writes the backup store's widened rule, the registry and the document, so a rollback to this one
 /// is not refused for a store at those versions; the journal at version 6 is what a build before this
@@ -11964,6 +12053,7 @@ fn the_release_reads_through_the_backup_store_the_registry_the_configuration_doc
     assert_eq!(
         through,
         vec![
+            ("attention".to_owned(), 14),
             ("backup".to_owned(), 9),
             ("configuration".to_owned(), 6),
             ("registry".to_owned(), 26),

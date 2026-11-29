@@ -656,13 +656,20 @@ pub fn table() -> Vec<Store> {
         Store {
             levels: None,
             writers: Writers::Daemon,
-            entry: entry(
-                "attention",
-                StoreScope::Environment,
-                "attention.sqlite3",
-                sqlite_table("attention_schema"),
-                version(kr_attention::store::SCHEMA_VERSION),
-                version(kr_attention::store::OLDEST_SCHEMA_VERSION),
+            // This release reads the schema after its own as it finds it: version 14, which is
+            // version 13's tables with the rule word `attention.automation_notice` added. It
+            // writes none of it, so what version 13 keeps is what it keeps (below); the release
+            // that writes 14 lists the word with the raise and drops `reads_through`.
+            entry: reading_through(
+                entry(
+                    "attention",
+                    StoreScope::Environment,
+                    "attention.sqlite3",
+                    sqlite_table("attention_schema"),
+                    version(kr_attention::store::SCHEMA_VERSION),
+                    version(kr_attention::store::OLDEST_SCHEMA_VERSION),
+                ),
+                version(kr_attention::store::READS_THROUGH_SCHEMA_VERSION),
             ),
             // An earlier build kept the host's clock record in `attention-time.cbor`, a
             // `HostTimeState`. A daemon now takes it into the registry once, when it starts, and
@@ -689,11 +696,14 @@ pub fn table() -> Vec<Store> {
                         .collect(),
                 ),
                 // The `rule` of every item holds one of these, and the store refuses a row that
-                // holds another.
+                // holds another. These are the twelve words a store at version 13 can hold: the
+                // word of version 14 is read and never written by this release, so version 13's
+                // digest stands. The release that writes 14 takes the word in here, with the raise.
                 Kept::Words(
                     "attention rules",
                     attention::AttentionRule::ALL
                         .iter()
+                        .filter(|rule| **rule != attention::AttentionRule::AutomationNotice)
                         .map(|rule| rule.as_str().to_owned())
                         .collect(),
                 ),
