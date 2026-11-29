@@ -714,6 +714,74 @@ test.describe('keyboard focus below the sticky top bar', () => {
     )
   })
 
+  // The conversation of the harness holds no text field of its own (its form nodes come from a
+  // plugin), so the case puts one at the pane's top. The pane lies clear of the bar and is scrolled,
+  // and the field is in view 20 px below the pane's top edge, inside the band that the margin keeps
+  // above a control. What the shell does a frame after the keyboard reaches a field does not move
+  // it: the field is clear of the bar, and WebKit has revealed its caret. Chromium applies the
+  // margin itself, so there the pane may move by the band, and the field must end whole.
+  test('leaves a text field that is in view in the conversation pane where it is when the keyboard reaches it, 480 wide', async ({
+    page,
+    browserName
+  }) => {
+    await openView(page, VIEWS[8], 480, WINDOW_HEIGHT, LARGEST)
+    await page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="conversation-scroll"]')
+      if (!pane) throw new Error('the page has no conversation pane')
+      const field = document.createElement('input')
+      field.type = 'text'
+      field.setAttribute('data-testid', 'pane-field')
+      field.setAttribute('aria-label', 'a field in the pane')
+      pane.prepend(field)
+      const reachable = Array.from(
+        document.getElementById('main')?.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]') ?? []
+      ).filter((each) => !each.matches(':disabled') && each.getAttribute('tabindex') !== '-1')
+      const at = reachable.indexOf(field)
+      if (at < 1) throw new Error('nothing comes before the field')
+      reachable[at - 1].focus({ preventScroll: true })
+    })
+    // The pane's top lies 60 px under the bar's lower edge and the pane is scrolled on, with the
+    // field 20 px below the pane's top edge: it is in view and clear of the bar, in the band.
+    const at = await placeBelowBar(page, '[data-testid="conversation-scroll"]', 60)
+    await page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="conversation-scroll"]')
+      const field = document.querySelector<HTMLElement>('[data-testid="pane-field"]')
+      if (!pane || !field) throw new Error('the page has no conversation pane or field')
+      field.style.marginTop = '300px'
+      pane.scrollTop += field.getBoundingClientRect().top - (pane.getBoundingClientRect().top + 20)
+    })
+    await frames(page)
+    const placed = await page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="conversation-scroll"]')?.getBoundingClientRect()
+      const field = document.querySelector('[data-testid="pane-field"]')?.getBoundingClientRect()
+      return { paneTop: pane?.top ?? 0, field: field?.top ?? 0 }
+    })
+    expect(placed.field - placed.paneTop, 'the field lies below the pane top edge before the key').toBeCloseTo(20, 0)
+    expect(placed.paneTop, 'the pane lies clear of the top bar before the key').toBeGreaterThan(at.line)
+    const scrolled = await page.evaluate(() => ({
+      pane: document.querySelector('[data-testid="conversation-scroll"]')?.scrollTop ?? -1,
+      page: window.scrollY
+    }))
+    await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
+    await expect(page.getByTestId('pane-field')).toBeFocused()
+    await restingScroll(page)
+    const after = await page.evaluate(() => ({
+      pane: document.querySelector('[data-testid="conversation-scroll"]')?.scrollTop ?? -1,
+      page: window.scrollY
+    }))
+    if (browserName === 'webkit') {
+      expect(after, 'the pane and the page after the key reached a field that was in view').toEqual(scrolled)
+    }
+    const stop = await focusedStop(page)
+    if (stop === null) throw new Error('focus was lost from the page')
+    expect(stop.top, 'the field lies below the top bar and inside the pane').toBeGreaterThanOrEqual(
+      Math.max(stop.lineTop, stop.clipTop) - 0.5
+    )
+    expect(stop.bottom, 'the field lies above the foot and inside the pane').toBeLessThanOrEqual(
+      Math.min(stop.innerHeight, stop.clipBottom) + 0.5
+    )
+  })
+
   // A sheet lies over the page and the top bar and scrolls inside itself: what is in one keeps no room
   // for the bar, which a scroll inside the sheet would otherwise hold above it.
   test('keeps no room for a control inside a sheet, which lies over the top bar', async ({ page }) => {
