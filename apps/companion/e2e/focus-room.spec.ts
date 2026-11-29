@@ -399,6 +399,87 @@ test.describe('keyboard focus below the sticky top bar', () => {
     await page.close()
   })
 
+  // Where a host's answer removes the control the person is on, focus goes to the first control the
+  // descriptions card still has. That control can be a screen above where the person is, and it is
+  // brought into view: below the top bar where that bar lies over the page, above the setup bar, and
+  // inside the window in the wide form.
+  for (const [width, height] of [
+    [480, WINDOW_HEIGHT],
+    [1280, 500]
+  ] as const) {
+    test(`keeps the control that takes focus in view when a host's answer removes the one the person is on, ${width} wide`, async ({
+      page
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 720 })
+      await page.goto(HARNESS)
+      await page.waitForSelector('.app-shell')
+      await page.getByRole('button', { name: 'Set up this Mac' }).click()
+      await page.getByTestId('setup').waitFor()
+      await page.getByTestId('setup-step-host').click()
+      await page.getByTestId('setup-panel-host').waitFor()
+      await page.mouse.move(0, 0)
+      await sizeTo(page, width, height, LARGEST)
+      await settled(page)
+      const card = page.getByTestId('setup-model')
+      const enable = card.getByRole('switch', { name: 'Describe my sessions' })
+      const band = (): Promise<{ top: number; bottom: number; lineTop: number; barTop: number; innerHeight: number }> =>
+        page.evaluate(() => {
+          const control = Array.from(document.querySelectorAll('[data-testid="setup-model"] [role="switch"]')).find(
+            (each) => each.getAttribute('aria-label') === 'Describe my sessions' || /Describe my sessions/.test(each.textContent ?? '')
+          )
+          const bar = document.querySelector('.setup-controls')
+          const topBar = document.querySelector('.topbar')
+          if (!control || !bar || !topBar) throw new Error('the card is not on the page')
+          const box = control.getBoundingClientRect()
+          const style = getComputedStyle(control)
+          const ring = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth)
+          return {
+            top: box.top - ring,
+            bottom: box.bottom + ring,
+            lineTop: getComputedStyle(topBar).position === 'sticky' ? topBar.getBoundingClientRect().bottom : 0,
+            barTop: bar.getBoundingClientRect().top,
+            innerHeight: window.innerHeight
+          }
+        })
+      // The person is on the button that stops a fetch, which is further down the card than its first control.
+      await card.getByTestId('setup-model-download').focus()
+      await page.keyboard.press('Enter')
+      const cancel = card.getByRole('button', { name: 'Cancel the download' })
+      await expect(cancel).toBeFocused()
+      await frames(page)
+      // The view is scrolled until the card's first control lies wholly above the top line, with the
+      // button that the person is on still in the window: the person has read on down the card.
+      const first = await band()
+      const need = first.bottom - first.lineTop + 24
+      if (need > 0) await page.evaluate((by) => { window.scrollBy({ top: by, behavior: 'instant' }) }, need)
+      await frames(page)
+      const before = await band()
+      expect(before.bottom, "the card's first control lies above the top bar or the window's top before the answer").toBeLessThan(
+        before.lineTop
+      )
+      const person = await cancel.boundingBox()
+      expect(person?.y ?? -1, 'the button that the person is on is in the window').toBeGreaterThanOrEqual(before.lineTop)
+      expect((person?.y ?? Infinity) + (person?.height ?? 0), 'the button that the person is on is in the window').toBeLessThanOrEqual(
+        before.barTop
+      )
+      await page.evaluate(() => {
+        window.krTestHost?.changeDescriptionSetup({
+          download: 'verified',
+          can_cancel: false,
+          fetched_bytes: '1561318368'
+        })
+      })
+      await expect(cancel).toHaveCount(0)
+      await expect(enable).toBeFocused()
+      await frames(page)
+      const after = await band()
+      const where = `ring box ${after.top.toFixed(1)} to ${after.bottom.toFixed(1)}, the top line at ${after.lineTop.toFixed(1)}, the setup bar at ${after.barTop.toFixed(1)}, the window ${String(after.innerHeight)} high`
+      expect(after.top, `the first control's ring starts below the top line (${where})`).toBeGreaterThanOrEqual(after.lineTop - 0.5)
+      expect(after.bottom, `the first control's ring ends above the setup bar (${where})`).toBeLessThanOrEqual(after.barTop + 0.5)
+      expect(after.bottom, `the first control is inside the window (${where})`).toBeLessThanOrEqual(after.innerHeight + 0.5)
+    })
+  }
+
   // A sheet lies over the page and the top bar and scrolls inside itself: what is in one keeps no room
   // for the bar, which a scroll inside the sheet would otherwise hold above it.
   test('keeps no room for a control inside a sheet, which lies over the top bar', async ({ page }) => {

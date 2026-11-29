@@ -1549,11 +1549,14 @@ function useKeepFocusInCard(card: RefObject<HTMLElement | null>): void {
     if (active !== null && active !== document.body && !active.contains(inCard)) return
     focused.current = null
     // The first control the card has, or its heading where it has none (a host that offers
-    // nothing): the person stays in the card, and the view is not moved to find it.
+    // nothing): the person stays in the card. The view moves only where that control is not in view:
+    // it is above where the person has read on to, under the top bar or out of the window. It then
+    // moves as little as it can, and leaves the control in the room that the page keeps for focus.
     const next =
       inCard.querySelector<HTMLElement>('[role="switch"], button') ??
       inCard.querySelector<HTMLElement>('h2')
     next?.focus({ preventScroll: true })
+    next?.scrollIntoView({ block: 'nearest' })
   })
 }
 
