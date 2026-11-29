@@ -1137,7 +1137,7 @@ fn root_not_the_accounts(
 #[cfg(any(windows, test))]
 fn roots_refusal(
     paths: &HostPaths,
-    account: std::io::Result<std::collections::BTreeMap<String, String>>,
+    account: std::io::Result<kr_ipc::starter::AccountEnvironment>,
 ) -> Option<Shown> {
     let account = match account {
         Ok(account) => account,
@@ -1148,6 +1148,15 @@ fn roots_refusal(
             ));
         }
     };
+    // A root the account sets to a value that is not text is one `HostPaths` keeps, whatever the
+    // defaults below its `LOCALAPPDATA` are: it is refused before they are made.
+    if let Some(name) = account.roots_not_text.first() {
+        return Some(shown!(
+            "the account's {} is not text, so its root cannot be compared with this shell's; \
+             nothing was started",
+            *name
+        ));
+    }
     let (Some(runtime), Some(state)) = (paths.runtime_root().to_str(), paths.state_root().to_str())
     else {
         return Some(Shown::said(
@@ -1155,7 +1164,7 @@ fn roots_refusal(
              nothing was started",
         ));
     };
-    root_not_the_accounts((runtime, state), &account)
+    root_not_the_accounts((runtime, state), &account.variables)
 }
 
 /// Adds one line to the environment's `controller.log` through the checked append, when its state
@@ -4782,6 +4791,15 @@ mod tests {
             .collect()
     }
 
+    fn read_as(
+        variables: std::collections::BTreeMap<String, String>,
+    ) -> kr_ipc::starter::AccountEnvironment {
+        kr_ipc::starter::AccountEnvironment {
+            variables,
+            ..Default::default()
+        }
+    }
+
     fn roots_said(
         shell: (&str, &str),
         account: &std::collections::BTreeMap<String, String>,
@@ -4925,9 +4943,12 @@ mod tests {
         let state = host.paths().state_root().to_string_lossy().into_owned();
         // This host's roots are not places of the account's drive, so they are refused, runtime
         // root first, and the words show the root of this shell that was compared.
-        let said = roots_refusal(host.paths(), Ok(account(&[("LOCALAPPDATA", LOCAL)])))
-            .map(|words| words.to_string())
-            .unwrap_or_default();
+        let said = roots_refusal(
+            host.paths(),
+            Ok(read_as(account(&[("LOCALAPPDATA", LOCAL)]))),
+        )
+        .map(|words| words.to_string())
+        .unwrap_or_default();
         assert!(
             said.contains("runtime root") && said.contains(&runtime) && !said.contains(&state),
             "{said}"
@@ -4950,7 +4971,7 @@ mod tests {
             let root = kr_ipc::testing::PrivateTempDir::create();
             let odd = root.path().join(std::ffi::OsStr::from_bytes(b"r-\xff"));
             let paths = HostPaths::new(odd, root.path().join("s")).expect("roots");
-            let said = roots_refusal(&paths, Ok(account(&[("LOCALAPPDATA", LOCAL)])))
+            let said = roots_refusal(&paths, Ok(read_as(account(&[("LOCALAPPDATA", LOCAL)]))))
                 .map(|words| words.to_string())
                 .unwrap_or_default();
             assert!(said.contains("is not text"), "{said}");
@@ -4985,6 +5006,27 @@ mod tests {
         )
         .unwrap_or_default();
         assert!(said.contains("LOCALAPPDATA"), "{said:?}");
+    }
+
+    /// KR-REQ-26.04: a root variable that the account sets to a value that is not text is one
+    /// `HostPaths` keeps, so it is refused, naming the variable, before any default below the
+    /// account's `LOCALAPPDATA` stands in for it.
+    #[test]
+    fn a_root_variable_the_account_sets_to_a_value_that_is_not_text_is_refused_by_name() {
+        let host = kr_ipc::testing::TempHost::create();
+        for root in ["KR_RUNTIME_DIR", "KR_STATE_DIR"] {
+            let account = kr_ipc::starter::AccountEnvironment {
+                variables: account(&[("LOCALAPPDATA", LOCAL)]),
+                roots_not_text: vec![root],
+            };
+            let said = roots_refusal(host.paths(), Ok(account))
+                .map(|words| words.to_string())
+                .unwrap_or_default();
+            assert!(
+                said.contains(&format!("the account's {root} is not text")),
+                "{root}: {said}"
+            );
+        }
     }
 
     /// What `login_start_with` was asked to do, recorded by the stand-ins a case hands it.

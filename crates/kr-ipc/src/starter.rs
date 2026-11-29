@@ -318,6 +318,49 @@ fn decode<T: serde::de::DeserializeOwned + Serialize>(path: &Path, bytes: &[u8])
     })
 }
 
+/// The account's environment as a program it starts has it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AccountEnvironment {
+    /// The variables whose entries are text, with their names in capitals.
+    pub variables: std::collections::BTreeMap<String, String>,
+    /// The root variables, `KR_RUNTIME_DIR` and `KR_STATE_DIR`, that the account sets to a value
+    /// that is not text. `HostPaths::discover` keeps such a value, so it is a root the account
+    /// resolves and this reading cannot give, and no default may stand in for it.
+    pub roots_not_text: Vec<&'static str>,
+}
+
+/// Reads the entries of an environment block, one `NAME=value` each: a name that starts with `=` is
+/// a per-drive directory and not a variable, and an entry that is not text is dropped, except that
+/// a root variable among them is named in [`AccountEnvironment::roots_not_text`].
+#[must_use]
+pub fn parse_account_environment(
+    entries: impl IntoIterator<Item = std::ffi::OsString>,
+) -> AccountEnvironment {
+    let mut found = AccountEnvironment::default();
+    for entry in entries {
+        let Some(text) = entry.to_str() else {
+            let lossy = entry.to_string_lossy().into_owned();
+            let name = lossy.split_once('=').map(|(name, _)| name.to_uppercase());
+            let root = [
+                crate::paths::RUNTIME_DIR_VARIABLE,
+                crate::paths::STATE_DIR_VARIABLE,
+            ]
+            .into_iter()
+            .find(|root| name.as_deref() == Some(*root));
+            if let Some(root) = root.filter(|root| !found.roots_not_text.contains(root)) {
+                found.roots_not_text.push(root);
+            }
+            continue;
+        };
+        if let Some((name, value)) = text.split_once('=').filter(|(name, _)| !name.is_empty()) {
+            found
+                .variables
+                .insert(name.to_uppercase(), value.to_owned());
+        }
+    }
+    found
+}
+
 #[cfg(windows)]
 pub use self::windows::{
     ChildCommand, ChildRefusal, LaunchListener, LaunchStream, LogAccess, MAX_LAUNCH_FRAME,
@@ -892,7 +935,7 @@ mod windows {
     ///
     /// Returns the operating system's error when the token cannot be opened or the block cannot be
     /// made.
-    pub fn account_environment() -> io::Result<std::collections::BTreeMap<String, String>> {
+    pub fn account_environment() -> io::Result<super::AccountEnvironment> {
         use std::os::windows::ffi::OsStringExt as _;
 
         use windows_sys::Win32::System::Environment::{
@@ -920,7 +963,7 @@ mod windows {
         if made == 0 || block.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let mut variables = std::collections::BTreeMap::new();
+        let mut entries = Vec::new();
         let mut at = block.cast::<u16>().cast_const();
         loop {
             let mut length = 0_usize;
@@ -937,20 +980,13 @@ mod windows {
                 std::ffi::OsString::from_wide(unsafe { std::slice::from_raw_parts(at, length) });
             // SAFETY: the terminator after the string lies inside the block.
             at = unsafe { at.add(length + 1) };
-            let Some(entry) = entry.to_str() else {
-                continue;
-            };
-            // A name that starts with `=` is a per-drive directory, not a variable.
-            if let Some((name, value)) = entry.split_once('=').filter(|(name, _)| !name.is_empty())
-            {
-                variables.insert(name.to_uppercase(), value.to_owned());
-            }
+            entries.push(entry);
         }
         // SAFETY: `block` was made by the call above and is freed exactly once.
         unsafe {
             DestroyEnvironmentBlock(block);
         }
-        Ok(variables)
+        Ok(super::parse_account_environment(entries))
     }
 
     /// Returns the account this process runs as, as its security identifier's text, `S-1-5-...`.
@@ -3401,5 +3437,47 @@ mod tests {
                 "this start\n"
             );
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod account_reading_tests {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    use super::parse_account_environment;
+
+    /// KR-REQ-26.04: a root variable that the account sets to a value that is not text is named by
+    /// the reading of its environment and is not dropped as an absent one, for each of the two
+    /// variables and in any case of its name; an entry of another name that is not text is dropped,
+    /// and the entries that are text are read as they were.
+    #[test]
+    fn a_root_variable_the_account_sets_to_a_value_that_is_not_text_is_named_and_no_other_entry_is()
+    {
+        for root in ["KR_RUNTIME_DIR", "KR_STATE_DIR"] {
+            let mut bytes = format!("{root}=C:\\kr-").into_bytes();
+            bytes.push(0xff);
+            let read = parse_account_environment([
+                OsString::from("LocalAppData=C:\\Users\\kr\\AppData\\Local"),
+                OsString::from_vec(bytes),
+                OsString::from("=C:=C:\\"),
+            ]);
+            assert_eq!(read.roots_not_text, vec![root], "{root}");
+            assert_eq!(
+                read.variables
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["LOCALAPPDATA"],
+                "{root}"
+            );
+        }
+        let mut state = b"Kr_State_Dir=".to_vec();
+        state.push(0xff);
+        let mut path = b"PATH=".to_vec();
+        path.push(0xff);
+        let read = parse_account_environment([OsString::from_vec(state), OsString::from_vec(path)]);
+        assert_eq!(read.roots_not_text, vec!["KR_STATE_DIR"]);
+        assert!(read.variables.is_empty());
     }
 }

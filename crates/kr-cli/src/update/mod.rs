@@ -2937,7 +2937,7 @@ fn restart_by_task(
             Shown::io(&error)
         ))
     })?;
-    if let Some(name) = variable_not_the_accounts(&started_as.environment, &account) {
+    if let Some(name) = variable_not_the_accounts(&started_as.environment, &account.variables) {
         return Err(deferred(shown!(
             "its {} is not the one the account gives a daemon, so the task would start its \
              replacement with another",
