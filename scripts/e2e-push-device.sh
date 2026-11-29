@@ -125,6 +125,7 @@ app_installed=""
 # notifications, 90 + 60 + 480 seconds) and reads the phone's token for the scan.
 mode=standin
 phone_wait=600
+[ "$mode" != real ] || phone_wait=720
 # The sender's account file, once a gateway is started with one: the scan looks for its key.
 sender_file=""
 emulator_pid=""
