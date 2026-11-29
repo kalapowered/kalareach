@@ -59,8 +59,8 @@ fn on_a_hosted_runner() -> bool {
 ///   one's bytes, modification time and mode bits are, when the checks have answered, as they
 ///   were;
 /// - the processes of the launch check: exactly one carries its own mark, the instance it left
-///   open, and its record names that process. The run ends nothing, since the runner's desktop
-///   belongs to the run.
+///   open, and its record names that process. The case does not end that instance, since the
+///   runner's desktop belongs to the run; it ends only the window program it started itself.
 ///
 /// The person's sentinels are typed after the checks, which is how a recording is known to be
 /// complete and the window known to take what is typed: one is typed into the window with System
@@ -772,7 +772,7 @@ mod hosted {
             "the person's files are as they were after the checks"
         );
         // The application the launch check started: exactly one process carries its mark, and the
-        // launch record names that process. The run ends nothing.
+        // launch record names that process. The case does not end that instance.
         let left = instances_the_launch_left().await;
         let numbers: Vec<&str> = left.split_whitespace().collect();
         assert_eq!(
