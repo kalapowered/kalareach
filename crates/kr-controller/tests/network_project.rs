@@ -5499,6 +5499,88 @@ async fn a_repeat_of_an_apply_and_a_revert_by_a_shown_version_number_gets_the_re
     a_repeat_gets_the_retained_result(granted, true).await;
 }
 
+/// KR-REQ-10.49: the route of an apply and of a revert by a shown number holds the request as the
+/// device sent it, with the number it was shown, as the checks before dispatch compare a repeat
+/// with it. The host's own number is in the request the effect and its record hold, not in the
+/// route. A repeat that a record answers never reaches the route, so only the route itself shows
+/// which request it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_route_of_an_apply_and_a_revert_by_a_shown_number_holds_the_request_the_device_sent() {
+    use kr_protocol::changeset::{ChangesetCaptureResult, DiffApplyResult};
+    use kr_protocol::envelope::ControlFrame;
+
+    let _place = take_a_place().await;
+    let Some(granted) = Granted::on_a_qualified_host_with(
+        "the_route_of_an_apply_and_a_revert_by_a_shown_number_holds_the_request_the_device_sent",
+        CHANGE_RIGHTS,
+        |grant| {
+            grant.history.lower_bound_ms =
+                Nullable::some(kr_protocol::scalars::TimestampMs::new(1));
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    let target = ActionTarget::environment(granted.host.environment_id);
+    let review = a_working_copy(&granted, "review").await;
+    let second = a_working_copy(&granted, "second").await;
+    std::fs::write(granted.root.join("second/README.md"), "a repository\n").expect("the file");
+
+    let device =
+        net_support::RawDevice::connect(&granted.host, &granted._device, &granted.record).await;
+    device.claim();
+    let window = device.action_window_id();
+    let captured: ChangesetCaptureResult = typed(
+        &device
+            .mutate_in(
+                window.clone(),
+                Method::ChangesetCapture,
+                ActionId::new(kr_ipc::new_uuid()),
+                target.clone(),
+                &a_capture_of(review),
+            )
+            .await
+            .expect("the device captures"),
+    );
+    let version = named_by(&captured.version);
+    assert!(
+        version.version.get() >= kr_protocol::numbering::OFFSET_FLOOR,
+        "the device is shown the version as the host's number plus an offset: {version:?}"
+    );
+    for method in [Method::DiffApply, Method::DiffRevert] {
+        let params = expecting_readme(&granted.root, second, version, "second");
+        let action_id = ActionId::new(kr_ipc::new_uuid());
+        let _: DiffApplyResult = typed(
+            &device
+                .mutate_in(window.clone(), method, action_id, target.clone(), &params)
+                .await
+                .expect("the device applies or reverts by the number it was shown"),
+        );
+        let (_, frame) = device.mutation_frame_for(method, action_id, target.clone(), &params);
+        let ControlFrame::Mutation(sent) = frame else {
+            panic!("the frame is a mutation");
+        };
+        let routed = granted
+            .host
+            .controller()
+            .devices()
+            .action_route(&granted.record.principal(), action_id)
+            .expect("the routes are readable")
+            .expect("the first attempt claimed the route of its action");
+        assert_eq!(
+            routed.payload_digest,
+            Some(
+                kr_protocol::digest::mutation_digest(&sent, &granted.record.principal())
+                    .expect("the request has a digest")
+            ),
+            "{method:?}: the route holds the request as the device sent it"
+        );
+    }
+    device.close();
+    granted.stop().await;
+}
+
 /// A capture, an apply and a revert, each repeated on a new connection under the action identity
 /// and window of the first attempt. `numbered` says the device is shown versions as the host's
 /// number plus an offset, which the repeats must find the records through.
@@ -5610,33 +5692,6 @@ async fn a_repeat_gets_the_retained_result(granted: Granted, numbered: bool) {
         Some(ApplyOutcomeClass::Applied),
         "{reverted:?}"
     );
-    // The route of each holds the request as the device sent it, with the number it was shown, as
-    // the checks before dispatch compare a repeat with it; the host's own number is in the request
-    // the effect and its record hold, not in the route.
-    for (method, action_id, params) in [
-        (Method::DiffApply, apply_id, &apply),
-        (Method::DiffRevert, revert_id, &revert),
-    ] {
-        let (_, frame) = first.mutation_frame_for(method, action_id, target.clone(), params);
-        let kr_protocol::envelope::ControlFrame::Mutation(sent) = frame else {
-            panic!("the frame is a mutation");
-        };
-        let routed = granted
-            .host
-            .controller()
-            .devices()
-            .action_route(&granted.record.principal(), action_id)
-            .expect("the routes are readable")
-            .expect("the first attempt claimed the route of its action");
-        assert_eq!(
-            routed.payload_digest,
-            Some(
-                kr_protocol::digest::mutation_digest(&sent, &granted.record.principal())
-                    .expect("the request has a digest")
-            ),
-            "{method:?}: the route holds the request as the device sent it"
-        );
-    }
     // Someone else's edit, so that performing the apply or the revert again would meet a conflict
     // and be refused, where answering it from the record leaves the file alone.
     std::fs::write(&readme, "someone else's edit\n").expect("the file");
