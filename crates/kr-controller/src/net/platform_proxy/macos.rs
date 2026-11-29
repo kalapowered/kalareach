@@ -136,10 +136,12 @@ mod tests {
     /// KR-REQ-10.02: the store returns a dictionary on this Mac, the reader's fixed keys equal the
     /// ones `scutil --proxy` prints for the same dictionary, and with the key on and no proxy set
     /// the route is direct. A Mac that shows any proxy key skips with its reason: the case says
-    /// what a Mac with no proxy gives, and does not set one.
+    /// what a Mac with no proxy gives, and does not set one. The store is read without the
+    /// reader's bound, which has its own case: a Mac under heavy load answers late, and the late
+    /// answer is what this case compares.
     #[test]
     fn the_real_store_gives_the_keys_scutil_prints() {
-        let Raw::MacOs(settings) = read() else {
+        let Raw::MacOs(settings) = read_store() else {
             panic!("the store returned no dictionary on this Mac");
         };
         let keys = scutil_keys();
