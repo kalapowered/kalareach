@@ -17,7 +17,7 @@ Nothing is written through a link at the destination, whether at the file or at 
 A copy that an earlier run left for a file or a folder that is now held back is removed, with what
 is in it, and no link is followed to remove it. The raw folder must be a folder, and neither it nor
 the state folder nor the output folder may be a link, with or without a trailing `/` or `/.` in
-its name: the scan refuses to run.
+its name, and none of the three may be named with a `..` part: the scan refuses to run.
 
 The marks are a private-key header, a Google access token's prefix, any 32-character run of the
 sender key's base64 body (also across the line ends a log writes the key with), the key's id, the
@@ -214,11 +214,21 @@ def drop_earlier_copy(out, name):
         pass
 
 
+def clean_root(name):
+    """A root's name without a trailing "/" or "/." (a link named with one is looked at through).
+
+    The clean-up is lexical: no link is resolved, and the cleaned name is the one used. A name with
+    a ".." part is refused: on the file system it goes up from where a link before it points, and
+    the lexical clean-up would take it to another folder.
+    """
+    if ".." in name.split(os.sep):
+        raise ScanRefused("parent-part-in-root")
+    return os.path.normpath(name)
+
+
 def scan(raw, out, state, sender, in_place, token, say):
-    # A link that is named with a trailing "/" or "/." is looked at through, so the roots are named
-    # without them (a lexical clean-up: no link is resolved, and the cleaned name is the one used).
-    raw = os.path.normpath(raw)
-    state = os.path.normpath(state) if state else state
+    raw = clean_root(raw)
+    state = clean_root(state) if state else state
     if os.path.islink(raw) or (state and os.path.islink(state)):
         raise ScanRefused("linked-root")
     if not os.path.isdir(raw):
@@ -319,8 +329,8 @@ def main(argv, runner=subprocess.run, write=print):
     ) != bool(options.app):
         write("scan refused reason=usage")
         return 2
-    out = os.path.normpath(options.out)  # a root is named without a trailing "/" or "/."
     try:
+        out = clean_root(options.out)
         if os.path.islink(out):
             raise ScanRefused("linked-output")
         token = (

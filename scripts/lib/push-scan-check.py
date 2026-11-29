@@ -372,6 +372,39 @@ class PushScan(unittest.TestCase):
                     (flag, tail),
                 )
 
+    def test_a_root_named_with_a_parent_part_is_refused_and_no_folder_is_touched(self):
+        for flag in ("--raw", "--out", "--state"):
+            c = self.case()
+            root = c.raw.parent
+            os.makedirs(root / "other" / "child")
+            os.symlink(root / "other" / "child", root / "link")
+            for place, folder in (("here", root), ("there", root / "other")):
+                for name in ("raw", "out", "state"):
+                    for leaf in ("good.log", "bad.log", "push.log"):
+                        c.put(folder / name, leaf, "kept " + place + " " + leaf)
+            c.put(c.raw, "bad.log", "mail " + EMAIL)
+
+            def files():
+                return {
+                    str(path.relative_to(root)): path.read_text(encoding="latin-1")
+                    for path in sorted(root.rglob("*"))
+                    if path.is_file()
+                }
+
+            before = files()
+            arguments = {"--raw": str(c.raw), "--out": str(c.out), "--state": str(c.state)}
+            arguments[flag] = str(root / "link" / ".." / flag[2:])  # the file system's folder is other/
+            said = []
+            code = push_scan.main(
+                [part for pair in arguments.items() for part in pair] + ["--sender", str(c.sender)],
+                adb_with(""),
+                said.append,
+            )
+            lines = "\n".join(said)
+            self.assertEqual(files(), before, (flag, lines))
+            self.assertEqual(code, 2, (flag, lines))
+            self.assertIn("scan refused reason=parent-part-in-root", lines, flag)
+
     def test_a_state_path_that_cannot_be_looked_at_is_kept_back_and_not_taken_for_absent(self):
         everything = ["push.log", "send-gate.log", "wrangler-logs", "registry", "tmp", "push/v3/observability"]
         for label, parts, held, copied in (
