@@ -108,37 +108,32 @@ pub fn admit_request(params: &SessionExternalStartParams, profile: WorkerProfile
 ///
 /// # Errors
 ///
-/// Returns the reason by name.
-pub fn refuse_program(program: &std::path::Path) -> std::result::Result<(), String> {
+/// Returns the reason by its kind of file, in a fixed text. The program's path and its extension
+/// are the caller's words and the refusal is shown to the person, so it holds no part of them.
+pub fn refuse_program(program: &std::path::Path) -> std::result::Result<(), &'static str> {
     let extension = program
         .extension()
         .and_then(std::ffi::OsStr::to_str)
         .map(str::to_ascii_lowercase);
     match extension.as_deref() {
         Some("exe" | "com") => Ok(()),
-        Some("cmd" | "bat") => Err(format!(
-            "{} is a batch file, which cmd.exe runs, and the process that would start is cmd.exe, \
-             not the program",
-            program.display()
-        )),
-        Some("ps1") => Err(format!(
-            "{} is a PowerShell script, which an interpreter runs, and the process that would \
-             start is the interpreter, not the program",
-            program.display()
-        )),
-        Some("js" | "mjs" | "cjs" | "vbs" | "wsf" | "py") => Err(format!(
-            "{} is a script, which a runtime runs, and the process that would start is the \
-             runtime, not the program",
-            program.display()
-        )),
-        Some(other) => Err(format!(
-            "{} is a .{other} file, and only a .exe or a .com program is started here",
-            program.display()
-        )),
-        None => Err(format!(
-            "{} has no extension, and only a .exe or a .com program is started here",
-            program.display()
-        )),
+        Some("cmd" | "bat") => Err("the program is a batch file, which cmd.exe runs, and the \
+                                    process that would start is cmd.exe, not the program"),
+        Some("ps1") => Err(
+            "the program is a PowerShell script, which an interpreter runs, and \
+                            the process that would start is the interpreter, not the program",
+        ),
+        Some("js" | "mjs" | "cjs" | "vbs" | "wsf" | "py") => Err("the program is a script, \
+                            which a runtime runs, and the process that would start is the \
+                            runtime, not the program"),
+        Some(_) => Err(
+            "the program is not a .exe or a .com file, and only a .exe or a .com \
+                        program is started here",
+        ),
+        None => Err(
+            "the program has no extension, and only a .exe or a .com program is \
+                     started here",
+        ),
     }
 }
 
@@ -183,7 +178,7 @@ pub fn start(
     let program = std::path::Path::new(&params.program);
     // What the platform would refuse about the program is refused before anything is written: a
     // program that is not started leaves no line in the record.
-    refuse_program(program).map_err(WorkerError::InvalidArgument)?;
+    refuse_program(program).map_err(|why| WorkerError::InvalidArgument(why.to_owned()))?;
     crate::windows::launch::command_line(program, &params.arguments)
         .map_err(WorkerError::InvalidArgument)?;
     let directory = program
@@ -273,12 +268,56 @@ mod tests {
             ("C:\\npm\\codex.ps1", "PowerShell script"),
             ("C:\\npm\\codex.js", "runtime"),
             ("C:\\npm\\codex.mjs", "runtime"),
-            ("C:\\bin\\agent.dll", ".dll file"),
+            ("C:\\bin\\agent.dll", "not a .exe or a .com file"),
             ("C:\\bin\\agent", "no extension"),
         ] {
             let why = refuse_program(Path::new(refused)).expect_err(refused);
             assert!(why.contains(named), "{refused}: {why}");
-            assert!(why.contains(refused), "{why}");
+        }
+    }
+
+    /// The refusal reaches the person who asked and is shown to them, so it says what kind of file
+    /// the program is and nothing the caller wrote: two programs of one kind are refused in the
+    /// same words, whatever their paths and extensions are.
+    #[test]
+    fn a_refusal_carries_no_part_of_the_path_or_the_extension() {
+        for (one, other) in [
+            ("C:\\npm\\codex.cmd", "D:\\elsewhere\\other.BAT"),
+            ("C:\\npm\\codex.ps1", "D:\\elsewhere\\other.PS1"),
+            ("C:\\npm\\codex.js", "D:\\elsewhere\\other.py"),
+            ("C:\\bin\\agent.dll", "D:\\elsewhere\\other.zzz"),
+            ("C:\\bin\\agent", "D:\\elsewhere\\other"),
+        ] {
+            let first = refuse_program(Path::new(one)).expect_err(one);
+            let second = refuse_program(Path::new(other)).expect_err(other);
+            assert_eq!(first, second, "{one} and {other}");
+        }
+    }
+
+    /// The caller chooses the path, so a path with terminal control characters, in its folders or
+    /// in its extension, or one near the bound of the request, must not make a refusal that holds
+    /// them or one over the bound of an error message.
+    #[test]
+    fn a_refusal_has_no_control_character_and_is_within_the_bound_of_an_error_message() {
+        let long = format!("C:\\{}.bat", "a".repeat(4_000));
+        let unknown = format!("C:\\agent.{}", "z".repeat(4_000));
+        for path in [
+            "C:\\bin\\\u{1b}[31mred\u{7}.bat",
+            "C:\\bin\\agent.\u{1b}[2J",
+            "C:\\bin\\\u{1b}]0;title\u{7}agent",
+            long.as_str(),
+            unknown.as_str(),
+        ] {
+            let why = refuse_program(Path::new(path)).expect_err("not a program");
+            assert!(
+                !why.chars().any(char::is_control),
+                "a control character reaches the person in {why:?}"
+            );
+            assert!(
+                why.len() <= kr_protocol::error::MAX_ERROR_MESSAGE_LEN,
+                "the refusal is {} bytes, over the bound of an error message",
+                why.len()
+            );
         }
     }
 }
