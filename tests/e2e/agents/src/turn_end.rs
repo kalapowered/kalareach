@@ -261,11 +261,47 @@ pub fn second_turn(
     })
 }
 
+/// What the page holds of `session`, as counts and flags alone, with the review of the turn the
+/// host started told apart from every other: no turn's identifier is in it.
+fn held_by(page: &Page, session: SessionId, started: &str) -> String {
+    let of_the_start = page
+        .reviews
+        .iter()
+        .filter(|review| {
+            matches!(
+                &review.subject,
+                ReviewSubject::CompletedTurn { session_id, turn_id }
+                    if *session_id == session && turn_id.as_str() == started
+            )
+        })
+        .count();
+    let outstanding = page
+        .reviews
+        .iter()
+        .filter(|review| review.outstanding)
+        .count();
+    let acknowledged = page
+        .reviews
+        .iter()
+        .filter(|review| review.acknowledged_version.0.is_some())
+        .count();
+    let items = review_items(session, page);
+    format!(
+        "{} review(s), {of_the_start} of the turn the host started, {outstanding} outstanding, \
+         {acknowledged} acknowledged; {} review item(s), {} trusted, {} acknowledged; {} turn change(s)",
+        page.reviews.len(),
+        items.len(),
+        items.iter().filter(|item| item.trusted).count(),
+        items.iter().filter(|item| item.acknowledged).count(),
+        turn_changes(page),
+    )
+}
+
 /// The first end of a turn that the agent ran behind the host's gateway, judged against two
 /// sources that the review does not come from: `started`, the turn the host started, and
 /// `agent_turns`, the turns the agent's own record names. The agent ran exactly the one turn the
-/// host started and no other, and the page holds the one review of that turn that
-/// [`first_turn`] describes.
+/// host started and no other, and the page holds the one review of that turn that [`first_turn`]
+/// describes.
 ///
 /// # Errors
 ///
@@ -273,10 +309,28 @@ pub fn second_turn(
 pub fn gateway_turn(
     session: SessionId,
     started: &str,
-    _agent_turns: &[String],
+    agent_turns: &[String],
     page: &Page,
 ) -> Result<Seen, String> {
-    first_turn(session, started, page)
+    if !matches!(agent_turns, [only] if only == started) {
+        return Err(format!(
+            "the agent ran exactly the turn the host started and no other: its record names {} \
+             turn(s), and the turn the host started is {} of them",
+            agent_turns.len(),
+            if agent_turns.iter().any(|turn| turn == started) {
+                "one"
+            } else {
+                "not one"
+            }
+        ));
+    }
+    first_turn(session, started, page).map_err(|_| {
+        format!(
+            "one outstanding review of the turn the host started, one trusted item that nobody \
+             acknowledged and one change since the visit: the page holds {}",
+            held_by(page, session, started)
+        )
+    })
 }
 
 /// The review after the owner acknowledged `first`, for a turn that ended behind the gateway, as
@@ -291,7 +345,13 @@ pub fn gateway_acknowledged(
     first: Seen,
     page: &Page,
 ) -> Result<(), String> {
-    acknowledged(session, started, first, page)
+    acknowledged(session, started, first, page).map_err(|_| {
+        format!(
+            "the review of the turn the host started is acknowledged at the version that was read, \
+             with nothing outstanding, and its item is acknowledged with it: the page holds {}",
+            held_by(page, session, started)
+        )
+    })
 }
 
 #[cfg(test)]
