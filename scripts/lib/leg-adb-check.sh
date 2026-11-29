@@ -19,8 +19,13 @@
 # --unshare-pid` with `setsid -w`); elsewhere they are reported as skipped. The cases show that the
 # server gets the socket and the fixed environment, that a signal to the launcher changes nothing,
 # that the end of its standard input sends the server one TERM and no more, and what it writes when
-# the server ends, does not end or does not start, also when it cannot write. It exits non-zero if
-# any case does not hold.
+# the server ends, does not end or does not start, also when it cannot write. The cases S read this
+# machine's own `ps` for a process of their own and start and signal nothing, so they run everywhere. The
+# cases that wait on a stand-in until a bound ends it (the client's bound on a list that does not answer,
+# R1: the call script's reads of the application's result) and J (the driver's signals go through job
+# numbers: a process that is no job of this shell is not signalled, not even one that holds the number of
+# a job that has ended) run only in the namespace, like the launcher's. It exits non-zero if any case does
+# not hold.
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -29,9 +34,22 @@ hold_prog="$here/scripts/lib/leg-server.py"
 namespace="${KR_LEG_NAMESPACE:-0}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/kr-leg-adb-check.XXXXXX")"
 hpid=""
+# Signals a job of THIS shell, by its job number. A bare process number could name another process once bash has
+# reaped its child (bash reaps an asynchronous job as soon as it ends, before any `wait`), so every signal of this
+# driver goes through `kill %n`, which bash checks against its own table of jobs: for a job that has ended it sends
+# nothing (`kill_pid` in bash's jobs.c skips a process that is not alive, "to avoid the pid recycling problem"), and
+# for a number that is no job it fails. The number is read from the table at the moment of the signal, and this
+# function starts no job, so the number cannot name another one. A process that is not a job of this shell is never
+# signalled, whatever its process number. Returns 1 when nothing was signalled for want of a job.
+kill_job() { # <signal name> <process number of a job of this shell>
+    local job
+    job="$(jobs -l | awk -v pid="$2" '$2 == pid { n = $1; gsub(/[^0-9]/, "", n); print n; exit }')"
+    [ -n "$job" ] || return 1
+    kill -s "$1" "%$job" 2>/dev/null
+}
 cleanup() {
-    # The launcher of the case that is running is this shell's own child, never reaped yet.
-    if [ -n "$hpid" ] && kill -0 "$hpid" 2>/dev/null; then kill -KILL "$hpid" 2>/dev/null; fi
+    # The launcher of the case that is running is this shell's own job.
+    if [ -n "$hpid" ]; then kill_job KILL "$hpid"; fi
     exec 8>&-
     rm -rf "${work:?}"
 }
@@ -57,11 +75,14 @@ same() {
 exists() { if [ -e "$1" ]; then echo 1; else echo 0; fi; }
 # The number of lines of a file, 0 when there is none.
 lines_of() { if [ -f "$1" ]; then wc -l <"$1" | tr -d ' '; else echo 0; fi; }
-# KR_LEG_ONLY, a comma list of H, H10, L1 and L2, limits a run in the namespace to those groups of cases (the
+# KR_LEG_ONLY, a comma list of H, H10, L1, L2, R1 and J, limits a run in the namespace to those groups of cases (the
 # mutant runs use it to run only the group a row names); with it unset every group runs.
 ns_group() { # <group>: 0 when the group runs
     if [ -z "${KR_LEG_ONLY:-}" ]; then return 0; fi
-    case ",$KR_LEG_ONLY," in *",$1,"*) return 0 ;; *) return 1 ;; esac
+    case ",$KR_LEG_ONLY," in *",$1,"*) return 0 ;; esac
+    printf 'skip %s: KR_LEG_ONLY names other groups\n' "$1"
+    skipped=$((skipped + 1))
+    return 1
 }
 need_namespace() { # <case name>: 0 when the case may run
     if [ "$namespace" = 1 ]; then return 0; fi
@@ -819,7 +840,7 @@ hold_end() {
     exec 8>&-
     hold_wait 20
     if [ -n "$hpid" ]; then
-        kill -KILL "$hpid" 2>/dev/null
+        kill_job KILL "$hpid"
         wait "$hpid" 2>/dev/null
         hpid=""
     fi
@@ -923,7 +944,7 @@ hold_cases() {
     hold_start record-term default-signals
     hold_ready
     for sig in TERM HUP INT QUIT; do
-        kill -s "$sig" "$hpid"
+        kill_job "$sig" "$hpid"
         sleep 0.5
     done
     same "H6 TERM, HUP, INT and QUIT to the launcher: it lives, the port stays bound, the server got no signal and has not ended" "$(alive_word):$(port_free):$(exists "$cdir/rec/terms"):$(exists "$cdir/leg/server-gone")" "1:0:0:0"
@@ -1191,9 +1212,9 @@ time.sleep(60)' "$l1_busy" "$cdir/rec/busy-ready" &
                 sleep 0.2
                 i=$((i + 1))
             done
-            if hold_alive "$each"; then kill -KILL "$each" 2>/dev/null; fi
+            if hold_alive "$each"; then kill_job KILL "$each"; fi
         done
-        if [ -n "$busy_pid" ]; then kill "$busy_pid" 2>/dev/null; fi
+        if [ -n "$busy_pid" ]; then kill_job TERM "$busy_pid"; fi
     ) >"$cdir/rec/l1.out" 2>&1 </dev/null
 }
 l1_res() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$cdir/rec/l1.result" 2>/dev/null; }
@@ -1356,7 +1377,7 @@ l2_run() {
                 command sleep 0.2
                 i=$((i + 1))
             done
-            if hold_alive "$emulator_pid"; then kill -KILL "$emulator_pid" 2>/dev/null; fi
+            if hold_alive "$emulator_pid"; then kill_job KILL "$emulator_pid"; fi
         fi
     ) >"$cdir/rec/l2.out" 2>&1 </dev/null
 }
@@ -1432,11 +1453,126 @@ r1_cases() {
     same "R1 a read of whether the application's process runs that blocks after the action ends at its bound of 15 s" "$(r1_bucket "$(cat "$cdir/rec/took-runs" 2>/dev/null || echo none)")" "bounded"
 }
 
-if need_namespace "H10, L1, L2 and R1 (the call script's start and end, the result reads)"; then
+# J: the driver's signals go through job numbers (`kill_job`). The canary is a python process that records each
+# signal it gets in a file and ends by itself or when a file appears, so that no case kills it.
+j_canary() { # <folder>: writes the canary program into the folder
+    cat >"$1/canary.py" <<'PY'
+import os
+import signal
+import sys
+import time
+
+mark, stop = sys.argv[1], sys.argv[2]
+
+
+def got(number, frame):
+    with open(mark, "a") as f:
+        f.write(signal.Signals(number).name + "\n")
+
+
+for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1):
+    signal.signal(each, got)
+open(mark + ".ready", "w").close()
+end = time.time() + 60
+while time.time() < end and not os.path.exists(stop):
+    time.sleep(0.1)
+PY
+}
+# Gives a new process the number <pid> (the kernel hands out numbers in turn: it is written into ns_last_pid
+# where that is allowed, else numbers are used up until the one wanted comes round, within <seconds>) and starts
+# the command in it; the process is a child of the python program, which then ends, so it is no job of the shell
+# that started the program. Writes `ok <how>` or `none <how>` to <result file>.
+j_reuse() { # <folder>
+    cat >"$1/reuse.py" <<'PY'
+import os
+import sys
+import time
+
+want = int(sys.argv[1])
+out = sys.argv[2]
+cap = float(sys.argv[3])
+command = sys.argv[4:]
+how = "wrap"
+try:
+    with open("/proc/sys/kernel/ns_last_pid", "w") as f:
+        f.write(str(want - 1))
+    how = "ns_last_pid"
+except OSError:
+    pass
+deadline = time.time() + cap
+taken = False
+while time.time() < deadline:
+    pid = os.fork()
+    if pid == 0:
+        if os.getpid() == want:
+            os.execvp(command[0], command)
+        os._exit(0)
+    if pid == want:
+        taken = True
+        break
+    os.waitpid(pid, 0)
+with open(out, "w") as f:
+    f.write(("ok " if taken else "none ") + how)
+PY
+}
+j_cases() {
+    local jpid kpid i how mark stop mark2 stop2 mark3 stop3
+    new_case hold
+    j_canary "$cdir/rec"
+    j_reuse "$cdir/rec"
+    mark="$cdir/rec/canary-mark"
+    stop="$cdir/rec/canary-stop"
+    mark2="$cdir/rec/canary2-mark"
+    stop2="$cdir/rec/canary2-stop"
+    mark3="$cdir/rec/canary3-mark"
+    stop3="$cdir/rec/canary3-stop"
+    # J2: a live job of this shell is signalled by its number.
+    python3 -I "$cdir/rec/canary.py" "$mark2" "$stop2" >/dev/null 2>&1 </dev/null &
+    kpid=$!
+    wait_for 10 "$mark2.ready"
+    kill_job TERM "$kpid"
+    wait_for 5 "$mark2"
+    same "J2 a live job of this shell gets the signal that kill_job sends it, once" "$(lines_of "$mark2"):$(head -1 "$mark2" 2>/dev/null)" "1:SIGTERM"
+    : >"$stop2"
+    wait "$kpid" 2>/dev/null
+    # J2: a live process that is no job of this shell (a subshell that has ended started it) is not signalled.
+    ( python3 -I "$cdir/rec/canary.py" "$mark3" "$stop3" >/dev/null 2>&1 </dev/null & echo $! >"$cdir/rec/pid3" )
+    wait_for 10 "$mark3.ready"
+    same "J2 a live process that is no job of this shell is not signalled, and kill_job says so" "$(kill_job TERM "$(cat "$cdir/rec/pid3")"; echo $?):$(lines_of "$mark3")" "1:0"
+    : >"$stop3"
+    # J1: a job of this shell ends and bash reaps it; a process that is no job of this shell then holds its process
+    # number, and the signal sent to the ended job reaches nothing.
+    sleep 0.2 &
+    jpid=$!
+    i=0
+    while [ "$i" -lt 100 ] && [ -n "$(ps -o stat= -p "$jpid" 2>/dev/null | tr -d ' ')" ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    python3 -I "$cdir/rec/reuse.py" "$jpid" "$cdir/rec/reuse.out" 120 python3 -I "$cdir/rec/canary.py" "$mark" "$stop" >/dev/null 2>&1 </dev/null
+    how="$(cat "$cdir/rec/reuse.out" 2>/dev/null)"
+    if [ "${how%% *}" = ok ] && wait_for 10 "$mark.ready" && ps -ww -o command= -p "$jpid" 2>/dev/null | grep -q -F canary.py; then
+        kill_job TERM "$jpid"
+        kill_job KILL "$jpid"
+        sleep 1
+        same "J1 a process that is no job of this shell and holds the number of a job that ended and was reaped is not signalled" "$(lines_of "$mark"):$(hold_alive "$jpid" && echo alive || echo gone)" "0:alive"
+        : >"$stop"
+        i=0
+        while [ "$i" -lt 50 ] && hold_alive "$jpid"; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+    else
+        printf 'skip J1: no process could be given the number of the ended job here (%s)\n' "${how:-no result}"
+        skipped=$((skipped + 1))
+    fi
+}
+if need_namespace "H10, L1, L2, R1 and J (the call script's start and end, the result reads, the signals by job number)"; then
     ns_group H10 && h10_cases
     ns_group L1 && l1_cases
     ns_group L2 && l2_cases
     ns_group R1 && r1_cases
+    ns_group J && j_cases
 fi
 
 printf 'leg-adb-check: %s checks, %s failed, %s skipped\n' "$ran" "$failures" "$skipped"
