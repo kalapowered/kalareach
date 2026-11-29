@@ -354,6 +354,39 @@ fn collect_by_number(child: &mut std::process::Child) -> Collected {
     }
 }
 
+// What the runner's calls rest on.
+//
+// Where the kernel gives a process descriptor (Linux), the program is held by one. The recheck, the
+// end and the collect go through it, and the kernel refuses all three for a program that has been
+// collected, whatever number a process has by then. Four things still go by number there:
+//
+// - the open itself, right after the spawn: `pidfd_open` names the process that has the number at
+//   that moment, which is the child only if nothing has collected the child since the spawn;
+// - the signal to the group, only in the contained form: the call that takes a descriptor cannot
+//   signal a group (rustix passes no group flag, and std's group signal needs its own descriptor and
+//   a kernel of 6.9), and a descriptor for each member would miss a process that forks later;
+// - the end of a program whose open was refused, which kills the child by its number and collects
+//   it within a bound, and the kill of the child when `group_of` refuses its number, which cannot
+//   happen for a child's number on Linux;
+// - the loop's reads of the state, which collect and signal nothing.
+//
+// Each rests on one condition: from the spawn to the end of that call no other wait of this process
+// collects the program (for the end of a refused open, up to the end of its bounded collect), and
+// `SIGCHLD` is neither ignored nor set to `SA_NOCLDWAIT`, so the program's number is not freed and
+// cannot name another process, or for a group another group. The callers of this file are read for
+// that and nothing enforces it: neither a sole parent (threads of it can collect children) nor the
+// PID namespace (it contains a stray signal and prevents neither the reuse nor a second collector)
+// establishes it. The case that sends a group signal after a collection breaks it on purpose and
+// runs alone. The group signal's condition closes with a rustix that passes the group flag of
+// `pidfd_send_signal` or a stable std group signal.
+//
+// Elsewhere (macOS) the calls this file uses give no descriptor, so the recheck, the end and the
+// collect are by number, and a second collector could free the number before one of them. That is
+// a limit the file keeps, and not the absence of a primitive: `kr_ipc::identity::stop_process`
+// signals by the kernel's process version and is the remedy for the signal half, but it collects
+// nothing, and no case of the runner can run it, since the cases need the contained form. No group
+// is signalled there.
+
 /// How a program is held for the end of its step. Where the kernel gives a process descriptor
 /// (Linux) the hold is that descriptor and nothing else: the recheck, the end and the collect go
 /// through it, so none of them can act on another process that has the program's number by now.
@@ -660,12 +693,12 @@ fn unheld(
 /// that returns, the clean end of the program too, before this returns, so that what the step
 /// started and left in that group does not outlive the step; a descendant that leaves the group is
 /// not reached. Elsewhere no group is signalled and a program still running is ended through its
-/// handle alone. A program still running at the bound, or an output that a descendant still holds
+/// hold alone (the process descriptor on Linux, the child's number elsewhere). A program still running at the bound, or an output that a descendant still holds
 /// after the program has ended, fails the step, and the failure comes back naming it once the end
 /// is done. This is the one bounded runner of this file.
 ///
 /// Three things panic before the end, and none of them signals a group: a program that does not
-/// start, a number that names no group (the program is ended through its handle first), and a
+/// start, a number that names no group (the program is ended by its number first), and a
 /// thread that cannot start to read an output.
 fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
     run_step(
@@ -685,10 +718,12 @@ fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<
 /// A state that cannot be read is a failure of the step like any other, and it is returned once the
 /// step is ended, but without a group signal: nothing proves any longer that the program is
 /// uncollected, so its number may name the group of another process by now. Most errors do not say
-/// that the program is gone, so it is ended through its own handle and collected. `ECHILD` says that
-/// no child has its number: another wait has collected the program, or an ignored `SIGCHLD` did when
-/// it ended. Then the number may name any process, so the runner makes no call on it, neither a
-/// signal nor a collect, waits for the outputs within `END_BOUND` and returns the failure.
+/// that the program is gone, so it is ended through its hold and collected. `ECHILD` says that no
+/// child has its number: another wait has collected the program, or an ignored `SIGCHLD` did when it
+/// ended. Then the number may name any process, so the runner makes no call on it, neither a signal
+/// nor a collect, waits for the outputs within `END_BOUND` and returns the failure. The hold is
+/// taken first, through `open`; an open that gives `ESRCH` or `EINVAL` is that same loss, and any
+/// other error refuses the step, whose program is then ended by its number (see [`unheld`]).
 fn run_step(
     command: &mut Command,
     bound: Duration,
@@ -707,7 +742,8 @@ fn run_step(
         .spawn()
         .unwrap_or_else(|error| panic!("{step}: the program does not start: {error}"));
     let group = group_of(child.id()).unwrap_or_else(|refusal| {
-        // No signal goes to a group; the program is ended through its own handle.
+        // No signal goes to a group; the program is ended by its number, which no process but the
+        // uncollected child has.
         let _ = child.kill();
         panic!("{step}: {refusal}")
     });
@@ -2123,8 +2159,8 @@ fn appears(path: &Path, within: Duration) -> bool {
 }
 
 /// A step whose program's state cannot be read no longer has a number that is known to name its own
-/// group, so the runner signals no group: it ends the program through its own handle, collects it
-/// within a bound, and returns the failure instead of panicking before the program is ended. What
+/// group, so the runner signals no group: it ends the program through its hold, collects it within
+/// a bound, and returns the failure instead of panicking before the program is ended. What
 /// the program started is left alone, and the case sees it write a file two seconds on. This case
 /// ends a process, so it runs only in a PID namespace other than the machine's first and elsewhere
 /// passes after a line that says it did not run.
@@ -2140,7 +2176,7 @@ fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_fail
     let ready = directory.path().join("ready");
     let late = directory.path().join("late");
     // The descendant holds no output and writes `late` after two seconds. The program is `sleep`
-    // in place of the shell, so ending it through its handle ends nothing else.
+    // in place of the shell, so ending it through its hold ends nothing else.
     let mut command = Command::new("bash");
     command
         .args([
