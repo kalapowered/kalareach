@@ -189,14 +189,19 @@ impl Profiles {
         .expect("the profile takes the person's note");
     }
 
-    /// Puts a line of the person's own at the end of the first profile, before any entry goes in.
-    /// The file, and the directories above it that did not exist, are among what is put back.
+    /// Puts a line of the person's own at the end of the first profile, before any entry goes in,
+    /// on a line of its own: what the file holds stays as it is, and a line end separates it from
+    /// the new line when the file's last line has none. The file, and the directories above it that
+    /// did not exist, are among what is put back.
     fn the_person_adds(&self, line: &str) {
         let (path, _) = &self.files[0];
         if let Some(directory) = path.parent() {
             std::fs::create_dir_all(directory).expect("the profile's directory");
         }
         let mut text = std::fs::read_to_string(path).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push_str("\r\n");
+        }
         text.push_str(line);
         text.push_str("\r\n");
         std::fs::write(path, text).expect("the profile takes the person's line");
