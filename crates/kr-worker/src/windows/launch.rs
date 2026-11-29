@@ -1626,11 +1626,11 @@ mod platform {
         let mut bytes = 0_usize;
         // SAFETY: the count is a local this thread owns, and a null list is what asks for the size;
         // the call reports failure for it, which is the answer.
-        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut bytes) };
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &raw mut bytes) };
         let mut list = vec![0_usize; bytes.div_ceil(std::mem::size_of::<usize>())];
         let attributes: LPPROC_THREAD_ATTRIBUTE_LIST = list.as_mut_ptr().cast();
         // SAFETY: the buffer is at least the size the call above asked for and outlives every use.
-        if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &raw mut bytes) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(attributes, 2, 0, &raw mut bytes) } == 0 {
             return Err(std::io::Error::last_os_error());
         }
         // No job list is given, so the process is placed in no job this host made. Only the handles
@@ -1647,6 +1647,24 @@ mod platform {
                 std::ptr::null_mut(),
                 std::ptr::null(),
             )
+        };
+        let job_list: [HANDLE; 1] = [spec.session.handle()];
+        // SAFETY: the list is initialised, the array outlives the creation, and the size is that
+        // array's own.
+        let listed = if listed == 0 {
+            0
+        } else {
+            unsafe {
+                UpdateProcThreadAttribute(
+                    attributes,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                    job_list.as_ptr().cast(),
+                    std::mem::size_of_val(&job_list),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            }
         };
         if listed == 0 {
             let failure = std::io::Error::last_os_error();
