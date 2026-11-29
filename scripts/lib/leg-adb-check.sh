@@ -256,15 +256,10 @@ wrap() { # <words>: sets status; the client's output is in rec/out and rec/err
 }
 calls() { cat "$cdir/rec/calls" 2>/dev/null; }
 want_env() { printf 'ADB_EMU=0\nADB_MDNS=0\nADB_USB=0\nHOME=%s\nPATH=/usr/bin:/bin\n' "$HOME"; }
-# One check for a refusal: status 95, nothing reached the real adb, one line in the log and on stderr.
-refused_ok() { # <name>
-    local why=""
-    [ "$status" = 95 ] || why="$why status $status;"
-    [ ! -s "$cdir/rec/calls" ] || why="$why the real adb was called with [$(calls)];"
-    [ "$(lines_of "$llog")" = 1 ] || why="$why the log has $(lines_of "$llog") lines;"
-    [ "$(lines_of "$cdir/rec/err")" = 1 ] || why="$why stderr has $(lines_of "$cdir/rec/err") lines;"
-    if [ -z "$why" ]; then check "$1" 1 ""; else check "$1" 0 "$why"; fi
-}
+# What a refusal leaves, as status:the calls the real adb got:lines of the log:lines of stderr. A refusal is status 95,
+# nothing reached the real adb, and one line in the log and on stderr. Each case asserts it with its own `same`.
+refusal() { printf '%s:%s:%s:%s' "$status" "$(calls | tr '\n' '|')" "$(lines_of "$llog")" "$(lines_of "$cdir/rec/err")"; }
+refusal_want="95::1:1"
 
 run_form() { # <form>: one allowed call of the leg
     case "$1" in
@@ -308,32 +303,32 @@ same "W1 --list: the fixed environment" "$(cat "$cdir/rec/env" 2>/dev/null)" "$(
 # ---- W2: each fault alone, with the id adopted and the server alive, so that the gate is not the cause ----
 new_case wrap
 wrap
-refused_ok "W2 no words at all"
+same "W2 no words at all" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap shell echo
-refused_ok "W2 no -s"
+same "W2 no -s" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586
-refused_ok "W2 -s and the serial, no verb"
+same "W2 -s and the serial, no verb" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 -s emulator-5586 shell echo
-refused_ok "W2 a second -s"
+same "W2 a second -s" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5588 shell echo
-refused_ok "W2 another serial"
+same "W2 another serial" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 shell ""
-refused_ok "W2 an empty word"
+same "W2 an empty word" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap --list extra
-refused_ok "W2 --list with another word"
+same "W2 --list with another word" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap --adopt extra
-refused_ok "W2 --adopt with another word"
+same "W2 --adopt with another word" "$(refusal)" "$refusal_want"
 for option in -H -P -L -a -d -e -t; do
     new_case wrap
     wrap -s emulator-5586 "$option" 127.0.0.1 shell echo
-    refused_ok "W2 the option $option before the verb"
+    same "W2 the option $option before the verb" "$(refusal)" "$refusal_want"
 done
 for verb in kill-server start-server server reconnect usb tcpip connect disconnect pair mdns emu root unroot devices get-state wait-for-device; do
     new_case wrap
@@ -350,94 +345,94 @@ done
 for verb in pull bugreport sync remount jdwp sideload; do
     new_case wrap
     wrap -s emulator-5586 "$verb" x
-    refused_ok "W2 the verb $verb, which the leg does not send"
+    same "W2 the verb $verb, which the leg does not send" "$(refusal)" "$refusal_want"
 done
 new_case wrap
 wrap -s emulator-5586 install /tmp/a.apk
-refused_ok "W2 install without -r"
+same "W2 install without -r" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 install -r
-refused_ok "W2 install -r without a path"
+same "W2 install -r without a path" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 install -r a b
-refused_ok "W2 install -r with two paths"
+same "W2 install -r with two paths" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 install -g /tmp/a.apk
-refused_ok "W2 install -g and a path"
+same "W2 install -g and a path" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 install -r -g
-refused_ok "W2 install -r with an option for the path"
+same "W2 install -r with an option for the path" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 uninstall
-refused_ok "W2 uninstall without a name"
+same "W2 uninstall without a name" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 uninstall -k to.kala.reach
-refused_ok "W2 uninstall with an option"
+same "W2 uninstall with an option" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 uninstall -k
-refused_ok "W2 uninstall with an option alone"
+same "W2 uninstall with an option alone" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 uninstall a b
-refused_ok "W2 uninstall with two names"
+same "W2 uninstall with two names" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 push /tmp/a
-refused_ok "W2 push with one word"
+same "W2 push with one word" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 push /tmp/a /sdcard/a /sdcard/b
-refused_ok "W2 push with three words"
+same "W2 push with three words" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 push --sync /tmp/a /sdcard/a
-refused_ok "W2 push with an option"
+same "W2 push with an option" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 push --sync /sdcard/a
-refused_ok "W2 push with an option and one path"
+same "W2 push with an option and one path" "$(refusal)" "$refusal_want"
 new_case wrap
 wrap -s emulator-5586 push /tmp/a -p
-refused_ok "W2 push with a path and an option"
+same "W2 push with a path and an option" "$(refusal)" "$refusal_want"
 for verb in forward reverse; do
     new_case wrap
     wrap -s emulator-5586 "$verb" --remove tcp:5600
-    refused_ok "W2 $verb --remove"
+    same "W2 $verb --remove" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --remove-all
-    refused_ok "W2 $verb --remove-all"
+    same "W2 $verb --remove-all" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --list
-    refused_ok "W2 $verb --list"
+    same "W2 $verb --list" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" tcp:5600 tcp:5600
-    refused_ok "W2 $verb without --no-rebind"
+    same "W2 $verb without --no-rebind" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --remove tcp:5600 tcp:5600
-    refused_ok "W2 $verb --remove with two specs"
+    same "W2 $verb --remove with two specs" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind localabstract:x tcp:5600
-    refused_ok "W2 $verb with a local abstract source"
+    same "W2 $verb with a local abstract source" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind tcp:5600 localabstract:x
-    refused_ok "W2 $verb with a local abstract target"
+    same "W2 $verb with a local abstract target" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind tcp:0 tcp:5600
-    refused_ok "W2 $verb with tcp:0"
+    same "W2 $verb with tcp:0" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind tcp:5600 tcp:65536
-    refused_ok "W2 $verb with tcp:65536"
+    same "W2 $verb with tcp:65536" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind tcp:12ab tcp:5600
-    refused_ok "W2 $verb with tcp:12ab"
+    same "W2 $verb with tcp:12ab" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind tcp:5600
-    refused_ok "W2 $verb with one spec"
+    same "W2 $verb with one spec" "$(refusal)" "$refusal_want"
     new_case wrap
     wrap -s emulator-5586 "$verb" --no-rebind tcp:5600 tcp:5600 tcp:5600
-    refused_ok "W2 $verb with three specs"
+    same "W2 $verb with three specs" "$(refusal)" "$refusal_want"
 done
 # What the leg's folder holds (W0): each fault alone.
 leg_fault() { # <name> <file> <content>: the call is a shell call; the file's content is the fault
     new_case wrap
     printf '%s\n' "$3" >"$cdir/leg/$2"
     wrap -s emulator-5586 shell echo
-    refused_ok "$1"
+    same "$1" "$(refusal)" "$refusal_want"
 }
 leg_fault "W0 the port is the shared server's 5037" port 5037
 leg_fault "W0 the port is 12ab" port 12ab
@@ -448,31 +443,31 @@ for bad_serial in emulator-55 emulator-55860 emulator-ab12 phone-5586; do
     new_case wrap
     printf '%s\n' "$bad_serial" >"$cdir/leg/serial"
     wrap -s "$bad_serial" shell echo
-    refused_ok "W0 the serial in the folder is $bad_serial, and the call names it"
+    same "W0 the serial in the folder is $bad_serial, and the call names it" "$(refusal)" "$refusal_want"
 done
 new_case wrap
 chmod -x "$cdir/rec/real-adb"
 wrap -s emulator-5586 shell echo
-refused_ok "W0 the real adb is not executable"
+same "W0 the real adb is not executable" "$(refusal)" "$refusal_want"
 new_case wrap
 printf './rec/real-adb\n' >"$cdir/leg/real"
 wrap -s emulator-5586 shell echo
-refused_ok "W0 the real adb is a relative path to an executable"
+same "W0 the real adb is a relative path to an executable" "$(refusal)" "$refusal_want"
 new_case wrap
 printf '%s\n' "$cdir/rec/missing" >"$cdir/leg/real"
 wrap -s emulator-5586 shell echo
-refused_ok "W0 the real adb is a path with no file"
+same "W0 the real adb is a path with no file" "$(refusal)" "$refusal_want"
 for name in port serial real; do
     new_case wrap
     : >"$cdir/leg/$name"
     wrap -s emulator-5586 shell echo
-    refused_ok "W0 the file $name is empty"
+    same "W0 the file $name is empty" "$(refusal)" "$refusal_want"
 done
 # The folder's name is relative to the working folder and is otherwise the whole, valid folder.
 new_case wrap
 ldir="leg"
 wrap -s emulator-5586 shell echo
-refused_ok "W0 the folder is a relative path to a whole folder"
+same "W0 the folder is a relative path to a whole folder" "$(refusal)" "$refusal_want"
 new_case wrap
 ldir=""
 llog="$cdir/none.log"
@@ -519,16 +514,14 @@ adopt_case() { # <list text>
     printf '%s\n' "$1" >"$cdir/rec/list"
     wrap --adopt
 }
-adopt_refused() { # <name> <list text>: refused, nothing written, the list was the only request
-    adopt_case "$2"
-    local why=""
-    [ "$status" = 95 ] || why="$why status $status;"
-    [ ! -e "$cdir/leg/adopted" ] || why="$why adopted holds [$(cat "$cdir/leg/adopted")];"
-    [ ! -e "$cdir/leg/adopted.new" ] || why="$why adopted.new is left;"
-    [ "$(calls)" = "-H 127.0.0.1 -P 51234 devices -l" ] || why="$why the requests were [$(calls)];"
-    [ "$(lines_of "$llog")" = 1 ] || why="$why the log has $(lines_of "$llog") lines;"
-    if [ -z "$why" ]; then check "$1" 1 ""; else check "$1" 0 "$why"; fi
+# What a refused adoption leaves, as status:the id file ([text] or -):whether adopted.new is left:the requests:lines
+# of the log. A refused adoption is status 95, no id file, no adopted.new, the list as the only request, one log line.
+# Each case asserts it with its own `same`.
+adoption_seen() {
+    printf '%s:%s:%s:%s:%s' "$status" "$(if [ -e "$cdir/leg/adopted" ]; then echo "[$(cat "$cdir/leg/adopted")]"; else echo -; fi)" \
+        "$(exists "$cdir/leg/adopted.new")" "$(calls | tr '\n' '|')" "$(lines_of "$llog")"
 }
+adoption_want="95:-:0:-H 127.0.0.1 -P 51234 devices -l|:1"
 adopt_case "$hdr
 $good_line"
 same "W3 adopt: the one exact line writes its id, 41" "$status:$(cat "$cdir/leg/adopted" 2>/dev/null)" "0:41"
@@ -543,37 +536,53 @@ $good_line
 
 "
 same "W3 adopt: blank lines around the one line are not a fault" "$status:$(cat "$cdir/leg/adopted" 2>/dev/null)" "0:41"
-adopt_refused "W3 adopt: two device lines" "$hdr
+adopt_case "$hdr
 $good_line
 emulator-5588          device product:x model:x device:x transport_id:42"
-adopt_refused "W3 adopt: a second line of the same emulator" "$hdr
+same "W3 adopt: two device lines" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 $good_line
 $good_line"
-adopt_refused "W3 adopt: another serial" "$hdr
+same "W3 adopt: a second line of the same emulator" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5588          device product:x model:x device:x transport_id:41"
-adopt_refused "W3 adopt: offline" "$hdr
+same "W3 adopt: another serial" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          offline product:x model:x device:x transport_id:41"
-adopt_refused "W3 adopt: unauthorized" "$hdr
+same "W3 adopt: offline" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          unauthorized product:x model:x device:x transport_id:41"
-adopt_refused "W3 adopt: the one fault is a usb field" "$hdr
+same "W3 adopt: unauthorized" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          device usb:1-1 product:x model:x device:x transport_id:3"
-adopt_refused "W3 adopt: an empty list" "$hdr"
-adopt_refused "W3 adopt: no list text at all" ""
-adopt_refused "W3 adopt: no header" "$good_line"
-adopt_refused "W3 adopt: no transport id" "$hdr
+same "W3 adopt: the one fault is a usb field" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr"
+same "W3 adopt: an empty list" "$(adoption_seen)" "$adoption_want"
+adopt_case ""
+same "W3 adopt: no list text at all" "$(adoption_seen)" "$adoption_want"
+adopt_case "$good_line"
+same "W3 adopt: no header" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          device product:x model:x device:x"
-adopt_refused "W3 adopt: the transport id is not the last field" "$hdr
+same "W3 adopt: no transport id" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          device product:x transport_id:41 model:x device:x"
-adopt_refused "W3 adopt: two transport ids" "$hdr
+same "W3 adopt: the transport id is not the last field" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          device product:x transport_id:41 transport_id:41"
-adopt_refused "W3 adopt: transport id 0" "$hdr
+same "W3 adopt: two transport ids" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          device product:x model:x device:x transport_id:0"
-adopt_refused "W3 adopt: transport id x" "$hdr
+same "W3 adopt: transport id 0" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          device product:x model:x device:x transport_id:x"
-adopt_refused "W3 adopt: a transport id of nineteen digits" "$hdr
+same "W3 adopt: transport id x" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 emulator-5586          device product:x model:x device:x transport_id:1234567890123456789"
-adopt_refused "W3 adopt: a phone" "$hdr
+same "W3 adopt: a transport id of nineteen digits" "$(adoption_seen)" "$adoption_want"
+adopt_case "$hdr
 0123456789ABCDEF       device usb:1-1 product:x model:x device:x transport_id:41"
+same "W3 adopt: a phone" "$(adoption_seen)" "$adoption_want"
 # The list's own status.
 new_case wrap-fresh
 printf '%s\n%s\n' "$hdr" "$good_line" >"$cdir/rec/list"
