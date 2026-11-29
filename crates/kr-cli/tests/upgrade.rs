@@ -1787,11 +1787,13 @@ fn put_the_changesets_back(path: &Path, listed: i64) {
 /// versions differ in their number alone at this build, and the cases that use this are about the
 /// rollback and not about the journal. A journal that is not at this build's version, or that
 /// keeps an action record whose error code is the code this release added, which the release
-/// before cannot read, fails here and is not written back.
+/// before cannot read, fails here and is not written back. A journal at the version the hold on
+/// stored apply nodes raises it to differs from the release before's by more than its number: it
+/// is left as it is, and the rollback is refused for it.
 ///
 /// Remove it when the release before lists the store at the version this release writes.
 fn put_the_workflows_back(path: &Path, listed: i64) {
-    use kr_automation::store::WORKFLOW_SCHEMA_VERSION;
+    use kr_automation::store::{WORKFLOW_BASE_SCHEMA_VERSION, WORKFLOW_SCHEMA_VERSION};
     let mut connection = rusqlite::Connection::open(path).expect("the workflow journal opens");
     connection
         .busy_timeout(Duration::from_secs(30))
@@ -1802,10 +1804,13 @@ fn put_the_workflows_back(path: &Path, listed: i64) {
     let found: i64 = transaction
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("the version");
+    if found == i64::from(WORKFLOW_SCHEMA_VERSION) {
+        return;
+    }
     assert_eq!(
         found,
-        i64::from(WORKFLOW_SCHEMA_VERSION),
-        "the workflow journal records version {found}; only version {WORKFLOW_SCHEMA_VERSION} is written back to version {listed}"
+        i64::from(WORKFLOW_BASE_SCHEMA_VERSION),
+        "the workflow journal records version {found}; only version {WORKFLOW_BASE_SCHEMA_VERSION} is written back to version {listed}"
     );
     let held = rows_naming_the_new_code(&transaction, "action_records", "error_code");
     assert_eq!(
@@ -2404,7 +2409,7 @@ async fn a_rollback_to_the_release_before_is_refused_for_the_catalogue_the_chang
         (
             kr_plugin_catalogue::db::SCHEMA_VERSION,
             kr_changeset::store::SCHEMA_VERSION,
-            i64::from(kr_automation::store::WORKFLOW_SCHEMA_VERSION)
+            i64::from(kr_automation::store::WORKFLOW_BASE_SCHEMA_VERSION)
         ),
         "the update brought each store to the version this release writes"
     );
@@ -5790,18 +5795,18 @@ async fn a_workflow_mutation<P: serde::Serialize + ?Sized>(
         .expect("the call reaches the daemon")
 }
 
-/// KR-REQ-25.13, KR-REQ-26.10, KR-REQ-26.08: a definition the release before stored is admitted by
-/// this release and by the release before again after a rollback, whatever its apply nodes say.
+/// KR-REQ-25.13, KR-REQ-26.10, KR-REQ-26.08: a definition the release before stored, with apply
+/// nodes, is held when this release first opens its journal. A run of it answers that the
+/// revision is paused until the owner at the host enables it, and then a run of it starts and
+/// returns a run, never a refusal that names a node. The workflows journal is raised past what the
+/// release before reads, so a rollback to it is refused, naming the workflows store.
 ///
 /// A stored apply node is decoded again at every run's admission, and the release before decodes
 /// it in the shape it stored. A node this release lets a reference move to an object with is not a
-/// node a stored one can be, and a stored one that names none must stay admitted: a run of the
-/// definition returns a run each time, and never a refusal that names a node. The apply nodes
-/// themselves are refused by name when the run reaches them, as they always were.
-///
-/// This case is rewritten when the workflows store keeps the object a reference moves to.
+/// node a stored one can be, and a stored one that names none must stay admitted. The apply nodes
+/// themselves fail by their destination when the run reaches them.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stored_apply_node_is_admitted_across_an_update_and_a_rollback() {
+async fn a_stored_apply_node_is_held_across_an_update_and_the_rollback_is_refused() {
     use kr_protocol::automation::{
         WorkflowEnableParams, WorkflowInstallParams, WorkflowRunParams, WorkflowRunResult,
     };
@@ -5837,17 +5842,22 @@ async fn a_stored_apply_node_is_admitted_across_an_update_and_a_rollback() {
     .expect("the release before installs the definition")
     .to_typed()
     .expect("an install result");
-    a_workflow_mutation(
-        &endpoint,
-        environment_id,
-        Method::WorkflowEnable,
-        &WorkflowEnableParams {
-            workflow_id: document.workflow_id,
-            revision: document.revision,
-        },
-    )
-    .await
-    .expect("the release before enables it");
+    let enable = || {
+        let (endpoint, document) = (endpoint.clone(), document.clone());
+        async move {
+            a_workflow_mutation(
+                &endpoint,
+                environment_id,
+                Method::WorkflowEnable,
+                &WorkflowEnableParams {
+                    workflow_id: document.workflow_id,
+                    revision: document.revision,
+                },
+            )
+            .await
+        }
+    };
+    enable().await.expect("the release before enables it");
 
     let run = |event: &'static str| {
         let (endpoint, document) = (endpoint.clone(), document.clone());
@@ -5865,31 +5875,60 @@ async fn a_stored_apply_node_is_admitted_across_an_update_and_a_rollback() {
                 },
             )
             .await
-            .unwrap_or_else(|refusal| {
-                panic!("a run of a stored definition is admitted ({event}): {refusal:?}")
-            })
-            .to_typed::<WorkflowRunResult>()
-            .expect("a run result")
         }
     };
-    run("evt-before-the-update").await;
+    let before: WorkflowRunResult = run("evt-before-the-update")
+        .await
+        .expect("a run of a stored definition is admitted by the release before")
+        .to_typed()
+        .expect("a run result");
+    assert_eq!(before.workflow_id, document.workflow_id);
 
     let updated = prepared.update().await;
-    run("evt-after-the-update").await;
+    let refused = run("evt-after-the-update")
+        .await
+        .expect_err("the revision is held when this release first opens the journal");
+    assert!(
+        refused.message.contains("paused"),
+        "the refusal says the revision is paused: {refused:?}"
+    );
+    enable()
+        .await
+        .expect("the owner at the host enables the held revision");
+    let _: WorkflowRunResult = run("evt-after-the-enable")
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!(
+                "a run of the stored definition is admitted once the owner enabled it: {refusal:?}"
+            )
+        })
+        .to_typed()
+        .expect("a run result");
 
+    // Only the workflows journal is left above what the release before reads.
     updated.puts_the_stores_back_for_the_release_before();
     let (output, said) = updated.host.kr_json(&["host", "rollback", "--json"]);
-    assert!(
-        output.status.success(),
-        "the rollback goes ahead: {said} {}",
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the rollback is refused: {said} {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        message.contains("workflows")
+            && message.contains(&format!(
+                "schema version {}",
+                kr_automation::store::WORKFLOW_SCHEMA_VERSION
+            ))
+            && message.contains("reads versions"),
+        "the refusal names the workflows store, its version and what the release before reads: {said}"
     );
     assert_eq!(
         updated.host.daemon_build().await,
-        format!("kr-controller/{}", updated.one.name()),
-        "the daemon is the release before's again"
+        format!("kr-controller/{}", updated.two.name()),
+        "the daemon of this release still serves"
     );
-    run("evt-after-the-rollback").await;
     drop(owner);
 }
 

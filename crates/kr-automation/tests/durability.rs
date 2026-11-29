@@ -871,7 +871,7 @@ fn a_version_6_journal_comes_forward_without_the_variables_its_definitions_carri
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("the version");
-        assert_eq!(version, kr_automation::store::WORKFLOW_SCHEMA_VERSION);
+        assert_eq!(version, kr_automation::store::WORKFLOW_BASE_SCHEMA_VERSION);
         assert_eq!(version, 8, "{mode}");
         drop(connection);
         assert!(
