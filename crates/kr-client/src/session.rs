@@ -946,6 +946,17 @@ impl Session {
         &self.transport
     }
 
+    /// Whether a call can still be written on this connection: the session has not ended and the
+    /// transport can still write ([`ControlTransport::can_send`]). It is false from the moment a
+    /// frame that was cut short closes the connection or the peer's end leaves nothing to write
+    /// with, which comes before the reader has read to the end of the control stream. It is read at
+    /// once and never waits, and it is the question that admits a call: a call made while it is
+    /// false is refused as not sent, and never registered and answered as not known.
+    #[must_use]
+    pub fn can_write(&self) -> bool {
+        !self.state.waiters().ended && self.transport.can_send()
+    }
+
     /// Returns the action window the host last issued.
     #[cfg(any(test, feature = "testing"))]
     pub async fn action_window(&self) -> ActionWindow {
@@ -1031,12 +1042,11 @@ impl Session {
     /// # Dropping the call
     ///
     /// The caller polls the call to its end. A call is not safe to drop at an await. Dropped while
-    /// its frame is being written, it leaves what the transport leaves. On the network transport a
-    /// write that stops part way leaves the control stream marked: what went is no whole frame, so
-    /// no request reaches the host from it, and the next write on that stream resets it and fails.
-    /// On the local link a frame of which a part went closes the connection, a frame of which
-    /// nothing went is taken back and the connection stands, and a frame that went whole has
-    /// reached the host with no one waiting for its answer.
+    /// its frame is being written, it leaves what the transport leaves. A frame of which a part
+    /// went closes the connection, on the network as on the local link: what went is no whole
+    /// frame, so no request reaches the host from it, and a later call is refused as not sent. A
+    /// frame of which nothing went is taken back and the connection stands, and a frame that went
+    /// whole has reached the host with no one waiting for its answer.
     ///
     /// Dropped while it waits for the answer, or for a retry, it leaves nothing: its place among
     /// the waiting requests is given back, and an answer that comes later is not delivered to
@@ -1290,12 +1300,11 @@ impl Session {
     ///
     /// The caller polls the call to its end. It is not safe to drop at an await, and it writes
     /// nothing until it is polled. Dropped while its frame is being written, it leaves what the
-    /// transport leaves. On the network transport a write that stops part way leaves the control
-    /// stream marked: what went is no whole frame, so no request reaches the host from it, and the
-    /// next write on that stream resets it and fails. On the local link a frame of which a part
-    /// went closes the connection, a frame of which nothing went is taken back and the connection
-    /// stands, and a frame that went whole has reached the host with no one waiting for its
-    /// answer. Dropped once the frame is written, it gives back its place among the outstanding
+    /// transport leaves. A frame of which a part went closes the connection, on the network as on
+    /// the local link: what went is no whole frame, so no request reaches the host from it, and a
+    /// later call is refused as not sent. A frame of which nothing went is taken back and the
+    /// connection stands, and a frame that went whole has reached the host with no one waiting for
+    /// its answer. Dropped once the frame is written, it gives back its place among the outstanding
     /// mutations and its waiter. The action stays on the book as unresolved, and the session
     /// settles it when the host's definite answer comes, though no one waits for it. An answer
     /// that says the outcome is unknown leaves it there, and so does a transient refusal, which
@@ -1617,15 +1626,15 @@ impl Session {
     /// # Dropping the call
     ///
     /// As [`Session::mutate`]: the caller polls the call to its end. A drop inside the write of the
-    /// frame leaves what the transport leaves. On the network transport a write that stops part
-    /// way leaves the control stream marked: what went is no whole frame, so no request reaches
-    /// the host from it, and the next write on that stream resets it and fails. On the local link
-    /// a frame of which a part went closes the connection, a frame of which nothing went is taken
-    /// back and the connection stands, and a frame that went whole has reached the host with no
-    /// one waiting for its answer. A drop once the frame is written, at the wait for the answer, gives back the request's
-    /// place and its waiter and leaves the action on the book as held and unresolved until its
-    /// owner settles it ([`Session::settle`]): an answer that comes later does not clear it. An
-    /// action whose call was dropped inside the write stays on the book in the same way.
+    /// frame leaves what the transport leaves. A frame of which a part went closes the connection,
+    /// on the network as on the local link: what went is no whole frame, so no request reaches the
+    /// host from it, and a later call is refused as not sent. A frame of which nothing went is taken
+    /// back and the connection stands, and a frame that went whole has reached the host with no one
+    /// waiting for its answer. A drop once the frame is written, at the wait for the answer, gives
+    /// back the request's place and its waiter and leaves the action on the book as held and
+    /// unresolved until its owner settles it ([`Session::settle`]): an answer that comes later does
+    /// not clear it. An action whose call was dropped inside the write stays on the book in the same
+    /// way.
     ///
     /// # Errors
     ///
@@ -1652,12 +1661,11 @@ impl Session {
     /// # Dropping the call
     ///
     /// The caller polls the call to its end, as for [`Session::send`]. A drop inside the write
-    /// leaves what the transport leaves. On the network transport a write that stops part way
-    /// leaves the control stream marked: what went is no whole frame, so no request reaches the
-    /// host from it, and the next write on that stream resets it and fails. On the local link a
-    /// frame of which a part went closes the connection, a frame of which nothing went is taken
-    /// back and the connection stands, and a frame that went whole has reached the host with no
-    /// one waiting for its answer. The answer's future, once returned, is safe to drop and gives
+    /// leaves what the transport leaves. A frame of which a part went closes the connection, on
+    /// the network as on the local link: what went is no whole frame, so no request reaches the
+    /// host from it, and a later call is refused as not sent. A frame of which nothing went is
+    /// taken back and the connection stands, and a frame that went whole has reached the host with
+    /// no one waiting for its answer. The answer's future, once returned, is safe to drop and gives
     /// back the request's place among the outstanding ones. The action it left stays on the book
     /// as held and unresolved until its owner settles it ([`Session::settle`]): an answer that
     /// comes later does not clear it.
@@ -1727,7 +1735,9 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`ClientError::Withheld`] when no request was delivered because `not_after` had
-    /// passed or `wanted` said no, and otherwise as [`Session::send`].
+    /// passed or `wanted` said no, or because the connection's writer could take no frame: a cut
+    /// that came first has left it in the middle of another frame, or the connection has ended. And
+    /// otherwise as [`Session::send`].
     pub async fn send_before(
         &self,
         composed: &ComposedMutation,

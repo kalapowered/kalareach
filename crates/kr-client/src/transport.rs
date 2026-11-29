@@ -23,7 +23,7 @@ use kr_protocol::error::ProtocolError;
 use kr_protocol::frame::StreamHeader;
 use kr_protocol::hello::{ALPN, ActionWindow, ReceiveLimits};
 use kr_protocol::ids::ConnectionId;
-use kr_transport::codec::{FrameReader, FrameWriter};
+use kr_transport::codec::{FrameReader, FrameWhile, FrameWriter};
 use kr_transport::handshake::{self, LocalIdentity};
 use kr_transport::scheduler::{SendLimits, StreamBudget};
 use kr_transport::streams::{DataStream, StreamRegistry};
@@ -143,11 +143,14 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
     /// bytes to the connection.
     ///
     /// `false` means the frame was not written whole, and the peer acts on none of it: either none
-    /// of it went and the connection is as it was, or the answer changed once the transport had
-    /// begun to write it, and the connection's control stream was ended so that the peer reads a
-    /// frame that never completes. A transport that cannot say whether a byte went when it stops a
-    /// write it has begun ends the stream all the same. A failure of a write that was not stopped
-    /// is the caller's to read as an outcome that is not known.
+    /// of it went and the connection is as it was (or had already ended, or its writer had been
+    /// left in the middle of another frame, which takes no frame), or the answer changed once the
+    /// transport had
+    /// begun to write it, and the connection was ended so that the peer reads a frame that never
+    /// completes ([`ControlTransport::is_closed`] is then true). A transport that cannot say
+    /// whether a byte went when it stops a write it has begun ends the connection all the same. A
+    /// failure of a write that was not stopped is the caller's to read as an outcome that is not
+    /// known.
     ///
     /// The provided method looks once, before it asks the transport to send, which is all a
     /// transport can do whose writer it cannot see into.
@@ -362,11 +365,80 @@ impl NetworkTransport {
         self.writer.lock().await.reset();
     }
 
-    /// Returns a sender that can be held without the transport.
-    #[must_use]
-    pub fn sender(&self) -> ControlSender {
-        ControlSender {
-            writer: Arc::clone(&self.writer),
+    /// Takes the control stream's writer for one frame.
+    async fn writing(&self) -> Writing<'_> {
+        Writing::of(self, self.writer.lock().await)
+    }
+}
+
+/// The control stream's writer while one frame is put on it, and what becomes of the connection
+/// when the write does not run to its end.
+///
+/// A write that is dropped part way, by a caller that stops waiting for it, or that its admission
+/// stops after a byte went, leaves the peer the start of a frame that will never be finished, and
+/// the writer refuses to continue such a stream. So the connection ends with it, as the local link's
+/// does, and the connection's own answers say so at once ([`ControlTransport::is_closed`] is true
+/// and [`ControlTransport::can_send`] false) before the control stream's end is read. A write that
+/// is dropped before the stream took a byte leaves the stream whole, and the connection stands. A
+/// write that failed on the stream's own account leaves the connection as the stream's failure
+/// leaves it: the peer has gone, and what it sent before it went is still to be read.
+struct Writing<'a> {
+    transport: &'a NetworkTransport,
+    writer: tokio::sync::MutexGuard<'a, FrameWriter>,
+    /// Whether a frame the stream holds the start of ends the connection when this goes. It is
+    /// disarmed once the write has run to its end, whole or failed.
+    armed: bool,
+}
+
+impl<'a> Writing<'a> {
+    fn of(
+        transport: &'a NetworkTransport,
+        writer: tokio::sync::MutexGuard<'a, FrameWriter>,
+    ) -> Self {
+        Self {
+            transport,
+            writer,
+            armed: true,
+        }
+    }
+
+    /// Whether the writer can take no frame at all: it holds the start of a frame that a cut or a
+    /// failed write left, or the connection has ended. None of a frame offered now would go, and
+    /// this guard has nothing to close for it.
+    fn takes_nothing(&mut self) -> bool {
+        let takes_nothing = self.writer.is_mid_frame() || !self.transport.can_send();
+        if takes_nothing {
+            self.armed = false;
+        }
+        takes_nothing
+    }
+
+    /// Writes one frame to its end.
+    async fn write(&mut self, frame: &ControlFrame) -> Result<()> {
+        let outcome = self.writer.write_message(frame).await;
+        self.armed = false;
+        Ok(outcome?)
+    }
+
+    /// Writes one frame while `admits` holds, and says how it came out. A frame that the admission
+    /// stopped after the stream took part of it stays armed, and ends the connection with this.
+    async fn offer(
+        &mut self,
+        frame: &ControlFrame,
+        admits: kr_transport::codec::Admission<'_>,
+    ) -> Result<FrameWhile> {
+        let outcome = self.writer.offer_message_while(frame, admits).await;
+        if !matches!(outcome, Ok(FrameWhile::Cut)) {
+            self.armed = false;
+        }
+        Ok(outcome?)
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        if self.armed && self.writer.is_mid_frame() {
+            self.transport.close();
         }
     }
 }
@@ -422,10 +494,7 @@ impl ControlTransport for NetworkTransport {
     }
 
     fn send<'a>(&'a self, frame: &'a ControlFrame) -> TransportFuture<'a, ()> {
-        Box::pin(async move {
-            self.writer.lock().await.write_message(frame).await?;
-            Ok(())
-        })
+        Box::pin(async move { self.writing().await.write(frame).await })
     }
 
     fn send_before<'a>(
@@ -439,10 +508,16 @@ impl ControlTransport for NetworkTransport {
             // the caller wants are looked at once the lock is held, and then before every byte
             // the stream takes, so that a stream with no room until after the time never carries
             // the frame.
-            let Ok(mut writer) = tokio::time::timeout_at(not_after, self.writer.lock()).await
-            else {
+            let Ok(writer) = tokio::time::timeout_at(not_after, self.writer.lock()).await else {
                 return Ok(false);
             };
+            let mut writing = Writing::of(self, writer);
+            // A writer that a cut or a failed write left in the middle of a frame, and a connection
+            // that has ended, take no frame: none of this one went, so the caller is told that it
+            // was withheld and not that what became of it is not known.
+            if writing.takes_nothing() {
+                return Ok(false);
+            }
             let admits = |attempt: &mut dyn FnMut()| {
                 if Instant::now() > not_after || !wanted() {
                     return false;
@@ -455,18 +530,13 @@ impl ControlTransport for NetworkTransport {
             if !admits(&mut || {}) {
                 return Ok(false);
             }
-            // The wait for room ends with the time. A frame abandoned after part of it went leaves
-            // the stream in pieces, so the stream is reset and carries nothing more: the peer reads
-            // a frame that never completes.
-            let outcome =
-                tokio::time::timeout_at(not_after, writer.write_message_while(frame, &admits))
-                    .await;
-            match outcome {
-                Ok(sent) => Ok(sent?),
-                Err(_) => {
-                    writer.reset();
-                    Ok(false)
-                }
+            // The wait for room ends with the time. A frame abandoned before the stream took a
+            // byte is taken back, and the connection stands as it was. A frame abandoned after it
+            // took part of it leaves the peer the start of a frame, and `writing` ends the
+            // connection, so that the peer reads a frame that never completes.
+            match tokio::time::timeout_at(not_after, writing.offer(frame, &admits)).await {
+                Ok(outcome) => Ok(outcome? == FrameWhile::Sent),
+                Err(_) => Ok(false),
             }
         })
     }
@@ -534,11 +604,11 @@ impl ControlTransport for NetworkTransport {
     /// the connection and not the first: this side's close writes it over a close by the peer, and
     /// the endpoint's own close (the pool's, under a live connection) writes it too and leaves it
     /// there: the library's endpoint driver stops only when no connection is left, so no later
-    /// cause replaces it. A send that is cut short resets its stream and leaves the connection
-    /// open, so this does not answer for that. It answers whether a write may be tried, and no
-    /// read's end depends on it: a read is classified by the cause it returned and by this
-    /// wrapper's own mark, which the owner's close stored from the existence of the connection's
-    /// record and from nothing else in it.
+    /// cause replaces it. A send that is cut short after the stream took a byte of its frame closes
+    /// the connection, as the local link does, so this is true from that moment. It answers whether
+    /// a write may be tried, and no read's end depends on it: a read is classified by the cause it
+    /// returned and by this wrapper's own mark, which the owner's close stored from the existence
+    /// of the connection's record and from nothing else in it.
     fn is_closed(&self) -> bool {
         matches!(
             self.connection.close_reason(),
@@ -551,8 +621,8 @@ impl ControlTransport for NetworkTransport {
     /// library refuses every write before a byte goes, and the session's read loop may not have
     /// read to the end yet, so a call admitted in that time would be registered and answered as not
     /// known. This is a different question from [`ControlTransport::is_closed`], which is true for
-    /// this side's close alone. A send that is cut short resets its stream and leaves the
-    /// connection open, so this does not answer for that.
+    /// this side's close alone. A send that is cut short after the stream took a byte of its frame
+    /// closes this side's connection, so this is false from that moment too.
     fn can_send(&self) -> bool {
         self.connection.close_reason().is_none()
     }
@@ -693,29 +763,6 @@ fn end_of_a_failed_read(
         // Every other failure of the stream or the frame, and any variant that the transport adds
         // later: a failure.
         other => Err(other.into()),
-    }
-}
-
-/// A send-only handle on a control stream.
-///
-/// A frame is written under the lock from beginning to end. `SendStream::write_all` is not
-/// cancellation safe, so a caller that drops a send part way through would otherwise leave a prefix
-/// of one frame on the stream and the next frame would be read as its continuation; the writer
-/// refuses to continue a stream an interrupted write left in pieces.
-#[derive(Clone)]
-pub struct ControlSender {
-    writer: Arc<Mutex<FrameWriter>>,
-}
-
-impl ControlSender {
-    /// Sends one control frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns a framing or stream failure.
-    pub async fn send(&self, frame: &ControlFrame) -> Result<()> {
-        self.writer.lock().await.write_message(frame).await?;
-        Ok(())
     }
 }
 

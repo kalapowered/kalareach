@@ -174,12 +174,21 @@ struct HostScript {
     /// identifier zero that succeeds and then two errors with these codes, as a host does that
     /// refuses a connection it has admitted.
     refuse_the_connection_with: Mutex<Option<(ErrorCode, ErrorCode)>>,
-    /// Whether a local host reads nothing from a connection yet, as a peer that has stopped reading.
+    /// Whether a host reads nothing from a connection yet, as a peer that has stopped reading.
     unread: std::sync::atomic::AtomicBool,
     /// Told when `unread` changes.
     reading: tokio::sync::Notify,
-    /// Told, once for each, when a connection the local host served has ended.
+    /// Told, once for each, when a connection the host served has ended.
     served_to_the_end: tokio::sync::Notify,
+}
+
+/// Tells the script that the serving of a connection has ended, when it is dropped.
+struct ServedToTheEnd(Arc<HostScript>);
+
+impl Drop for ServedToTheEnd {
+    fn drop(&mut self) {
+        self.0.served_to_the_end.notify_one();
+    }
 }
 
 /// Serves one connection: handshake, then control frames until the client goes away.
@@ -249,6 +258,19 @@ fn spawn_host(
                         }
                     });
                 }
+                // A peer that has stopped reading takes nothing more until it is told to.
+                loop {
+                    let changed = script.reading.notified();
+                    tokio::pin!(changed);
+                    changed.as_mut().enable();
+                    if !script.unread.load(Ordering::Acquire) {
+                        break;
+                    }
+                    changed.await;
+                }
+                // However the serving of the connection ends: a read that failed, or an answer
+                // that the ended connection would not take.
+                let _served = ServedToTheEnd(Arc::clone(&script));
                 loop {
                     let frame = match reader.read_message::<ControlFrame>().await {
                         Ok(Some(frame)) => frame,
@@ -1110,6 +1132,317 @@ async fn a_call_made_after_the_host_closed_the_connection_is_refused_as_not_sent
     tokio::time::timeout(Duration::from_secs(30), session.closed())
         .await
         .expect("the read loop records the end");
+    session.close();
+    serving.abort();
+}
+
+/// Polls a future once with a waker that wakes nothing, so that a case holds a write where the
+/// connection takes no more of it and drops it where its caller would.
+fn poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    std::future::Future::poll(future, &mut context)
+}
+
+/// The three requests that a case of a cut network write sends, and the host that reads nothing
+/// until it is told to. A stream takes 1,250,000 bytes from a peer that reads nothing, so the first
+/// request of about 900 KB goes whole and the second goes in part and then waits: no timing is
+/// involved, the write stops where the stream has no more room.
+struct StalledHost {
+    /// The two devices' endpoints, which stay open for as long as the case runs.
+    _host: Side,
+    _client: Side,
+    script: Arc<HostScript>,
+    serving: tokio::task::JoinHandle<()>,
+    session: Session,
+    second: kr_client::session::ComposedMutation,
+    later: kr_client::session::ComposedMutation,
+}
+
+impl StalledHost {
+    /// A host that reads nothing until `reads_to_the_end`.
+    async fn start(first: u8, second: u8, later: u8) -> Self {
+        let host = side(1, true).await;
+        let client = side(2, false).await;
+        let script = Arc::new(HostScript::default());
+        script.unread.store(true, Ordering::Release);
+        let serving = spawn_host(&host, client.record, Arc::clone(&script), None);
+        let session = connect(&client, &host).await;
+        let first = padded_request(&session, first, 900_000).await;
+        let second = padded_request(&session, second, 900_000).await;
+        let later = padded_request(&session, later, 16).await;
+        // The first frame takes the stream's room but a part of it, and is written whole.
+        drop(
+            session
+                .send_whole(&first)
+                .await
+                .expect("the first frame was written whole"),
+        );
+        Self {
+            _host: host,
+            _client: client,
+            script,
+            serving,
+            session,
+            second,
+            later,
+        }
+    }
+
+    /// The host reads what it was sent, and learns that the connection ended.
+    async fn reads_to_the_end(&self) {
+        self.script.unread.store(false, Ordering::Release);
+        self.script.reading.notify_waiters();
+        bounded_send(
+            "the host was not told that the connection ended",
+            self.script.served_to_the_end.notified(),
+        )
+        .await;
+    }
+
+    /// The identities of the actions that the host read, as whole requests.
+    async fn read_by_the_host(&self) -> Vec<kr_protocol::ids::ActionId> {
+        self.script.actions.lock().await.clone()
+    }
+}
+
+/// A send that its caller stops waiting for with part of its frame gone leaves the host the start
+/// of a frame that will never be finished, so the connection ends with it, as the local link's
+/// does: the transport says at once that it closed and can write no more, the session says that
+/// it cannot write and then that it ended, a later call is refused as not sent, and the host acts
+/// on none of the frame.
+#[tokio::test]
+async fn a_send_dropped_inside_a_frame_closes_the_network_connection() {
+    let stalled = StalledHost::start(0x81, 0x82, 0x83).await;
+    let session = &stalled.session;
+
+    let mut sending = Box::pin(session.send(&stalled.second));
+    assert!(
+        poll_once(sending.as_mut()).is_pending(),
+        "the second frame went whole to a host that reads nothing, so the premise of the case is not made"
+    );
+    assert!(
+        session.can_write() && !session.transport().is_closed(),
+        "a write that waits for room is not a cut one"
+    );
+    // The caller stops waiting: the drop is the cut. Nothing is awaited between it and what
+    // follows, so the answers below are the connection's own and not the read loop's.
+    drop(sending);
+    assert!(
+        session.transport().is_closed(),
+        "the transport did not say that it closed the connection that the cut frame left in pieces"
+    );
+    assert!(
+        !session.transport().can_send() && !session.can_write(),
+        "a connection that holds the start of a frame says that it can still write"
+    );
+
+    bounded_send(
+        "the session did not record the end of the connection that the cut closed",
+        session.closed(),
+    )
+    .await;
+    let refused = bounded_send("a later call", session.send(&stalled.later)).await;
+    assert!(
+        matches!(refused, Err(ClientError::ConnectionEnded)),
+        "a later call is refused as not sent: {refused:?}"
+    );
+    assert!(
+        session
+            .submitted_actions()
+            .await
+            .iter()
+            .all(|action| action.action_id != stalled.later.action_id()),
+        "nothing of the refused call is on the book"
+    );
+
+    stalled.reads_to_the_end().await;
+    let read = stalled.read_by_the_host().await;
+    assert!(
+        read.iter()
+            .all(|action| *action != stalled.second.action_id()
+                && *action != stalled.later.action_id()),
+        "the host read a request from a frame that stops short: {read:?}"
+    );
+    session.close();
+    stalled.serving.abort();
+}
+
+/// A bounded send that its wish stops after part of its frame went closes the connection in the
+/// same way, and says so to its caller: the session records the end before the send's answer, so it
+/// is ready on one poll, and the host acts on none of the frame.
+#[tokio::test]
+async fn a_bounded_send_stopped_inside_a_frame_closes_the_network_connection() {
+    let stalled = StalledHost::start(0x84, 0x85, 0x86).await;
+    let session = &stalled.session;
+
+    let wanted = std::sync::atomic::AtomicBool::new(true);
+    let still_wanted = || wanted.load(Ordering::Acquire);
+    let mut sending = Box::pin(session.send_before(
+        &stalled.second,
+        tokio::time::Instant::now() + Duration::from_secs(3600),
+        &still_wanted,
+    ));
+    assert!(
+        poll_once(sending.as_mut()).is_pending(),
+        "the second frame went whole to a host that reads nothing, so the premise of the case is not made"
+    );
+    // The stream has part of the frame and no room for the rest: the frame is no longer wanted.
+    wanted.store(false, Ordering::Release);
+    let stopped = poll_once(sending.as_mut());
+    assert!(
+        matches!(stopped, std::task::Poll::Ready(Err(ClientError::Withheld))),
+        "the frame was not stopped when it stopped being wanted: {stopped:?}"
+    );
+    assert!(
+        session.transport().is_closed() && !session.can_write(),
+        "the connection that the stopped frame left in pieces stands"
+    );
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(std::pin::pin!(session.closed()), &mut context).is_ready(),
+        "the session did not record the end of the connection that the stop closed, before the send answered"
+    );
+
+    stalled.reads_to_the_end().await;
+    let read = stalled.read_by_the_host().await;
+    assert!(
+        read.iter()
+            .all(|action| *action != stalled.second.action_id()),
+        "the host read a request from a frame that stops short: {read:?}"
+    );
+    session.close();
+    stalled.serving.abort();
+}
+
+/// A bounded send that waits for the writer behind a frame that is then cut finds the writer in the
+/// middle of that frame and the connection closed, and is withheld: none of its own frame went, so
+/// its caller is told that, and not that what became of it is not known. The session's end is
+/// recorded before the answer, the book keeps nothing of the frame, and the host acts on none of it.
+#[tokio::test]
+async fn a_bounded_send_that_waits_behind_a_cut_frame_is_withheld_with_none_of_it_written() {
+    let stalled = StalledHost::start(0x8d, 0x8e, 0x8f).await;
+    let session = &stalled.session;
+
+    let mut cut = Box::pin(session.send(&stalled.second));
+    assert!(
+        poll_once(cut.as_mut()).is_pending(),
+        "the second frame went whole to a host that reads nothing, so the premise of the case is not made"
+    );
+    let always = || true;
+    let mut waiting = Box::pin(session.send_before(
+        &stalled.later,
+        tokio::time::Instant::now() + Duration::from_secs(3600),
+        &always,
+    ));
+    assert!(
+        poll_once(waiting.as_mut()).is_pending(),
+        "the bounded send did not wait for the writer that the second frame holds"
+    );
+    // The caller of the second frame stops waiting, which cuts it and frees the writer.
+    drop(cut);
+    let withheld = poll_once(waiting.as_mut());
+    assert!(
+        matches!(withheld, std::task::Poll::Ready(Err(ClientError::Withheld))),
+        "a frame that found the writer in the middle of another was not withheld: {withheld:?}"
+    );
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(std::pin::pin!(session.closed()), &mut context).is_ready(),
+        "the session did not record the end of the connection that the cut closed, before the send answered"
+    );
+    assert!(
+        session
+            .submitted_actions()
+            .await
+            .iter()
+            .all(|action| action.action_id != stalled.later.action_id()),
+        "a frame that was withheld is on the book"
+    );
+
+    stalled.reads_to_the_end().await;
+    let read = stalled.read_by_the_host().await;
+    assert!(
+        read.iter()
+            .all(|action| *action != stalled.second.action_id()
+                && *action != stalled.later.action_id()),
+        "the host read a request that was cut or withheld: {read:?}"
+    );
+    session.close();
+    stalled.serving.abort();
+}
+
+/// A bounded send that its wish stops before the stream took a byte of its frame takes the frame
+/// back and leaves the connection standing, with its control stream whole: the next request is
+/// written and answered, and the host never sees the one that was stopped.
+#[tokio::test]
+async fn a_bounded_send_stopped_before_a_byte_of_its_frame_went_leaves_the_network_connection_standing()
+ {
+    let host = side(1, true).await;
+    let client = side(2, false).await;
+    let script = Arc::new(HostScript::default());
+    let serving = spawn_host(&host, client.record, Arc::clone(&script), None);
+    let session = connect(&client, &host).await;
+    let unwanted = padded_request(&session, 0x8c, 16).await;
+    let stopped = padded_request(&session, 0x87, 16).await;
+    let next = padded_request(&session, 0x88, 16).await;
+
+    // A frame that is no longer wanted when the connection holds the writer is refused at the
+    // connection's own look, before it is started.
+    let refused = bounded_send(
+        "the send that is not wanted",
+        session.send_before(
+            &unwanted,
+            tokio::time::Instant::now() + Duration::from_secs(3600),
+            &|| false,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(ClientError::Withheld)),
+        "the frame was written although it was not wanted: {refused:?}"
+    );
+    assert!(
+        !session.transport().is_closed() && session.can_write(),
+        "a frame that was refused before it was started closed the connection"
+    );
+
+    // The first look is the connection's, once it holds the writer; the second is the stream's own,
+    // before it is handed a byte. The frame stops being wanted at the second.
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let wanted_at_the_first_look = || looks.fetch_add(1, Ordering::AcqRel) < 1;
+    let withheld = bounded_send(
+        "the send that stops before a byte",
+        session.send_before(
+            &stopped,
+            tokio::time::Instant::now() + Duration::from_secs(3600),
+            &wanted_at_the_first_look,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(withheld, Err(ClientError::Withheld)),
+        "the frame was written after it stopped being wanted: {withheld:?}"
+    );
+    assert_eq!(
+        looks.load(Ordering::Acquire),
+        2,
+        "the frame was stopped at the stream's own look, before any byte went"
+    );
+    assert!(
+        !session.transport().is_closed() && session.can_write(),
+        "a frame that was taken back before a byte went closed the connection"
+    );
+
+    let settled = bounded_send("the next send", session.send(&next)).await;
+    assert!(
+        settled.is_ok(),
+        "the connection stands and the next send is answered: {settled:?}"
+    );
+    assert_eq!(
+        script.actions.lock().await.as_slice(),
+        [next.action_id()],
+        "the stopped frame never reached the host, and the next one did, whole"
+    );
     session.close();
     serving.abort();
 }
