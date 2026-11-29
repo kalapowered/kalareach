@@ -32,6 +32,21 @@ pub use control_route::{CALL, ControlRoute, PATH};
 /// The access token the host's account holds, which the service's HTTP routes accept.
 pub const HOST_TOKEN: &str = "host-access-token";
 
+/// The sign-in a host keeps for a service that accepts `token` on its routes, as a finished
+/// browser sign-in would leave it. The refresh token is not one the service honours: a run that
+/// outlives the access token is refused, not refreshed.
+pub fn grant_for_token(token: &str) -> IssuedGrant {
+    IssuedGrant {
+        access_token: AccountToken::new(token).expect("a token"),
+        expires_in_seconds: 3600,
+        refresh_token: RefreshToken::new("host-refresh-token").expect("a token"),
+        scopes: ["openid", "profile", "email", "offline_access", "voice"]
+            .map(str::to_owned)
+            .to_vec(),
+        subject: "account-1".to_owned(),
+    }
+}
+
 /// One HTTP request the service received.
 #[derive(Clone, Debug)]
 pub struct Seen {
@@ -121,6 +136,26 @@ struct State {
     /// Whether a creation is read and counted, and its answer is lost on the way back: the
     /// gateway in front of the service answers 504.
     losing_creation_answers: bool,
+    /// The version the service quotes its rate under.
+    quote_version: String,
+    /// Minor units the service charges for a second of call.
+    quote_minor_units: u64,
+    /// The reason the service refuses every creation for, when it does.
+    refusing_creations_for: Option<String>,
+    /// A ceiling the service holds in place of the whole authorised duration at the quoted rate.
+    hold_ceiling: Option<u64>,
+    /// What the service's ledger holds, when it keeps one.
+    ledger: Option<Ledger>,
+}
+
+/// An account's balance at the service, and the one call it is charged for.
+struct Ledger {
+    /// Minor units the account holds, with nothing reserved.
+    balance: u64,
+    /// Seconds the service meters a call at when it closes it.
+    metered_seconds: u64,
+    /// What the call's creation held as the most it may be charged, until the call settles.
+    ceiling: Option<u64>,
 }
 
 /// What the service does to a close it has been told to fail.
@@ -226,6 +261,11 @@ impl StandIn {
             phone_close_gate: Arc::default(),
             down: false,
             losing_creation_answers: false,
+            quote_version: "2026-09".to_owned(),
+            quote_minor_units: 1,
+            refusing_creations_for: None,
+            hold_ceiling: None,
+            ledger: None,
         }));
         let task = accepting(listener, Arc::clone(&route), Arc::clone(&state));
         Self {
@@ -249,15 +289,7 @@ impl StandIn {
 
     /// The sign-in the host's account holds, which this service's routes accept.
     pub fn host_grant(&self) -> IssuedGrant {
-        IssuedGrant {
-            access_token: AccountToken::new(HOST_TOKEN).expect("a token"),
-            expires_in_seconds: 3600,
-            refresh_token: RefreshToken::new("host-refresh-token").expect("a token"),
-            scopes: ["openid", "profile", "email", "offline_access", "voice"]
-                .map(str::to_owned)
-                .to_vec(),
-            subject: "account-1".to_owned(),
-        }
+        grant_for_token(HOST_TOKEN)
     }
 
     /// Has the control accept `token` as the account the call belongs to.
@@ -515,6 +547,63 @@ impl StandIn {
     {
         self.state.lock().expect("the stand-in's state").answer =
             Arc::new(move |offer| Box::pin(answer(offer)));
+    }
+
+    /// Quotes the rate under `version` from now on, in the terms it publishes and in the rate each
+    /// call is created under.
+    pub fn quote_rate_version(&self, version: &str) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .quote_version = version.to_owned();
+    }
+
+    /// Quotes `minor_units` for each second of call from now on.
+    pub fn quote_minor_units_per_second(&self, minor_units: u64) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .quote_minor_units = minor_units;
+    }
+
+    /// Refuses every creation for `reason`, as the service refuses one the account's allowance
+    /// does not cover: nothing is created, held or charged.
+    pub fn refuse_creations_for(&self, reason: &str) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .refusing_creations_for = Some(reason.to_owned());
+    }
+
+    /// Holds `ceiling` minor units for a call in place of the whole authorised duration at the
+    /// quoted rate, as a service that held less than it authorised would.
+    pub fn hold_only(&self, ceiling: u64) {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .hold_ceiling = Some(ceiling);
+    }
+
+    /// Keeps an account's ledger at `balance` minor units, as the service's ledger does: a call's
+    /// creation holds its ceiling, and its close settles the charge, which is the larger of
+    /// `metered_seconds` and the quoted minimum, at the quoted rate, and no more than the
+    /// ceiling. Without a ledger a call settles nothing and no balance moves.
+    pub fn keep_a_ledger(&self, balance: u64, metered_seconds: u64) {
+        self.state.lock().expect("the stand-in's state").ledger = Some(Ledger {
+            balance,
+            metered_seconds,
+            ceiling: None,
+        });
+    }
+
+    /// The ledger's balance, or `None` where the service keeps none.
+    pub fn balance(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .expect("the stand-in's state")
+            .ledger
+            .as_ref()
+            .map(|ledger| ledger.balance)
     }
 
     /// Every HTTP request received, in order.
@@ -781,6 +870,55 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
     {
         route.close_call("client_closed", 0);
     }
+    // The rate the service quotes, and what a creation and a close do to the ledger it keeps.
+    let (quote_version, quote_minor_units) = {
+        let state = state.lock().expect("the stand-in's state");
+        (state.quote_version.clone(), state.quote_minor_units)
+    };
+    if path == "/api/voice/sessions" {
+        let refusing = state
+            .lock()
+            .expect("the stand-in's state")
+            .refusing_creations_for
+            .clone();
+        if let Some(reason) = refusing {
+            let refusal = serde_json::json!({"ok": false, "error": {
+                "code": "QUOTA_EXHAUSTED",
+                "reason": reason,
+                "message": "The account's allowance does not cover this call."
+            }});
+            let _ = stream
+                .write_all(&response(402, refusal.to_string().as_bytes()))
+                .await;
+            return;
+        }
+    }
+    let authorised_seconds = parsed["durationSeconds"].as_u64().unwrap_or(600);
+    let held = {
+        let mut state = state.lock().expect("the stand-in's state");
+        let ceiling = state
+            .hold_ceiling
+            .unwrap_or(authorised_seconds * state.quote_minor_units);
+        if path == "/api/voice/sessions"
+            && let Some(ledger) = state.ledger.as_mut()
+        {
+            ledger.ceiling = Some(ceiling);
+        }
+        ceiling
+    };
+    let closed = if path.ends_with("/close") {
+        let mut state = state.lock().expect("the stand-in's state");
+        state.ledger.as_mut().and_then(|ledger| {
+            // The charge the service settles: a provider that bills a minimum bills it whatever
+            // the call did, and the ceiling the quote authorised is the cap. A call settles once.
+            let ceiling = ledger.ceiling.take()?;
+            let charged = ledger.metered_seconds.max(15) * quote_minor_units;
+            ledger.balance = ledger.balance.saturating_sub(charged.min(ceiling));
+            Some(ledger.metered_seconds)
+        })
+    } else {
+        None
+    };
     let data = match path.as_str() {
         "/api/voice/metadata" => serde_json::json!({
             "enabled": true,
@@ -790,8 +928,8 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
             "delegationNote": "A delegation identifier is correlation data.",
             "alternatives": ["Your own coding agent"],
             "rate": {
-                "version": "2026-09",
-                "minorUnitsPerSecond": "1",
+                "version": quote_version,
+                "minorUnitsPerSecond": quote_minor_units.to_string(),
                 "minimumSeconds": 15,
                 "currency": "USD"
             },
@@ -813,14 +951,14 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
             "sidebandReady": true,
             "hold": {
                 "reservationId": "hold-1",
-                "reserved": "600",
-                "ceiling": "600",
+                "reserved": held.to_string(),
+                "ceiling": held.to_string(),
                 "deadline": "2099-01-01T00:10:15Z"
             },
             "reasoningHold": null,
             "rate": {
-                "version": "2026-09",
-                "minorUnitsPerSecond": "1",
+                "version": quote_version,
+                "minorUnitsPerSecond": quote_minor_units.to_string(),
                 "minimumSeconds": 15,
                 "currency": "USD"
             },
@@ -831,8 +969,8 @@ async fn serve(mut stream: TcpStream, route: &ControlRoute, state: &Arc<Mutex<St
         "/api/voice/sessions/call-1/close" => serde_json::json!({
             "callId": CALL,
             "state": "finalised",
-            "usageSeconds": 0,
-            "usageProvisional": true
+            "usageSeconds": closed.unwrap_or(0),
+            "usageProvisional": closed.is_none()
         }),
         _ => {
             let refusal =
