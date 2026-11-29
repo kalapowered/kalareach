@@ -312,11 +312,16 @@ The read is bounded, and it changes nothing of the host until the release is who
   the proxy `network.proxy_url` names, and through none otherwise; a redirect is not followed. A
   proxy that asks for a login is said to, whether it answers the request or refuses the tunnel
   that an `https` channel needs, and the command names `--archive`: the login lives in the control
-  daemon's store, and an update outside the daemon cannot give it. That is a refusal, and it exits
-  1 for an automatic run as well. An answer with status 407 counts as a proxy's whoever sent it: a
-  channel that answers 407 itself is named as a proxy that asks for a login, and an automatic run
-  exits 1. An answer to a request for metadata that is longer than that, though its signed length
-  allows it, is a refusal too: it is a fault of the channel, and the next run does not cure it.
+  daemon's store, and an update outside the daemon cannot give it. Where such an answer ends the
+  read, that is a refusal, and it exits 1 for an automatic run as well. An answer with status 407
+  counts as a proxy's whoever sent it, so a channel that answers 407 itself is named in the same
+  way. The library goes on past a 407 at its request for a next version of the root, and the
+  request for the release starts afresh: a login that was passed over decides neither the words
+  nor the exit of a later failure at the release. A release that is not what the channel signed is
+  refused with its own words and exit 1; a channel that does not serve the release gives its own
+  words, and an automatic run exits 0. An answer to a request for metadata that is longer than
+  that, though its signed length allows it, is a refusal too: it is a fault of the channel, and the
+  next run does not cure it.
 - The deadlines count the time this host is awake. A host that sleeps in the middle of a read
   wakes to a connection that has died, which fails, or to a channel that is silent for thirty
   seconds, which ends the read; nothing here promises that the limits include the time asleep on
