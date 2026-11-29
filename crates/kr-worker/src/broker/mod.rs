@@ -386,11 +386,12 @@ pub struct Instance {
     /// The conversations the instance holds are not free for another session while a server it
     /// started may be running, so an instance that ends in this interval keeps them.
     server_starting: bool,
-    /// How the retirement of the server named by [`Instance::backend`] ended, once it has: true
-    /// when nothing it started was left running, false when something was.
+    /// How the retirement of the server named by [`Instance::backend`] ended, once it has: whether
+    /// nothing it started was left running, something was, or that could not be told.
     ///
-    /// The conversations the instance held are not free for another session until then.
-    server_retired: Option<bool>,
+    /// The conversations the instance held are not free for another session until then, and not
+    /// then unless the answer is [`server::Emptiness::Empty`].
+    server_retired: Option<server::Emptiness>,
     /// The process an adoption found running this instance, where one did.
     ///
     /// It places the questions that process and the ones it starts ask, and does nothing else: it
@@ -500,8 +501,8 @@ enum ServerOf {
     Starting,
     /// One is recorded, and its retirement is not over.
     Running(ProcessStartIdentity),
-    /// Its retirement is over: true when nothing was left running.
-    Retired(bool),
+    /// Its retirement is over, and found this.
+    Retired(server::Emptiness),
 }
 
 impl ServerOf {
@@ -511,7 +512,7 @@ impl ServerOf {
             instance.server_starting,
             instance.server_retired,
         ) {
-            (Some(_), _, Some(clean)) => Self::Retired(clean),
+            (Some(_), _, Some(emptiness)) => Self::Retired(emptiness),
             (Some(server), _, None) => Self::Running(server.clone()),
             (None, true, _) => Self::Starting,
             (None, false, _) => Self::None,
@@ -3182,31 +3183,32 @@ impl Broker {
     }
 
     /// Records that the retirement of `server`, which was started for one instance, is over, and
-    /// whether it ended everything it covered (`clean`).
+    /// whether what the server started is gone (`emptiness`).
     ///
     /// A conversation an instance owned is free for another session only when what ran against it
     /// is gone, and that is the later of two things: the instance's end and this. Whichever comes
-    /// second lets go of the host's claims. When something survived the retirement the claims are
-    /// kept until this worker ends. A retirement is of one server: the retirement of an earlier
+    /// second lets go of the host's claims, but only for [`server::Emptiness::Empty`]. When
+    /// something survived the retirement, or the retirement could not tell, the claims are kept
+    /// until this worker ends. A retirement is of one server: the retirement of an earlier
     /// server of an instance that was launched again under the same identifier settles nothing
     /// of the later one's.
     pub fn server_retired(
         &self,
         application_instance_id: ApplicationInstanceId,
         server: &ProcessStartIdentity,
-        clean: bool,
+        emptiness: server::Emptiness,
     ) {
         let mut state = self.state();
         if let Some(instance) = state.instances.get_mut(&application_instance_id)
             && instance.backend.as_ref() == Some(server)
         {
-            instance.server_retired = Some(clean);
+            instance.server_retired = Some(emptiness);
         }
         let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.retiring)
             .into_iter()
             .partition(|waiting| waiting.is(application_instance_id, Some(server)));
         state.retiring = waiting;
-        if !clean {
+        if emptiness != server::Emptiness::Empty {
             for done in done {
                 state.stranded.extend(done.claims);
             }
@@ -4536,8 +4538,9 @@ impl Broker {
 
 impl BrokerState {
     /// Settles the host's claims of an instance that has left this broker: dropped at once where
-    /// no server ran against its conversations or the server is gone, kept until the server's
-    /// retirement is over otherwise, and kept for good where it left something running.
+    /// no server ran against its conversations or the server's retirement found nothing it started
+    /// running, kept until the server's retirement is over otherwise, and kept for good where it
+    /// left something running or could not tell.
     fn hold_until_retired(
         &mut self,
         application_instance_id: ApplicationInstanceId,
@@ -4548,8 +4551,10 @@ impl BrokerState {
             return;
         }
         match server {
-            ServerOf::None | ServerOf::Retired(true) => drop(claims),
-            ServerOf::Retired(false) => self.stranded.extend(claims),
+            ServerOf::None | ServerOf::Retired(server::Emptiness::Empty) => drop(claims),
+            ServerOf::Retired(server::Emptiness::Nonempty | server::Emptiness::Unknown) => {
+                self.stranded.extend(claims);
+            }
             ServerOf::Running(server) => self.retiring.push(RetiringServer {
                 instance: application_instance_id,
                 server: Some(server),

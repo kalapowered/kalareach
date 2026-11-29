@@ -190,7 +190,7 @@ impl Backend {
                     ));
                 }
                 // The conversations the instance held are free for another session only now.
-                broker.server_retired(instance, &identity, retirement.survivors.is_empty());
+                broker.server_retired(instance, &identity, retirement.emptiness);
                 retirement
             });
             ladders.push(ending);
