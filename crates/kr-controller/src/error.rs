@@ -235,17 +235,19 @@ pub enum ControllerError {
         /// What happened, and what was and was not changed.
         detail: String,
     },
-    /// A subject this daemon forwarded to refused the request, in its own words.
+    /// A subject this daemon forwarded to refused the request.
     ///
     /// The code is the subject's. A worker that refuses a reused action identifier with
     /// `ID_CONFLICT`, or expired authority with `PERMISSION_DENIED`, is telling the caller
     /// something section 9 gives a defined meaning; reporting all of it as an invalid argument
-    /// would throw that away.
+    /// would throw that away. The words are the subject's own, except for a spoken prompt: its
+    /// refusal keeps the subject's code and carries a sentence of this host's, because the
+    /// subject's words may quote the prompt, which this host never retains.
     #[error("{detail}")]
     Refused {
         /// The subject's own code.
         code: ErrorCode,
-        /// The subject's own words.
+        /// The subject's own words, or this host's sentence for a spoken prompt.
         detail: String,
     },
     /// Local IPC failed.

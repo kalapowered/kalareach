@@ -120,10 +120,11 @@ impl Controller {
     /// Sends the prompt a voice proposal carries to the session's worker, and reports what the
     /// worker answered.
     ///
-    /// The proposal was admitted by the coordinator: the words were read by this host, the person
-    /// heard the draft read back and named its session, and both grants carry the right to send a
-    /// prompt to it. What is done here is what stays true between that decision and the worker,
-    /// and it is the close's ([`Self::voice_close`]) with one difference:
+    /// The proposal was admitted by the coordinator: this host read the words, a confirmation that
+    /// names the draft's session took the draft after the floor a read-back needs (a timing
+    /// heuristic: the host cannot prove the draft was spoken or heard), and both grants carry the
+    /// right to send a prompt to it. What is done here is what stays true between that decision and
+    /// the worker, and it is the close's ([`Self::voice_close`]) with one difference:
     ///
     /// * The prompt is held against its voice grant before anything is read, as a close is, so that
     ///   a stop that comes after the hold owes the fence that makes the worker refuse a prompt it

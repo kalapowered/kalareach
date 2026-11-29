@@ -3,8 +3,9 @@
 //! A person composes a prompt by speaking it, hears it read back whole, and sends it with a
 //! confirmation that names the session it goes to. Between the two the host holds the text in this
 //! module's [`Draft`], in memory and nowhere else: one per voice session, never stored, never
-//! logged (its `Debug` prints nothing of it), gone when the voice session ends, when
-//! [`DRAFT_LIFE_MS`] has passed, when another prompt is composed, and when a confirmation takes it.
+//! logged (its `Debug` prints nothing of it), gone when the voice session ends, when another prompt
+//! is composed, when a confirmation takes it, and when a confirmation finds it older than
+//! [`DRAFT_LIFE_MS`]. No timer removes it: an old draft stays in memory until one of these.
 //!
 //! **What a draft is bound to.** The text, the session it is for, the agent instance and revision
 //! the host read when it was composed, and the delegation that composed it travel as one value. A
@@ -20,8 +21,9 @@
 //!
 //! **What this does not know.** The host cannot prove the model spoke the read-back or that the
 //! person heard it: an acknowledgement proves a message reached the model, not playback. The floor a
-//! confirmation has to clear after a composition's offset only refuses a confirmation said before a
-//! read-back could have ended.
+//! confirmation has to clear after a composition's offset is a timing heuristic. It refuses a
+//! confirmation said before a read-back could have ended, and a read-back that the model delays can
+//! pass it.
 
 use std::fmt;
 
@@ -32,11 +34,13 @@ use kr_protocol::voice::{VOICE_APPEND_BYTES, VoiceDelegationId};
 
 use crate::interpret::PromptBody;
 
-/// How long a draft is held, in milliseconds on the host's clock.
+/// The age, in milliseconds on the host's clock, past which a confirmation refuses a draft and
+/// drops it. It is checked only when a confirmation arrives: no timer removes an old draft.
 pub const DRAFT_LIFE_MS: u64 = 2 * 60 * 1_000;
 
-/// The least time after a composition's offset before a confirmation can have heard its read-back,
-/// in milliseconds. A test parameter, not a safety bound.
+/// The least time after a composition's offset before a confirmation is taken, in milliseconds: a
+/// heuristic for when a read-back could have ended, not proof that it was spoken or heard. A test
+/// parameter, not a safety bound.
 pub const READBACK_FLOOR_MS: u64 = 1_500;
 
 /// What each byte of the read-back adds to that time, in milliseconds. A test parameter.
