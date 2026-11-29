@@ -518,6 +518,19 @@ impl Controller {
         self.after_the_link.arm()
     }
 
+    /// Arms the pause a paired device's prompt that names a draft stops at once the privacy
+    /// generation is read for it, before the device's registration is asked. Returns the end that
+    /// says it has arrived, and the end that lets it go. The pause fires once.
+    #[cfg(feature = "testing")]
+    pub fn pause_after_the_stamp(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.after_the_stamp.arm()
+    }
+
     /// Arms the pause the next first admission at this door stops at once its effect is spawned,
     /// before the service that performs it is asked and so before its action has written a claim.
     /// Returns the end that says the effect has arrived, and the end that lets it go. The pause

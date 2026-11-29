@@ -1405,6 +1405,8 @@ impl Controller {
             #[cfg(feature = "testing")]
             after_the_link: ReadPause::default(),
             #[cfg(feature = "testing")]
+            after_the_stamp: ReadPause::default(),
+            #[cfg(feature = "testing")]
             after_the_voice_state_was_taken: ReadPause::default(),
             #[cfg(feature = "testing")]
             before_a_door_effect: ReadPause::default(),

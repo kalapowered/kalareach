@@ -882,6 +882,11 @@ pub struct Controller {
     /// between. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
     after_the_link: ReadPause,
+    /// Where this host's own tests stop a paired device's prompt that names a draft once the
+    /// privacy generation is read for it, before the device's registration is asked, so that
+    /// privacy mode can change in between. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    after_the_stamp: ReadPause,
     /// Where this host's own tests stop a paired device's voice read, after the privacy state a
     /// context read is held to has been taken and before the read, so that privacy mode can change
     /// in between. Compiled away in every shipped build.

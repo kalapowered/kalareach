@@ -794,11 +794,6 @@ impl RemoteConnection {
                 format!("{} is a read and carries no action", entry.name),
             ));
         }
-        // The registration first, before a retained result is looked up and before any effect is
-        // considered. A revoked device gets no further dispatch, and it does not get its own
-        // retained results back either: section 9 has the host check current authority before it
-        // returns a retained receipt. The revision it is stamped with comes from the same critical
-        // section as that check.
         // A prompt that names a draft is stamped with the privacy generation read here, before any
         // wait of this dispatch: the registration, a retained lookup, the worker's link. A change
         // of privacy mode that lands during one of those waits then leaves the prompt carrying the
@@ -812,6 +807,17 @@ impl RemoteConnection {
             )),
             None => None,
         };
+        #[cfg(feature = "testing")]
+        {
+            if stamped.is_some() {
+                self.controller.after_the_stamp.wait().await;
+            }
+        }
+        // The registration first, before a retained result is looked up and before any effect is
+        // considered. A revoked device gets no further dispatch, and it does not get its own
+        // retained results back either: section 9 has the host check current authority before it
+        // returns a retained receipt. The revision it is stamped with comes from the same critical
+        // section as that check.
         let validated = match self.admitted_at().await {
             Ok(validated) => validated,
             Err(error) => return Err(error),

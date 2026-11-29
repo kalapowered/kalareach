@@ -75,8 +75,9 @@ fn local_actor() -> ActorId {
 }
 
 /// A prompt a paired device makes carries the generation read when it arrived, whatever privacy
-/// mode does at the worker's link or just before the record: with no change it carries the
-/// generation in force, and a prompt made while privacy mode is on carries the private one.
+/// mode does before the device's registration, at the worker's link or just before the record:
+/// with no change it carries the generation in force, and a prompt made while privacy mode is on
+/// carries the private one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paired_prompt_carries_the_privacy_generation_read_when_it_arrived() {
     let script = Scripted::new();
@@ -152,6 +153,33 @@ async fn a_paired_prompt_carries_the_privacy_generation_read_when_it_arrived() {
         stamps(&world, recorded),
         [3],
         "the private generation, and a change just before the record leaves it"
+    );
+
+    // Privacy mode is turned on once the prompt has read its generation, before the device's
+    // registration is asked: the read comes first.
+    let registered =
+        a_draft_holding_an_attachment(controller, world.environment_id, &actor, "d.bin");
+    let (arrived, release) = controller.pause_after_the_stamp();
+    let answering = connection.answer_now(ControlFrame::Mutation(Box::new(a_prompt_naming(
+        &world,
+        &connection,
+        Method::AgentPromptSubmit,
+        4,
+        registered,
+    ))));
+    tokio::pin!(answering);
+    tokio::select! {
+        _ = &mut answering => panic!("the prompt was stopped after its generation was read"),
+        reached = arrived => reached.expect("the prompt reaches the place it is stopped at"),
+    }
+    move_privacy_to(&world, 5, true);
+    release.send(()).expect("the prompt goes on");
+    let answer = answering.await.expect("the prompt is answered");
+    assert!(answered_ok(answer.frame()), "{:?}", answer.frame());
+    assert_eq!(
+        stamps(&world, registered),
+        [4],
+        "a change before the registration leaves the generation read first"
     );
     world.serving.abort();
 }
