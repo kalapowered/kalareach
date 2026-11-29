@@ -56,6 +56,7 @@ printf '\n' >>"\$DP_STUB_LOG"
 [ -f "\$DP_STUB_DIR/answer-$lower" ] && cat "\$DP_STUB_DIR/answer-$lower"
 if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-ends-ps" ]; then : >"\$DP_STUB_DIR/answer-ps"; fi
 if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-changes-ps" ]; then cat "\$DP_STUB_DIR/kill-changes-ps" >"\$DP_STUB_DIR/answer-ps"; fi
+if [ '$lower' = kill ] && [ -f "\$DP_STUB_DIR/kill-breaks-ps" ] && [ "\$(grep -c '^kill ' "\$DP_STUB_LOG")" -ge "\$(cat "\$DP_STUB_DIR/kill-breaks-ps")" ]; then : >"\$DP_STUB_DIR/answer-ps"; printf '1\n' >"\$DP_STUB_DIR/status-ps"; fi
 [ -f "\$DP_STUB_DIR/status-$lower" ] && exit "\$(cat "\$DP_STUB_DIR/status-$lower")"
 exit 0
 STUB
@@ -392,6 +393,50 @@ c_daemon_survives() {
     out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
     check "a signal that failed on a process that is gone: the end is confirmed" test "$rc" = 0
     check "it says the daemon ended" has "daemon 4242 ended" "$out"
+}
+
+# A read of the process table that failed (or showed nothing) is not a daemon that ended: before the
+# first signal nothing is signalled, and after a signal the end is unknown, so the guard fails and
+# says so. The wait for the end does not stop early on an unreadable table.
+c_daemon_unknown() {
+    begin || return
+    local started took
+    : >"$DP_STUB_DIR/answer-ps"
+    printf '%s\n' 1 >"$DP_STUB_DIR/status-ps"
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "a failed read before any signal: failure" test "$rc" = 1
+    check "it names the unreadable table" has "THE PROCESS TABLE COULD NOT BE READ" "$out"
+    check "it does not say the daemon had ended already" lacks "has ended already" "$out"
+    check "it does not say the daemon ended" lacks "daemon 4242 ended" "$out"
+    check "nothing was signalled" lacks "kill" "$(calls)"
+    printf '%s\n' 0 >"$DP_STUB_DIR/status-ps"
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "a read that succeeded and showed nothing, before any signal: failure" test "$rc" = 1
+    check "it names the unreadable table (empty)" has "THE PROCESS TABLE COULD NOT BE READ" "$out"
+    check "nothing was signalled (empty)" lacks "kill" "$(calls)"
+    # The table breaks at the first signal: the request was made, the end is unknown, no forced end.
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
+    : >"$DP_STUB_LOG"
+    printf '%s\n' 1 >"$DP_STUB_DIR/kill-breaks-ps"
+    started=$SECONDS
+    out=$(DP_END_WAIT=2 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    took=$((SECONDS - started))
+    check "a failed read after the request to end: failure" test "$rc" = 1
+    check "it names the unreadable table after the request" has "COULD NOT BE READ after the request to end" "$out"
+    check "it does not say the daemon ended (after the request)" lacks "daemon 4242 ended" "$out"
+    check "the request was made" has "kill -TERM 4242" "$(calls)"
+    check "no forced end on an unknown" lacks "kill -KILL" "$(calls)"
+    check "the wait did not stop early on an unreadable table" test "$took" -ge 2
+    # The table breaks at the forced end: the end is unknown.
+    printf '%s\n' 0 >"$DP_STUB_DIR/status-ps"
+    answer ps '4242 /p/kr-controller --runtime-dir /run/r'
+    : >"$DP_STUB_LOG"
+    printf '%s\n' 2 >"$DP_STUB_DIR/kill-breaks-ps"
+    out=$(DP_END_WAIT=1 guard_end_daemon 4242 /p/kr-controller /run); rc=$?
+    check "a failed read after the forced end: failure" test "$rc" = 1
+    check "it names the unreadable table after the forced end" has "COULD NOT BE READ after the forced end" "$out"
+    check "it does not say the daemon ended (after the forced end)" lacks "daemon 4242 ended" "$out"
+    check "the forced end was made" has "kill -KILL 4242" "$(calls)"
 }
 
 c_chromium_revision() {
@@ -761,9 +806,30 @@ DAEMON_STUB
 # through DP_PW. Here a stand-in package takes Playwright's place: it records that it was loaded and
 # refuses to open a browser, so nothing opens and nothing is fetched. The scripts run where the leg
 # runs them, inside the repository, so the repository's module type applies to them.
+#
+# node_run_scripts <folder with node_modules/playwright>: a real Playwright must not be reachable
+# through the account's search path, or a stand-in that failed to be written would let a real browser
+# open here. The search path is cleared; the package that resolves must be the one inside the folder.
+node_run_scripts() {
+    local f name found=0 out resolved
+    resolved=$(NODE_PATH='' DP_PW=$1 dp_run 30 "$REAL_NODE" -e "process.stdout.write(require.resolve('playwright', { paths: [process.env.DP_PW] }))" 2>&1)
+    check "the package that resolves is the stand-in inside the case folder" has "$(realpath_of "$1")/node_modules/playwright/" "$resolved"
+    for f in "$DP_DIR"/*.js "$DP_DIR"/*.cjs "$DP_DIR"/*.mjs; do
+        [ -e "$f" ] || continue
+        name=${f##*/}
+        found=$((found + 1))
+        mkdir -p "$C/run-$name"
+        : >"$DP_STUB_LOG"
+        out=$(NODE_PATH='' DP_PW=$1 DP_CAMOUFOX='' dp_run 60 "$REAL_NODE" "$f" "$C/run-$name" 2>&1)
+        check "$name loads and reaches the Playwright package" has "playwright loaded" "$(calls)"
+        check "$name's own words hold no module error" lacks "ES module scope" "$out"
+        check "$name runs to its first mark" test -e "$C/run-$name/failed-chromium"
+    done
+    check "the folder holds a node script" test "$found" -gt 0
+}
+
 c_node_scripts_load() {
     begin || return
-    local f name found=0 out resolved
     check "a node is on the search path" test -n "$REAL_NODE"
     check "the folder sits under the repository's package.json, which says the type is module" has '"type": "module"' "$(cat "$DP_DIR/../../package.json" 2>/dev/null)"
     [ -n "$REAL_NODE" ] || return 0
@@ -774,23 +840,27 @@ require('fs').appendFileSync(process.env.DP_STUB_LOG, 'playwright loaded\n');
 const refuse = { launchPersistentContext: async () => { throw new Error('no browser in this check'); }, executablePath: () => '' };
 module.exports = { chromium: refuse, firefox: refuse };
 PLAYWRIGHT_STUB
-    # A real Playwright must not be reachable through the account's search path, or a stand-in that
-    # failed to be written would let a real browser open here: the search path is cleared, and the
-    # package that resolves must be the stand-in inside this case's folder.
-    resolved=$(NODE_PATH='' DP_PW=$C/pw dp_run 30 "$REAL_NODE" -e "process.stdout.write(require.resolve('playwright', { paths: [process.env.DP_PW] }))" 2>&1)
-    check "the package that resolves is the stand-in inside the case folder" has "$(realpath_of "$C/pw")/node_modules/playwright/" "$resolved"
-    for f in "$DP_DIR"/*.js "$DP_DIR"/*.cjs "$DP_DIR"/*.mjs; do
-        [ -e "$f" ] || continue
-        name=${f##*/}
-        found=$((found + 1))
-        mkdir -p "$C/run-$name"
-        : >"$DP_STUB_LOG"
-        out=$(NODE_PATH='' DP_PW=$C/pw DP_CAMOUFOX='' dp_run 60 "$REAL_NODE" "$f" "$C/run-$name" 2>&1)
-        check "$name loads and reaches the Playwright package" has "playwright loaded" "$(calls)"
-        check "$name's own words hold no module error" lacks "ES module scope" "$out"
-        check "$name runs to its first mark" test -e "$C/run-$name/failed-chromium"
-    done
-    check "the folder holds a node script" test "$found" -gt 0
+    node_run_scripts "$C/pw"
+}
+
+# The stand-in is missing and a package of the same name sits in a folder above it, as a real
+# Playwright can: the scripts are not run. The decoy records its load and refuses to open a browser.
+c_node_refuses_foreign_package() {
+    begin || return
+    local rc
+    check "a node is on the search path" test -n "$REAL_NODE"
+    [ -n "$REAL_NODE" ] || return 0
+    mkdir -p "$C/node_modules/playwright" "$C/pw"
+    printf '%s\n' '{"name": "playwright", "version": "0.0.0", "main": "index.js"}' >"$C/node_modules/playwright/package.json"
+    cat >"$C/node_modules/playwright/index.js" <<'DECOY_PLAYWRIGHT'
+require('fs').appendFileSync(process.env.DP_STUB_LOG, 'decoy loaded\n');
+const refuse = { launchPersistentContext: async () => { throw new Error('no browser in this check'); }, executablePath: () => '' };
+module.exports = { chromium: refuse, firefox: refuse };
+DECOY_PLAYWRIGHT
+    node_run_scripts "$C/pw" >"$C/refused.out" 2>&1; rc=$?
+    check "a package outside the stand-in's folder resolves: the helper fails" test "$rc" != 0
+    check "the decoy was not loaded" lacks "decoy loaded" "$(calls)"
+    check "no script was started" lacks "run-" "$(ls "$C")"
 }
 
 # Loads the leg's functions (the file runs nothing when it is sourced) over a fresh run folder.
@@ -854,7 +924,7 @@ n=$(cat "$DP_STUB_DIR/ps-reads" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" >"$DP_STUB_DIR/ps-reads"
 printf 'ps %s\n' "$*" >>"$DP_STUB_LOG"
-if [ "$n" -le "$DP_STUB_WORKER_READS" ]; then cat "$DP_STUB_DIR/worker-line"; fi
+if [ "$n" -le "$DP_STUB_WORKER_READS" ] && [ "$n" != "${DP_STUB_QUIET_AT:-0}" ]; then cat "$DP_STUB_DIR/worker-line"; fi
 PS_STUB
     chmod +x "$DP_STUBS/ps"
     printf '%s\n' "59891     1 59891 /bin/kr-worker --session x --runtime-dir $RUN/r --state-dir $RUN/s" >"$DP_STUBS/worker-line"
@@ -880,6 +950,17 @@ PS_STUB
     check "the poll's default bound is 60 s (an observation window, not a promise)" has 'DP_QUIET_WAIT:-60' "$(cat "$DP_DIR/leg-run.sh")"
     check "the bound was waited" test "$took" -ge 3
     check "and no longer than the bound and a read" test "$took" -lt 12
+    # A read that shows nothing ends the poll; a final read that then shows a process is not a bound.
+    echo 0 >"$DP_STUB_DIR/ps-reads"
+    export DP_STUB_WORKER_READS=100000 DP_STUB_QUIET_AT=1
+    started=$SECONDS
+    out=$(DP_QUIET_WAIT=30 list_run_processes)
+    took=$((SECONDS - started))
+    unset DP_STUB_QUIET_AT
+    check "the poll stopped on the quiet read, at once" test "$took" -lt 10
+    check "the process of the final read is listed" has "kr-worker" "$out"
+    check "the log does not say that the bound passed after a shorter wait" lacks "the bound of 30 s passed" "$out"
+    check "the log says that a read showed nothing and the final read shows a process" has "the poll stopped on a read that showed nothing, and the final read shows a process" "$out"
     check "nothing was signalled" lacks "kill" "$(calls)"
 }
 
@@ -938,11 +1019,50 @@ c_leg_run_unknown_table() {
     check "the heading does not claim that the browsers were closed (a browser may not have been)" lacks "were closed" "$out"
 }
 
+# The end of the run keeps the status that the run itself set: an unreadable table at the end of the
+# browsers' step (status 6, set inside main) is not lost when main returns 0, and a status that main
+# returned (the first failure) is not replaced by a later unknown read.
+c_leg_run_status_kept() {
+    begin || return
+    local out rc
+    leg_functions kept
+    : >"$DP_STUB_DIR/answer-ps"
+    printf '%s\n' 1 >"$DP_STUB_DIR/status-ps"
+    out=$( (report_remaining_browsers >/dev/null; printf '%s\n' 0 >"$DP_STUB_DIR/status-ps"; answer ps '1 0 1 /sbin/launchd'; (exit 0); cleanup) 2>&1 ); rc=$?
+    check "an unreadable table when the browsers' step ended: status 6 stays when main returned 0" test "$rc" = 6
+    check "the end line says 6" has "== exit status 6" "$out"
+    out=$( (report_remaining_browsers >/dev/null; printf '%s\n' 0 >"$DP_STUB_DIR/status-ps"; answer ps '1 0 1 /sbin/launchd'; (exit 5); cleanup) 2>&1 ); rc=$?
+    check "a status that main returned is the first failure and is kept over the later unknown read" test "$rc" = 5
+    out=$( (answer ps '1 0 1 /sbin/launchd'; (exit 4); cleanup) 2>&1 ); rc=$?
+    check "a status that main returned is the run's status" test "$rc" = 4
+    out=$( (answer ps '1 0 1 /sbin/launchd'; (exit 0); cleanup) 2>&1 ); rc=$?
+    check "a run with no failure ends with status 0" test "$rc" = 0
+}
+
+# The report tells a list that was empty from a list that was never read (an early stop writes none).
+c_leg_run_report_words() {
+    begin || return
+    local text
+    leg_functions reportwords
+    text=$(report)
+    check "no list was read: each of the three says so" test "$(printf '%s\n' "$text" | grep -c '^not read$')" = 3
+    check "and none is called empty" lacks "none" "$text"
+    : >"$EVID/after-close-processes.txt"; : >"$EVID/after-close-groups.txt"; : >"$EVID/processes-naming-the-run.txt"
+    text=$(report)
+    check "three empty lists: each says none" test "$(printf '%s\n' "$text" | grep -c '^none$')" = 3
+    check "and none is called unread" lacks "not read" "$text"
+    printf '%s\n' "70000 59896 70000 /x/chromium" >"$EVID/after-close-processes.txt"
+    text=$(report)
+    check "a list that holds a process shows it" has "70000 59896 70000 /x/chromium" "$text"
+    check "the other two lists still say none" test "$(printf '%s\n' "$text" | grep -c '^none$')" = 2
+}
+
 # The end of the run for a recorded session: close_fixture <name> sets the leg's variables and the
 # stubs. The command line's stub answers `list` from list-answer (and from list-after once a close
 # was asked for), and records whether the release file was there when `close` ran.
 close_fixture() {
     leg_functions "$1"
+    : >"$DP_STUB_LOG"
     RUN_STARTED=1; session_id=s-1; display=7; shell_pid=900; shell_pgid=900; dpid=""
     export RELEASE_FILE=$RUN/release
     cat >"$DP_STUBS/kr" <<'KR_STUB'
@@ -990,6 +1110,16 @@ c_leg_run_close_order() {
     check "the report holds the browsers that remained after the close" has "chromium" "$(cat "$EVID/report.txt" 2>/dev/null)"
     check "the report holds the processes that still named the run folder" has "kr-worker" "$(cat "$EVID/report.txt" 2>/dev/null)"
     check "the report does not claim that the browsers were closed" lacks "were closed" "$(cat "$EVID/report.txt" 2>/dev/null)"
+    # Only the live session is listed: the shell is still held when the close runs, and is released after.
+    close_fixture liveonly
+    printf '%s\n' '{"sessions":[{"session_id":"s-1","state":"live"}]}' >"$DP_STUB_DIR/list-answer"
+    printf '%s\n' '{"sessions":[{"session_id":"s-1","state":"closing"}]}' >"$DP_STUB_DIR/list-after"
+    out=$( (exit 0); DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
+    check "only the live session listed: the run ends with status 0" test "$rc" = 0
+    check "only the live session listed: the close was asked for" has "kr close 7" "$(calls)"
+    check "only the live session listed: the shell was still held when the close ran" has "release-present-at-close no" "$(calls)"
+    check "only the live session listed: the shell was not released before the close" lacks "release-present-at-close yes" "$(calls)"
+    check "only the live session listed: the shell is released after the close" test -e "$RUN/release"
     # A close that the command line refuses: its words and status, and the run's status.
     close_fixture refused
     : >"$DP_STUB_DIR/close-fails"
@@ -1056,6 +1186,7 @@ c_leg_run_close_daemon() {
     out=$( (exit 0); DP_END_WAIT=1 DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
     check "a daemon that does not end sets the run's status" test "$rc" = 6
     check "the stop is named" has "STOP daemon 4242 did not end" "$out"
+    check "the report does not say that its listing came after the daemon's end" lacks "after the daemon's end" "$(cat "$EVID/report.txt" 2>/dev/null)"
     out=$( (exit 4); DP_END_WAIT=1 DP_QUIET_WAIT=1 cleanup 2>&1 ); rc=$?
     check "an earlier status is kept" test "$rc" = 4
 }
@@ -1113,7 +1244,7 @@ c_leg_run_browser_groups() {
     check "and the log says the group is shared" has "shares the session shell's group" "$out"
 }
 
-CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_group_unknown c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_daemon_survives c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_node_scripts_load c_leg_run_script_words c_leg_run_own_awk c_leg_run_worker_ends c_leg_run_unknown_table c_leg_run_close_order c_leg_run_close_earlier c_leg_run_close_held c_leg_run_close_daemon c_leg_run_worker_child c_leg_run_browser_groups c_scan c_scan_refusal_stops"
+CASES="c_start_env_allow c_start_env_stand_in c_no_marker c_peekaboo_grant c_receipt_listed c_receipt_bound c_receipt_desktop_id c_window_list_form c_window_listed c_worker_child c_chain c_identity c_group_numbers c_group_above_1 c_group_foreign c_group_unknown c_daemon_number_form c_daemon_number c_daemon_ends c_daemon_other c_daemon_ignores_end c_daemon_changed c_daemon_survives c_daemon_unknown c_chromium_revision c_firefox_revision c_picture_exists c_picture_png c_private_dir_form c_private_dir_owner c_private_dir_mode c_binding c_bounded c_leg_run_no_session c_leg_run_marked c_leg_run_modes c_leg_run_not_private c_leg_run_daemon_words c_node_scripts_load c_node_refuses_foreign_package c_leg_run_script_words c_leg_run_own_awk c_leg_run_worker_ends c_leg_run_unknown_table c_leg_run_status_kept c_leg_run_report_words c_leg_run_close_order c_leg_run_close_earlier c_leg_run_close_held c_leg_run_close_daemon c_leg_run_worker_child c_leg_run_browser_groups c_scan c_scan_refusal_stops"
 
 # guard tag = the case that must notice its removal
 ROWS="allow-launchd-unset=c_start_env_allow stand-in-unset=c_start_env_stand_in no-marker=c_no_marker peekaboo-grant-missing=c_peekaboo_grant receipt-listed=c_receipt_listed receipt-bound=c_receipt_bound receipt-desktop-id=c_receipt_desktop_id window-list-form=c_window_list_form window-listed=c_window_listed worker-child=c_worker_child chain-reaches-daemon=c_chain identity-complete=c_identity group-numbers=c_group_numbers group-above-1=c_group_above_1 group-foreign=c_group_foreign daemon-number-form=c_daemon_number_form daemon-number=c_daemon_number daemon-args=c_daemon_other daemon-args-again=c_daemon_changed chromium-revision=c_chromium_revision firefox-revision=c_firefox_revision picture-exists=c_picture_exists picture-png=c_picture_png private-dir-form=c_private_dir_form private-dir-owner=c_private_dir_owner private-dir-mode=c_private_dir_mode leg-private-dirs=c_leg_run_not_private page-failed-mark=c_leg_run_script_words script-ended=c_leg_run_script_words script-words=c_leg_run_script_words own-awk=c_leg_run_own_awk wait-for-workers=c_leg_run_worker_ends group-table-read=c_group_unknown daemon-survives=c_daemon_survives table-read=c_leg_run_unknown_table list-includes-closed=c_leg_run_close_order release-after-close=c_leg_run_close_order hold-on-refusal=c_leg_run_close_held own-group=c_leg_run_browser_groups"
