@@ -2362,7 +2362,8 @@ impl PrivacySubsystem for BackupPrivacy<'_> {
                             "backup object ciphertext, no archive was published from it".to_owned()
                         } else {
                             // The same, and the store would not delete it now: its production is
-                            // not over, or the standing a deletion needs does not hold.
+                            // not over, the store is at version 8 whose rule refuses the write, or
+                            // the standing a deletion needs does not hold.
                             "backup object ciphertext, no archive was published from it, and \
                              this host cannot ask for its removal"
                                 .to_owned()

@@ -7172,6 +7172,64 @@ async fn a_generation_whose_publication_left_is_not_deleted_as_one_no_publicatio
         .expect("the control is accepted");
 }
 
+/// KR-REQ-24.29, a data-loss claim: over a store at version 8, which is what this build writes, a
+/// generation holding ciphertext at a service and no published descriptor is listed as one this
+/// host cannot delete, whether its production was cancelled or is still going, and a person's
+/// deletion of it is refused with nothing written and nothing sent. Version 8's rule refuses the
+/// write of a deletion of such a generation, so the list must not offer one.
+///
+/// Remove this case when this build writes version 9: the generation is then deletable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_generation_holding_only_ciphertext_in_a_version_8_store_is_not_deletable_and_its_deletion_is_refused()
+ {
+    let mut host = Host::open();
+    host.set_up();
+    host.admit(1, &[64]);
+    host.admit(2, &[64]);
+    rusqlite::Connection::open(host.state.join("backup.sqlite"))
+        .expect("the backup store")
+        .execute_batch(
+            "UPDATE outbox SET status = 'terminal', outcome = 'cancelled', settled_at_ms = 5200
+              WHERE backup_generation = 1;
+             UPDATE generations SET production = 'cancelled', remote = 'objects'
+              WHERE backup_generation = 1;
+             UPDATE generations SET remote = 'objects' WHERE backup_generation = 2;",
+        )
+        .expect("generation 1 is cancelled and generation 2 still produces, both with ciphertext");
+    let (mut uploader, _) = host.restart(60_000).await;
+
+    for generation in [1, 2] {
+        let copy = listed_copy(&host, generation);
+        assert!(!copy.deletable, "{copy:?}");
+        assert!(
+            copy.kind.ends_with("this host cannot ask for its removal"),
+            "{copy:?}"
+        );
+        match host.service.ask_deletion(
+            archive_id(),
+            BackupGeneration::new(generation),
+            TimestampMs::new(61_000),
+            &|write| write(),
+        ) {
+            Err(ControllerError::Refused { detail, .. }) => assert!(
+                detail.contains("cannot delete it"),
+                "generation {generation} is refused because this version cannot delete it: {detail}"
+            ),
+            other => panic!("generation {generation} was asked: {other:?}"),
+        }
+        assert!(
+            host.service
+                .objects(archive_id(), BackupGeneration::new(generation))
+                .expect("a read")
+                .iter()
+                .all(|object| object.deletion_asked_at_ms.is_none()),
+            "nothing was written down for generation {generation}"
+        );
+    }
+    passes(&mut uploader, 61_500).await;
+    assert_eq!(deletions(&host), 0, "nothing was sent");
+}
+
 /// A deletion is written down before it is asked for, once, and the store decides it from its own
 /// state: only for an object of a generation whose outcome is unknown, once a newer generation of
 /// its archive is published, while privacy mode holds no fence, and only when no other generation

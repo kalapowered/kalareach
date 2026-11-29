@@ -14,7 +14,8 @@ use kr_protocol::service::GatewayOrigin;
 
 use super::{
     ArchiveId, BackupGeneration, BackupObjectId, BackupStore, ControllerError, OptionalExtension,
-    Reads, Result, TimestampMs, current_generation, inhibited_at, millis, params, sql, uuid,
+    Reads, Result, TimestampMs, VERSION_WITHOUT_CIPHERTEXT_RELEASE, current_generation,
+    inhibited_at, millis, params, sql, uuid,
 };
 
 /// The test, for a row of `generations`, that the host is deleting the whole generation: it
@@ -108,7 +109,10 @@ pub(super) fn standing_refusal(
 /// own, the writer is still enrolled, the generation is in a state the `releases` rule admits, no
 /// attempt or upload of it is open, and an outcome this host could not establish is deleted only
 /// once a newer generation is published, since a late publication of it would otherwise name
-/// objects that are gone.
+/// objects that are gone. A generation whose production was cancelled after a service took its
+/// ciphertext is deleted only over a store that records version 9: the rule of version 8 refuses
+/// the write of such a deletion, so the answer follows the version the store records, which is
+/// what decides the rule the write meets.
 pub(super) fn person_refusal(
     reader: &impl Reads,
     archive: &[u8],
@@ -143,6 +147,14 @@ pub(super) fn person_refusal(
             "that backup generation is not one this host admitted".to_owned(),
         ));
     };
+    // Remove with `VERSION_WITHOUT_CIPHERTEXT_RELEASE`, on the same condition: once no store at
+    // version 8 can be opened, every store records a version whose rule admits these deletions.
+    let version: i64 = reader
+        .read_one(sql!("SELECT version FROM schema_version"), [], |row| {
+            row.get(0)
+        })
+        .map_err(ControllerError::registry)?;
+    let ciphertext_deletable = version > VERSION_WITHOUT_CIPHERTEXT_RELEASE;
     let over = matches!(production.as_str(), "complete" | "cancelled");
     let admitted = match remote.as_str() {
         "published" if over => true,
@@ -166,6 +178,15 @@ pub(super) fn person_refusal(
                 ));
             }
             true
+        }
+        // The rule of version 8 refuses the write of a deletion of a generation a service holds
+        // only ciphertext of, so none is accepted, and none is offered, over a store at that version.
+        "objects" if !ciphertext_deletable => {
+            return Ok(Some(
+                "a service holds ciphertext of that generation and no descriptor was published, \
+                 so this version of KalaReach cannot delete it"
+                    .to_owned(),
+            ));
         }
         // A service holds ciphertext of it and no descriptor was published. Production that was
         // cancelled never resumes, so no publication can name these objects later.
@@ -205,12 +226,15 @@ pub(super) fn person_refusal(
         _ => false,
     };
     if !admitted {
-        return Ok(Some(
+        let rule = if ciphertext_deletable {
             "only an object of a published generation whose production is over, of one that \
              ended with its outcome unknown, or of one whose production was cancelled after a \
              service took its ciphertext, is deleted"
-                .to_owned(),
-        ));
+        } else {
+            "only an object of a published generation whose production is over, or of one that \
+             ended with its outcome unknown, is deleted"
+        };
+        return Ok(Some(rule.to_owned()));
     }
     let open: i64 = reader
         .read_one(
