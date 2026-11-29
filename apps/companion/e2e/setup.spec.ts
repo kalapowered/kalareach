@@ -2067,17 +2067,38 @@ test.describe('the first-start assistant', () => {
     await expectFocusWhole(page, browserName, UNFITTING_CONTROLS_FILL, true)
   })
 
-  // Where the top bar and the setup bar lie over each other, no room is left between them, and a
-  // control under either bar still "fills" the room that is not there, so the `fills` rule cannot
-  // refuse it: the walk must refuse the room itself, at every stop.
+  // Where the top bar and the setup bar meet or lie over each other, no room is left between them,
+  // and a control under either bar still "fills" the room that is not there, so the `fills` rule
+  // cannot refuse it: the walk must refuse the room itself, at every stop. Two windows are walked: 400
+  // points high, where the bars overlap, and the first height below 568 at which the room is no
+  // more than half a point, where they meet (the top bar's height follows the window's, so that
+  // height is found by steps).
   test('refuses a window that leaves no room between the top bar and the setup bar', async ({ page, browserName }) => {
-    await openForBar(page, 'identity', 320, 400, LARGEST)
-    const found = await focusFindings(page, browserName, UNFITTING_CONTROLS_FILL, true)
-    expect(found.length, 'the stops that the walk refused').toBeGreaterThan(0)
-    expect(
-      found.filter((each) => !each.includes('no room is left')),
-      'findings that are not the refusal of the room'
-    ).toEqual([])
+    await openForBar(page, 'identity', 320, 568, LARGEST)
+    const room = (): Promise<number> =>
+      page.evaluate(() => {
+        const topBar = document.querySelector('.topbar')
+        const bar = document.querySelector('.setup-controls')
+        if (!topBar || !bar) throw new Error('the setup view is not on the page')
+        const edge = getComputedStyle(bar, '::before')
+        const fade = edge.content !== 'none' && edge.display !== 'none' ? parseFloat(edge.height) : 0
+        return bar.getBoundingClientRect().top - fade - topBar.getBoundingClientRect().bottom
+      })
+    let meets = 568
+    while ((await room()) > 0.5) {
+      meets -= 1
+      expect(meets, 'the height of a window at which the two bars meet').toBeGreaterThan(400)
+      await page.setViewportSize({ width: 320, height: meets })
+    }
+    for (const height of [400, meets]) {
+      await openForBar(page, 'identity', 320, height, LARGEST)
+      const found = await focusFindings(page, browserName, UNFITTING_CONTROLS_FILL, true)
+      expect(found.length, `${String(height)} high: the stops that the walk refused`).toBeGreaterThan(0)
+      expect(
+        found.filter((each) => !each.includes('no room is left')),
+        `${String(height)} high: findings that are not the refusal of the room`
+      ).toEqual([])
+    }
   })
 
   test('measures the room under the setup bar, writes it only when the bar changes and removes it with the view', async ({
