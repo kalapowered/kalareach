@@ -467,9 +467,14 @@ async fn the_setup_identity_names_the_file_the_host_starts_as_its_worker_and_rea
     let signature = &helper["signature"];
     if cfg!(target_os = "macos") {
         // The linker signs what it builds ad hoc on arm64 only. A worker built on an Intel Mac is
-        // not signed at all, and the tool then reads no signature of it. Neither has a team.
+        // not signed at all, and the tool then reads no signature of it. Neither has a team. A
+        // tool that did not answer, could not be run or could not examine the file says so in other
+        // words, and that is not an unsigned worker.
         let ad_hoc = signature["read"] == true && signature["ad_hoc"] == true;
-        let unsigned = signature["read"] == false;
+        let unsigned = signature["read"] == false
+            && signature["refusal"]
+                .as_str()
+                .is_some_and(|said| said.contains("not signed"));
         if cfg!(target_arch = "aarch64") {
             assert!(ad_hoc, "the tool read an ad-hoc signature: {identity}");
         } else {
