@@ -201,7 +201,10 @@ fn read_candidate(
         Seen::Gone => return Candidate::Another,
     };
     let facts = processes.facts(process);
+    // The same holds for the second read: an identity that carries another number is a read that
+    // failed, and a start that changed under the same number is another process.
     match processes.identity(process) {
+        Seen::Present(after) if after.pid.get() != u64::from(process) => return Candidate::Unread,
         Seen::Present(after) if after == before => {}
         Seen::Present(_) | Seen::Gone => return Candidate::Another,
         Seen::Unknown(_) => return Candidate::Unread,
@@ -934,6 +937,50 @@ mod tests {
                 .reads(7, vec![Seen::Present(identity(pid, LATER))])
                 .runs(7, Some(calculator()));
             assert_eq!(run(&mut recorder), unreadable(), "number {pid}");
+            assert!(!recorder.events.contains(&"state".to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_second_identity_that_does_not_carry_the_number_is_unreadable_alone_and_beside_an_instance()
+    {
+        // The second read of the listed process answers with another number, or one beyond the range
+        // of a process number: that is a read that failed, and not a process that changed.
+        for pid in [u64::from(u32::MAX) + 8, 8] {
+            let mut recorder = Recorder::new(1)
+                .lists(Some(vec![7]))
+                .reads(
+                    7,
+                    vec![
+                        Seen::Present(identity(7, LATER)),
+                        Seen::Present(identity(pid, LATER)),
+                    ],
+                )
+                .runs(7, Some(calculator()));
+            assert_eq!(run(&mut recorder), unreadable(), "alone, number {pid}");
+            assert!(!recorder.events.contains(&"state".to_owned()));
+
+            // Beside an accepted candidate, the unread one keeps the answer from naming the other
+            // as the only instance.
+            let mut recorder = Recorder::new(1)
+                .lists(Some(vec![7, 9]))
+                .reads(7, vec![Seen::Present(identity(7, LATER))])
+                .runs(7, Some(calculator()))
+                .reads(
+                    9,
+                    vec![
+                        Seen::Present(identity(9, LATER)),
+                        Seen::Present(identity(pid, LATER)),
+                    ],
+                )
+                .runs(9, Some(calculator()));
+            assert_eq!(
+                run(&mut recorder),
+                Found::Unreadable {
+                    observed: vec![identity(7, LATER)]
+                },
+                "beside an instance, number {pid}"
+            );
             assert!(!recorder.events.contains(&"state".to_owned()));
         }
     }
