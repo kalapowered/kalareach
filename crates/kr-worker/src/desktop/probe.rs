@@ -2066,6 +2066,7 @@ pub(super) struct Run {
     pub(super) error_output: Option<String>,
     /// The status the facility exited with where it exited with a failure: `None` where it did not
     /// exit with a failure, and where the system gave no number, as for a facility a signal ended.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) exit_code: Option<i32>,
 }
 
