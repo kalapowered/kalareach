@@ -193,10 +193,12 @@ fn read_candidate(
     mark: &Mark,
     application: &str,
 ) -> Candidate {
+    // An identity that carries another number, or one beyond the range of a process number, is
+    // not the identity of the process that was listed, and no state read of it could be.
     let before = match processes.identity(process) {
-        Seen::Present(identity) => identity,
+        Seen::Present(identity) if identity.pid.get() == u64::from(process) => identity,
+        Seen::Present(_) | Seen::Unknown(_) => return Candidate::Unread,
         Seen::Gone => return Candidate::Another,
-        Seen::Unknown(_) => return Candidate::Unread,
     };
     let facts = processes.facts(process);
     match processes.identity(process) {
@@ -907,6 +909,20 @@ mod tests {
         ] {
             let mut recorder = recorder;
             assert_eq!(run(&mut recorder), unreadable());
+            assert!(!recorder.events.contains(&"state".to_owned()));
+        }
+    }
+
+    #[test]
+    fn an_identity_that_does_not_carry_the_number_it_was_read_for_is_unreadable() {
+        // A number beyond the range of a process number, and another number: neither is the
+        // identity of the process that was listed, so neither can be a state read of it.
+        for pid in [u64::from(u32::MAX) + 8, 8] {
+            let mut recorder = Recorder::new(3)
+                .lists(Some(vec![7]))
+                .reads(7, vec![Seen::Present(identity(pid, LATER))])
+                .runs(7, Some(calculator()));
+            assert_eq!(run(&mut recorder), unreadable(), "number {pid}");
             assert!(!recorder.events.contains(&"state".to_owned()));
         }
     }
