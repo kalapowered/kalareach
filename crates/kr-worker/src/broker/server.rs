@@ -582,6 +582,9 @@ mod tests {
         terminated: Mutex<Option<Instant>>,
         /// How long the ending was asked to wait for the root, each time it asked.
         waits: Mutex<Vec<Duration>>,
+        /// How long past the time it was given a wait for the root runs on before the terminate, as
+        /// a wait on the blocking pool does when the pool is busy.
+        wait_overrun: Duration,
     }
 
     impl Fake {
@@ -600,6 +603,7 @@ mod tests {
                 terminate_answer: Ok(()),
                 terminated: Mutex::new(None),
                 waits: Mutex::new(Vec::new()),
+                wait_overrun: Duration::ZERO,
             }
         }
 
@@ -650,10 +654,18 @@ mod tests {
             self.waits.lock().expect("the waits").push(within);
             let ends_in = match self.terminated() {
                 Some(at) if self.terminate_ends_root => self.root_lag.saturating_sub(at.elapsed()),
-                _ => Duration::MAX,
+                _ => self.root_ends_at.map_or(Duration::MAX, |ends| {
+                    ends.saturating_sub(self.begun.elapsed())
+                }),
             };
-            // The wait ends when the root does, or when the time given is over.
-            tokio::time::sleep(ends_in.min(within)).await;
+            let overrun = if self.terminated().is_none() {
+                self.wait_overrun
+            } else {
+                Duration::ZERO
+            };
+            // The wait ends when the root does, or when the time given is over, and the pool can
+            // hold it past that.
+            tokio::time::sleep(ends_in.min(within).saturating_add(overrun)).await;
             ends_in <= within
         }
 
@@ -787,6 +799,88 @@ mod tests {
         assert!(retirement.forced.is_empty());
         assert!(tree.when(Call::Terminate).is_empty());
         assert!(begun.elapsed() < GRACE_WINDOW, "{:?}", begun.elapsed());
+    }
+
+    /// A tree that reads empty while the server's own process still runs is not empty: the process
+    /// is waited for until the window is over, and then the tree is ended and the process is waited
+    /// for as a forced one is. A process that is still running then is alive, and the tree is not
+    /// empty, because a process that may still run may be writing.
+    #[tokio::test(start_paused = true)]
+    async fn kr_req_07_60_an_input_path_that_reads_empty_while_the_root_still_runs_is_not_empty() {
+        let begun = Instant::now();
+        let mut tree = Fake::new(begun, |_| Ok(Vec::new()));
+        tree.terminate_ends_root = false;
+        let notes = Notes::default();
+
+        let retirement = ending(&tree, &notes, begun).await;
+        assert_eq!(retirement.emptiness, Emptiness::Nonempty);
+        assert_eq!(retirement.ended, Ended::Alive);
+        let terminated = tree.when(Call::Terminate);
+        assert_eq!(terminated.len(), 1);
+        assert!(terminated[0] >= GRACE_WINDOW, "{:?}", terminated[0]);
+        assert!(
+            terminated[0] < GRACE_WINDOW + Duration::from_millis(100),
+            "{:?}",
+            terminated[0]
+        );
+        // Nothing in the job was named, so nothing was forced; the process is the survivor the
+        // platform that holds it adds.
+        assert!(retirement.forced.is_empty());
+        // No second whole allowance after the wait: the forced wait follows the terminate and ends.
+        assert!(
+            begun.elapsed() < GRACE_WINDOW + FORCE_WAIT + Duration::from_millis(100),
+            "{:?}",
+            begun.elapsed()
+        );
+    }
+
+    /// A process that ends inside the window, after the tree read empty, is `Input` and the tree is
+    /// empty: it is waited for, not terminated.
+    #[tokio::test(start_paused = true)]
+    async fn kr_req_07_60_an_input_path_whose_root_ends_inside_the_window_is_input_and_empty() {
+        let begun = Instant::now();
+        let mut tree = Fake::new(begun, |_| Ok(Vec::new()));
+        tree.root_ends_at = Some(Duration::from_secs(2));
+        let notes = Notes::default();
+
+        let retirement = ending(&tree, &notes, begun).await;
+        assert!(
+            begun.elapsed() >= Duration::from_secs(2),
+            "{:?}",
+            begun.elapsed()
+        );
+        assert_eq!(retirement.ended, Ended::Input);
+        assert_eq!(retirement.emptiness, Emptiness::Empty);
+        assert!(tree.when(Call::Terminate).is_empty());
+        assert!(begun.elapsed() < GRACE_WINDOW, "{:?}", begun.elapsed());
+    }
+
+    /// The wait for the process on the input path ends at the moment the window is over, whatever
+    /// time the wait itself takes: one that the blocking pool holds for a minute does not move the
+    /// terminate, and the whole ending takes the window and no more.
+    #[tokio::test(start_paused = true)]
+    async fn kr_req_07_53_an_input_path_wait_that_runs_on_does_not_move_the_terminate() {
+        let begun = Instant::now();
+        let mut tree = Fake::new(begun, |_| Ok(Vec::new()));
+        tree.wait_overrun = Duration::from_secs(60);
+        let notes = Notes::default();
+
+        let retirement = ending(&tree, &notes, begun).await;
+        let terminated = tree.when(Call::Terminate);
+        assert_eq!(terminated.len(), 1);
+        assert!(terminated[0] >= GRACE_WINDOW, "{:?}", terminated[0]);
+        assert!(
+            terminated[0] < GRACE_WINDOW + Duration::from_millis(100),
+            "{:?}",
+            terminated[0]
+        );
+        assert_eq!(retirement.ended, Ended::Force);
+        assert_eq!(retirement.emptiness, Emptiness::Empty);
+        assert!(
+            begun.elapsed() < GRACE_WINDOW + Duration::from_millis(100),
+            "{:?}",
+            begun.elapsed()
+        );
     }
 
     /// A command left behind by a server that ended is waited for until the window is over, then
