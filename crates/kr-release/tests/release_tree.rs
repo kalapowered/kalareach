@@ -257,6 +257,31 @@ enum Program {
 /// How the runner reads whether a program has ended: the answer, or why none can be had.
 type State<'a> = &'a dyn Fn(rustix::process::Pid) -> Result<bool, rustix::io::Errno>;
 
+/// What the runner calls with the program's own number after its last look at the program and
+/// before the calls that end it. It is a place for a case to act on the program at that moment, and
+/// does nothing in production.
+type Between<'a> = &'a dyn Fn(rustix::process::Pid);
+
+/// How the runner takes its hold on a program: the real call, or the answer a case gives instead.
+type Open<'a> = &'a dyn Fn(rustix::process::Pid) -> Result<std::os::fd::OwnedFd, rustix::io::Errno>;
+
+/// The real open: a process descriptor for the program, where the kernel gives one.
+#[cfg(target_os = "linux")]
+fn open_descriptor(
+    program: rustix::process::Pid,
+) -> Result<std::os::fd::OwnedFd, rustix::io::Errno> {
+    rustix::process::pidfd_open(program, rustix::process::PidfdFlags::empty())
+}
+
+/// Where the kernel gives no process descriptor the program is held by its number and nothing
+/// asks for a descriptor.
+#[cfg(not(target_os = "linux"))]
+fn open_descriptor(
+    _program: rustix::process::Pid,
+) -> Result<std::os::fd::OwnedFd, rustix::io::Errno> {
+    Err(rustix::io::Errno::NOSYS)
+}
+
 /// Whether the program has ended, without collecting it. An ended program that nobody has
 /// collected still owns its identifier, and with it the identifier of the group it leads.
 fn program_state(program: rustix::process::Pid) -> Result<bool, rustix::io::Errno> {
@@ -318,6 +343,8 @@ fn end_group(
     group: Option<rustix::process::Pid>,
     program: Program,
     streams: &mut [(Read, Option<Vec<u8>>)],
+    number: rustix::process::Pid,
+    between: Between,
 ) -> (Option<std::process::ExitStatus>, Vec<String>) {
     let mut left = Vec::new();
     if program == Program::Gone {
@@ -325,6 +352,8 @@ fn end_group(
             "the program had been collected by another wait, so no call was made on its number"
                 .to_owned(),
         );
+    } else {
+        between(number);
     }
     let by_handle = match group {
         Some(group) => {
@@ -391,7 +420,15 @@ fn end_group(
 /// start, a number that names no group (the program is ended through its handle first), and a
 /// thread that cannot start to read an output.
 fn bounded_result(command: &mut Command, bound: Duration, step: &str) -> Result<Output, String> {
-    run_step(command, bound, step, &program_state, contained())
+    run_step(
+        command,
+        bound,
+        step,
+        &program_state,
+        contained(),
+        &|_| {},
+        &open_descriptor,
+    )
 }
 
 /// [`bounded_result`] with the two things a case of the runner's own failure paths replaces: how the
@@ -410,6 +447,8 @@ fn run_step(
     step: &str,
     state: State,
     signalling: bool,
+    between: Between,
+    _open: Open,
 ) -> Result<Output, String> {
     use std::os::unix::process::CommandExt as _;
     let mut child = command
@@ -483,7 +522,7 @@ fn run_step(
         (false, true) => Program::Ended,
         (false, false) => Program::Running,
     };
-    let (status, left) = end_group(&mut child, signal, program, &mut streams);
+    let (status, left) = end_group(&mut child, signal, program, &mut streams, group, between);
     let ending = match (signal, left.is_empty()) {
         (Some(_), true) => "its group was ended".to_owned(),
         (Some(_), false) => format!("its group was not ended whole: {}", left.join(", ")),
@@ -1785,11 +1824,23 @@ fn run_apart(
     bound: Duration,
     state: impl Fn(rustix::process::Pid) -> Result<bool, rustix::io::Errno> + Send + 'static,
     signalling: bool,
+    between: impl Fn(rustix::process::Pid) + Send + 'static,
+    open: impl Fn(rustix::process::Pid) -> Result<std::os::fd::OwnedFd, rustix::io::Errno>
+    + Send
+    + 'static,
 ) -> mpsc::Receiver<Result<(), String>> {
     let (sender, outcome) = mpsc::channel();
     std::thread::spawn(move || {
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_step(&mut command, bound, name, &state, signalling)
+            run_step(
+                &mut command,
+                bound,
+                name,
+                &state,
+                signalling,
+                &between,
+                &open,
+            )
         }));
         let _ = sender.send(match run {
             Ok(run) => run.map(|_| ()),
@@ -1852,6 +1903,8 @@ fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_fail
             }
         },
         true,
+        |_| {},
+        open_descriptor,
     );
     let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
         panic!("the bounded runner did not return");
@@ -1872,6 +1925,10 @@ fn a_step_whose_state_cannot_be_read_ends_its_program_alone_and_returns_the_fail
     );
     assert!(
         message.ends_with("its group was not signalled"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("collected by another wait") && !message.contains("did not close"),
         "{message}"
     );
 }
@@ -1899,6 +1956,8 @@ fn a_step_whose_program_another_wait_collected_is_not_ended_by_its_number() {
             program_state(program)
         },
         true,
+        |_| {},
+        open_descriptor,
     );
     let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
         panic!("the bounded runner did not return");
@@ -1918,7 +1977,8 @@ fn a_step_whose_program_another_wait_collected_is_not_ended_by_its_number() {
         "{message}"
     );
     assert!(
-        message.ends_with("no call was made on its number"),
+        message.contains("collected by another wait")
+            && message.contains("its group was not signalled"),
         "{message}"
     );
 }
@@ -1951,6 +2011,8 @@ fn a_step_run_without_signalling_a_group_leaves_what_it_started_and_says_so() {
         STEP_BOUND,
         program_state,
         false,
+        |_| {},
+        open_descriptor,
     );
     let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
         panic!("the bounded runner did not return");
@@ -1972,6 +2034,540 @@ fn a_step_run_without_signalling_a_group_leaves_what_it_started_and_says_so() {
         message.ends_with("its group was not signalled"),
         "{message}"
     );
+}
+
+/// Waits until `program`, a child of this process, has ended, and collects nothing.
+fn wait_for_end(program: rustix::process::Pid) {
+    use rustix::io::Errno;
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    loop {
+        match waitid(
+            WaitId::Pid(program),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(_) => return,
+            Err(Errno::INTR) => {}
+            Err(error) => panic!("the program could not be waited for: {error}"),
+        }
+    }
+}
+
+/// Collects `program` with a blocking wait on its number, as another wait of this process could.
+fn collect_elsewhere(program: rustix::process::Pid) {
+    use rustix::process::{WaitOptions, waitpid};
+    waitpid(Some(program), WaitOptions::empty()).expect("the program is collected");
+}
+
+/// A stand-in for the runner's reading of a program's state. On its first call it waits for the
+/// program to end and collects it, as another wait of this process could; it answers `answer` to
+/// that call and to every later one, as a read taken before the collection would have.
+fn collected_then(
+    answer: Result<bool, rustix::io::Errno>,
+) -> impl Fn(rustix::process::Pid) -> Result<bool, rustix::io::Errno> + Send + 'static {
+    let first = std::sync::atomic::AtomicBool::new(true);
+    move |program| {
+        if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            wait_for_end(program);
+            collect_elsewhere(program);
+        }
+        answer
+    }
+}
+
+/// A program whose output closed, and whose state was read as ended, before another wait collected
+/// it is gone when the runner comes to end the step. The number of its group may name another group
+/// by now, so the runner sends no signal to it and says that the program was collected. An old
+/// runner sent one signal to the freed group and then could not collect the program. This case
+/// ends processes, so it runs only in a PID namespace other than the machine's first and elsewhere
+/// passes after a line that says it did not run.
+#[test]
+fn a_program_collected_after_its_output_closed_gets_no_group_signal() {
+    const CASE: &str = "a_program_collected_after_its_output_closed_gets_no_group_signal";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let outcome = run_apart(
+        Command::new("true"),
+        "the closed step",
+        STEP_BOUND,
+        collected_then(Ok(true)),
+        true,
+        |_| {},
+        open_descriptor,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        run.is_err(),
+        "a step whose program another wait collected was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the closed step") && message.contains("collected by another wait"),
+        "{message}"
+    );
+    assert!(
+        message.contains("its group was not signalled"),
+        "a group was signalled after its program was collected: {message}"
+    );
+    assert!(
+        !message.contains("could not be ended") && !message.contains("could not be collected"),
+        "a call was made on the number of a program that another wait had collected: {message}"
+    );
+}
+
+/// The same with a descendant that still holds the step's output when the program is collected and
+/// lets it go afterwards: the program is collected first, and the output closes after. The
+/// descendant waits to open a fifo for reading, and the stand-in releases it by opening the write end
+/// and closing it at once, which ends the read. This case ends processes, so it runs only in a PID
+/// namespace other than the machine's first and elsewhere passes after a line that says it did not
+/// run.
+#[test]
+fn a_program_collected_before_a_descendant_released_the_output_gets_no_group_signal() {
+    const CASE: &str =
+        "a_program_collected_before_a_descendant_released_the_output_gets_no_group_signal";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let directory = tempfile::tempdir().expect("a directory");
+    let fifo = directory.path().join("held");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo starts")
+            .success(),
+        "the fifo is made"
+    );
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", r#"(read -r _ < "$1") & exec true"#, "bash"])
+        .arg(&fifo);
+    let release = fifo.clone();
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let outcome = run_apart(
+        command,
+        "the held step",
+        STEP_BOUND,
+        move |program| {
+            if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                wait_for_end(program);
+                collect_elsewhere(program);
+                drop(
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&release)
+                        .expect("the fifo opens"),
+                );
+            }
+            Ok(true)
+        },
+        true,
+        |_| {},
+        open_descriptor,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        run.is_err(),
+        "a step whose program another wait collected was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the held step") && message.contains("collected by another wait"),
+        "{message}"
+    );
+    assert!(
+        message.contains("its group was not signalled"),
+        "a group was signalled after its program was collected: {message}"
+    );
+    assert!(
+        !message.contains("could not be ended") && !message.contains("could not be collected"),
+        "a call was made on the number of a program that another wait had collected: {message}"
+    );
+}
+
+/// A read that said "running" is stale when another wait collects the program after it: the runner
+/// finds the program gone before it ends it through its handle, and calls nothing on its number.
+/// The bound is zero, so the step fails on the first read, after the stand-in has collected the
+/// program. An old runner sent one signal to the freed number and then could not collect. This case
+/// ends processes, so it runs only in a PID namespace other than the machine's first and elsewhere
+/// passes after a line that says it did not run.
+#[test]
+fn a_program_collected_after_a_stale_running_read_is_not_ended_by_its_handle() {
+    const CASE: &str = "a_program_collected_after_a_stale_running_read_is_not_ended_by_its_handle";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let outcome = run_apart(
+        Command::new("true"),
+        "the stale step",
+        Duration::ZERO,
+        collected_then(Ok(false)),
+        false,
+        |_| {},
+        open_descriptor,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        run.is_err(),
+        "a step that failed at its bound was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the stale step") && message.contains("still running"),
+        "{message}"
+    );
+    assert!(
+        message.contains("collected by another wait")
+            && message.contains("its group was not signalled"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("could not be ended") && !message.contains("could not be collected"),
+        "a call was made on the number of a program that another wait had collected: {message}"
+    );
+}
+
+/// The same when the state cannot be read: the error proves nothing about the number, and the
+/// stand-in has collected the program before it answers, so the runner finds it gone and calls
+/// nothing on its number. This case ends processes, so it runs only in a PID namespace other than
+/// the machine's first and elsewhere passes after a line that says it did not run.
+#[test]
+fn a_program_collected_after_an_unreadable_state_is_not_ended_by_its_handle() {
+    const CASE: &str = "a_program_collected_after_an_unreadable_state_is_not_ended_by_its_handle";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let outcome = run_apart(
+        Command::new("true"),
+        "the unread step",
+        STEP_BOUND,
+        collected_then(Err(rustix::io::Errno::NOSYS)),
+        false,
+        |_| {},
+        open_descriptor,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        run.is_err(),
+        "a step whose state could not be read was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the unread step")
+            && message.contains("the state of the program could not be read"),
+        "{message}"
+    );
+    assert!(
+        message.contains("collected by another wait")
+            && message.contains("its group was not signalled"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("could not be ended") && !message.contains("could not be collected"),
+        "a call was made on the number of a program that another wait had collected: {message}"
+    );
+}
+
+/// A program that another wait collects after the runner's last look at it, and before the calls
+/// that end it, is found gone by those calls: the end answers "no such process", which is not a
+/// failure, and the collect answers "no child", which is the loss. The runner reports the loss and
+/// no failed call. The seam kills the program by its number and collects it, which only this case
+/// does, to a program that its own runner started and holds uncollected. An old runner reported both
+/// calls as failures. This shows how each call reports those two answers; the kernel gives them
+/// alike to a number that no process has and to a descriptor of a collected one. This case ends
+/// processes, so it runs only in a PID namespace other than the machine's first and elsewhere passes
+/// after a line that says it did not run.
+#[test]
+fn a_program_collected_after_the_recheck_is_not_ended_by_its_handle() {
+    const CASE: &str = "a_program_collected_after_the_recheck_is_not_ended_by_its_handle";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let mut command = Command::new("sleep");
+    command.arg("1000000");
+    let outcome = run_apart(
+        command,
+        "the late step",
+        Duration::from_millis(100),
+        |_| Ok(false),
+        false,
+        |program| {
+            rustix::process::kill_process(program, rustix::process::Signal::KILL)
+                .expect("the program is ended");
+            collect_elsewhere(program);
+        },
+        open_descriptor,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        run.is_err(),
+        "a step that failed at its bound was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the late step") && message.contains("still running"),
+        "{message}"
+    );
+    assert!(
+        message.contains("collected by another wait")
+            && message.contains("its group was not signalled"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("could not be ended") && !message.contains("could not be collected"),
+        "a call was made on the number of a program that another wait had collected: {message}"
+    );
+}
+
+/// A group that the runner signals after another wait has collected its program is reported as
+/// signalled: the call was made, whatever it answered. The program ends by itself, and the seam
+/// collects it after the runner's recheck, which finds it still there, and before the group signal.
+/// The group has no member by then, so the call finds none. This case deliberately breaks the
+/// condition that the group signal rests on, that no other wait collects the program before the
+/// signal, so it runs alone and in a PID namespace other than the machine's first, where the number
+/// can reach only the processes of the namespace, and elsewhere passes after a line that says it did
+/// not run.
+#[test]
+fn a_group_signal_sent_after_the_collection_is_reported_as_sent() {
+    const CASE: &str = "a_group_signal_sent_after_the_collection_is_reported_as_sent";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    let outcome = run_apart(
+        Command::new("true"),
+        "the signalled step",
+        STEP_BOUND,
+        program_state,
+        true,
+        |program| {
+            wait_for_end(program);
+            collect_elsewhere(program);
+        },
+        open_descriptor,
+    );
+    let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+        panic!("the bounded runner did not return");
+    };
+    assert!(
+        run.is_err(),
+        "a step whose program another wait collected was reported as ended"
+    );
+    let message = run.expect_err("a failure");
+    assert!(
+        message.contains("the signalled step") && message.contains("collected by another wait"),
+        "{message}"
+    );
+    assert!(
+        message.contains("its group was not ended whole")
+            && !message.contains("its group was not signalled"),
+        "a group signal that was sent was reported as not sent: {message}"
+    );
+    assert!(
+        !message.contains("could not be ended") && !message.contains("could not be collected"),
+        "a call was made on the number of a program that another wait had collected: {message}"
+    );
+}
+
+/// The status a step returns is the status of its program: an exit code comes back as the code and
+/// a program ended by a signal as that signal. It signals nothing and ends no process of its own:
+/// the program that ends itself by a signal signals its own number. No group is signalled.
+#[test]
+fn the_status_of_a_step_is_the_status_of_its_program() {
+    use std::os::unix::process::ExitStatusExt as _;
+    for (script, code, signal) in [("exit 3", Some(3), None), ("kill -9 $$", None, Some(9))] {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        let run = run_step(
+            &mut command,
+            STEP_BOUND,
+            "the status step",
+            &program_state,
+            false,
+            &|_| {},
+            &open_descriptor,
+        );
+        let output = run.expect("the step ends");
+        assert_eq!(
+            output.status.code(),
+            code,
+            "the exit code of `{script}` came back changed"
+        );
+        assert_eq!(
+            output.status.signal(),
+            signal,
+            "the signal of `{script}` came back changed"
+        );
+    }
+}
+
+/// A program that was collected before the runner could hold it is lost, and so is one that the
+/// kernel no longer has a descendant for: `ESRCH` and `EINVAL` at the open. The runner calls nothing
+/// on its number, sends no signal to its group, waits for the outputs and says that the program was
+/// collected before it could be held. The open is a stand-in that collects the program and then
+/// answers with the error. The program leaves a descendant that writes a file two seconds on, which a
+/// signal to the group would end. This case ends processes, so it runs only in a PID namespace other
+/// than the machine's first and elsewhere passes after a line that says it did not run.
+#[test]
+fn a_program_collected_before_it_could_be_held_is_not_ended_by_its_number() {
+    const CASE: &str = "a_program_collected_before_it_could_be_held_is_not_ended_by_its_number";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    for refusal in [rustix::io::Errno::SRCH, rustix::io::Errno::INVAL] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let late = directory.path().join("late");
+        let mut command = Command::new("bash");
+        command
+            .args([
+                "-c",
+                r#"( sleep 2; echo late > "$1" ) >/dev/null 2>&1 & exit 0"#,
+                "bash",
+            ])
+            .arg(&late);
+        let outcome = run_apart(
+            command,
+            "the unheld step",
+            STEP_BOUND,
+            program_state,
+            true,
+            |_| {},
+            move |program| {
+                wait_for_end(program);
+                collect_elsewhere(program);
+                Err(refusal)
+            },
+        );
+        let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+            panic!("the bounded runner did not return");
+        };
+        assert!(
+            run.is_err(),
+            "a step whose program was collected before it was held was reported as ended: {refusal}"
+        );
+        let message = run.expect_err("a failure");
+        assert!(
+            message.contains("the unheld step")
+                && message.contains("collected by another wait before it could be held"),
+            "{refusal}: {message}"
+        );
+        assert!(
+            message.contains("its group was not signalled"),
+            "{refusal}: {message}"
+        );
+        assert!(
+            !message.contains("could not be ended") && !message.contains("could not be collected"),
+            "{refusal}: a call was made on the number of a program that was collected: {message}"
+        );
+        assert!(
+            appears(&late, Duration::from_secs(10)),
+            "{refusal}: the group of a program that was never held was signalled"
+        );
+    }
+}
+
+/// A program that the runner cannot hold by more than its number, because the open is refused for
+/// any other reason, is not held by it: the runner ends the program through its own handle, which
+/// nothing has collected, collects it within a bound, signals no group although it may, waits for the
+/// outputs and fails the step naming the refusal. What the program started is left alone, and the
+/// case sees it write a file two seconds on. The open is a stand-in that waits until the program has
+/// started its descendant and then refuses. This case ends processes, so it runs only in a PID
+/// namespace other than the machine's first and elsewhere passes after a line that says it did not
+/// run.
+#[test]
+fn a_program_that_cannot_be_held_is_ended_alone_and_the_step_fails() {
+    const CASE: &str = "a_program_that_cannot_be_held_is_ended_alone_and_the_step_fails";
+    if !contained() {
+        skipped(CASE);
+        return;
+    }
+    for refusal in [rustix::io::Errno::PERM, rustix::io::Errno::NOSYS] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let ready = directory.path().join("ready");
+        let late = directory.path().join("late");
+        let mut command = Command::new("bash");
+        command
+            .args([
+                "-c",
+                r#"( sleep 2; echo late > "$1" ) >/dev/null 2>&1 & touch "$2"; exec sleep 1000000"#,
+                "bash",
+            ])
+            .args([&late, &ready]);
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let noted = std::sync::Arc::clone(&seen);
+        let flag = ready.clone();
+        let outcome = run_apart(
+            command,
+            "the refused step",
+            STEP_BOUND,
+            program_state,
+            true,
+            |_| {},
+            move |program| {
+                appears(&flag, Duration::from_secs(10));
+                noted.store(program.as_raw_pid(), std::sync::atomic::Ordering::SeqCst);
+                Err(refusal)
+            },
+        );
+        let Ok(run) = outcome.recv_timeout(WATCHDOG) else {
+            panic!("the bounded runner did not return");
+        };
+        assert!(
+            run.is_err(),
+            "a step whose program could not be held was reported as ended: {refusal}"
+        );
+        let message = run.expect_err("a failure");
+        assert!(
+            message.contains("the refused step")
+                && message.contains("could not be held by a process descriptor")
+                && message.contains(&refusal.to_string()),
+            "{refusal}: {message}"
+        );
+        assert!(
+            message.contains("its group was not signalled"),
+            "{refusal}: {message}"
+        );
+        assert!(
+            !message.contains("could not be ended")
+                && !message.contains("could not be collected")
+                && !message.contains("was not collected within"),
+            "{refusal}: the program was not ended and collected through its handle: {message}"
+        );
+        assert!(
+            appears(&late, Duration::from_secs(10)),
+            "{refusal}: what the step started was ended although its program could not be held"
+        );
+        let program =
+            rustix::process::Pid::from_raw(seen.load(std::sync::atomic::Ordering::SeqCst))
+                .expect("the open saw the program's number");
+        assert_eq!(
+            rustix::process::waitid(
+                rustix::process::WaitId::Pid(program),
+                rustix::process::WaitIdOptions::EXITED
+                    | rustix::process::WaitIdOptions::NOHANG
+                    | rustix::process::WaitIdOptions::NOWAIT,
+            )
+            .map(|_| ()),
+            Err(rustix::io::Errno::CHILD),
+            "{refusal}: the program that could not be held was left uncollected"
+        );
+    }
 }
 
 /// A group is signalled only by the number that `group_of` gives back: 0, 1 and a number that does
