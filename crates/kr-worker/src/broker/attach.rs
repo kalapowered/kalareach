@@ -1,29 +1,47 @@
-//! The production path from a bound endpoint to a served connection.
+//! The endpoint one launch publishes, and the steps a connection takes from it.
 //!
-//! [`endpoint`](crate::broker::endpoint) binds a socket, [`listener`](crate::broker::listener)
-//! says what authenticates on it, [`Broker::open_native_connection`] admits a connection and
-//! [`duplex`](crate::broker::duplex) drives one. This is the one place where those four are joined
-//! in the order section 11 and section 12 require, so that a launched agent's bridge reaching the
-//! socket becomes a connection this host serves and nothing in between is left to a caller.
+//! [`NativeGateway`] binds the endpoint in the launch's private directory and holds what its
+//! connections are admitted against: the launch's own facts and the native bridge the application
+//! was installed with. It does not join the steps of a connection. Each route that uses it does,
+//! in the order section 11 and section 12 require, so that nothing is read past a first frame
+//! before the connection is authenticated.
 //!
-//! The order is the contract.
+//! A hook, a channel or a launch connects to the backend that owns the endpoint, which takes these
+//! steps in its own accept loop:
 //!
-//! 1. **Accept.** The kernel names the peer, or the platform has no private socket and says so.
-//! 2. **Hello.** One frame, in the connection's own framing, and nothing else is read until the
-//!    connection is authenticated. It is read under a deadline, so a process that connects and
-//!    says nothing holds the endpoint for a bounded time rather than for ever.
-//! 3. **Authenticate.** The owner, the process and the private exchange of the launch this host
-//!    made, plus the refusal of anything a browser would have added.
-//! 4. **Admit.** The broker opens the gateway connection, against the tables this host pinned for
-//!    the connector package, and mints the identifier that namespaces everything the connection
-//!    produces.
-//! 5. **Register.** The connection's own dispatch becomes the one the broker hands admissions to,
-//!    and the connection is subscribed to the resolutions of the instance it speaks for.
-//! 6. **Serve and tear down.** The owner reads both ends until one closes; then the connection is
-//!    closed and its subscription withdrawn.
+//! 1. **Accept.** [`NativeGateway::accept_next`]: the kernel names the peer, or the platform has no
+//!    private socket and says so.
+//! 2. **Hello.** [`NativeGateway::open`] reads one frame, in the connection's own framing, under
+//!    [`HELLO_DEADLINE`], so a process that connects and says nothing holds the endpoint for a
+//!    bounded time rather than for ever. The frame is a bridge's hello or a launch presenting
+//!    itself, and nothing past it is read until the connection is authenticated.
+//! 3. **Authenticate.** A launch presenting itself goes to the backend's own launch admission. A
+//!    bridge waits, within the same deadline, for the launch it belongs to to commit; then
+//!    [`NativeGateway::authenticate_bridge`] refuses anything a browser would have added and checks
+//!    the owner, the process the kernel names, its parent chain to the process the launch
+//!    registered, the installation this host recorded and the launch's private exchange.
+//! 4. **Check the program.** The backend checks that the registered process executes what it
+//!    hashed.
+//! 5. **Admit.** [`AuthenticatedBridge::admit`] answers the bridge. A hook is then read by
+//!    [`NativeGateway::observe_hook`], and a channel is served by
+//!    [`channels::serve`](crate::broker::channels::serve), which opens its own connection with
+//!    [`Broker::open_bridge_channel`].
 //!
-//! A failure at any step leaves nothing behind: an admitted connection whose owner could not start
-//! is closed again, so a refused bridge does not leave a gateway connection nobody drives.
+//! The program's own gateway socket is bound by the gateway run, beside the program's server, and
+//! its one connection takes these steps in the run's own accept loop. The kernel names the peer.
+//! The owner, the process the launch registered and the one connection the socket serves are
+//! checked before anything is read from it, and then the executable is checked. The upgrade has to
+//! be a plain one from a native terminal. The connection is claimed, and
+//! `Broker::open_launched_connection` admits it against the private exchange the backend holds.
+//!
+//! `NativeGateway::serve` then carries that connection. It registers the connection's own dispatch
+//! as the one the broker hands admissions to, subscribes the connection to the resolutions of the
+//! instance it speaks for, and reads both ends until one closes. The connection is then closed and
+//! its subscription withdrawn.
+//!
+//! A failure at a step leaves nothing behind: a connection that fails a check is closed, and an
+//! admitted connection whose owner could not start is closed again, so no gateway connection is
+//! left that nothing drives.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -103,8 +121,8 @@ struct Hello {
     headers: BTreeMap<String, String>,
     /// Which native bridge the connecting side says it is, when it is one.
     ///
-    /// A claim like everything else here: [`NativeGateway::accept_bridge`] validates it against
-    /// the installation this host recorded for the launch.
+    /// A claim like everything else here: [`NativeGateway::authenticate_bridge`] validates it
+    /// against the installation this host recorded for the launch.
     #[serde(default)]
     bridge: Option<crate::broker::bridge::BridgeDeclaration>,
 }
@@ -606,8 +624,14 @@ impl NativeGateway {
 
     /// Accepts one connection from a native bridge the launched application started, and admits it.
     ///
-    /// The order is the one [`NativeGateway::accept`] keeps, with the bridge's own launch binding in
-    /// place of the launched process's:
+    /// The product does not call it. Its backend joins these steps in its own accept loop, where a
+    /// bridge also waits for the launch it belongs to to commit, the backend checks that the
+    /// registered process executes what it hashed, and a bound limits the admissions in flight.
+    /// This leaves all three out. It is visible to this crate's own tests, and to the integration
+    /// suites through the `testing` feature, so that they can put a bridge's hello through the
+    /// authentication. No shipped build compiles it.
+    ///
+    /// The steps, in order:
     ///
     /// 1. **Accept.** The kernel names the peer, or the platform has no private socket and says so.
     /// 2. **Hello.** One frame under [`HELLO_DEADLINE`], and nothing past it is read until the
@@ -628,6 +652,7 @@ impl NativeGateway {
     /// Returns [`BrokerError::PermissionDenied`] when any check fails, which closes the connection
     /// without a word, and [`BrokerError::UpstreamUnavailable`] when the admission cannot be
     /// written.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn accept_bridge(&self) -> Result<crate::broker::bridge::AdmittedBridge> {
         match self.open(self.accept_next().await?).await? {
             Opening::Bridge(pending) => {

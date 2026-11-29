@@ -310,11 +310,17 @@ impl Gateway {
 
     /// Opens a connection for a rich client or a component.
     ///
+    /// No shipped path opens a rich-client or component gateway connection. This opening exists so
+    /// that the refusal of the native forwarding path to those two origins is tested. It is visible
+    /// to this crate's own tests, and to the integration suites through the `testing` feature. No
+    /// shipped build compiles it.
+    ///
     /// # Errors
     ///
     /// Returns [`BrokerError::Table`] when either table does not qualify, and
     /// [`BrokerError::InvalidArgument`] when the caller asks for the native origin here. A native
     /// connection is opened by [`Gateway::open_native`], which requires a process identity.
+    #[cfg(any(test, feature = "testing"))]
     pub fn open(
         &mut self,
         connection: GatewayConnectionId,
