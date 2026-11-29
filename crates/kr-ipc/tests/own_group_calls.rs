@@ -1163,15 +1163,55 @@ struct Compared {
     generated: usize,
     linter_inputs: usize,
     unread_in_tests: usize,
-    /// The keys of the pins that a listed file matched, and the bytes of each such file.
+    /// The keys of the pins that a listed file matched, and the bytes of each such file that a
+    /// product unit lists.
     used: BTreeSet<String>,
     pinned_bytes: Vec<(String, Vec<u8>)>,
+}
+
+/// The offset in `text` of the word that follows each `::`, after the white space, the line
+/// comments, the block comments (which nest) and the raw-name prefix `r#` that the compiler skips
+/// there.
+fn starts_after_path(text: &str) -> BTreeSet<usize> {
+    let mut starts = BTreeSet::new();
+    for (at, _) in text.match_indices("::") {
+        let mut rest = &text[at + 2..];
+        loop {
+            rest = rest.trim_start();
+            if let Some(comment) = rest.strip_prefix("//") {
+                rest = comment.split_once('\n').map_or("", |(_, tail)| tail);
+            } else if let Some(comment) = rest.strip_prefix("/*") {
+                let (mut depth, mut skipped) = (1_usize, 0_usize);
+                let marks = comment.as_bytes();
+                while skipped + 1 < marks.len() && depth > 0 {
+                    match &marks[skipped..skipped + 2] {
+                        b"/*" => {
+                            depth += 1;
+                            skipped += 2;
+                        }
+                        b"*/" => {
+                            depth -= 1;
+                            skipped += 2;
+                        }
+                        _ => skipped += 1,
+                    }
+                }
+                rest = if depth == 0 { &comment[skipped..] } else { "" };
+            } else {
+                break;
+            }
+        }
+        let rest = rest.strip_prefix("r#").unwrap_or(rest);
+        starts.insert(text.len() - rest.len());
+    }
+    starts
 }
 
 /// The words of `bytes` that no pin may hold: a name of a call, a method or a code of the scan, or
 /// `fork` or `daemon` after `::`.
 fn pinned_words(bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
+    let after_path = starts_after_path(&text);
     let mut spans = Vec::new();
     let mut begin: Option<usize> = None;
     for (at, character) in text.char_indices() {
@@ -1193,7 +1233,7 @@ fn pinned_words(bytes: &[u8]) -> Vec<String> {
         .filter_map(|(from, to)| {
             let word = &text[from..to];
             let listed = CALLS.contains(&word) || METHODS.contains(&word) || CODES.contains(&word);
-            let on_path = PATH_CALLS.contains(&word) && text[..from].ends_with("::");
+            let on_path = PATH_CALLS.contains(&word) && after_path.contains(&from);
             (listed || on_path).then(|| word.to_owned())
         })
         .collect()
@@ -1288,7 +1328,9 @@ fn compiled_problems(
         let pin = pins.iter().find(|pin| pin.key == key);
         if let Some(pin) = pin {
             out.used.insert(pin.key.clone());
-            out.pinned_bytes.push((pin.key.clone(), bytes.clone()));
+            if product {
+                out.pinned_bytes.push((pin.key.clone(), bytes.clone()));
+            }
         }
         let judge = |out: &mut Compared| {
             if let Some(pin) = pin {
@@ -2601,6 +2643,7 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
         ("data/call.inc", call),
         ("data/plain.json", "{\"a\": 1}"),
         ("data/skill.md", "---\nname: x\n---\n"),
+        ("data/word.txt", "calls setsid() here"),
         ("target/out/push.txt", "\u{1f}a\u{1f}\u{1f}"),
         ("target/out/gen.rs", call),
         ("Cargo.toml", "[package]\nname = \"x\n"),
@@ -2784,6 +2827,36 @@ fn a_listed_file_is_product_code_until_it_has_been_read() {
     assert_eq!(
         pinned_words(b"call setsid() and libc::fork and a.fork() and daemon"),
         ["setsid", "fork"]
+    );
+    // White space, a comment (line or nested block) or a raw name after the `::` changes nothing
+    // for the compiler, so none hides the word; a comment that holds the word is no path.
+    assert_eq!(
+        pinned_words(
+            b"libc:: fork() libc::/*c*/daemon() libc::r#fork() libc::// c\ndaemon() libc::/* a /* b */ c */fork()"
+        ),
+        ["fork", "daemon", "fork", "daemon", "fork"]
+    );
+    assert!(pinned_words(b"fork() daemon() r#fork(); x::forks(); y::/* fork */z()").is_empty());
+    // The pinned bytes of a file that only a test build lists are not searched for a word of the
+    // scan, those of a file that a product unit lists are.
+    let test_only = run(
+        &[(true, &["data/word.txt"])],
+        &[("data/word.txt", None)],
+        later,
+    );
+    assert_eq!(
+        pin_problems(&[pin("data/word.txt")], &[&test_only]),
+        Vec::<String>::new()
+    );
+    let product_pinned = run(
+        &[(false, &["data/word.txt"])],
+        &[("data/word.txt", hash("data/word.txt"))],
+        later,
+    );
+    assert!(
+        pin_problems(&[pin("data/word.txt")], &[&product_pinned])
+            .iter()
+            .any(|each| each.contains("hold the word setsid"))
     );
     let mut holding = Compared::default();
     holding
