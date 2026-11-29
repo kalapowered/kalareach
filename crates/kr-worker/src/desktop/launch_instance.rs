@@ -939,6 +939,22 @@ mod tests {
             assert_eq!(run(&mut recorder), unreadable(), "number {pid}");
             assert!(!recorder.events.contains(&"state".to_owned()));
         }
+        // The first read alone carries the wrong number and the second read is right: the first
+        // read is unreadable by itself, whatever the second read says.
+        for pid in [u64::from(u32::MAX) + 8, 8] {
+            let mut recorder = Recorder::new(1)
+                .lists(Some(vec![7]))
+                .reads(
+                    7,
+                    vec![
+                        Seen::Present(identity(pid, LATER)),
+                        Seen::Present(identity(7, LATER)),
+                    ],
+                )
+                .runs(7, Some(calculator()));
+            assert_eq!(run(&mut recorder), unreadable(), "first read, number {pid}");
+            assert!(!recorder.events.contains(&"state".to_owned()));
+        }
     }
 
     #[test]
