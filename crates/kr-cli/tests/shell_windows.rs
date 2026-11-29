@@ -681,12 +681,32 @@ async fn close_session(managed: &Managed, created: &Created) {
 }
 
 /// The words the module prints when it consumes the end-of-file key instead of detaching.
+const DETACH_HINT: &str = "Use kr detach --attachment";
+
+/// Typed after the end-of-file key. The editor reads it only after that key's handler has returned,
+/// so a line that shows it shows that the handler is done, and a Ctrl+c typed then is not lost.
+const AFTER_THE_KEY: &str = "-kr-marker";
+
 fn no_hint_was_printed(terminal: &WorkerTerminal) {
     let shown = terminal.text();
     assert!(
-        !shown.contains("Use kr detach --attachment"),
+        !shown.contains(DETACH_HINT),
         "the module consumed a key that was the editor's own: {shown}"
     );
+}
+
+/// Asks the session's editor what stands on Ctrl+d, and returns what the terminal shows once the
+/// shell has answered.
+async fn what_stands_on_ctrl_d(terminal: &mut WorkerTerminal) -> String {
+    terminal
+        .type_line(
+            "Write-Output ('kr-' + 'bound-' + (Get-PSReadLineKeyHandler -Bound | \
+             Where-Object { $_.Key -eq 'Ctrl+d' }).Function + '-' + 'end')",
+        )
+        .await;
+    terminal
+        .shown("-end", "the editor lists what stands on Ctrl+d")
+        .await
 }
 
 /// KR-REQ-07.52: Ctrl-D in a foreground application keeps its native behaviour. A program that
@@ -741,12 +761,24 @@ async fn ctrl_d_with_text_in_the_buffer_is_the_editors_own_on_windows() {
     let attachments = attached(&managed, &created).await;
     terminal.type_bytes(b"kr-text").await;
     terminal.type_bytes(&[0x04]).await;
-    // The editor puts the key into the line as it does an unbound one and draws it, so the line shows
-    // that the key has been handled. A Ctrl+c that arrives while the key's handler still runs is
-    // lost, and the next line would join this one.
-    terminal
-        .shown("^D", "the editor put the key into the line")
+    terminal.type_bytes(AFTER_THE_KEY.as_bytes()).await;
+    // The editor reads the marker after the key's handler has returned, and a Ctrl+c that arrives
+    // while that handler still runs is lost, so the next line would join this one.
+    let shown = terminal
+        .shown(
+            AFTER_THE_KEY,
+            "the editor read the key typed after the end-of-file key",
+        )
         .await;
+    // The editor puts the key into the line as it does an unbound one and draws it.
+    assert!(
+        shown.contains("kr-text^D"),
+        "the editor did not put the end-of-file key into the line:\n{shown}"
+    );
+    assert!(
+        !shown.contains(DETACH_HINT),
+        "the module consumed the end-of-file key while the buffer held text:\n{shown}"
+    );
     // Ctrl+c ends the line the key was typed into, and the next line is the first the shell runs.
     terminal.type_bytes(&[0x03]).await;
     back_at_the_prompt(&mut terminal, "after-text").await;
@@ -787,15 +819,7 @@ async fn another_chord_is_the_editors_own_on_windows() {
 #[ignore = writes_profiles!()]
 async fn ctrl_d_is_bound_to_the_detach_decision_in_a_managed_session() {
     let (managed, created, mut terminal) = a_managed_prompt().await;
-    terminal
-        .type_line(
-            "Write-Output ('kr-' + 'bound-' + (Get-PSReadLineKeyHandler -Bound | \
-             Where-Object { $_.Key -eq 'Ctrl+d' }).Function + '-' + 'end')",
-        )
-        .await;
-    let shown = terminal
-        .shown("-end", "the editor lists what stands on Ctrl+d")
-        .await;
+    let shown = what_stands_on_ctrl_d(&mut terminal).await;
     assert!(
         shown.contains("kr-bound-KalaReachDetach-end"),
         "the editor does not list the module's decision on Ctrl+d:\n{shown}"
@@ -823,9 +847,23 @@ async fn a_handler_the_person_bound_on_ctrl_d_runs_outside_the_detach_condition(
     let attachments = attached(&managed, &created).await;
     terminal.type_bytes(b"x").await;
     terminal.type_bytes(&[0x04]).await;
-    terminal
-        .shown("kr-person-said", "the person's own handler ran on the key")
+    terminal.type_bytes(AFTER_THE_KEY.as_bytes()).await;
+    // The editor reads the marker after the key's handler has returned, and a Ctrl+c that arrives
+    // while that handler still runs is lost.
+    let shown = terminal
+        .shown(
+            AFTER_THE_KEY,
+            "the editor read the key typed after the end-of-file key",
+        )
         .await;
+    assert!(
+        shown.contains("kr-person-said"),
+        "the person's own handler did not run on the key:\n{shown}"
+    );
+    assert!(
+        !shown.contains(DETACH_HINT),
+        "the module consumed the end-of-file key while the buffer held text:\n{shown}"
+    );
     terminal.type_bytes(&[0x03]).await;
     back_at_the_prompt(&mut terminal, "after-handler").await;
 
@@ -834,6 +872,14 @@ async fn a_handler_the_person_bound_on_ctrl_d_runs_outside_the_detach_condition(
         attached(&managed, &created).await,
         attachments,
         "the end-of-file key removed an attachment while the buffer held text"
+    );
+    // What stands on the key after the return to the prompt is still the module's decision, which
+    // is what ran the person's script above; had it been the person's script alone, the key would
+    // have reached that script without passing through the module's condition.
+    let bound = what_stands_on_ctrl_d(&mut terminal).await;
+    assert!(
+        bound.contains("kr-bound-KalaReachDetach-end"),
+        "the editor does not list the module's decision on Ctrl+d:\n{bound}"
     );
     drop(terminal);
     close_session(&managed, &created).await;
