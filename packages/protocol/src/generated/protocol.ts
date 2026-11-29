@@ -3969,7 +3969,6 @@ export interface KalaReachProtocol {
   session_detach_result?: SessionDetachResult
   session_external_start_params?: SessionExternalStartParams
   session_external_start_result?: SessionExternalStartResult
-  session_image?: SessionImage
   session_images_cursor?: SessionImagesCursor
   session_images_params?: SessionImagesParams
   session_images_result?: SessionImagesResult
@@ -31516,6 +31515,54 @@ export interface ProcessStartIdentity8 {
   start_value: string
 }
 /**
+ * A position in a session's image list.
+ *
+ * A cursor is a position and never a right: every page is decided again for the session its
+ * request names, so a cursor taken from another session's list discloses nothing.
+ */
+export interface SessionImagesCursor {
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  sent_at_ms: string
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
+}
+/**
+ * Parameters of `session.images`.
+ */
+export interface SessionImagesParams {
+  /**
+   * Where the page before this one ended, as that page's `next` said, or null for the first
+   * page.
+   */
+  after: SessionImagesCursor | null
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * The result of `session.images`: one page of the session's images, newest first.
+ *
+ * The list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position
+ * after which the next page begins. A page holds as many images as the encoded result allows
+ * within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and
+ * carries no cursor when nothing follows it.
+ */
+export interface SessionImagesResult {
+  /**
+   * The images of this page.
+   */
+  images: SessionImage[]
+  /**
+   * The position to ask the next page from, or null when this page is the last.
+   */
+  next: SessionImagesCursor | null
+}
+/**
  * One image of a session's list.
  */
 export interface SessionImage {
@@ -31582,54 +31629,6 @@ export interface AttachmentHandle2 {
    * The transfer that produced it, which is also this attachment's durable identity.
    */
   transfer_id: string
-}
-/**
- * A position in a session's image list.
- *
- * A cursor is a position and never a right: every page is decided again for the session its
- * request names, so a cursor taken from another session's list discloses nothing.
- */
-export interface SessionImagesCursor {
-  /**
-   * A UTC timestamp in milliseconds, as a decimal string in JSON.
-   */
-  sent_at_ms: string
-  /**
-   * One upload or download transfer.
-   */
-  transfer_id: string
-}
-/**
- * Parameters of `session.images`.
- */
-export interface SessionImagesParams {
-  /**
-   * Where the page before this one ended, as that page's `next` said, or null for the first
-   * page.
-   */
-  after: SessionImagesCursor | null
-  /**
-   * One KalaReach terminal session.
-   */
-  session_id: string
-}
-/**
- * The result of `session.images`: one page of the session's images, newest first.
- *
- * The list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position
- * after which the next page begins. A page holds as many images as the encoded result allows
- * within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and
- * carries no cursor when nothing follows it.
- */
-export interface SessionImagesResult {
-  /**
-   * The images of this page.
-   */
-  images: SessionImage[]
-  /**
-   * The position to ask the next page from, or null when this page is the last.
-   */
-  next: SessionImagesCursor | null
 }
 /**
  * Parameters of `session.list`.

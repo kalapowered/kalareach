@@ -248,7 +248,6 @@ fn the_session_image_results_alone_are_read_only_metadata() {
     for root in [
         "session_images_params",
         "session_images_cursor",
-        "session_image",
         "session_images_result",
     ] {
         assert!(properties.contains_key(root), "{root} is not a root");

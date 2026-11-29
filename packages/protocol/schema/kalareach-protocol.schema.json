@@ -49133,9 +49133,6 @@
     "session_external_start_result": {
       "$ref": "#/$defs/SessionExternalStartResult"
     },
-    "session_image": {
-      "$ref": "#/$defs/SessionImage"
-    },
     "session_images_cursor": {
       "$ref": "#/$defs/SessionImagesCursor"
     },

@@ -1046,7 +1046,6 @@ pub fn protocol_schema() -> Value {
         // same reason.
         "session_images_params" => SessionImagesParams,
         "session_images_cursor" => SessionImagesCursor,
-        "session_image" => SessionImage,
         "session_images_result" => SessionImagesResult,
     }
     properties.insert(
