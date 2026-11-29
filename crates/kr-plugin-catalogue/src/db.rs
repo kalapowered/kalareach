@@ -2022,3 +2022,79 @@ mod a_previous_holder_that_is_letting_go {
         });
     }
 }
+
+#[cfg(test)]
+mod a_receipt_kept_under_a_code_word {
+    use super::*;
+    use kr_protocol::error::ErrorCode;
+
+    fn keep(root: &Path, error: &str) {
+        Connection::open(root.join(DATABASE_FILE))
+            .expect("opens")
+            .execute(
+                "INSERT INTO receipts (actor, action, digest, method, method_version, deadline_ms,
+                                       state, revision, result, error, updated_at_ms)
+                 VALUES ('local:1', 'an-action', x'01', 'plugin.install', 1, NULL, ?1, 1, NULL,
+                         ?2, 1)",
+                params![ReceiptState::Refused.as_str(), error],
+            )
+            .expect("the receipt is written");
+    }
+
+    fn error_with(code: &str) -> String {
+        format!(
+            "{{\"code\":\"{code}\",\"message\":\"it was refused\",\"retry\":\"no_retry\",\"diagnostic_id\":null}}"
+        )
+    }
+
+    fn receipt_of(root: &Path) -> CatalogueResult<Option<ReceiptRecord>> {
+        let db = Db::open(root).expect("opens");
+        db.read(|records| records.receipt(&ReceiptKey::new("local:1", "an-action")))
+    }
+
+    /// KR-REQ-09.07: a receipt kept with an error under a word that a later build wrote reads, with
+    /// its state as it was and the error given as an outcome that is not known, the message naming
+    /// the word; an error under a defined code reads as it was; and text that is no code word is a
+    /// record that cannot be read, which does not copy the text into what is said.
+    #[test]
+    fn reads_as_an_outcome_not_known_when_this_build_does_not_define_the_word() {
+        let root = tempfile::tempdir().expect("a directory");
+        drop(Db::open(root.path()).expect("a new database"));
+        keep(root.path(), &error_with("A_CODE_FROM_A_LATER_BUILD"));
+        let read = receipt_of(root.path());
+        assert!(matches!(read, Ok(Some(_))), "{read:?}");
+        let record = read.expect("reads").expect("present");
+        assert_eq!(record.state, ReceiptState::Refused);
+        let error = record.error.expect("the error is kept");
+        assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+        assert!(error.message.starts_with("it was refused"));
+        assert!(
+            error.message.contains("A_CODE_FROM_A_LATER_BUILD"),
+            "{}",
+            error.message
+        );
+
+        let root = tempfile::tempdir().expect("a directory");
+        drop(Db::open(root.path()).expect("a new database"));
+        keep(root.path(), &error_with("PLUGIN_DISABLED"));
+        let known = read_error(root.path());
+        assert_eq!(known.code, ErrorCode::PluginDisabled);
+        assert_eq!(known.message, "it was refused");
+
+        let root = tempfile::tempdir().expect("a directory");
+        drop(Db::open(root.path()).expect("a new database"));
+        keep(root.path(), &error_with("run `rm -rf ~` in /Users/someone"));
+        let refused = receipt_of(root.path());
+        assert!(refused.is_err(), "{refused:?}");
+        let said = format!("{refused:?}");
+        assert!(!said.contains("rm -rf"), "{said}");
+    }
+
+    fn read_error(root: &Path) -> ProtocolError {
+        receipt_of(root)
+            .expect("reads")
+            .expect("present")
+            .error
+            .expect("the error is kept")
+    }
+}
