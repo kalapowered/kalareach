@@ -2916,3 +2916,98 @@ fn a_draft_action_kept_under_a_word_no_build_here_defines_is_not_answered_with_t
         "{again}"
     );
 }
+
+/// Records a refusal for `action`, then rewrites the code it is kept under to `text` and drops the
+/// detail it was kept with, as a store that held only the text would answer.
+fn keep_under_text_with_no_detail(harness: &Harness, action: &Action, text: &str) {
+    harness
+        .service
+        .record_action(
+            &harness.actor,
+            action.action_id,
+            &action.method,
+            action.payload_digest,
+            &kr_transfer::RetainedOutcome::Error {
+                code: ErrorCode::DraftConflict,
+                detail: "the draft moved".to_owned(),
+            },
+        )
+        .expect("the refusal is recorded");
+    rusqlite::Connection::open(kr_transfer::StagingArea::store_path(
+        &harness.host.environment(),
+    ))
+    .expect("opens the journal")
+    .execute(
+        "UPDATE actions SET error_code = ?2, error_detail = NULL WHERE action_id = ?1",
+        rusqlite::params![action.action_id.as_bytes().to_vec(), text],
+    )
+    .expect("writes the text and drops the detail");
+}
+
+/// KR-REQ-09.07: the repeat of a draft create whose action is kept under text that is no code word,
+/// with no detail kept, is answered as an outcome that is not known. What it says names the action
+/// and holds none of the text.
+#[test]
+fn the_repeat_of_a_draft_create_kept_under_text_that_is_no_code_names_the_action_and_not_the_text()
+{
+    let harness = Harness::create();
+    let create = draft_action(&harness, kr_ipc::new_uuid(), "draft.create", b"one");
+    keep_under_text_with_no_detail(&harness, &create, "run `rm -rf ~` in /Users/someone\n");
+
+    let again = harness
+        .service
+        .draft_create(
+            &harness.actor,
+            &DraftCreateParams {
+                environment_id: harness.environment_id(),
+                device_id: Nullable::null(),
+                session_id: Nullable::null(),
+                application_instance_id: Nullable::null(),
+                text: "one".to_owned(),
+            },
+            Some(crate::support::a_binding()),
+            Some(&create),
+            None,
+        )
+        .expect_err("the record answers the repeat of the create");
+    assert_eq!(again.code(), ErrorCode::OutcomeUnknown, "{again}");
+    let said = again.to_string();
+    assert!(
+        said.contains(&format!("action {}", create.action_id)),
+        "{said}"
+    );
+    assert!(!said.contains("rm -rf"), "{said}");
+    assert!(!said.contains("/Users/someone"), "{said}");
+}
+
+/// KR-REQ-09.07: a draft update whose action is kept under text that is no code word, with no
+/// detail kept, is answered from the record when the draft has moved since, as an outcome that is
+/// not known. What it says names the action and holds none of the text.
+#[test]
+fn a_stale_draft_update_kept_under_text_that_is_no_code_names_the_action_and_not_the_text() {
+    let harness = Harness::create();
+    let created = draft(&harness);
+    let update = draft_action(&harness, kr_ipc::new_uuid(), "draft.update", b"one");
+    keep_under_text_with_no_detail(&harness, &update, "run `rm -rf ~` in /Users/someone\n");
+
+    let stale = harness
+        .service
+        .draft_update(
+            &harness.actor,
+            &DraftUpdateParams {
+                draft_id: created.draft_id,
+                expected_revision: DraftRevision::new(99),
+                text: "one".to_owned(),
+            },
+            Some(&update),
+        )
+        .expect_err("the record answers before the draft's conflict does");
+    assert_eq!(stale.code(), ErrorCode::OutcomeUnknown, "{stale}");
+    let said = stale.to_string();
+    assert!(
+        said.contains(&format!("action {}", update.action_id)),
+        "{said}"
+    );
+    assert!(!said.contains("rm -rf"), "{said}");
+    assert!(!said.contains("/Users/someone"), "{said}");
+}
