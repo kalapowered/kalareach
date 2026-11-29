@@ -148,8 +148,8 @@ emulator_pid=""
 emulator_serial=""
 emulator_adb=""
 # Whether the device on the serial was shown to be KalaReach's virtual device. Until it is, nothing is
-# installed into it, changed in it or stopped through it, and its emulator process is left alone
-# and named.
+# installed into it, changed in it or stopped through it, and the only end it gets is a request to the
+# process this script started for it (its `$!`) to end.
 emulator_checked=0
 simulator_made=""
 xcconfig="$companion/src-tauri/gen/apple/Local.xcconfig"
@@ -265,7 +265,7 @@ scan_run() { # [token]
     record_injections
     local arguments=(--raw "$raw" --out "$artefacts" --state "$gateway_state" --in-place "$log") answer line status=0
     [ -z "$sender_file" ] || arguments+=(--sender "$sender_file")
-    if [ "${1:-}" = token ] && [ "$mode" = real ] && [ "$emulator_checked" = 1 ]; then
+    if [ "${1:-}" = token ] && [ "$mode" = real ] && [ "$emulator_checked" = 1 ] && kill -0 "$emulator_pid" 2>/dev/null; then
         arguments+=(--adb "$emulator_adb" --serial "$emulator_serial" --app "$app_id")
     fi
     answer="$(python3 "$here/scripts/lib/push-scan.py" "${arguments[@]}")" || status=$?
@@ -293,6 +293,16 @@ show_judged() {
     fi
 }
 
+# The debug bridge for the emulator this script started and shown to be KalaReach's. It runs only
+# while the process that was started for that emulator still runs: the check of the device's name was
+# made once, the process can end at any moment, and another emulator can then take its serial. A call
+# after the process ended is not made and fails. Between the look and the call the process can still
+# end: that window is one call.
+own_adb() {
+    [ "$emulator_checked" = 1 ] && kill -0 "$emulator_pid" 2>/dev/null || return 1
+    "$emulator_adb" "$@"
+}
+
 # Whether the application is gone from the device. Each read has to reach the device and be answered:
 # the device says it is there before and after, and its package list is a list of packages that holds
 # no entry for the application. A read that fails, or answers with nothing, is not an absent package.
@@ -313,8 +323,10 @@ package_gone() { # <adb> <serial>
 # installed is taken off the device and it is asked to stop through its serial. Then the process this
 # script started, by the number it was given when it was started, is asked to end and waited for:
 # that is also the only end for a device that was not shown to be ours, where nothing is sent to the
-# serial. Succeeds only when the process has ended and, for a device that was ours, the application
-# is gone (when this run installed it) and the serial is no longer listed. A read that fails is an
+# serial. Each call to the device goes through `own_adb`, which looks at the process first, so a
+# process that ends during this cleanup is sent nothing more. Succeeds only when the process has ended
+# and, for a device that was ours and whose process had not ended when this began, the application is
+# gone (when this run installed it) and the serial is no longer listed. A read that fails is an
 # unknown, which is not an end.
 end_device() {
     local ended=1 stopped=0 ours="" listing
@@ -325,13 +337,13 @@ end_device() {
     esac
     if [ "$emulator_checked" = 1 ] && kill -0 "$emulator_pid" 2>/dev/null; then
         ours=1
-        "$emulator_adb" -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
+        own_adb -s "$emulator_serial" reverse --remove-all >/dev/null 2>&1
         if [ -n "$app_installed" ]; then
-            "$emulator_adb" -s "$emulator_serial" uninstall "$app_id" >/dev/null 2>&1
-            package_gone "$emulator_adb" "$emulator_serial" \
+            own_adb -s "$emulator_serial" uninstall "$app_id" >/dev/null 2>&1
+            package_gone own_adb "$emulator_serial" \
                 || { say "the application is still on $emulator_serial, or its absence could not be read"; ended=""; }
         fi
-        "$emulator_adb" -s "$emulator_serial" emu kill >/dev/null 2>&1
+        own_adb -s "$emulator_serial" emu kill >/dev/null 2>&1
         while kill -0 "$emulator_pid" 2>/dev/null && [ "$stopped" -lt 30 ]; do
             sleep 1
             stopped=$((stopped + 1))
@@ -1123,19 +1135,23 @@ run_android() {
         say "the device on $serial reports ${reported:-no name}, not $avd, so it is left alone: nothing is installed into it, changed in it or stopped through it"
         return 3
     fi
+    if ! kill -0 "$emulator_pid" 2>/dev/null; then
+        say "the emulator's process ended while the name of the device on $serial was read, so nothing is sent to $serial"
+        return 3
+    fi
     emulator_checked=1
 
-    "$adb" -s "$serial" uninstall "$app_id" >/dev/null 2>&1
-    "$adb" -s "$serial" install -r "$apk" >/dev/null || { say "the package did not install"; return 2; }
+    own_adb -s "$serial" uninstall "$app_id" >/dev/null 2>&1
+    own_adb -s "$serial" install -r "$apk" >/dev/null || { say "the package did not install"; return 2; }
     app_installed=1
     # The person's answer to the system's question is given up front: this run is about what
     # follows it, and the permission dialog is the system's own.
-    "$adb" -s "$serial" shell pm grant "$app_id" android.permission.POST_NOTIFICATIONS 2>/dev/null
+    own_adb -s "$serial" shell pm grant "$app_id" android.permission.POST_NOTIFICATIONS 2>/dev/null
 
     start_gateway || return 2
     # The gateway is the phone's loopback address on the emulator too, so that the origin the phone
     # signs for is the origin the gateway signs for.
-    "$adb" -s "$serial" reverse "tcp:$gateway_port" "tcp:$gateway_port" >/dev/null \
+    own_adb -s "$serial" reverse "tcp:$gateway_port" "tcp:$gateway_port" >/dev/null \
         || { say "the emulator's loopback interface could not be tied to the gateway"; return 2; }
     start_harness 10.0.2.2 || return 2
     pump_android "$adb" "$serial" &
@@ -1151,17 +1167,17 @@ run_android() {
     done
     steps_android "$adb" "$serial" &
     steps_pid=$!
-    "$adb" -s "$serial" logcat -G 16M >/dev/null 2>&1
-    "$adb" -s "$serial" logcat -c
-    android_launch "$adb" "$serial" register "$(python3 -c 'import json,sys; print(json.dumps({"invitation": open(sys.argv[1]).read().strip(), "enable": True}))' "$harness/invitation.txt")"
+    own_adb -s "$serial" logcat -G 16M >/dev/null 2>&1
+    own_adb -s "$serial" logcat -c
+    android_launch own_adb "$serial" register "$(python3 -c 'import json,sys; print(json.dumps({"invitation": open(sys.argv[1]).read().strip(), "enable": True}))' "$harness/invitation.txt")"
     wait_for_report || return 2
-    "$adb" -s "$serial" shell run-as "$app_id" cat no_backup/push-pending.json >"$raw/phone-pending.json" 2>/dev/null
-    "$adb" -s "$serial" shell run-as "$app_id" cat push/push.json >"$raw/phone-push.json" 2>/dev/null
-    "$adb" -s "$serial" shell run-as "$app_id" ls no_backup/limited-keys 2>/dev/null | tr -d '\r' >"$raw/phone-limited.txt"
-    "$adb" -s "$serial" logcat -d -b all 2>/dev/null | grep -v -E 'CompositionEngine|AccessibilityNodeInfoDumper|s_gl|HWUI|RustStdoutStderr: s_' | tail -40000 >"$raw/logcat.log"
-    "$adb" -s "$serial" logcat -d -b crash >"$raw/crash.log" 2>&1
+    own_adb -s "$serial" shell run-as "$app_id" cat no_backup/push-pending.json >"$raw/phone-pending.json" 2>/dev/null
+    own_adb -s "$serial" shell run-as "$app_id" cat push/push.json >"$raw/phone-push.json" 2>/dev/null
+    own_adb -s "$serial" shell run-as "$app_id" ls no_backup/limited-keys 2>/dev/null | tr -d '\r' >"$raw/phone-limited.txt"
+    own_adb -s "$serial" logcat -d -b all 2>/dev/null | grep -v -E 'CompositionEngine|AccessibilityNodeInfoDumper|s_gl|HWUI|RustStdoutStderr: s_' | tail -40000 >"$raw/logcat.log"
+    own_adb -s "$serial" logcat -d -b crash >"$raw/crash.log" 2>&1
     # A crash or a stop of the application that the run does not expect is kept with its trace.
-    "$adb" -s "$serial" shell dumpsys dropbox --print data_app_native_crash data_app_crash data_app_anr >"$raw/dropbox.log" 2>&1
+    own_adb -s "$serial" shell dumpsys dropbox --print data_app_native_crash data_app_crash data_app_anr >"$raw/dropbox.log" 2>&1
     touch "$harness/finish"
     cat "$harness/report.json" >"$raw/report.json"
     # The host ends and the gateway stops before the judge reads and the scan runs, and the stop's

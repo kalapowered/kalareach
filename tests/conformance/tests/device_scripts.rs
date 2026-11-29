@@ -179,6 +179,9 @@ struct Setup<'a> {
     /// The emulator's process ends once its device has answered the script's check that it is
     /// KalaReach's, and the serial stays listed, as it would if another emulator took it.
     emulator_ends_after_check: bool,
+    /// The emulator's process ends while the script removes the forwards of its ports, which is the
+    /// first thing the script's own end asks of the device, and the serial stays listed.
+    emulator_ends_in_cleanup: bool,
     /// The emulator's process does not end when its script does, as one that lost its parent does
     /// not: it ends, and stops listing, only when it is signalled.
     emulator_outlives_parent: bool,
@@ -532,6 +535,7 @@ fn run_with(
         (setup.package_query_empty, "package-query-empty"),
         (setup.devices_fail, "devices-fail"),
         (setup.emulator_ends_after_check, "emulator-ends-after-check"),
+        (setup.emulator_ends_in_cleanup, "emulator-ends-in-cleanup"),
     ] {
         if wanted {
             fs::write(root.join(name), "").expect("a flag");
@@ -637,6 +641,7 @@ fn run_with(
         &record,
         &format!(
             "case \"$*\" in\n\
+             *'reverse --remove-all'*) [ -f \"{ends_in_cleanup}\" ] && {{ : >\"{gone}\"; n=0; while kill -0 \"$(cat \"{emulator_pid}\" 2>/dev/null)\" 2>/dev/null && [ \"$n\" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done; }}; exit 0 ;;\n\
              *'emu kill'*) [ -f \"{emulator_stays}\" ] || : >\"{stopped}\" ;;\n\
              *install*) [ -f \"{installs_fail}\" ] && exit 1 ;;\n\
              *get-state*) echo device ;;\n\
@@ -659,6 +664,7 @@ fn run_with(
             query_empty = root.join("package-query-empty").display(),
             devices_fail = root.join("devices-fail").display(),
             ends_after_check = root.join("emulator-ends-after-check").display(),
+            ends_in_cleanup = root.join("emulator-ends-in-cleanup").display(),
             gone = root.join("emulator-gone").display(),
             emulator_pid = root.join("emulator-pid").display(),
             stopped = stopped.display(),
@@ -2896,6 +2902,14 @@ fn an_emulator_that_does_not_end_with_its_script_is_ended_by_the_number_the_scri
     );
 }
 
+/// The calls to the debug bridge that are not reads: what installs, sets or stops something.
+fn changes_to_the_device(run: &Run) -> Vec<&String> {
+    run.calls
+        .iter()
+        .filter(|call| call.starts_with("adb ") && !only_reads(call))
+        .collect()
+}
+
 #[test]
 fn an_emulator_whose_process_ended_and_whose_serial_another_device_took_is_not_touched() {
     let run = push_run(Setup {
@@ -2903,23 +2917,16 @@ fn an_emulator_whose_process_ended_and_whose_serial_another_device_took_is_not_t
         driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
         ..Setup::default()
     });
+    assert_eq!(run.status, Some(3), "{}", run.output);
     assert!(
-        adb_calls_containing(&run, " install ") >= 1,
-        "the device was the run's own while its process ran: {:?}",
-        run.calls
+        run.output.contains("process ended while the name"),
+        "{}",
+        run.output
     );
-    let scan = run
-        .calls
-        .iter()
-        .position(|call| call.starts_with("python3 ") && call.contains("push-scan.py"))
-        .expect("the scan ran");
-    let after: Vec<&String> = run.calls[scan + 1..]
-        .iter()
-        .filter(|call| call.starts_with("adb "))
-        .collect();
+    let changes = changes_to_the_device(&run);
     assert!(
-        after.is_empty(),
-        "nothing is sent to the serial once the process that held it has ended: {after:?}\n{}",
+        changes.is_empty(),
+        "nothing is installed, set or stopped on a serial once the process that held it has ended: {changes:?}\n{}",
         run.output
     );
     assert!(
@@ -2927,6 +2934,64 @@ fn an_emulator_whose_process_ended_and_whose_serial_another_device_took_is_not_t
         "{:?}\n{}",
         kept_run_folders(&run),
         run.output
+    );
+}
+
+#[test]
+fn an_emulator_whose_process_ends_during_the_cleanup_is_sent_nothing_more() {
+    let run = push_run(Setup {
+        emulator_ends_in_cleanup: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    let forwards = run
+        .calls
+        .iter()
+        .position(|call| call.starts_with("adb ") && call.contains("reverse --remove-all"))
+        .expect("the script's end began with the forwards");
+    let after: Vec<&String> = run.calls[forwards + 1..]
+        .iter()
+        .filter(|call| call.starts_with("adb ") && !only_reads(call))
+        .collect();
+    assert!(
+        after.is_empty(),
+        "nothing is sent to the serial once the process that held it has ended: {after:?}\n{}",
+        run.output
+    );
+    assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert!(
+        matches!(run.status, Some(code) if code != 0)
+            && run.output.contains("its absence could not be read"),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+}
+
+#[test]
+fn an_emulator_that_was_not_shown_to_be_ours_is_ended_by_the_number_the_script_started_it_with() {
+    let run = run_with(
+        push_script(),
+        &[KALAREACH],
+        None,
+        &[],
+        &Setup {
+            boots_as: Some(OTHERS[0]),
+            emulator_outlives_parent: true,
+            driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+            ..Setup::default()
+        },
+    );
+    assert_eq!(run.status, Some(3), "{}", run.output);
+    assert!(
+        run.directory.path().join("emulator-terminated").exists(),
+        "the script asked the process it started to end:\n{}",
+        run.output
+    );
+    let changes = changes_to_the_device(&run);
+    assert!(
+        changes.is_empty(),
+        "nothing is sent to a device that is not KalaReach's: {changes:?}"
     );
 }
 
