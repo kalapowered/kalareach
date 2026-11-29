@@ -4273,17 +4273,17 @@ impl ProjectService {
                 kr_cbor::from_canonical_slice(&result, &kr_cbor::Limits::DEFAULT)
                     .map_err(ProjectError::store)?,
             )),
-            (None, Some(code)) => Err(ProjectError::Retained {
-                code: code
-                    .parse()
-                    .unwrap_or(kr_protocol::error::ErrorCode::OutcomeUnknown),
-                detail: record
-                    .error_detail
-                    .unwrap_or_else(|| {
-                        format!("action {} was recorded as {code}", action.action_id)
+            (None, Some(code)) => {
+                let failure = kr_protocol::error::KeptFailure::read(&code, |shown| {
+                    record.error_detail.unwrap_or_else(|| {
+                        format!("action {} was recorded as {shown}", action.action_id)
                     })
-                    .into(),
-            }),
+                });
+                Err(ProjectError::Retained {
+                    code: failure.code,
+                    detail: failure.detail.into(),
+                })
+            }
             // Claimed and not settled: another copy of this action is performing the effect.
             (None, None) => Err(ProjectError::OutcomeUnknown {
                 detail: format!(
