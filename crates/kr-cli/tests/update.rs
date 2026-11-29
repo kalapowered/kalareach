@@ -6118,8 +6118,8 @@ async fn a_rollback_over_the_attention_store_at_this_builds_version_is_refused_b
 
 /// KR-REQ-26.10, KR-REQ-26.13: a rollback over an attention store that a later release left at the
 /// schema after this build's goes back to a release that lists the store as this build's own entry
-/// does, read through that schema, and leaves the store as it found it, with the daemon of this build
-/// opening it. A release that lists only the schema this build writes refuses it, and a store at the
+/// does, read through that schema, and the daemon of that release opens the store and leaves it at
+/// that schema. A release that lists only the schema this build writes refuses it, and a store at the
 /// schema after the one this build reads through is refused by both, naming the store and the schema
 /// it is at, with nothing switched.
 #[cfg(unix)]
@@ -6130,7 +6130,12 @@ async fn a_rollback_over_an_attention_store_at_the_schema_after_this_builds_goes
     let reads =
         u32::try_from(kr_attention::store::READS_THROUGH_SCHEMA_VERSION).expect("a small number");
     let lowest = u32::try_from(kr_attention::store::OLDEST_SCHEMA_VERSION).expect("small");
-    for (recorded, lists_this_builds_entry) in [(reads, true), (reads, false), (reads + 1, true)] {
+    for (recorded, lists_this_builds_entry) in [
+        (reads, true),
+        (reads, false),
+        (reads + 1, true),
+        (reads + 1, false),
+    ] {
         let mut host = Host::bare();
         let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
         host.install(&two);
@@ -6180,6 +6185,14 @@ async fn a_rollback_over_an_attention_store_at_the_schema_after_this_builds_goes
             assert_eq!(
                 host.store.current().expect("reads"),
                 Some(one.name().clone())
+            );
+            // The daemon of the release it went back to opens the store as it finds it.
+            let current = host.store.stable(Program::Controller);
+            host.start_daemon(&current).await;
+            assert_eq!(
+                host.daemon_build().await,
+                format!("kr-controller/{}", one.name()),
+                "the daemon that serves the store is the release the host went back to"
             );
         } else {
             assert_eq!(output.status.code(), Some(1), "{said}");
