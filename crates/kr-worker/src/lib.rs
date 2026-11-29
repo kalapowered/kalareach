@@ -7,6 +7,7 @@
 //!
 //! | Module | What it owns |
 //! | --- | --- |
+//! | [`acp`] | The client for an agent that speaks the Agent Client Protocol: handshake, session check, prompts, cancel, frame limits and refusals |
 //! | [`action`] | Section 9's action model: freshness windows, de-duplication, cancellation, observation and the host time contract |
 //! | [`application`] | What a session's application is doing: what holds its terminal, and what its agents wait for |
 //! | [`attachments`] | Attachments, geometry ownership and succession |
@@ -52,6 +53,7 @@
 // each with its reason beside it.
 #![deny(clippy::print_stderr, clippy::dbg_macro)]
 
+pub mod acp;
 pub mod action;
 #[cfg(target_os = "linux")]
 mod adopted;
