@@ -3258,6 +3258,67 @@ pub fn audit_turns(passed: bool, charged: u64, recorded: &Result<Recorded, Strin
     }
 }
 
+/// What the end of a case knows of itself when it reads the agent's record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaseEnd {
+    /// Whether the case passed.
+    pub passed: bool,
+    /// How many turns the case charged to its ledger.
+    pub charged: u64,
+}
+
+/// What the end of a case read of the agent's record and what it judges of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndRead {
+    /// What the end judges.
+    pub audit: Audit,
+    /// The count that the judgement stands on.
+    pub recorded: Result<Recorded, String>,
+}
+
+/// Reads the agent's record below `relative` in `within` and judges it against the case's end,
+/// as [`turns_recorded`] and [`audit_turns`] do.
+#[must_use]
+pub fn audit_end(
+    account: &Account,
+    within: &Path,
+    pin: &kr_e2e_m1b::run::RootPin,
+    relative: &Path,
+    end: CaseEnd,
+) -> EndRead {
+    audit_end_within(account, within, pin, relative, end, Limits::RECORD)
+}
+
+/// [`audit_end`] within `limits`.
+fn audit_end_within(
+    account: &Account,
+    within: &Path,
+    pin: &kr_e2e_m1b::run::RootPin,
+    relative: &Path,
+    end: CaseEnd,
+    limits: Limits,
+) -> EndRead {
+    let recorded = turns_recorded_within(account, within, pin, relative, limits);
+    EndRead {
+        audit: audit_turns(end.passed, end.charged, &recorded),
+        recorded,
+    }
+}
+
+/// The turns a case's outcome reports: what the case charged and what the agent's record holds.
+#[must_use]
+pub fn turns_evidence(recorded: &Result<Recorded, String>, charged: u64) -> Value {
+    json!({
+        "charged": charged,
+        "in_the_agents_record": recorded.as_ref().ok().map(|found| found.turns),
+        "counted_by_occurrence_of_their_line": recorded.as_ref().ok().map(|found| found.unnamed),
+        "record_files_read": recorded.as_ref().ok().map(|found| found.files),
+        "named_by_uuid": recorded.as_ref().ok().map(|found| found.by_uuid),
+        "named_by_a_name_that_is_no_uuid": recorded.as_ref().ok().map(|found| found.by_other_name),
+        "forms_of_the_names_that_are_no_uuid": recorded.as_ref().ok().map(|found| found.forms.clone()),
+    })
+}
+
 /// The leader of a command's process group, from the moment the command is spawned: until its
 /// leader is reaped, its number still names the group, so ending the group is safe, and dropping
 /// this ends it and reaps the leader. A probe therefore never outlives a failure of its own setup,
@@ -5230,6 +5291,30 @@ mod tests {
             audit_turns(true, 1, &Err("unread".to_owned())),
             Audit::Uncountable("unread".to_owned())
         );
+    }
+
+    /// The end of a case reads an entry that marks its turns by counting them: a record that holds
+    /// a turn the case did not charge is a surplus, and the outcome reports the count.
+    #[test]
+    fn the_end_of_a_case_counts_the_turns_of_an_entry_with_a_turn_line() {
+        let run = scratch("end-counted");
+        let sessions = Path::new("agent-config/sessions");
+        std::fs::create_dir_all(run.join("agent-config/sessions/2026")).expect("a record");
+        std::fs::write(
+            run.join("agent-config/sessions/2026/own.jsonl"),
+            "{\"type\":\"task_started\",\"turn_id\":\"019a0000-0000-7000-8000-0000000000aa\"}\n",
+        )
+        .expect("a conversation");
+        let end = CaseEnd {
+            passed: true,
+            charged: 0,
+        };
+        let read = audit_end(&account(), &run, &pinned(&run), sessions, end);
+        assert_eq!(read.audit, Audit::Surplus(1));
+        let evidence = turns_evidence(&read.recorded, 0);
+        assert_eq!(evidence["in_the_agents_record"], 1);
+        assert_eq!(evidence["record_files_read"], 1);
+        std::fs::remove_dir_all(&run).expect("clean up");
     }
 
     #[test]

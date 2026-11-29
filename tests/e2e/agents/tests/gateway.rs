@@ -102,11 +102,11 @@ use kr_e2e_agents::committed;
 use kr_e2e_agents::entry;
 use kr_e2e_agents::forced_removal;
 use kr_e2e_agents::held::{
-    Absent, Audit, CONFIG_DIRECTORY, HeldKeys, ISOLATION_UNPROVEN, NEWER_CONFIG_DIRECTORY,
-    PersonGuard, PersonPlan, Recorded, RunScan, Stop, absent_paths, absent_paths_in, audit_turns,
-    conversations_relative, conversations_relative_in, folder_of, grouped_output, kept_panic_text,
-    new_turns, other_agents_refusal, panic_text, person_home, read_record, turns_recorded,
-    unchanged_before_the_charge,
+    Absent, Audit, CONFIG_DIRECTORY, CaseEnd, EndRead, HeldKeys, ISOLATION_UNPROVEN,
+    NEWER_CONFIG_DIRECTORY, PersonGuard, PersonPlan, Recorded, RunScan, Stop, absent_paths,
+    absent_paths_in, audit_end, conversations_relative, conversations_relative_in, folder_of,
+    grouped_output, kept_panic_text, new_turns, other_agents_refusal, panic_text, person_home,
+    read_record, turns_evidence, turns_recorded, unchanged_before_the_charge,
 };
 use kr_e2e_agents::launch_report::{Seen, launch_report};
 use kr_e2e_agents::outcome::{Failure, Outcome};
@@ -4506,13 +4506,17 @@ fn ends(
         let charged = real.ledger.as_ref().map_or(0, Ledger::charged_here);
         evidence["turns"] = serde_json::json!({ "charged": charged });
         if let (Some(run), Ok(())) = (&run, &readable) {
-            let recorded = turns_recorded(
+            let EndRead { audit, recorded } = audit_end(
                 &real.account,
                 run.root(),
                 run.pin(),
                 &real.record_location(),
+                CaseEnd {
+                    passed: result.is_ok(),
+                    charged,
+                },
             );
-            match audit_turns(result.is_ok(), charged, &recorded) {
+            match audit {
                 Audit::Agrees => {}
                 Audit::Surplus(surplus) => {
                     let said = real.ledger.as_ref().map_or_else(
@@ -4566,15 +4570,7 @@ fn ends(
                     format!("the turns in the agent's record could not be counted: {why}"),
                 )),
             }
-            evidence["turns"] = serde_json::json!({
-                "charged": charged,
-                "in_the_agents_record": recorded.as_ref().ok().map(|found| found.turns),
-                "counted_by_occurrence_of_their_line": recorded.as_ref().ok().map(|found| found.unnamed),
-                "record_files_read": recorded.as_ref().ok().map(|found| found.files),
-                "named_by_uuid": recorded.as_ref().ok().map(|found| found.by_uuid),
-                "named_by_a_name_that_is_no_uuid": recorded.as_ref().ok().map(|found| found.by_other_name),
-                "forms_of_the_names_that_are_no_uuid": recorded.as_ref().ok().map(|found| found.forms.clone()),
-            });
+            evidence["turns"] = turns_evidence(&recorded, charged);
             // Every configuration directory the run prepared is counted: no prompt is sent to a
             // newer build, so its directory holds no turn.
             let prepared_newer = real
