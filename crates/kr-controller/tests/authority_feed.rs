@@ -6019,6 +6019,31 @@ async fn the_synchronisation_the_host_shows_is_dated_by_the_clock_the_daemon_hol
     );
 }
 
+/// What a host answers a device that holds a grant resting on the feed: here the device's request
+/// for its own diagnostics.
+async fn diagnostics_asked(
+    rig: &Rig,
+    phone: &Device,
+    record: &kr_controller::service::net::devices::DeviceRecord,
+) -> kr_client::Result<HostDoctorResult> {
+    let session = connect(&rig.host, phone, record).await;
+    let answered = session
+        .read::<_, HostDoctorResult>(Method::HostDoctor, &())
+        .await;
+    session.close();
+    answered
+}
+
+/// What the refusal of a host that has been removed from its feed says: permission denied, for the
+/// removal and for nothing else.
+fn is_the_refusal_for_the_removal(refused: &kr_client::ClientError) {
+    assert_eq!(refused.code(), ErrorCode::PermissionDenied, "{refused}");
+    assert!(
+        refused.to_string().contains("was removed"),
+        "refused for the feed's removal and not for something else: {refused}"
+    );
+}
+
 /// What a host that has been removed from its feed refuses a device that holds a grant resting on
 /// the feed: here the device's request for its own diagnostics.
 async fn refused_for_the_removal(
@@ -6026,17 +6051,10 @@ async fn refused_for_the_removal(
     phone: &Device,
     record: &kr_controller::service::net::devices::DeviceRecord,
 ) {
-    let session = connect(&rig.host, phone, record).await;
-    let refused = session
-        .read::<_, HostDoctorResult>(Method::HostDoctor, &())
+    let refused = diagnostics_asked(rig, phone, record)
         .await
         .expect_err("the grant rests on a feed that removed the host");
-    assert_eq!(refused.code(), ErrorCode::PermissionDenied, "{refused}");
-    assert!(
-        refused.to_string().contains("was removed"),
-        "refused for the feed's removal and not for something else: {refused}"
-    );
-    session.close();
+    is_the_refusal_for_the_removal(&refused);
 }
 
 /// A configuration document this host cannot use is no choice of another feed: the removal and
@@ -6054,7 +6072,12 @@ async fn a_document_the_host_cannot_use_leaves_the_removal_in_force() {
     let rig = rig
         .restarted(false, net_support::write_unusable_document)
         .await;
-    refused_for_the_removal(&rig, &phone, &record).await;
+    let answered = diagnostics_asked(&rig, &phone, &record).await;
+    assert!(
+        answered.is_err(),
+        "the grant rests on a feed that removed the host: {answered:?}"
+    );
+    is_the_refusal_for_the_removal(&answered.unwrap_err());
     let shown = rig.shown().await;
     assert!(shown.removal_item.is_some(), "the owner is still told");
     let check = shown.check.expect("the doctor reports the feed");
@@ -6067,7 +6090,12 @@ async fn a_document_the_host_cannot_use_leaves_the_removal_in_force() {
             net_support::write_feed_document(tree, Some(&origin));
         })
         .await;
-    refused_for_the_removal(&rig, &phone, &record).await;
+    let answered = diagnostics_asked(&rig, &phone, &record).await;
+    assert!(
+        answered.is_err(),
+        "the grant still rests on a feed that removed the host: {answered:?}"
+    );
+    is_the_refusal_for_the_removal(&answered.unwrap_err());
     assert!(rig.shown().await.removal_item.is_some());
 }
 
