@@ -612,7 +612,7 @@ impl OwnedProcesses {
             if under_then.contains(this)
                 || !self.seen.contains_key(this)
                 || self.is_flagged(this)
-                || !self.under_backends.contains_key(&position.1)
+                || !self.seen.contains_key(&position.1)
             {
                 continue;
             }
@@ -654,7 +654,7 @@ impl OwnedProcesses {
         self.forget_departed_elsewhere();
         self.forget_places_of_what_ended();
         if self.seen.len() > self.cap {
-            self.forget_known_ended();
+            self.forget_known_ended(&std::collections::BTreeSet::new());
         }
     }
 
@@ -853,7 +853,7 @@ impl OwnedProcesses {
             left: std::sync::atomic::AtomicBool::new(false),
         });
         if self.seen.len() >= self.cap {
-            self.forget_ended();
+            self.forget_ended(&std::collections::BTreeSet::new());
         }
     }
 
@@ -915,24 +915,33 @@ impl OwnedProcesses {
     /// walk can fail after a reading and never reach it, and the process can end before anything
     /// reads it again. This drops what has been flagged since the last call, reads again the
     /// recorded processes it was not given, and applies a positive answer the same way.
+    ///
+    /// The one trim it makes for room is given the processes of `found` that have no row yet, so
+    /// that a place a walk wrote for one of them holds its server through that trim.
     fn take(&mut self, found: impl IntoIterator<Item = ProcessStartIdentity>) {
         // What a reading that did not reach a call of this kind noted, for a process the record
         // already holds as running, is put in before anything here reads the kernel.
         #[cfg(target_os = "linux")]
         self.admit_noted_that_run();
+        let found: Vec<ProcessStartIdentity> = found.into_iter().collect();
         let mut read = std::collections::BTreeSet::new();
         let mut trimmed = false;
-        for identity in found {
-            let this = key(&identity);
+        for identity in &found {
+            let this = key(identity);
             read.insert(this);
             if !self.seen.contains_key(&this) {
                 if self.seen.len() >= self.room() && !trimmed {
                     // Once for the whole batch: it reads every process the record holds.
-                    self.forget_ended();
+                    let batch = found
+                        .iter()
+                        .map(key)
+                        .filter(|process| !self.seen.contains_key(process))
+                        .collect();
+                    self.forget_ended(&batch);
                     trimmed = true;
                 }
                 if self.seen.len() >= self.room() {
-                    self.refuse_for_room(&identity);
+                    self.refuse_for_room(identity);
                     continue;
                 }
             }
@@ -942,7 +951,7 @@ impl OwnedProcesses {
                 left: std::sync::atomic::AtomicBool::new(false),
             });
             if !self.is_flagged(&this) {
-                self.live.insert(this, identity);
+                self.live.insert(this, identity.clone());
                 // At once, so that a trim for the next process in this batch finds it ended and
                 // takes its status, instead of reading it as ended with nothing to take it by.
                 #[cfg(target_os = "linux")]
@@ -1350,25 +1359,49 @@ impl OwnedProcesses {
     /// What is not running is what [`Self::read_live`] has just dropped from `live`; a process read
     /// as having left is read once more, for whether it still runs, because it stays in the record
     /// only while it does. Nothing is forgotten while a copy of the record is out.
-    fn forget_ended(&mut self) {
+    ///
+    /// `batch` is what [`Self::drop_ended`] describes: the processes a [`Self::take`] is about to
+    /// admit that the record has no row for yet. Every other trim gives none.
+    fn forget_ended(&mut self, batch: &std::collections::BTreeSet<(u64, u64)>) {
         if self.a_copy_is_out() {
             return;
         }
         self.read_live();
-        self.drop_ended(true);
+        self.drop_ended(true, batch);
     }
 
     /// [`Self::forget_ended`] from what the record already knows, with no reading of the kernel: it
     /// is for the one place that holds the session, where a process the record has read as having
     /// left is kept whether or not it still runs.
-    fn forget_known_ended(&mut self) {
+    fn forget_known_ended(&mut self, batch: &std::collections::BTreeSet<(u64, u64)>) {
         if self.a_copy_is_out() {
             return;
         }
-        self.drop_ended(false);
+        self.drop_ended(false, batch);
     }
 
-    fn drop_ended(&mut self, read_the_kernel: bool) {
+    /// Drops the rows [`Self::forget_ended`] describes.
+    ///
+    /// A place whose process has no row is removed first, whatever it is below, unless the process
+    /// is in `batch`: a walk writes a place before [`Self::take`] gives its process a row, and the
+    /// one trim `take` makes for room is the only one that may read such a place as holding the
+    /// server of a process it is about to admit. A place that no `take` admitted, because the
+    /// record had no room for its process and a copy was out when the walk cleaned up, holds
+    /// nothing from the next trim on.
+    fn drop_ended(
+        &mut self,
+        read_the_kernel: bool,
+        batch: &std::collections::BTreeSet<(u64, u64)>,
+    ) {
+        let waiting: Vec<(u64, u64)> = self
+            .under_backends
+            .keys()
+            .filter(|below| !self.seen.contains_key(*below) && !batch.contains(*below))
+            .copied()
+            .collect();
+        for gone in waiting {
+            self.forget_position(&gone);
+        }
         let root = key(&self.root);
         let ended: Vec<(u64, u64)> = self
             .seen
@@ -1434,9 +1467,16 @@ impl OwnedProcesses {
     /// Returns whether a process is running below the server `root`, which a server that has gone
     /// stays in the record for, after its retirement too: the ending of it finds what it left
     /// behind through it, and the closure names the server beside what it left.
+    ///
+    /// A place whose process has no row counts as a process that runs: a walk writes a place
+    /// before [`Self::take`] gives the process its row, and for that window the place is the only
+    /// thing that names it. Such a place holds the server only through the trim of a `take` whose
+    /// batch names the process; any other trim with no copy out removes it first.
     fn runs_below(&self, root: &(u64, u64)) -> bool {
         self.under_backends.iter().any(|(below, (_, under, _))| {
-            under == root && below != root && self.live.contains_key(below)
+            under == root
+                && below != root
+                && (self.live.contains_key(below) || !self.seen.contains_key(below))
         })
     }
 
@@ -3110,7 +3150,7 @@ mod tests {
 
         // The record trims what ended, and is then as full as it can be when a reading finds the
         // command again.
-        owned.forget_ended();
+        owned.forget_ended(&Default::default());
         assert!(
             !owned.seen.contains_key(&key(&command)),
             "the trim forgot the command"
@@ -4444,7 +4484,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             if by_a_full_record {
-                owned.forget_ended();
+                owned.forget_ended(&Default::default());
             } else {
                 owned.observe_backends();
             }
@@ -5171,7 +5211,7 @@ mod tests {
                 left: std::sync::atomic::AtomicBool::new(false),
             },
         );
-        owned.forget_known_ended();
+        owned.forget_known_ended(&Default::default());
         assert!(
             owned.seen.contains_key(&left) && owned.seen.contains_key(&forced),
             "what left and what was forced are kept"
@@ -5220,7 +5260,7 @@ mod tests {
                 drop(alive.remove(index));
             }
             owned.read_live();
-            owned.forget_ended();
+            owned.forget_ended(&Default::default());
             if let Some(observation) = observation {
                 owned.finish_observation(observation);
             }
@@ -5883,7 +5923,7 @@ mod tests {
         // The server's own process ends, and the process below it runs on.
         drop(alive.remove(0));
         owned.read_live();
-        owned.forget_ended();
+        owned.forget_ended(&Default::default());
         assert!(
             owned.seen.contains_key(&key(server)),
             "the row of a server that left something running was dropped"
@@ -5893,7 +5933,7 @@ mod tests {
         // That process ends too: nothing is left to name.
         drop(alive.remove(0));
         owned.read_live();
-        owned.forget_ended();
+        owned.forget_ended(&Default::default());
         assert!(
             !owned.seen.contains_key(&key(server)) && !owned.seen.contains_key(&key(below)),
             "the rows of what ended were kept"
@@ -5901,60 +5941,319 @@ mod tests {
     }
 
     /// KR-REQ-07.13 and KR-REQ-07.60: a process that a copy of the record found running below a
-    /// server is recorded below it whether the server's retirement came before the copy was put
-    /// back or after it. The server, retired and with its own process ended, keeps its row through
-    /// the trim for as long as that process runs, leaves with it when it ends, and is not a root
-    /// again. The process below is the test's own: nothing here signals it, and the record is told
-    /// when it ends.
+    /// server is recorded below it, and keeps the server's row until it ends, in every order of
+    /// what the record did to the server meanwhile: its entry for the walk there or gone (the
+    /// reading of its process found it ended), its retirement never, before the copy was put back
+    /// or after it, and a trim while the copy was out or none. The server's own process has ended;
+    /// the process the record knew below it ends before the one the copy found, so that only the
+    /// one the copy found holds the server's row when the server is read; the emptiness the
+    /// retirement is made with cycles. The two processes below are this test and its parent: they
+    /// are only read, and the record is told when each ends, so nothing is started or signalled.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_server_retired_while_a_copy_is_out_keeps_its_row_for_what_the_copy_found_below_it() {
+    fn a_process_a_copy_found_below_a_server_keeps_the_servers_row_in_every_order() {
         use crate::broker::server::Emptiness;
-        for retired_first in [true, false] {
-            let server = kr_ipc::identity::ended_process_identity(4_000_021);
-            let below = kr_ipc::identity::process_start_identity(std::process::id())
-                .expect("the identity of this process");
-            let mut owned = session_with(&server);
-            let mut observation = owned.begin_observation();
-            record_below(&mut observation.copy, &below, &server, &server);
-            if retired_first {
-                owned.retire_backend(&server, Emptiness::Nonempty);
-                owned.finish_observation(observation);
-            } else {
-                owned.finish_observation(observation);
-                owned.retire_backend(&server, Emptiness::Nonempty);
-            }
-            let named =
-                format!("(the retirement came before the copy was put back: {retired_first})");
-            assert!(
-                !owned.is_backend(&server) && owned.record().backends.is_empty(),
-                "a retired server is not a root again {named}"
-            );
 
-            // The server's own process has ended and the process below it runs on.
-            owned.read_live();
-            owned.forget_ended();
-            assert!(
-                owned.seen.contains_key(&key(&server)),
-                "the row of a server with a process running below it was dropped {named}"
-            );
-            assert!(
-                owned.record().processes.contains(&below),
-                "the process below the server is not recorded {named}"
-            );
-            assert!(
-                !owned.is_backend(&server),
-                "keeping the row made the server a root again {named}"
-            );
-
-            // That process ends too.
-            owned.live.remove(&key(&below));
-            owned.forget_ended();
-            assert!(
-                !owned.seen.contains_key(&key(&server)) && !owned.seen.contains_key(&key(&below)),
-                "the rows of what ended were kept {named}"
-            );
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Retired {
+            Never,
+            BeforeThePutBack,
+            AfterThePutBack,
         }
+
+        let known = kr_ipc::identity::process_start_identity(std::process::id())
+            .expect("the identity of this process");
+        let found = kr_ipc::identity::process_start_identity(std::os::unix::process::parent_id())
+            .expect("the identity of this process's parent");
+        let mut rows = 0;
+        for entry_gone in [false, true] {
+            for retired in [
+                Retired::Never,
+                Retired::BeforeThePutBack,
+                Retired::AfterThePutBack,
+            ] {
+                for trim_out in [false, true] {
+                    let emptiness =
+                        [Emptiness::Empty, Emptiness::Nonempty, Emptiness::Unknown][rows % 3];
+                    rows += 1;
+                    let named = format!(
+                        "(row {rows}: entry gone {entry_gone}, {retired:?}, a trim while the \
+                         copy is out {trim_out}, {emptiness:?})"
+                    );
+                    let server = kr_ipc::identity::ended_process_identity(4_000_021);
+                    let mut owned = session_with(&server);
+                    record_below(&mut owned, &known, &server, &server);
+                    if entry_gone {
+                        // The real path: the reading finds the server's process ended, and the
+                        // places of what ended are forgotten, its entry among them.
+                        owned.read_live();
+                        owned.forget_places_of_what_ended();
+                    }
+                    assert_eq!(
+                        owned.under_backends.contains_key(&key(&server)),
+                        !entry_gone,
+                        "the server's entry is not as the row says {named}"
+                    );
+                    let mut observation = owned.begin_observation();
+                    record_below(&mut observation.copy, &found, &server, &server);
+                    if retired == Retired::BeforeThePutBack {
+                        owned.retire_backend(&server, emptiness);
+                    }
+                    owned.live.remove(&key(&known));
+                    if trim_out {
+                        owned.forget_known_ended(&Default::default());
+                        owned.forget_ended(&Default::default());
+                        assert!(
+                            owned.seen.contains_key(&key(&server))
+                                && owned.seen.contains_key(&key(&known))
+                                && owned.under_backends.contains_key(&key(&known)),
+                            "a trim while the copy was out forgot a row or a place {named}"
+                        );
+                    }
+                    owned.finish_observation(observation);
+                    if retired == Retired::AfterThePutBack {
+                        owned.retire_backend(&server, emptiness);
+                    }
+                    assert_eq!(
+                        owned.under_backends.get(&key(&found)).map(|place| place.1),
+                        Some(key(&server)),
+                        "the process the copy found is not placed below the server {named}"
+                    );
+                    assert_eq!(
+                        owned.is_backend(&server),
+                        retired == Retired::Never,
+                        "the server is a root or not against its retirement {named}"
+                    );
+
+                    // Only the process the copy found runs below the server now.
+                    owned.forget_known_ended(&Default::default());
+                    owned.read_live();
+                    owned.forget_ended(&Default::default());
+                    assert!(
+                        owned.seen.contains_key(&key(&server)),
+                        "the row of a server with a process running below it was dropped {named}"
+                    );
+                    assert!(
+                        owned.record().processes.contains(&found),
+                        "the process below the server is not recorded {named}"
+                    );
+                    assert!(
+                        !owned.seen.contains_key(&key(&known)),
+                        "the row of the process that ended was kept {named}"
+                    );
+                    assert_eq!(
+                        owned.is_backend(&server),
+                        retired == Retired::Never,
+                        "keeping the row changed whether the server is a root {named}"
+                    );
+
+                    // That process ends too: both rows go, a server not retired at the next trim
+                    // after its retirement.
+                    owned.live.remove(&key(&found));
+                    owned.forget_ended(&Default::default());
+                    if retired == Retired::Never {
+                        assert!(
+                            owned.seen.contains_key(&key(&server)),
+                            "a server that is not retired lost its row {named}"
+                        );
+                        owned.retire_backend(&server, emptiness);
+                        owned.forget_ended(&Default::default());
+                    }
+                    assert_eq!(
+                        owned.seen.keys().copied().collect::<Vec<_>>(),
+                        vec![key(&owned.root)],
+                        "the rows of what ended were kept {named}"
+                    );
+                    assert!(
+                        owned.under_backends.is_empty(),
+                        "the places of what ended were kept {named}"
+                    );
+                }
+            }
+        }
+        assert_eq!(rows, 12);
+    }
+
+    /// The record for the orders in which a walk writes a place before the record has a row for
+    /// its process: a server R and the process P running below it, both ended identities, and the
+    /// identity of the process Q (this one) that the walk reads below P. Nothing is started or
+    /// signalled; Q is only read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn a_server_with_a_process_below_it() -> (
+        OwnedProcesses,
+        ProcessStartIdentity,
+        ProcessStartIdentity,
+        ProcessStartIdentity,
+    ) {
+        let server = kr_ipc::identity::ended_process_identity(4_000_031);
+        let below = kr_ipc::identity::ended_process_identity(4_000_032);
+        let found = kr_ipc::identity::process_start_identity(std::process::id())
+            .expect("the identity of this process");
+        let mut owned = session_with(&server);
+        record_below(&mut owned, &below, &server, &server);
+        (owned, server, below, found)
+    }
+
+    /// Writes the place of `process` as the direct walk does, before the record has a row for it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn read_below_before_its_row(
+        owned: &mut OwnedProcesses,
+        process: &ProcessStartIdentity,
+        server: &ProcessStartIdentity,
+        parent: &ProcessStartIdentity,
+    ) {
+        owned.under_backends.entry(key(process)).or_insert((
+            process.clone(),
+            key(server),
+            key(parent),
+        ));
+    }
+
+    /// KR-REQ-07.60: a process the direct walk read below a retired server whose process, with
+    /// the one it was read below, ended before the walk's `take` is recorded below the server:
+    /// the trim `take` makes for room does not drop the server while the process it is about to
+    /// admit has a place and no row yet. Once the process ends, both rows go.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_place_read_before_its_process_is_admitted_holds_the_servers_row_through_the_admission() {
+        use crate::broker::server::Emptiness;
+        let (mut owned, server, below, found) = a_server_with_a_process_below_it();
+        owned.retire_backend(&server, Emptiness::Nonempty);
+        owned.cap = owned.seen.len();
+        read_below_before_its_row(&mut owned, &found, &server, &below);
+
+        owned.take([found.clone()]);
+        owned.forget_places_of_what_ended();
+        assert!(
+            owned.seen.contains_key(&key(&server)),
+            "the trim before the admission dropped the server of the process it admitted"
+        );
+        assert!(
+            owned.seen.contains_key(&key(&found)) && owned.live.contains_key(&key(&found)),
+            "the process was not admitted"
+        );
+        assert_eq!(
+            owned.under_backends.get(&key(&found)).map(|place| place.1),
+            Some(key(&server)),
+            "the process is not placed below the server"
+        );
+
+        owned.live.remove(&key(&found));
+        owned.forget_ended(&Default::default());
+        assert_eq!(
+            owned.seen.keys().copied().collect::<Vec<_>>(),
+            vec![key(&owned.root)],
+            "the rows of what ended were kept"
+        );
+    }
+
+    /// KR-REQ-07.60: as above, but the record has no room for the process after the trim: the
+    /// server stays through that trim, the walk's own cleanup removes the place of the process
+    /// that was refused, and the server goes at the next trim that finds nothing below it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_place_read_for_a_process_refused_for_room_is_removed_and_releases_the_server() {
+        use crate::broker::server::Emptiness;
+        let (mut owned, server, below, found) = a_server_with_a_process_below_it();
+        owned.retire_backend(&server, Emptiness::Nonempty);
+        owned.cap = owned.seen.len() - 1;
+        read_below_before_its_row(&mut owned, &found, &server, &below);
+
+        owned.take([found.clone()]);
+        owned.forget_places_of_what_ended();
+        assert!(
+            !owned.seen.contains_key(&key(&found)),
+            "the process was admitted into a record with no room for it"
+        );
+        assert!(
+            owned.seen.contains_key(&key(&server)),
+            "the trim before the refusal dropped the server of the process it was about to admit"
+        );
+        assert!(
+            !owned.under_backends.contains_key(&key(&found)),
+            "the place of the refused process was kept"
+        );
+
+        owned.forget_ended(&Default::default());
+        assert_eq!(
+            owned.seen.keys().copied().collect::<Vec<_>>(),
+            vec![key(&owned.root)],
+            "the server was kept for a place nothing holds"
+        );
+    }
+
+    /// KR-REQ-07.60: a place read while a copy of the record is out, for a process the record
+    /// refused for room, holds nothing once the copy is dropped without being put back: the
+    /// next trim removes it, drops the server it was read below and the process below that, and
+    /// no walk is needed (the walks return at once, the server being retired).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_place_refused_while_a_copy_was_out_is_released_when_the_copy_is_dropped() {
+        use crate::broker::server::Emptiness;
+        let (mut owned, server, below, found) = a_server_with_a_process_below_it();
+        owned.cap = owned.seen.len() / 2;
+        let observation = owned.begin_observation();
+        read_below_before_its_row(&mut owned, &found, &server, &below);
+
+        // The record is at its doubled limit and forgets nothing while the copy is out.
+        owned.take([found.clone()]);
+        assert!(
+            !owned.seen.contains_key(&key(&found)),
+            "the process was admitted over the doubled limit"
+        );
+        owned.forget_places_of_what_ended();
+        assert!(
+            owned.under_backends.contains_key(&key(&found)),
+            "the walk's cleanup removed a place while a copy was out"
+        );
+
+        // The server is retired, the copy is dropped, and the walk returns at once.
+        owned.retire_backend(&server, Emptiness::Nonempty);
+        assert!(!owned.is_backend(&server));
+        drop(observation);
+        assert!(!owned.a_copy_is_out());
+        owned.observe_backends();
+        assert!(
+            owned.under_backends.contains_key(&key(&found)),
+            "a walk that returns at once removed the place"
+        );
+
+        owned.forget_ended(&Default::default());
+        assert!(
+            owned.under_backends.is_empty(),
+            "the place of a process with no row outlived the first trim after the copy"
+        );
+        assert_eq!(
+            owned.seen.keys().copied().collect::<Vec<_>>(),
+            vec![key(&owned.root)],
+            "the server or the process below it was kept for a place nothing holds"
+        );
+    }
+
+    /// KR-REQ-07.60: as above, but the copy is put back: the put back removes the place and the
+    /// trim that follows it drops both rows.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_place_refused_while_a_copy_was_out_is_released_when_the_copy_is_put_back() {
+        use crate::broker::server::Emptiness;
+        let (mut owned, server, below, found) = a_server_with_a_process_below_it();
+        owned.cap = owned.seen.len() / 2;
+        let observation = owned.begin_observation();
+        read_below_before_its_row(&mut owned, &found, &server, &below);
+        owned.take([found.clone()]);
+        owned.forget_places_of_what_ended();
+        owned.retire_backend(&server, Emptiness::Nonempty);
+
+        owned.finish_observation(observation);
+        assert!(
+            owned.under_backends.is_empty(),
+            "the put back kept the place of a process with no row"
+        );
+        assert_eq!(
+            owned.seen.keys().copied().collect::<Vec<_>>(),
+            vec![key(&owned.root)],
+            "the rows of what ended were kept"
+        );
     }
 
     /// KR-REQ-07.60: starting a server drops nothing from a record that has room, so the closure
