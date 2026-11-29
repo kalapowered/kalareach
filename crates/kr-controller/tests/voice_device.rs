@@ -938,7 +938,8 @@ impl LiveTerms {
 /// close can be read. It sends a start on only when the start asks for what the run allows, under
 /// the terms the run accepted: it reads the service's rate again right before the start, and the
 /// start goes on only if the rate is the one accepted and the whole duration at it is within the
-/// most the run allows.
+/// most the run allows. The interval between that read and the broker's creation is not closed
+/// here: see the named limit in the doc of the case.
 struct Observing {
     /// The service the daemon itself would have built.
     inner: Arc<dyn ManagedVoiceService>,
@@ -1485,6 +1486,18 @@ async fn balance_read_after_the_call(file: PathBuf) -> Option<u64> {
 /// or a shipped default origin. The reds show the controls on the terms, the guards on a start, and
 /// the assertions on the hold, the settlement and the close; they do not show the assertion that the
 /// answer names the quote's rate version.
+///
+/// Named limit, the broker's: a price that changes under the same rate version after the guard's
+/// last read of the rate is not stopped before the call is created. The broker compares only the
+/// version that a creation names with the version it has, once, at creation, and it reads the
+/// version and the price as two separate settings, so a version does not name one price. A creation
+/// carries neither the price the run accepted nor a ceiling for the hold, so nothing the client
+/// sends binds the price. The assertion on the hold finds an excess only after the call has been
+/// stopped, and the charge can then pass `KR_LIVE_VOICE_MAX_UNITS` by up to the provider's billing
+/// minimum at the new price. The cure is in the broker and its contract: a creation carries the
+/// accepted ceiling and the broker refuses a hold above it. This case is not to be run against a
+/// real account before that change. The stand-in models the broker as it is and does not enforce a
+/// ceiling that a creation does not carry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "names a managed voice service and an account by variables, and is run by hand"]
 async fn a_phone_runs_a_live_call_through_the_managed_voice_service() {
