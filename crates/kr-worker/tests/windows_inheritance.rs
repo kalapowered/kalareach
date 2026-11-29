@@ -34,6 +34,10 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Threading::CreateEventW;
 
+mod ending;
+
+use ending::EndedOnDrop;
+
 /// How long a window is held open while a start that must wait is watched.
 const WINDOW: Duration = Duration::from_millis(1500);
 
@@ -242,6 +246,7 @@ fn a_launch_gives_its_agent_only_the_handles_it_lists() {
     let event = Event::new();
     event.inheritable(true);
     let mut plain = ping_the_plain_way("600");
+    let _plain_ends = EndedOnDrop::of(plain.id()).expect("the system describes the process");
     assert_eq!(
         event.holders(),
         2,
@@ -357,11 +362,16 @@ fn the_time_reading_waits_for_a_launchs_window() {
 
 /// Starts `ping` outside `jobs`' session job, as the worker does for a program the owner asked it to
 /// start, and calls `before_it_runs` with the process while it is still suspended.
+///
+/// A started program stays running when its `Outside` is dropped, so this returns with it the guard
+/// that ends it. The guard is made while the program is still suspended, so that no failure of the
+/// test can leave it running unnamed.
 fn start_outside_the_job(
     jobs: &Jobs,
     before_it_runs: impl FnOnce(&Outside) -> Result<(), String>,
-) -> std::io::Result<Outside> {
-    start_outside(
+) -> std::io::Result<(Outside, EndedOnDrop)> {
+    let mut ends = None;
+    let outside = start_outside(
         &OutsideSpec {
             program: &system_program("ping.exe"),
             arguments: &["-n".to_owned(), "600".to_owned(), "127.0.0.1".to_owned()],
@@ -369,8 +379,13 @@ fn start_outside_the_job(
             environment: &Environment::of_this_process_with(&[]).expect("an environment"),
             session: &jobs.session,
         },
-        before_it_runs,
-    )
+        |outside| {
+            ends = Some(EndedOnDrop::of(outside.id())?);
+            before_it_runs(outside)
+        },
+    )?;
+    let ends = ends.expect("the program was named before it ran");
+    Ok((outside, ends))
 }
 
 /// KR-REQ-07.63: a program started outside the session's job holds the three handles it is given
@@ -382,6 +397,7 @@ fn a_program_started_outside_the_job_holds_no_handle_of_the_worker() {
     let event = Event::new();
     event.inheritable(true);
     let mut plain = ping_the_plain_way("600");
+    let _plain_ends = EndedOnDrop::of(plain.id()).expect("the system describes the process");
     assert_eq!(
         event.holders(),
         2,
@@ -392,7 +408,8 @@ fn a_program_started_outside_the_job_holds_no_handle_of_the_worker() {
     event.wait_until_alone();
 
     let jobs = Jobs::new();
-    let outside = start_outside_the_job(&jobs, |_| Ok(())).expect("the program starts");
+    let (outside, _outside_ends) =
+        start_outside_the_job(&jobs, |_| Ok(())).expect("the program starts");
     assert_eq!(
         event.holders(),
         1,
@@ -406,7 +423,6 @@ fn a_program_started_outside_the_job_holds_no_handle_of_the_worker() {
             .contains(&outside.id()),
         "and the session's job does not hold it"
     );
-    outside.end().expect("the test ends the program it started");
 }
 
 /// KR-REQ-07.63: a program started outside the session's job is not created while another start
@@ -416,35 +432,35 @@ fn a_program_started_outside_the_job_holds_no_handle_of_the_worker() {
 #[test]
 fn a_program_started_outside_the_job_waits_while_another_start_holds_the_window() {
     let _alone = alone();
-    let jobs = Arc::new(Jobs::new());
-    let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let window = inheriting();
-    let starting = {
-        let jobs = Arc::clone(&jobs);
-        let created = Arc::clone(&created);
-        std::thread::spawn(move || {
+    let jobs = Jobs::new();
+    let created = std::sync::atomic::AtomicBool::new(false);
+    // The start runs on a scoped thread, which the scope joins whether or not the assertions below
+    // hold. The window is a local of the scope, so it is let go of first when one fails, the start
+    // goes on and makes its program, and the guard the start returns ends it.
+    std::thread::scope(|scope| {
+        let window = inheriting();
+        let starting = scope.spawn(|| {
             start_outside_the_job(&jobs, |_| {
                 created.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             })
-        })
-    };
-    let begun = Instant::now();
-    while begun.elapsed() < WINDOW {
+        });
+        let begun = Instant::now();
+        while begun.elapsed() < WINDOW {
+            assert!(
+                !created.load(std::sync::atomic::Ordering::SeqCst),
+                "the program was created in a window another start held"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(window);
+        let (_outside, _ends) = starting
+            .join()
+            .expect("the start returns")
+            .expect("and creates its program");
         assert!(
-            !created.load(std::sync::atomic::Ordering::SeqCst),
-            "the program was created in a window another start held"
+            created.load(std::sync::atomic::Ordering::SeqCst),
+            "the program is created once the window is closed"
         );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    drop(window);
-    let outside = starting
-        .join()
-        .expect("the start returns")
-        .expect("and creates its program");
-    assert!(
-        created.load(std::sync::atomic::Ordering::SeqCst),
-        "the program is created once the window is closed"
-    );
-    outside.end().expect("the test ends the program it started");
+    });
 }
