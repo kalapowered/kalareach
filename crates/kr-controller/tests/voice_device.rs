@@ -66,8 +66,9 @@ use std::time::{Duration, Instant};
 use kr_client::error::ClientError;
 use kr_client::services::ServiceFuture;
 use kr_client::services::voice::{
-    AcceptedRate, StartAttempt, VoiceClosure, VoiceProviderService, VoiceProviderTerms,
-    VoiceRefusal, VoiceRefusalReason, VoiceSession, VoiceSessionRequest, VoiceStart,
+    AcceptedRate, StartAttempt, VoiceClosure, VoiceMetadata, VoiceProviderService,
+    VoiceProviderTerms, VoiceRefusal, VoiceRefusalReason, VoiceSession, VoiceSessionRequest,
+    VoiceStart,
 };
 use kr_controller::managed_transport::{ManagedTransport, VOICE_DEADLINES};
 use kr_controller::service::Clocks;
@@ -685,10 +686,6 @@ enum Control {
     OfferNeedsAPhone { origin: String },
     /// The host read no quote from the service.
     NoQuote { why: String },
-    /// The service quotes a version of the rate that is not the one the person approved.
-    RateVersion { quoted: String, approved: String },
-    /// The whole authorised duration at the quoted rate is more than the person allows.
-    UnitsAboveCeiling { units: Option<u64>, ceiling: u64 },
 }
 
 /// How the settled balance fell short of what a call of this kind must settle.
@@ -875,6 +872,19 @@ impl Quote {
     }
 }
 
+impl Quote {
+    /// The quote `metadata` makes, when its price is one that can be shown.
+    fn of(metadata: &VoiceMetadata) -> Option<Self> {
+        Some(Self {
+            version: metadata.rate.version.clone(),
+            minor_units_per_second: metadata.rate.amount_per_second()?,
+            request_minimum_seconds: metadata.minimum_request_seconds,
+            billing_minimum_seconds: metadata.rate.minimum_seconds,
+            currency: metadata.rate.currency.clone(),
+        })
+    }
+}
+
 impl LiveTerms {
     /// The terms a person gave in the environment, or the first one that is missing or unusable.
     fn from_env() -> Result<Self, Control> {
@@ -924,46 +934,18 @@ impl LiveTerms {
         }
         Ok(())
     }
-
-    /// The controls that need the quote, from the host's own read of it. Nothing has been created.
-    fn quote_controls(&self, prepared: &VoicePrepareResult) -> Result<Quote, Control> {
-        let Some(terms) = prepared.managed() else {
-            return Err(Control::NoQuote {
-                why: prepared.unavailable().unwrap_or_default().to_owned(),
-            });
-        };
-        let rate = &terms.rate;
-        if rate.version != self.rate_version {
-            return Err(Control::RateVersion {
-                quoted: rate.version.clone(),
-                approved: self.rate_version.clone(),
-            });
-        }
-        let per_second = rate.minor_units_per_second.get();
-        let units = u64::from(self.seconds).checked_mul(per_second);
-        if units.is_none_or(|units| units > self.max_units) {
-            return Err(Control::UnitsAboveCeiling {
-                units,
-                ceiling: self.max_units,
-            });
-        }
-        Ok(Quote {
-            version: rate.version.clone(),
-            minor_units_per_second: per_second,
-            request_minimum_seconds: terms.minimum_request_seconds,
-            billing_minimum_seconds: rate.minimum_seconds,
-            currency: rate.currency.clone(),
-        })
-    }
 }
 
 /// What the live case's host saw its managed service do: the managed service the daemon builds from
 /// its configuration document, which this stands in front of so that the answers of a start and a
-/// close can be read. It sends a start on only when the start asks for what the run allows, under
-/// the terms the run accepted: it reads the service's rate again right before the start, and the
-/// start goes on only if the rate is the one accepted and the whole duration at it is within the
-/// most the run allows. The interval between that read and the broker's creation is the service's to
-/// close: the start it sends on carries the figures the run accepted.
+/// close can be read. Every start passes it, whoever made the call and whoever prepared it, and it
+/// holds the run's limits itself: a start goes on only if it asks for seconds within the run's
+/// limits, names the approved rate version and asks for no reasoning budget, and finds, when the
+/// rate is read again right before it, the rate table, the price, the billing minimum and the
+/// currency that the last read through this service showed, the approved version, and the whole
+/// duration at that price within the most the run allows. The interval between that read and the
+/// broker's creation is the service's to close: the start it sends on carries the figures that last
+/// read showed.
 struct Observing {
     /// The service the daemon itself would have built.
     inner: Arc<dyn VoiceProviderService>,
@@ -973,8 +955,9 @@ struct Observing {
     rate_version: String,
     /// The most the hold of a call may be, in minor units.
     max_units: u64,
-    /// The quote the run accepted, once it passed its controls. No start goes on before it.
-    accepted: Mutex<Option<Quote>>,
+    /// The rate the last read of the terms through this service showed. No start goes on before
+    /// one, and a read that shows no rate that can be shown takes it away.
+    read: Mutex<Option<Quote>>,
     seen: Mutex<Observed>,
 }
 
@@ -1004,14 +987,14 @@ impl Observing {
             most_seconds: terms.seconds,
             rate_version: terms.rate_version.clone(),
             max_units: terms.max_units,
-            accepted: Mutex::new(None),
+            read: Mutex::new(None),
             seen: Mutex::new(Observed::default()),
         }
     }
 
-    /// Takes `quote` as the terms a start must still find when it is made.
-    fn accept(&self, quote: Quote) {
-        *self.accepted.lock().expect("the accepted quote") = Some(quote);
+    /// The rate the last read of the terms through this service showed.
+    fn quote(&self) -> Option<Quote> {
+        self.read.lock().expect("the rate read").clone()
     }
 
     fn seen(&self) -> std::sync::MutexGuard<'_, Observed> {
@@ -1040,23 +1023,23 @@ impl Observing {
         // case asks for none, so a start that carries one is not its own.
         if request
             .reasoning_budget_minor
-            .is_some_and(|budget| budget > 0)
+            .is_some_and(|minor| minor > 0)
         {
             return Some(
-                "the start carries a reasoning budget, which this run's limit does not count"
+                "the start asks for a reasoning budget, a second reservation that this run \
+                 does not count"
                     .to_owned(),
             );
         }
         None
     }
 
-    /// Why a start may not be sent on when the rate it would run under is not the one accepted. The
-    /// rate is read again here, and only the service's own answer to that read counts: the version
-    /// alone does not bind the price.
+    /// Why a start may not be sent on when the rate it would run under is not the one the last
+    /// read showed or is not within the run's limits. The rate is read again here, and only the
+    /// service's own answer to that read counts: the version alone does not bind the price.
     async fn stops_for_the_rate(&self, request: &VoiceSessionRequest) -> Option<String> {
-        let accepted = self.accepted.lock().expect("the accepted quote").clone();
-        let Some(accepted) = accepted else {
-            return Some("no quote was accepted before the start".to_owned());
+        let Some(read) = self.quote() else {
+            return Some("no rate was read through this service before the start".to_owned());
         };
         let now = match self.inner.terms().await {
             Ok(VoiceProviderTerms::Managed(metadata)) => metadata.rate,
@@ -1070,10 +1053,16 @@ impl Observing {
         let Some(price) = now.amount_per_second() else {
             return Some("the rate read again is not one that can be shown".to_owned());
         };
-        if now.version != accepted.version {
+        if now.version != read.version {
             return Some(format!(
-                "the rate table moved after it was accepted: it was version {} and is now version {}",
-                accepted.version, now.version
+                "the rate table moved after it was read: it was version {} and is now version {}",
+                read.version, now.version
+            ));
+        }
+        if now.version != self.rate_version {
+            return Some(format!(
+                "the service quotes version {} and this run approved version {}",
+                now.version, self.rate_version
             ));
         }
         let units = u64::from(request.duration_seconds).checked_mul(price);
@@ -1084,24 +1073,24 @@ impl Observing {
                 request.duration_seconds, self.max_units
             ));
         }
-        if price != accepted.minor_units_per_second {
+        if price != read.minor_units_per_second {
             return Some(format!(
-                "the price moved under version {} after it was accepted: it was {} per second and \
-                 is now {price}",
-                accepted.version, accepted.minor_units_per_second
+                "the price moved under version {} after it was read: it was {} per second and is \
+                 now {price}",
+                read.version, read.minor_units_per_second
             ));
         }
-        if now.minimum_seconds != accepted.billing_minimum_seconds {
+        if now.minimum_seconds != read.billing_minimum_seconds {
             return Some(format!(
-                "the minimum moved under version {} after it was accepted: it was {} seconds and is \
+                "the minimum moved under version {} after it was read: it was {} seconds and is \
                  now {} seconds",
-                accepted.version, accepted.billing_minimum_seconds, now.minimum_seconds
+                read.version, read.billing_minimum_seconds, now.minimum_seconds
             ));
         }
-        if now.currency != accepted.currency {
+        if now.currency != read.currency {
             return Some(format!(
-                "the currency moved under version {} after it was accepted: it was {} and is now {}",
-                accepted.version, accepted.currency, now.currency
+                "the currency moved under version {} after it was read: it was {} and is now {}",
+                read.version, read.currency, now.currency
             ));
         }
         None
@@ -1110,7 +1099,14 @@ impl Observing {
 
 impl VoiceProviderService for Observing {
     fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
-        self.inner.terms()
+        Box::pin(async move {
+            let answer = self.inner.terms().await;
+            *self.read.lock().expect("the rate read") = match &answer {
+                Ok(VoiceProviderTerms::Managed(metadata)) => Quote::of(metadata),
+                _ => None,
+            };
+            answer
+        })
     }
 
     fn account_bound(&self) -> bool {
@@ -1145,22 +1141,16 @@ impl VoiceProviderService for Observing {
                     call_id: None,
                 })));
             }
-            // The service is asked to hold the call to the figures this run accepted. The guard above
-            // is the first line against a rate that moved; the service's own compare is the second,
-            // for a rate that moves after the guard's read. The guard stops every start that has no
-            // accepted quote, so a start that goes on has one. A start that somehow has none ends
-            // here, before anything is sent: sent without the figures it would be bound to the rate
+            // The service is asked to hold the call to the figures the last read showed. The guard
+            // above is the first line against a rate that moved; the service's own compare is the
+            // second, for a rate that moves after the guard's read. The guard stops every start that
+            // has no read, so a start that goes on has one. A start that somehow has none ends here,
+            // before anything is sent: sent without the figures it would be bound to the rate
             // version alone, which is the start this wrapper exists to stop.
-            let Some(accepted_rate) = self
-                .accepted
-                .lock()
-                .expect("the accepted quote")
-                .as_ref()
-                .map(Quote::accepted_rate)
-            else {
+            let Some(accepted_rate) = self.quote().as_ref().map(Quote::accepted_rate) else {
                 self.seen()
                     .blocked
-                    .push("no quote was accepted before the start".to_owned());
+                    .push("no rate was read before the start".to_owned());
                 return Err(ClientError::Withheld);
             };
             self.seen().requested.push(request.duration_seconds);
@@ -1306,8 +1296,8 @@ async fn make_the_call(
     .await
     .map_err(|error| Failure::Start(format!("no voice grant: {error:?}")))?;
 
-    // The quote is the host's own read of the service, which creates nothing. Every control that
-    // needs it is made here, before a start is sent.
+    // The quote is the host's own read of the service, which creates nothing. The guard kept the
+    // rate that read showed, and holds every limit on it itself when a start is made.
     let prepared: VoicePrepareResult = session
         .read(
             Method::VoicePrepare,
@@ -1318,8 +1308,11 @@ async fn make_the_call(
         )
         .await
         .map_err(|error| Failure::Start(format!("no preparation: {error:?}")))?;
-    let quote = terms.quote_controls(&prepared).map_err(Failure::Control)?;
-    observing.accept(quote.clone());
+    let Some(quote) = observing.quote() else {
+        return Err(Failure::Control(Control::NoQuote {
+            why: prepared.unavailable().unwrap_or_default().to_owned(),
+        }));
+    };
     eprintln!(
         "live quote: rate version {}, {} per second, request minimum {} s, billing minimum {} s",
         quote.version,
@@ -1556,12 +1549,14 @@ async fn balance_read_after_the_call(file: PathBuf) -> Option<u64> {
 /// stand-in on this machine, in the reds of this suite.
 ///
 /// The code the case runs, against a stand-in, checks every control that needs nothing from the
-/// service first, and then the quote the host reads (it creates nothing): its rate version is the
-/// approved one, and the whole authorised duration at its rate is within the most allowed. Only
-/// then is a call started. Right before the start the rate is read again, and the start is sent on
-/// only if it asks for seconds within the run's limits, names the approved rate version, and finds
-/// the version and the price that were accepted, with the whole duration at that price within the
-/// most allowed. The assertions are that the service holds exactly the authorised seconds at the
+/// service first, and then reads the quote through the guard that stands in front of the host's
+/// service (the read creates nothing). Every start passes that guard, and it holds the limits
+/// itself: right before the start it reads the rate again, and sends the start on only if it asks
+/// for seconds within the run's limits, names the approved rate version, carries no reasoning
+/// budget above zero, and finds the approved version and the price that the quote showed, with the
+/// whole duration at that price within the most allowed. A reasoning budget is a second
+/// reservation that the broker holds beside the call's hold; the guard refuses any above zero,
+/// and this is its limit until that reservation is counted. The assertions are that the service holds exactly the authorised seconds at the
 /// quoted rate before it answers, that the answer names the quote's rate version, that the service
 /// confirmed the host's close with final metering, and that the balance fell by at least the
 /// provider's minimum at the quoted rate and at most the hold, and by exactly the larger of the
@@ -1851,23 +1846,20 @@ mod tests {
         );
     }
 
-    /// Red 4: a quote under another rate version than the one approved fails at the control, after
-    /// the quote was read and before a start was sent.
+    /// Red 4: a quote under another rate version than the one approved is read, and the start that
+    /// names it is stopped on this machine: no start is sent.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_quote_under_another_rate_version_fails_at_a_control_before_a_start() {
+    async fn a_quote_under_another_rate_version_is_stopped_before_a_start_is_sent() {
         let stand_in = StandIn::start().await;
         stand_in.quote_rate_version("2026-10");
         let terms = terms_for(&stand_in);
 
         let failure = leg(&terms, &stand_in).await.expect_err("another version");
 
-        assert_eq!(
-            failure,
-            Failure::Control(Control::RateVersion {
-                quoted: "2026-10".to_owned(),
-                approved: "2026-09".to_owned()
-            })
-        );
+        let Failure::Blocked(why) = &failure else {
+            panic!("the start is stopped here: {failure}");
+        };
+        assert!(why.contains("did not approve"), "{why}");
         assert!(
             stand_in.count("/api/voice/metadata") >= 1,
             "the quote was read"
@@ -1879,23 +1871,20 @@ mod tests {
         );
     }
 
-    /// Red 5: a quote whose whole authorised duration costs more than the person allows fails at the
-    /// control, after the quote was read and before a start was sent.
+    /// Red 5: a quote whose whole authorised duration costs more than the person allows is read, and
+    /// the start is stopped on this machine: no start is sent.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_quote_that_costs_more_than_allowed_fails_at_a_control_before_a_start() {
+    async fn a_quote_that_costs_more_than_allowed_is_stopped_before_a_start_is_sent() {
         let stand_in = StandIn::start().await;
         stand_in.quote_minor_units_per_second(2);
         let terms = terms_for(&stand_in);
 
         let failure = leg(&terms, &stand_in).await.expect_err("too dear");
 
-        assert_eq!(
-            failure,
-            Failure::Control(Control::UnitsAboveCeiling {
-                units: Some(120),
-                ceiling: 60
-            })
-        );
+        let Failure::Blocked(why) = &failure else {
+            panic!("the start is stopped here: {failure}");
+        };
+        assert!(why.contains("this run may spend"), "{why}");
         assert_eq!(
             stand_in.count("/api/voice/sessions"),
             0,
@@ -2026,7 +2015,7 @@ mod tests {
         );
     }
 
-    /// Red 11: a price that moves under the accepted version between the quote and the start, to
+    /// Red 11: a price that moves under the approved version between the quote and the start, to
     /// more than the person allows, stops the start on this machine. The service is not asked to
     /// create anything and holds nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2047,8 +2036,8 @@ mod tests {
         assert_eq!(stand_in.balance(), Some(1_000));
     }
 
-    /// Red 12: a price that moves under the accepted version to one the person's ceiling would
-    /// still cover is not the price that was accepted, and stops the start all the same.
+    /// Red 12: a price that moves under the approved version to one the person's ceiling would
+    /// still cover is not the price that was read, and stops the start all the same.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_price_that_moves_within_the_ceiling_before_the_start_stops_it_on_this_machine() {
         let stand_in = StandIn::start().await;
@@ -3042,10 +3031,10 @@ mod tests {
         }
     }
 
-    /// Red 22: a start made before any quote was accepted is stopped on this machine, and the
-    /// service behind it is not asked to start anything.
+    /// Red 22: a start made before any rate was read through the guard is stopped on this machine,
+    /// and the service behind it is not asked to start anything.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_start_before_any_quote_was_accepted_is_stopped_on_this_machine() {
+    async fn a_start_before_any_rate_was_read_is_stopped_on_this_machine() {
         let stand_in = StandIn::start().await;
         let observing = Observing::new(Arc::new(Unasked), &terms_for(&stand_in));
         let request = start_request(60, "2026-09");
@@ -3059,7 +3048,7 @@ mod tests {
         let seen = observing.seen();
         assert_eq!(seen.blocked.len(), 1);
         assert!(
-            seen.blocked[0].contains("no quote was accepted"),
+            seen.blocked[0].contains("no rate was read"),
             "{}",
             seen.blocked[0]
         );
@@ -3078,13 +3067,8 @@ mod tests {
             Arc::clone(&service) as Arc<dyn VoiceProviderService>,
             &terms_for(&stand_in),
         );
-        observing.accept(Quote {
-            version: "2026-09".to_owned(),
-            minor_units_per_second: 1,
-            request_minimum_seconds: 60,
-            billing_minimum_seconds: 15,
-            currency: "usd".to_owned(),
-        });
+        // The guard's own read of the terms: the service quotes 1 a second under version 2026-09.
+        observing.terms().await.expect("the service's terms");
         // The run may spend 60 units and 60 seconds at 1 a second is 60: the start is at the limit.
         for budget in [None, Some(0)] {
             let mut request = start_request(60, "2026-09");
@@ -3151,6 +3135,211 @@ mod tests {
             other.contains("rate version this run did not approve"),
             "{other:?}"
         );
+    }
+
+    /// A service that quotes the rate it was told to and counts the starts that reach it, each of
+    /// which it answers with an error: a start the guard let through is a start counted here.
+    struct Priced {
+        quote: Mutex<(String, u64)>,
+        starts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Priced {
+        fn quoting(version: &str, minor_units_per_second: u64) -> Arc<Self> {
+            Arc::new(Self {
+                quote: Mutex::new((version.to_owned(), minor_units_per_second)),
+                starts: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn starts(&self) -> usize {
+            self.starts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl std::fmt::Debug for Priced {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.debug_struct("Priced").finish_non_exhaustive()
+        }
+    }
+
+    impl VoiceProviderService for Priced {
+        fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
+            let (version, per_second) = self.quote.lock().expect("the quote").clone();
+            Box::pin(async move {
+                let metadata = serde_json::from_value(serde_json::json!({
+                    "enabled": true,
+                    "model": "gpt-live-1",
+                    "disclosure": [],
+                    "admissionNote": "",
+                    "delegationNote": "",
+                    "alternatives": [],
+                    "rate": {
+                        "version": version,
+                        "minorUnitsPerSecond": per_second.to_string(),
+                        "minimumSeconds": 15,
+                        "currency": "USD"
+                    },
+                    "maximumSessionSeconds": 600,
+                    "minimumRequestSeconds": 60,
+                    "heartbeatSeconds": 15,
+                    "contextBytes": 1024
+                }))
+                .expect("metadata the client reads");
+                Ok(VoiceProviderTerms::Managed(metadata))
+            })
+        }
+
+        fn account_bound(&self) -> bool {
+            true
+        }
+
+        fn begin<'a>(&'a self, _: &'a VoiceSessionRequest) -> ServiceFuture<'a, StartAttempt> {
+            Box::pin(async { Ok(StartAttempt::none()) })
+        }
+
+        fn abandon<'a>(&'a self, _: StartAttempt) -> ServiceFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn dispatch<'a>(
+            &'a self,
+            _: StartAttempt,
+            _: &'a VoiceSessionRequest,
+        ) -> ServiceFuture<'a, VoiceStart> {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn close<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, VoiceClosure> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn call_is_open<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, bool> {
+            Box::pin(async { Err(ClientError::ConnectionEnded) })
+        }
+
+        fn provider(&self) -> String {
+            "priced".to_owned()
+        }
+    }
+
+    /// The limits of a run against a service nobody started: 60 seconds, version `2026-09`, and 60
+    /// minor units at the most.
+    fn limits() -> LiveTerms {
+        LiveTerms {
+            origin: "http://127.0.0.1:1".to_owned(),
+            token: String::new(),
+            seconds: 60,
+            rate_version: "2026-09".to_owned(),
+            max_units: 60,
+            balance_before: 1_000,
+            balance_after_file: PathBuf::from("balance-after"),
+            from_environment: false,
+        }
+    }
+
+    /// Red 26: the units limit is the guard's own. A start that no control of the case looked at is
+    /// stopped when its seconds at the price now quoted cost more than the run allows, and the
+    /// service behind the guard is not asked; at a price the run allows, the same start is sent on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_costing_more_than_the_runs_limit_is_stopped_by_the_guard_itself() {
+        let dear = Priced::quoting("2026-09", 2);
+        let observing = Observing::new(
+            Arc::clone(&dear) as Arc<dyn VoiceProviderService>,
+            &limits(),
+        );
+        observing.terms().await.expect("the rate is read");
+
+        let answer = observing
+            .dispatch(StartAttempt::none(), &start_request(60, "2026-09"))
+            .await;
+
+        assert!(
+            matches!(answer, Ok(VoiceStart::Refused(_))),
+            "a refusal is an answer: {answer:?}"
+        );
+        let blocked = observing.seen().blocked.clone();
+        assert_eq!(blocked.len(), 1, "{blocked:?}");
+        assert!(blocked[0].contains("this run may spend"), "{blocked:?}");
+        assert_eq!(dear.starts(), 0, "the service was not asked to start");
+
+        let fair = Priced::quoting("2026-09", 1);
+        let observing = Observing::new(
+            Arc::clone(&fair) as Arc<dyn VoiceProviderService>,
+            &limits(),
+        );
+        observing.terms().await.expect("the rate is read");
+        let answer = observing
+            .dispatch(StartAttempt::none(), &start_request(60, "2026-09"))
+            .await;
+        assert!(answer.is_err(), "the start was sent on: {answer:?}");
+        assert_eq!(fair.starts(), 1);
+        assert!(observing.seen().blocked.is_empty());
+    }
+
+    /// Red 27: a start that asks for a reasoning budget is stopped by the guard. The budget is a
+    /// second reservation that this run neither counts nor shows, so the guard refuses any above
+    /// zero; no budget and a budget of zero are sent on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_with_a_reasoning_budget_is_stopped_by_the_guard_itself() {
+        let service = Priced::quoting("2026-09", 1);
+        let observing = Observing::new(
+            Arc::clone(&service) as Arc<dyn VoiceProviderService>,
+            &limits(),
+        );
+        observing.terms().await.expect("the rate is read");
+
+        let mut asks = start_request(60, "2026-09");
+        asks.reasoning_budget_minor = Some(1);
+        let answer = observing.dispatch(StartAttempt::none(), &asks).await;
+
+        assert!(
+            matches!(answer, Ok(VoiceStart::Refused(_))),
+            "a refusal is an answer: {answer:?}"
+        );
+        let blocked = observing.seen().blocked.clone();
+        assert_eq!(blocked.len(), 1, "{blocked:?}");
+        assert!(blocked[0].contains("reasoning budget"), "{blocked:?}");
+        assert_eq!(service.starts(), 0, "the service was not asked to start");
+
+        for budget in [None, Some(0)] {
+            let mut asks = start_request(60, "2026-09");
+            asks.reasoning_budget_minor = budget;
+            let answer = observing.dispatch(StartAttempt::none(), &asks).await;
+            assert!(answer.is_err(), "{budget:?} is sent on: {answer:?}");
+        }
+        assert_eq!(service.starts(), 2);
+        assert_eq!(observing.seen().blocked.len(), 1);
+    }
+
+    /// Red 28: the version the run approved is the guard's own. A start that names the approved
+    /// version, under a service that now quotes another one, is stopped and not asked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_under_a_rate_version_the_run_did_not_approve_is_stopped_by_the_guard_itself() {
+        let service = Priced::quoting("2026-10", 1);
+        let observing = Observing::new(
+            Arc::clone(&service) as Arc<dyn VoiceProviderService>,
+            &limits(),
+        );
+        observing.terms().await.expect("the rate is read");
+
+        let answer = observing
+            .dispatch(StartAttempt::none(), &start_request(60, "2026-09"))
+            .await;
+
+        assert!(
+            matches!(answer, Ok(VoiceStart::Refused(_))),
+            "a refusal is an answer: {answer:?}"
+        );
+        let blocked = observing.seen().blocked.clone();
+        assert_eq!(blocked.len(), 1, "{blocked:?}");
+        assert!(
+            blocked[0].contains("this run approved version"),
+            "{blocked:?}"
+        );
+        assert_eq!(service.starts(), 0, "the service was not asked to start");
     }
 
     /// Red 24: an origin that is not on this machine fails the leg at the named local control, before
