@@ -214,3 +214,43 @@ fn the_generated_files_have_the_expected_names() {
         assert!(!contents.ends_with("\n\n"));
     }
 }
+
+/// The session image list's results are read-only metadata, so a later release may add an
+/// optional member to them; its parameters and its cursor are closed, because the cursor travels
+/// in the parameters and a member a host ignored there would change what a page means.
+#[test]
+fn the_session_image_results_alone_are_read_only_metadata() {
+    let schema = protocol_schema();
+    let definitions = schema["$defs"].as_object().expect("definitions");
+    let marker = "x-kalareach-read-only-metadata";
+    for name in ["SessionImage", "SessionImagesResult"] {
+        let definition = definitions
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is not defined"));
+        assert_eq!(
+            definition.get(marker),
+            Some(&serde_json::Value::Bool(true)),
+            "{name} is read-only metadata"
+        );
+    }
+    for name in ["SessionImagesParams", "SessionImagesCursor"] {
+        let definition = definitions
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is not defined"));
+        assert!(definition.get(marker).is_none(), "{name} is not marked");
+        assert_eq!(
+            definition.get("additionalProperties"),
+            Some(&serde_json::Value::Bool(false)),
+            "{name} refuses a member it does not declare"
+        );
+    }
+    let properties = schema["properties"].as_object().expect("properties");
+    for root in [
+        "session_images_params",
+        "session_images_cursor",
+        "session_image",
+        "session_images_result",
+    ] {
+        assert!(properties.contains_key(root), "{root} is not a root");
+    }
+}

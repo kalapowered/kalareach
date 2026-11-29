@@ -179,7 +179,9 @@ impl DeviceRead {
             Method::SessionOpen => Self::Opening,
             Method::TransferStreams => Self::Transfer,
             Method::UploadStatus => Self::UploadStatus,
-            Method::DownloadBegin | Method::DownloadChunk => Self::Refused(Unserved::Transfer),
+            Method::DownloadBegin | Method::DownloadChunk | Method::SessionImages => {
+                Self::Refused(Unserved::Transfer)
+            }
             _ if crate::catalogue::CatalogueModule::serves(method) => Self::Catalogue,
             _ if crate::attention::AttentionModule::serves(method) => Self::Attention,
             _ => return None,
@@ -191,7 +193,8 @@ impl DeviceRead {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Unserved {
     /// `download.begin` and `download.chunk`, which this host does not serve to a paired device on
-    /// its control stream: a download begun for one would stage a copy nothing can read.
+    /// its control stream: a download begun for one would stage a copy nothing can read. Also
+    /// `session.images`, whose list this host does not serve to a paired device.
     Transfer,
     /// `upload.chunk` on the control stream. A chunk is as large as a control frame may not be, and
     /// travels on an attachment-chunk stream.

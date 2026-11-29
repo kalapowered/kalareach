@@ -269,10 +269,10 @@ use crate::transfer::{
     AttachmentHandle, AttachmentReadGrant, DownloadBeginParams, DownloadBeginResult,
     DownloadChunkParams, DownloadChunkResult, DownloadPlacement, DraftCreateParams,
     DraftCreateResult, DraftDiscardParams, DraftDiscardResult, DraftRecord, DraftUpdateParams,
-    DraftUpdateResult, TransferStreamsParams, TransferStreamsResult, UploadBeginParams,
-    UploadBeginResult, UploadCancelParams, UploadCancelResult, UploadChunkParams,
-    UploadChunkResult, UploadFinishParams, UploadFinishResult, UploadStatusParams,
-    UploadStatusResult,
+    DraftUpdateResult, SessionImage, SessionImagesCursor, SessionImagesParams, SessionImagesResult,
+    TransferStreamsParams, TransferStreamsResult, UploadBeginParams, UploadBeginResult,
+    UploadCancelParams, UploadCancelResult, UploadChunkParams, UploadChunkResult,
+    UploadFinishParams, UploadFinishResult, UploadStatusParams, UploadStatusResult,
 };
 use crate::update::{
     HostStopParams, HostStopResult, HostUpdateHandoverParams, HostUpdateHandoverResult,
@@ -1042,6 +1042,12 @@ pub fn protocol_schema() -> Value {
         "backup_checkpoint_params" => BackupCheckpointParams,
         "backup_checkpoint_result" => BackupCheckpointResult,
         "host_checkpoint" => HostCheckpoint,
+        // The images a session's prompts carried, listed for a paired device. Appended for the
+        // same reason.
+        "session_images_params" => SessionImagesParams,
+        "session_images_cursor" => SessionImagesCursor,
+        "session_image" => SessionImage,
+        "session_images_result" => SessionImagesResult,
     }
     properties.insert(
         "identifiers".to_owned(),

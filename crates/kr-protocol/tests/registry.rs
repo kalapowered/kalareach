@@ -1274,6 +1274,9 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             + launch_commands.len()
             // `backup.checkpoint`, which its own case asserts: a paired device reads it.
             + 1
+            // `session.images`, which its own case asserts: a paired device lists a session's
+            // images.
+            + 1
             + 1,
         "the registry holds the required methods and the named additions"
     );
@@ -2001,4 +2004,48 @@ fn an_external_resource_is_started_by_the_local_owner_and_nobody_else() {
             "{ingress:?} is refused"
         );
     }
+}
+
+/// `session.images` lists the images a session's prompts carried. Only a paired device reaches it:
+/// it asks for the session view and the right to read files over the named session, is bound by
+/// the grant's history, is decided on the current authority, and changes nothing.
+#[test]
+fn the_session_image_list_is_a_read_for_a_paired_device_that_holds_the_view_and_the_files() {
+    let Some(entry) = lookup("session.images") else {
+        panic!("session.images is missing from the registry");
+    };
+    assert_eq!(entry.effect, EffectClass::Read);
+    assert_eq!(entry.group, MethodGroup::DraftsAndMedia);
+    assert_eq!(
+        entry.ingress,
+        &[ActorIngress::PairedDevice],
+        "a paired device reads it and the local socket does not serve it"
+    );
+    assert_eq!(
+        entry.required_rights,
+        &[
+            RequiredRight::right(ActionRight::SessionView),
+            RequiredRight::right(ActionRight::FilesRead)
+        ],
+        "it asks for the session view and for reading files, and for nothing else"
+    );
+    assert_eq!(
+        entry.resource_selectors,
+        &[
+            kr_protocol::authority::ResourceSelectorKind::Environment,
+            kr_protocol::authority::ResourceSelectorKind::Session
+        ]
+    );
+    assert_eq!(entry.history_filter, HistoryFilter::GrantLowerBound);
+    assert_eq!(entry.freshness, FreshnessRequirement::CurrentAuthority);
+    assert_eq!(entry.confirmation, ConfirmationRequirement::None);
+    assert_eq!(entry.idempotency, IdempotencyBehaviour::IdempotentRead);
+    assert_eq!(entry.capability, CapabilityRequirement::None);
+    assert_eq!(
+        decide("session.images", entry.version, ActorIngress::LocalIpc),
+        AuthorityDecision::Denied(DenialReason::ForbiddenIngress {
+            ingress: ActorIngress::LocalIpc
+        }),
+        "the local socket is refused whatever it holds"
+    );
 }

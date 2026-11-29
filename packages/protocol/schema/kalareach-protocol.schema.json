@@ -24230,6 +24230,11 @@
           "type": "string"
         },
         {
+          "const": "session.images",
+          "description": "List the images a session's prompts carried, newest first, one page at a time. An image is an attachment that a recorded prompt carried to the session, with its host-made thumbnail and the moment of the first such prompt. Each page is decided again for the named session under the acting grant, whose history bound withholds an image from before it; the originals are not served.",
+          "type": "string"
+        },
+        {
           "const": "project.list",
           "description": "List environment-local repositories as scoped metadata.",
           "type": "string"
@@ -39074,6 +39079,99 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
+    "SessionImage": {
+      "description": "One image of a session's list.",
+      "properties": {
+        "handle": {
+          "$ref": "#/$defs/AttachmentHandle",
+          "description": "The attachment, with the preview a client draws it from."
+        },
+        "sent_at_ms": {
+          "$ref": "#/$defs/TimestampMs",
+          "description": "The moment of the first prompt this host recorded as carrying the file to the session."
+        }
+      },
+      "required": [
+        "handle",
+        "sent_at_ms"
+      ],
+      "type": "object",
+      "x-kalareach-read-only-metadata": true
+    },
+    "SessionImagesCursor": {
+      "additionalProperties": false,
+      "description": "A position in a session's image list.\n\nA cursor is a position and never a right: every page is decided again for the session its\nrequest names, so a cursor taken from another session's list discloses nothing.",
+      "properties": {
+        "sent_at_ms": {
+          "$ref": "#/$defs/TimestampMs",
+          "description": "The moment of the last image of the page the cursor ends."
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "The transfer of that image, which orders images that share a moment."
+        }
+      },
+      "required": [
+        "sent_at_ms",
+        "transfer_id"
+      ],
+      "type": "object"
+    },
+    "SessionImagesParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `session.images`.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionImagesCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the page before this one ended, as that page's `next` said, or null for the first\npage."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session whose images are listed."
+        }
+      },
+      "required": [
+        "session_id",
+        "after"
+      ],
+      "type": "object"
+    },
+    "SessionImagesResult": {
+      "description": "The result of `session.images`: one page of the session's images, newest first.\n\nThe list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position\nafter which the next page begins. A page holds as many images as the encoded result allows\nwithin [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and\ncarries no cursor when nothing follows it.",
+      "properties": {
+        "images": {
+          "description": "The images of this page.",
+          "items": {
+            "$ref": "#/$defs/SessionImage"
+          },
+          "type": "array"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionImagesCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The position to ask the next page from, or null when this page is the last."
+        }
+      },
+      "required": [
+        "images",
+        "next"
+      ],
+      "type": "object",
+      "x-kalareach-read-only-metadata": true
+    },
     "SessionListParams": {
       "additionalProperties": false,
       "description": "Parameters of `session.list`.",
@@ -49034,6 +49132,18 @@
     },
     "session_external_start_result": {
       "$ref": "#/$defs/SessionExternalStartResult"
+    },
+    "session_image": {
+      "$ref": "#/$defs/SessionImage"
+    },
+    "session_images_cursor": {
+      "$ref": "#/$defs/SessionImagesCursor"
+    },
+    "session_images_params": {
+      "$ref": "#/$defs/SessionImagesParams"
+    },
+    "session_images_result": {
+      "$ref": "#/$defs/SessionImagesResult"
     },
     "session_list_params": {
       "$ref": "#/$defs/SessionListParams"

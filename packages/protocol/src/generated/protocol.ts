@@ -3969,6 +3969,10 @@ export interface KalaReachProtocol {
   session_detach_result?: SessionDetachResult
   session_external_start_params?: SessionExternalStartParams
   session_external_start_result?: SessionExternalStartResult
+  session_image?: SessionImage
+  session_images_cursor?: SessionImagesCursor
+  session_images_params?: SessionImagesParams
+  session_images_result?: SessionImagesResult
   session_list_params?: SessionListParams
   session_list_result?: SessionListResult
   session_open_params?: SessionOpenParams
@@ -21133,6 +21137,7 @@ export interface MethodEntry {
     | 'download.begin'
     | 'download.chunk'
     | 'transfer.streams'
+    | 'session.images'
     | 'project.list'
     | 'project.read'
     | 'project.init'
@@ -30686,6 +30691,7 @@ export interface ServiceRequestPayload {
     | 'download.begin'
     | 'download.chunk'
     | 'transfer.streams'
+    | 'session.images'
     | 'project.list'
     | 'project.read'
     | 'project.init'
@@ -31508,6 +31514,122 @@ export interface ProcessStartIdentity8 {
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
   start_value: string
+}
+/**
+ * One image of a session's list.
+ */
+export interface SessionImage {
+  handle: AttachmentHandle2
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  sent_at_ms: string
+}
+/**
+ * The attachment, with the preview a client draws it from.
+ */
+export interface AttachmentHandle2 {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  byte_len: string
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  content_digest: string
+  /**
+   * The media type the client declared. Declared, not sniffed: it says what the client believes
+   * it sent.
+   */
+  declared_media_type: string
+  /**
+   * The environment that owns the file. A handle never crosses environments.
+   */
+  environment_id: string
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  expires_at_ms: string
+  /**
+   * The original filename, kept as metadata only.
+   */
+  original_file_name: string
+  /**
+   * True only when the bytes decoded as one of [`PreviewFormat`]'s formats.
+   *
+   * Unsupported media transfers as a file and is never presented as a model image, so an adapter
+   * reads this rather than guessing from the declared media type or the filename.
+   */
+  presented_as_image: boolean
+  /**
+   * The bounded preview, when one could be produced. A failed preview leaves this null and the
+   * file itself is unaffected.
+   */
+  preview: AttachmentPreview | null
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  published_at_ms: string
+  /**
+   * The session the upload was bound to, when it had one.
+   */
+  session_id: SessionId | null
+  /**
+   * True once a draft binding holding this attachment was submitted.
+   */
+  submitted: boolean
+  /**
+   * The transfer that produced it, which is also this attachment's durable identity.
+   */
+  transfer_id: string
+}
+/**
+ * A position in a session's image list.
+ *
+ * A cursor is a position and never a right: every page is decided again for the session its
+ * request names, so a cursor taken from another session's list discloses nothing.
+ */
+export interface SessionImagesCursor {
+  /**
+   * A UTC timestamp in milliseconds, as a decimal string in JSON.
+   */
+  sent_at_ms: string
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
+}
+/**
+ * Parameters of `session.images`.
+ */
+export interface SessionImagesParams {
+  /**
+   * Where the page before this one ended, as that page's `next` said, or null for the first
+   * page.
+   */
+  after: SessionImagesCursor | null
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * The result of `session.images`: one page of the session's images, newest first.
+ *
+ * The list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position
+ * after which the next page begins. A page holds as many images as the encoded result allows
+ * within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and
+ * carries no cursor when nothing follows it.
+ */
+export interface SessionImagesResult {
+  /**
+   * The images of this page.
+   */
+  images: SessionImage[]
+  /**
+   * The position to ask the next page from, or null when this page is the last.
+   */
+  next: SessionImagesCursor | null
 }
 /**
  * Parameters of `session.list`.
@@ -33606,7 +33728,7 @@ export interface UploadFinishResult {
    * lost reply sees. No second file is ever created.
    */
   already_published: boolean
-  handle: AttachmentHandle2
+  handle: AttachmentHandle3
   /**
    * Why no preview was produced, when none was. The file itself is unaffected.
    */
@@ -33615,7 +33737,7 @@ export interface UploadFinishResult {
 /**
  * The published attachment.
  */
-export interface AttachmentHandle2 {
+export interface AttachmentHandle3 {
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */

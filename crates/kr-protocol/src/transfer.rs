@@ -1050,6 +1050,55 @@ pub struct TransferStreamsResult {
     pub accepted_streams: Vec<StreamKind>,
 }
 
+/// Parameters of `session.images`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionImagesParams {
+    /// The session whose images are listed.
+    pub session_id: SessionId,
+    /// Where the page before this one ended, as that page's `next` said, or null for the first
+    /// page.
+    pub after: Nullable<SessionImagesCursor>,
+}
+
+/// A position in a session's image list.
+///
+/// A cursor is a position and never a right: every page is decided again for the session its
+/// request names, so a cursor taken from another session's list discloses nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionImagesCursor {
+    /// The moment of the last image of the page the cursor ends.
+    pub sent_at_ms: TimestampMs,
+    /// The transfer of that image, which orders images that share a moment.
+    pub transfer_id: TransferId,
+}
+
+/// One image of a session's list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(extend("x-kalareach-read-only-metadata" = true))]
+pub struct SessionImage {
+    /// The attachment, with the preview a client draws it from.
+    pub handle: AttachmentHandle,
+    /// The moment of the first prompt this host recorded as carrying the file to the session.
+    pub sent_at_ms: TimestampMs,
+}
+
+/// The result of `session.images`: one page of the session's images, newest first.
+///
+/// The list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position
+/// after which the next page begins. A page holds as many images as the encoded result allows
+/// within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and
+/// carries no cursor when nothing follows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(extend("x-kalareach-read-only-metadata" = true))]
+pub struct SessionImagesResult {
+    /// The images of this page.
+    pub images: Vec<SessionImage>,
+    /// The position to ask the next page from, or null when this page is the last.
+    pub next: Nullable<SessionImagesCursor>,
+}
+
 /// How a client publishes a verified download to its own destination.
 ///
 /// The host never writes to a client destination. This is the contract the client half performs:
