@@ -8,7 +8,8 @@ list, and a WebSocket that answers the script's question about the page's root.
 The device's state is a directory, named by the environment variable KR_FAKE_DEVICE_DIR for both:
 
   pid        the application's process number (a file that is absent once the process has ended)
-  log        what the device's log holds; an end appends `ending.log` to it
+  log        what the device's log holds, a line a stamp `YYYY-MM-DD HH:MM:SS.mmm` and the rest of the
+             line (`logcat -v year`); an end appends `ending.log` to it
   ending.log the log lines the system wrote as the process ended
   ends       when the process ends: `socket` (right after its debugging socket was found),
              `screen` (right after the screen was read), `log` (right after the log was read for
@@ -29,9 +30,10 @@ The device's state is a directory, named by the environment variable KR_FAKE_DEV
              fail as above, the next is answered, and every later one fails; the file
              `unanswered-after-the-log` counts the queries that failed
   device-time
-             the device's clock when the case's own clock (`clock`) reads its first value, as
-             HH:MM:SS on 11-28, or as MM-DD HH:MM:SS (12:00:00 on 11-28 when absent); the device's
-             clock moves with that clock, through midnight and the end of the year
+             the device's clock (UTC) when the case's own clock (`clock`) reads its first value, as
+             HH:MM:SS on 2026-11-28, or as YYYY-MM-DD HH:MM:SS (12:00:00 on 2026-11-28 when absent);
+             the device's clock moves with that clock, through midnight, the end of a month and the
+             end of a year, on the calendar of its year
   meminfo    what `/proc/meminfo` holds (a device with 2.3 GiB to spare when absent)
   kills-at-install
              when present, the system logs a low-memory kill at the moment the package is installed
@@ -62,6 +64,7 @@ look at the screen does not keep the frame it checked.
 """
 
 import base64
+import calendar
 import datetime
 import hashlib
 import json
@@ -114,13 +117,12 @@ def count(name):
 
 
 def device_moment():
-    """The device's date and time: the one the case gave it, moved on by the seconds the case's own
-    clock has moved since its first reading. The year is a leap year; neither the device's `date`
-    nor a line of its log shows one."""
+    """The device's date and time (UTC): the one the case gave it, moved on by the seconds the case's
+    own clock has moved since its first reading."""
     given = read("device-time", "12:00:00").strip()
     if " " not in given:
-        given = "11-28 " + given
-    start = datetime.datetime.strptime("2024-" + given, "%Y-%m-%d %H:%M:%S")
+        given = "2026-11-28 " + given
+    start = datetime.datetime.strptime(given, "%Y-%m-%d %H:%M:%S")
     moved = int(read("clock", "1000000").strip() or 1000000) - 1000000
     return start + datetime.timedelta(seconds=moved)
 
@@ -132,8 +134,23 @@ def device_seconds():
 
 
 def clock_text(moment):
-    """What the device's `date '+%m-%d %T'` prints, and the stamp of a line of its log."""
-    return moment.strftime("%m-%d %H:%M:%S")
+    """The stamp of a line of the device's log, without its milliseconds."""
+    return moment.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def in_epoch(line):
+    """A line of the log as `logcat -v epoch` prints it: the stamp is the seconds since 1970, a point
+    and the milliseconds."""
+    found = re.match(r"(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})", line)
+    if not found:
+        return line
+    year, month, day, hours, minutes, seconds, millis = (int(part) for part in found.groups())
+    since = calendar.timegm((year, month, day, hours, minutes, seconds))
+    return "%d.%03d%s" % (since, millis, line[found.end() :])
+
+
+def without_year(line):
+    return re.sub(r"^\d{4}-", "", line)
 
 
 def note_time(name):
@@ -173,23 +190,28 @@ def look(words, out):
         if joint == "&&" and status != 0:
             continue
         status = 0
-        if command == "date '+%m-%d %T'":
-            out.write((clock_text(moment) + "\n").encode())
+        if command in ("date +%s", "date '+%m-%d %T'"):
+            if command == "date +%s":
+                out.write(("%d\n" % calendar.timegm(moment.timetuple())).encode())
+            else:
+                out.write((without_year(clock_text(moment)) + "\n").encode())
             if os.path.exists(state_file("hangs-after-the-first-look")) and looks > 1:
                 out.flush()
                 time.sleep(300)
         elif command == "cat /proc/meminfo":
             out.write(read("meminfo", MEMINFO).encode())
-        elif command == "logcat -d -b all":
+        elif command in ("logcat -d -b all", "logcat -v epoch -d -b all"):
+            shown = in_epoch if "epoch" in command else without_year
             if os.path.exists(state_file("log-fails-after-the-first-look")) and looks > 1:
                 status = 1
             else:
-                out.write(log.encode())
-        elif command == "logcat -d -b main -m 1":
+                out.write("".join(shown(line) + "\n" for line in log.splitlines()).encode())
+        elif command in ("logcat -d -b main -m 1", "logcat -v epoch -d -b main -m 1"):
+            shown = in_epoch if "epoch" in command else without_year
             out.write(b"--------- beginning of main\n")
             lines = log.splitlines()
             if lines:
-                out.write((lines[0] + "\n").encode())
+                out.write((shown(lines[0]) + "\n").encode())
         elif command.startswith("echo "):
             out.write((command[len("echo ") :] + "\n").encode())
         else:

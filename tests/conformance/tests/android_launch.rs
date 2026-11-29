@@ -45,7 +45,7 @@ const RUN_LIMIT: Duration = Duration::from_secs(180);
 
 /// What the stand-in device's log holds when a case gives none: one line from hours before any look,
 /// as the log of a device that has been up for a while begins.
-const BOOT_LOG: &str = "11-28 06:00:00.000   500   500 I boot_progress_ams_ready: 40000\n";
+const BOOT_LOG: &str = "2026-11-28 06:00:00.000   500   500 I boot_progress_ams_ready: 40000\n";
 
 /// What a run of the script said and kept.
 struct Launch {
@@ -568,8 +568,9 @@ fn a_kill_as_the_package_is_installed_keeps_the_start_waiting() {
 /// finds one kill five seconds old; the later looks find none.
 #[test]
 fn a_kill_that_rolled_out_of_the_log_still_counts_for_the_span() {
-    let kill = "11-28 15:49:55.100   200   200 I lowmemorykiller: Kill 'com.google.android.gms' (5460), uid 10147, oom_score_adj 100 to free 344228kB rss, 0kB swap; reason: min watermark is breached even after kill\n";
-    let rolled = "11-28 15:49:59.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
+    let kill = "2026-11-28 15:49:55.100   200   200 I lowmemorykiller: Kill 'com.google.android.gms' (5460), uid 10147, oom_score_adj 100 to free 344228kB rss, 0kB swap; reason: min watermark is breached even after kill\n";
+    let rolled =
+        "2026-11-28 15:49:59.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
     let run = launch_with_deadline(
         "7072",
         "application-killed.log",
@@ -596,7 +597,7 @@ fn a_kill_that_rolled_out_of_the_log_still_counts_for_the_span() {
 /// device is not quiet until the looks have covered the span, from that first line.
 #[test]
 fn a_log_that_reaches_back_less_than_the_span_is_observed_until_it_covers_the_span() {
-    let young = "11-28 15:49:50.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
+    let young = "2026-11-28 15:49:50.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
     let run = launch_with_deadline(
         "7072",
         "application-killed.log",
@@ -626,7 +627,7 @@ fn a_log_that_reaches_back_less_than_the_span_is_observed_until_it_covers_the_sp
 /// look and that first line, so the start waits for the span from the first line.
 #[test]
 fn a_kill_that_left_the_log_during_the_install_keeps_the_start_waiting() {
-    let kept = "11-28 15:50:08.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
+    let kept = "2026-11-28 15:50:08.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
     let run = launch_with_deadline(
         "7072",
         "application-killed.log",
@@ -693,7 +694,7 @@ fn a_look_cut_short_by_the_deadline_does_not_replace_the_last_full_look_in_the_n
 
 /// A kill of the low-memory killer is written as the log of the device holds it: its own line, with
 /// the process it ended and what that freed.
-const KILL_AT_15_49_55: &str = "11-28 15:49:55.100   200   200 I lowmemorykiller: Kill 'com.google.android.gms' (5460), uid 10147, oom_score_adj 100 to free 344228kB rss, 0kB swap; reason: min watermark is breached even after kill\n";
+const KILL_AT_15_49_55: &str = "2026-11-28 15:49:55.100   200   200 I lowmemorykiller: Kill 'com.google.android.gms' (5460), uid 10147, oom_score_adj 100 to free 344228kB rss, 0kB swap; reason: min watermark is breached even after kill\n";
 
 /// Every command of a look keeps its own failure: a read of the whole log that fails is not a look
 /// even when the read of the oldest line after it works. The first look finds a kill five seconds
@@ -768,31 +769,142 @@ fn a_log_that_begins_twelve_hours_back_is_quiet_at_the_first_look() {
     );
 }
 
-/// The wait runs through midnight, and through the end of the year: the log's lines carry a month
-/// and a day and no year. The first look, at 23:59:50 on 12-31, finds a kill five seconds old; the
-/// device is quiet when twenty seconds have passed since it, in the new year.
-#[test]
-fn a_wait_that_runs_through_midnight_and_the_new_year_counts_the_span_across_it() {
-    let kill = KILL_AT_15_49_55.replace("11-28 15:49:55.100", "12-31 23:59:45.500");
+/// Runs the script on a device that logged a kill at 23:59:45.5 on `day` (`YYYY-MM-DD`) and is first
+/// looked at at 23:59:50: the device is quiet when twenty seconds have passed since the kill, after
+/// midnight, whatever the day after `day` is.
+fn assert_a_wait_through_midnight_ends_after_the_span(day: &str) {
+    let kill = KILL_AT_15_49_55.replace("2026-11-28 15:49:55.100", &format!("{day} 23:59:45.500"));
+    let clock = format!("{day} 23:59:50");
     let run = launch_with_deadline(
         "7072",
         "application-killed.log",
         "never",
-        &[("log", kill.as_str()), ("device-time", "12-31 23:59:50")],
+        &[("log", kill.as_str()), ("device-time", clock.as_str())],
         120,
         true,
     );
     assert_eq!(
         run.status,
         Some(0),
-        "the wait through midnight did not end\n{}",
+        "the wait through the midnight after {day} did not end\n{}",
         run.output
     );
     let installed = run.count("installed-at");
     let since_the_kill = (installed + 86400 - seconds_at(23, 59, 45)) % 86400;
     assert!(
         (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
-        "the application was installed at {installed} seconds after midnight, {since_the_kill} seconds after the kill at 23:59:45.5 on 12-31\n{}",
+        "the application was installed at {installed} seconds after midnight, {since_the_kill} seconds after the kill at 23:59:45.5 on {day}\n{}",
+        run.output
+    );
+}
+
+/// The wait runs through midnight and through the end of the year: the first look, at 23:59:50 on
+/// 2026-12-31, finds a kill five seconds old; the device is quiet when twenty seconds have passed
+/// since it, in the new year.
+#[test]
+fn a_wait_that_runs_through_midnight_and_the_new_year_counts_the_span_across_it() {
+    assert_a_wait_through_midnight_ends_after_the_span("2026-12-31");
+}
+
+/// The same at the end of February of a year that has no leap day: 2027-02-28 is followed by
+/// 2027-03-01, and the kill is twenty-one seconds old at 00:00:06 on the first of March, not a day
+/// and twenty-one seconds old.
+#[test]
+fn a_wait_that_runs_through_the_end_of_february_in_a_common_year_counts_no_leap_day() {
+    assert_a_wait_through_midnight_ends_after_the_span("2027-02-28");
+}
+
+/// The same in a leap year: 2028-02-28 is followed by 2028-02-29.
+#[test]
+fn a_wait_that_runs_through_the_end_of_february_in_a_leap_year_counts_its_leap_day() {
+    assert_a_wait_through_midnight_ends_after_the_span("2028-02-28");
+}
+
+/// The look reads the device's clock before its log, so a line of the log can be stamped after the
+/// clock it was read with. At 23:59:59 on 2026-12-31 the first look finds a kill stamped 00:00:00.5
+/// on 2027-01-01: it is young, not a year old, and the device is quiet when twenty seconds have
+/// passed since it.
+#[test]
+fn a_kill_stamped_after_the_clock_across_the_new_year_is_young() {
+    let kill = KILL_AT_15_49_55.replace("2026-11-28 15:49:55.100", "2027-01-01 00:00:00.500");
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("log", kill.as_str()),
+            ("device-time", "2026-12-31 23:59:59"),
+        ],
+        120,
+        true,
+    );
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the device with a young kill in the new year was never quiet\n{}",
+        run.output
+    );
+    let installed = run.count("installed-at");
+    assert!(
+        (QUIET_SPAN..QUIET_SPAN + 5).contains(&installed),
+        "the application was installed at {installed} seconds after midnight, when the kill stamped 00:00:00.5 was less than {QUIET_SPAN} seconds old\n{}",
+        run.output
+    );
+}
+
+/// A kill that the install caused can leave the log across the end of the year too. The last look
+/// before the install is at 23:59:50 on 2026-12-31; the install takes fifteen seconds, and the log
+/// the device then holds begins at 00:00:03 on 2027-01-01 and shows no kill. Nothing says what the
+/// killer did between the last look and that first line, so the start waits for the span from it.
+#[test]
+fn a_kill_that_left_the_log_across_the_new_year_keeps_the_start_waiting() {
+    let kept = "2027-01-01 00:00:03.000  1373  1412 W HWUI    : Image decoding logging dropped!\n";
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("kills-at-install", ""),
+            ("install-takes", "15"),
+            ("log-after-install", kept),
+            ("device-time", "2026-12-31 23:59:50"),
+        ],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    assert_eq!(
+        run.count("installed-at"),
+        seconds_at(23, 59, 50),
+        "{}",
+        run.output
+    );
+    let started = run.count("started-at");
+    assert!(
+        started >= seconds_at(0, 0, 3) + QUIET_SPAN,
+        "the application was started at {started} seconds after midnight, {} seconds after the log that the device kept through the install begins (00:00:03 on 2027-01-01), which says nothing of a kill before it\n{}",
+        started.saturating_sub(seconds_at(0, 0, 3)),
+        run.output
+    );
+}
+
+/// The first look says what the log of the device begins with, as the device prints it, so that a run
+/// shows the format of the lines the script reads. The log's one line is the boot's, stamped
+/// 06:00:00 on 2026-11-28, which is 1795845600 seconds after 1970.
+#[test]
+fn the_first_look_shows_the_first_line_of_the_log_as_the_device_prints_it() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[("device-time", "18:00:01")],
+        120,
+        true,
+    );
+    assert_eq!(run.status, Some(0), "{}", run.output);
+    assert!(
+        run.output.contains("the log of the device begins: 1795845600.000   500   500 I boot_progress_ams_ready: 40000"),
+        "{}",
         run.output
     );
 }
