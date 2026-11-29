@@ -246,7 +246,7 @@ pub enum Caller {
         /// What the grant's history reaches, decided by the one filter every delivery path asks.
         history: HistoryFilter,
         /// The first version of each change set that the history reaches, for a request that is
-        /// shown review subjects of change sets: see [`AttentionModule::with_floors`].
+        /// shown review subjects of change sets: see `AttentionModule::with_floors`.
         floors: Floors,
     },
 }

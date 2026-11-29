@@ -574,9 +574,10 @@ async fn a_pending_decision_older_than_the_grants_bound_is_in_the_context() {
 
 /// KR-REQ-15.20 and KR-REQ-24.27: privacy mode's cutoff still holds for a decision older than the
 /// bound. A decision that stayed pending through a change of privacy mode was produced before the
-/// change, so it is kept out and counted as that and not as outside the bound; a decision asked
-/// after the change is carried. The control is the same read before the change, which carries both
-/// old decisions.
+/// change, so it is kept out; the caller's history reaches neither old decision, so no run counts
+/// them (a privacy run is counted only for a moment the history reaches); a decision asked after
+/// the change is carried. The control is the same read before the change, which carries both old
+/// decisions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_old_pending_decision_across_a_privacy_change_stays_out() {
     let world = World::start().await;
@@ -605,8 +606,8 @@ async fn an_old_pending_decision_across_a_privacy_change_stays_out() {
     );
     assert_eq!(
         withheld(&result, kr_controller::voice::AT_OR_BEFORE_PRIVACY_CHANGE),
-        Some(2),
-        "the two old decisions are counted as from before the change: {result:?}"
+        None,
+        "the caller's history reaches neither old decision, so no run counts them: {result:?}"
     );
     assert!(
         result

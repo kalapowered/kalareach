@@ -1,7 +1,7 @@
 //! The file that keeps the host's own-key voice calls.
 //!
 //! One table in `own-key-calls.sqlite3`, one row per call, written through
-//! [`OwnCallLedger`](kr_client::services::OwnCallLedger). It holds no key, no session description
+//! [`OwnCallLedger`]. It holds no key, no session description
 //! and nothing a person said: a call's identifiers, who asked, when, where it stands, and the
 //! provider's session id once the host has one. Every change is one transaction on the disk before
 //! it is reported, because a call the host asked for and did not write down is one it could not

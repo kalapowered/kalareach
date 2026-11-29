@@ -101,7 +101,7 @@ pub enum DelegationKind {
 ///
 /// The request is kept so that a note about a performed delegation can read the result again under
 /// the grants as they stand then. It holds what the person said and is never written to disk or
-/// to the provider; the host keeps at most [`DELEGATIONS_KEPT`] of them for the life of the call.
+/// to the provider; the host keeps at most `DELEGATIONS_KEPT` of them for the life of the call.
 #[derive(Clone, Debug)]
 pub struct DelegationRecord {
     /// The action the delegation was submitted under.
