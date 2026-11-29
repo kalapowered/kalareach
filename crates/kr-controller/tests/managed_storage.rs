@@ -614,16 +614,7 @@ impl Rig {
 
     /// Where privacy mode stands, as `privacy.status` says.
     async fn privacy_report(&self) -> PrivacyReport {
-        let mut client = LocalClient::connect(&self.client_endpoint, LocalClientKind::Cli, build())
-            .await
-            .expect("connects");
-        client
-            .request(Method::PrivacyStatus, &PrivacyStatusParams {})
-            .await
-            .expect("the call reaches the daemon")
-            .expect("privacy mode's report")
-            .to_typed()
-            .expect("decodes")
+        privacy_report_at(&self.client_endpoint).await
     }
 
     /// Whether privacy mode's last change has finished taking effect.
@@ -735,6 +726,20 @@ async fn set_privacy_at(
         .is_ok()
 }
 
+/// Where privacy mode stands at the daemon listening at `endpoint`, as `privacy.status` says.
+async fn privacy_report_at(endpoint: &kr_ipc::paths::Endpoint) -> PrivacyReport {
+    let mut client = LocalClient::connect(endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects");
+    client
+        .request(Method::PrivacyStatus, &PrivacyStatusParams {})
+        .await
+        .expect("the call reaches the daemon")
+        .expect("privacy mode's report")
+        .to_typed()
+        .expect("decodes")
+}
+
 /// Asks the daemon at `endpoint` to delete the copy `privacy.status` lists under `reference`.
 async fn delete_retained_at(
     endpoint: &kr_ipc::paths::Endpoint,
@@ -784,6 +789,36 @@ fn write_document_selecting(
         kr_protocol::hostinfo::configuration::contents(&document).as_bytes(),
     )
     .expect("the document");
+}
+
+/// Writes the configuration document that selects `storage` as the storage service and follows the
+/// proxy settings of the machine.
+fn write_document_following_the_machine(host: &kr_ipc::testing::TempHost, storage: &str) {
+    let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
+    document.revision = 1;
+    document.storage.origin = Nullable::some(storage.to_owned());
+    document.network.platform_proxy = Nullable::some(true);
+    let path = kr_worker::config::document_path(&host.environment());
+    std::fs::create_dir_all(path.parent().expect("a state directory")).expect("the directory");
+    kr_ipc::paths::write_owner_only_file(
+        &path,
+        kr_protocol::hostinfo::configuration::contents(&document).as_bytes(),
+    )
+    .expect("the document");
+}
+
+/// The proxy settings of a Mac that has a proxy auto-configuration script set, which a host does
+/// not run: a host that follows them has no route to its services.
+struct AScriptIsSet;
+
+impl kr_controller::service::net::platform_proxy::PlatformSettings for AScriptIsSet {
+    fn read(&self) -> kr_controller::service::net::platform_proxy::Reading {
+        use kr_controller::service::net::platform_proxy::{MacOsSettings, Raw, Reading};
+        Reading::Read(Raw::MacOs(MacOsSettings {
+            pac_enable: Some(1),
+            ..MacOsSettings::default()
+        }))
+    }
 }
 
 /// The proxy the host's document names when the host sits behind a login.
@@ -9647,6 +9682,83 @@ async fn a_deletion_the_host_cannot_make_is_refused_and_sends_nothing() {
         ErrorCode::PermissionDenied
     );
     assert_eq!(web.requests_to(DELETE), first_objects().len());
+}
+
+/// KR-REQ-10.02 and KR-REQ-24.29: a deletion that a host cannot ask for, because the proxy setting
+/// of its machine closed its route to the storage service its document selects, is refused with the
+/// reason of the closure and not with the sentence of a host that selects no storage service. The
+/// control is the same call over the same tree once the document selects no storage service. The
+/// generation is listed as one to delete in both, since the store holds it on the disk whatever the
+/// route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deletion_on_a_host_whose_route_is_closed_is_refused_with_the_reason_of_the_closure() {
+    let rig = a_host_that_backed_up_twice(HeldTimer::held()).await;
+    rig.set_up_after(2);
+    rig.fence().await;
+    let (host, served, timer) = rig.stop().await;
+    let reference = reference_of(1);
+
+    // The host starts again over the same tree, its document selects the same storage service and
+    // follows the settings of a machine that names a script, so its route is closed.
+    write_document_following_the_machine(&host, served.origin());
+    let controller = kr_controller::testing::with_platform_settings(
+        Arc::new(AScriptIsSet),
+        try_start_controller(&host, Arc::clone(&timer), None),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("the daemon starts: {error}"));
+    let (endpoint, serving) = serve_locally(&host, &controller);
+    assert!(
+        controller.backup_runtime().is_none(),
+        "a closed route builds no carrier"
+    );
+    assert!(
+        listed(&privacy_report_at(&endpoint).await, 1).deletable,
+        "the store offers the copy for deletion"
+    );
+    let refused = delete_retained_at(&endpoint, host.environment_id(), &reference)
+        .await
+        .expect_err("a host with a closed route asks nothing of the service");
+    assert_eq!(refused.code, ErrorCode::HostNotConfigured);
+    assert!(
+        refused.message.contains("route to services closed"),
+        "the refusal says the route is closed: {}",
+        refused.message
+    );
+    assert!(
+        !refused.message.contains("selects no storage service"),
+        "the refusal does not say the document selects no storage: {}",
+        refused.message
+    );
+    assert_eq!(
+        served.web().requests_to(DELETE),
+        0,
+        "nothing was asked of the service"
+    );
+    serving.abort();
+    let _ = serving.await;
+    drop(controller);
+
+    // The control: the same tree under a document that selects no storage service says so.
+    write_document(&host, None);
+    let (controller, endpoint, _serving) = start_daemon(&host, timer).await;
+    assert!(controller.backup_runtime().is_none());
+    assert!(listed(&privacy_report_at(&endpoint).await, 1).deletable);
+    let refused = delete_retained_at(&endpoint, host.environment_id(), &reference)
+        .await
+        .expect_err("a host that selects no storage service asks nothing of one");
+    assert_eq!(refused.code, ErrorCode::HostNotConfigured);
+    assert!(
+        refused.message.contains("selects no storage service"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        !refused.message.contains("route to services closed"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(served.web().requests_to(DELETE), 0);
 }
 
 /// KR-REQ-24.29: an answer the service did not give leaves the deletion asked and not
