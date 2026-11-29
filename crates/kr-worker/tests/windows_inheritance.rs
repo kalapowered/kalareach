@@ -369,7 +369,7 @@ fn the_time_reading_waits_for_a_launchs_window() {
 fn start_outside_the_job(
     jobs: &Jobs,
     before_it_runs: impl FnOnce(&Outside) -> Result<(), String>,
-) -> std::io::Result<(Outside, EndedOnDrop)> {
+) -> std::io::Result<(EndedOnDrop, Outside)> {
     let mut ends = None;
     let outside = start_outside(
         &OutsideSpec {
@@ -385,7 +385,7 @@ fn start_outside_the_job(
         },
     )?;
     let ends = ends.expect("the program was named before it ran");
-    Ok((outside, ends))
+    Ok((ends, outside))
 }
 
 /// KR-REQ-07.63: a program started outside the session's job holds the three handles it is given
@@ -408,7 +408,7 @@ fn a_program_started_outside_the_job_holds_no_handle_of_the_worker() {
     event.wait_until_alone();
 
     let jobs = Jobs::new();
-    let (outside, _outside_ends) =
+    let (_outside_ends, outside) =
         start_outside_the_job(&jobs, |_| Ok(())).expect("the program starts");
     assert_eq!(
         event.holders(),
@@ -454,7 +454,7 @@ fn a_program_started_outside_the_job_waits_while_another_start_holds_the_window(
             std::thread::sleep(Duration::from_millis(2));
         }
         drop(window);
-        let (_outside, _ends) = starting
+        let (_ends, _outside) = starting
             .join()
             .expect("the start returns")
             .expect("and creates its program");

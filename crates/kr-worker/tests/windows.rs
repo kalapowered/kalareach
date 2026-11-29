@@ -556,6 +556,8 @@ fn the_job_names_its_members_by_the_handle_it_asked_and_refuses_a_stranger() {
         .spawn()
         .expect("starts a process outside the job");
     let stranger = outside.id();
+    // Declared after the handle that keeps the process's number, so it runs first.
+    let _ends = EndedOnDrop::of(stranger).expect("the system describes the stranger");
     assert_eq!(
         job.member(stranger),
         MemberReading::NotHeld,
@@ -640,7 +642,8 @@ fn a_resource_started_outside_the_job_is_not_held_by_it() {
         .spawn()
         .expect("a resource outside the session");
     let external = outside.id();
-    // Declared after the handle it ends the process through, so it runs first.
+    // Declared after the handle that keeps the process's number, so it runs first; the guard opens
+    // a handle of its own and ends the process through that one.
     let _ends = EndedOnDrop::of(external).expect("the system describes the resource");
 
     let held = job.process_ids().expect("the job's process list");
@@ -1416,6 +1419,23 @@ async fn worker(temp: &kr_ipc::testing::TempHost, display: u64) -> Worker {
 
 /// As [`worker`], for a session whose root shell runs `command`.
 async fn worker_running(temp: &kr_ipc::testing::TempHost, display: u64, command: &str) -> Worker {
+    worker_of(
+        temp,
+        display,
+        command,
+        kr_protocol::identity::WorkerProfile::HeadlessUser,
+    )
+    .await
+}
+
+/// As [`worker_running`], for a worker of the profile `profile`: a desktop-bound one is what admits
+/// a request for a program outside the session's job.
+async fn worker_of(
+    temp: &kr_ipc::testing::TempHost,
+    display: u64,
+    command: &str,
+    profile: kr_protocol::identity::WorkerProfile,
+) -> Worker {
     use kr_protocol::ids::{ControllerGeneration, SessionEpoch, SessionId};
 
     let environment = temp.environment();
@@ -1447,7 +1467,7 @@ async fn worker_running(temp: &kr_ipc::testing::TempHost, display: u64, command:
         display_number: display,
         shell: powershell_command(command),
         shell_mode: kr_protocol::session::ShellMode::NativeCompat,
-        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+        worker_profile: profile,
         desktop: kr_protocol::identity::DesktopBinding::none(),
         dimensions: Dimensions::new(80, 24),
         journal_path: Some(journal.clone()),
@@ -1496,7 +1516,7 @@ async fn worker_running(temp: &kr_ipc::testing::TempHost, display: u64, command:
         protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
         endpoint: endpoint.as_text(),
         worker_public_key: *identity.public_key(),
-        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+        worker_profile: profile,
         published_at_ms: kr_protocol::scalars::TimestampMs::new(0),
     };
     Worker {
@@ -1820,31 +1840,67 @@ async fn key_records_reach_the_application(temp: &kr_ipc::testing::TempHost) {
     );
 }
 
-/// KR-REQ-07.63: a program the worker starts for the owner is outside the session's job, the
-/// closure lists it as an external resource and does not end it, and it is still running after the
-/// closure. Controls: the job does hold the session's root shell, and the closure's own list of the
-/// processes it terminated does not name the program.
+/// KR-REQ-07.63: the owner's request on a desktop-bound worker's pipe starts a program outside the
+/// session's job, the session's closure through the same pipe ends the session's own root shell
+/// and not the program, and the closure's record lists the program.
 ///
-/// The program is started by the worker's own start, the one `session.external.start` runs. It is
-/// the one process this test makes, and the test ends it by the identity the answer names, which
-/// the kernel checks against the process's start.
+/// The program is a classic desktop program that stays open (`charmap.exe`; the packaged Notepad,
+/// Paint and Calculator can hand off to another process and exit). It is the one process this test
+/// starts besides the root shell, and the test ends it by the identity the answer names, which the
+/// kernel checks against the process's start, on any end of the case. Controls: the job does hold
+/// the root shell and not the program, and the program is running before the closure.
 #[test]
-fn a_program_the_worker_starts_outside_the_job_is_listed_by_the_closure_and_outlives_it() {
+fn a_program_the_owner_starts_outside_the_job_is_listed_by_the_closure_and_outlives_it() {
     on_a_tree(|temp| Box::pin(a_program_started_outside_the_job_outlives_the_closure(temp)));
 }
 
+fn the_target(hosted: &Worker) -> kr_protocol::envelope::ActionTarget {
+    kr_protocol::envelope::ActionTarget {
+        environment_id: hosted.environment_id,
+        session_id: kr_protocol::scalars::Nullable::some(hosted.session_id),
+        session_epoch: kr_protocol::scalars::Nullable::some(kr_protocol::ids::SessionEpoch::V1),
+        application_instance_id: kr_protocol::scalars::Nullable::null(),
+        agent_binding_revision: kr_protocol::scalars::Nullable::null(),
+    }
+}
+
 async fn a_program_started_outside_the_job_outlives_the_closure(temp: &kr_ipc::testing::TempHost) {
-    let hosted = worker(temp, 1).await;
-    let params = kr_protocol::session_external::SessionExternalStartParams {
-        session_id: hosted.session_id,
-        program: system_program("ping.exe").to_string_lossy().into_owned(),
-        arguments: vec!["-n".to_owned(), "120".to_owned(), "127.0.0.1".to_owned()],
-    };
-    let started = kr_worker::external::start(&mut hosted.service.runtime().session(), &params)
-        .expect("the worker starts the program");
-    // The one process this test makes, ended by the identity the answer names, which the kernel
-    // checks against the process's start, on any end of the case.
+    let hosted = worker_of(
+        temp,
+        1,
+        "Start-Sleep -Seconds 300",
+        kr_protocol::identity::WorkerProfile::DesktopBound,
+    )
+    .await;
+    let mut client = kr_ipc::client::LocalClient::connect(
+        &hosted.endpoint,
+        kr_protocol::local::LocalClientKind::Cli,
+        build(),
+    )
+    .await
+    .expect("the owner reaches the worker on its pipe");
+    let answer = client
+        .mutate(
+            kr_protocol::method::Method::SessionExternalStart,
+            kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+            the_target(&hosted),
+            &kr_protocol::session_external::SessionExternalStartParams {
+                session_id: hosted.session_id,
+                program: system_program("charmap.exe").to_string_lossy().into_owned(),
+                arguments: Vec::new(),
+            },
+        )
+        .await
+        .expect("the call reaches the worker")
+        .expect("the owner's request starts the program");
+    let started: kr_protocol::session_external::SessionExternalStartResult =
+        answer.to_typed().expect("the answer names the program");
     let _ends = EndedOnDrop::named(started.process.clone());
+    assert!(
+        started.name.eq_ignore_ascii_case("charmap.exe"),
+        "the answer names the executable: {}",
+        started.name
+    );
 
     let root = hosted
         .service
@@ -1852,25 +1908,47 @@ async fn a_program_started_outside_the_job_outlives_the_closure(temp: &kr_ipc::t
         .session()
         .root_identity()
         .expect("the root shell runs");
-    let root = u32::try_from(root.pid.get()).expect("an identifier");
-    let job = kr_worker::windows::job::holding(root).expect("the session's job");
+    let root_pid = u32::try_from(root.pid.get()).expect("an identifier");
+    let job = kr_worker::windows::job::holding(root_pid).expect("the session's job");
     let held = job.process_ids().expect("the job's process list");
     let program = u32::try_from(started.process.pid.get()).expect("an identifier");
     assert!(
-        held.contains(&root),
+        held.contains(&root_pid),
         "control: the job holds the root shell"
     );
     assert!(
         !held.contains(&program),
         "the job holds {held:?}, which must not include the program {program}"
     );
+    assert_eq!(
+        kr_ipc::identity::process_state(&started.process),
+        kr_ipc::identity::ProcessState::Running,
+        "control: the program runs before the closure"
+    );
 
-    let closure = {
-        let runtime = hosted.service.runtime();
-        let mut session = runtime.session();
-        session.begin_close(kr_protocol::session::ClosureReason::CloseRequested);
-        session.finish_close()
-    };
+    // The closure, through the production path: the request, then the release of the gate that
+    // ends what the session owns.
+    client
+        .mutate(
+            kr_protocol::method::Method::SessionClose,
+            kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+            the_target(&hosted),
+            &kr_protocol::session::SessionCloseParams {
+                session_id: hosted.session_id,
+            },
+        )
+        .await
+        .expect("the call reaches the worker")
+        .expect("the owner closes the session");
+    let closure = tokio::time::timeout(PATIENCE, hosted.service.runtime().wait_closed())
+        .await
+        .expect("the closure finishes");
+    assert_eq!(
+        kr_ipc::identity::process_state(&root),
+        kr_ipc::identity::ProcessState::Ended,
+        "the session's own root shell ended with the closure"
+    );
+
     let listed: Vec<_> = closure
         .surviving
         .iter()
@@ -1882,7 +1960,10 @@ async fn a_program_started_outside_the_job_outlives_the_closure(temp: &kr_ipc::t
         "the closure lists the program: {closure:?}"
     );
     assert!(
-        listed[0].detail.contains("ping.exe")
+        listed[0]
+            .detail
+            .to_ascii_lowercase()
+            .contains("charmap.exe")
             && listed[0]
                 .detail
                 .contains(&format!("process {}", started.process.pid)),
@@ -1900,6 +1981,66 @@ async fn a_program_started_outside_the_job_outlives_the_closure(temp: &kr_ipc::t
         kr_ipc::identity::process_state(&started.process),
         kr_ipc::identity::ProcessState::Running,
         "the program survived the session's closure"
+    );
+}
+
+/// KR-REQ-07.63: a program the platform would not start as that program is refused as
+/// `INVALID_ARGUMENT` before anything is written: a batch file, which `cmd.exe` would run, leaves no
+/// line in the record that says a program was started.
+#[test]
+fn a_program_the_platform_would_not_start_is_invalid_and_leaves_no_line() {
+    on_a_tree(|temp| Box::pin(a_batch_file_is_refused_before_a_line_is_written(temp)));
+}
+
+async fn a_batch_file_is_refused_before_a_line_is_written(temp: &kr_ipc::testing::TempHost) {
+    let hosted = worker_of(
+        temp,
+        1,
+        "Start-Sleep -Seconds 300",
+        kr_protocol::identity::WorkerProfile::DesktopBound,
+    )
+    .await;
+    let mut client = kr_ipc::client::LocalClient::connect(
+        &hosted.endpoint,
+        kr_protocol::local::LocalClientKind::Cli,
+        build(),
+    )
+    .await
+    .expect("the owner reaches the worker on its pipe");
+    let outcome = client
+        .mutate(
+            kr_protocol::method::Method::SessionExternalStart,
+            kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+            the_target(&hosted),
+            &kr_protocol::session_external::SessionExternalStartParams {
+                session_id: hosted.session_id,
+                program: system_program("cmd.exe")
+                    .with_file_name("anything.bat")
+                    .to_string_lossy()
+                    .into_owned(),
+                arguments: Vec::new(),
+            },
+        )
+        .await
+        .expect("the call reaches the worker");
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(kr_protocol::error::ErrorCode::InvalidArgument),
+        "a batch file is refused as an invalid argument"
+    );
+    let record = hosted
+        .service
+        .runtime()
+        .session()
+        .journal()
+        .expect("a journal")
+        .read_owned(hosted.session_id)
+        .expect("reads the record");
+    assert!(
+        record.is_none_or(|record| !record
+            .limits
+            .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())),
+        "no line says a program was started"
     );
 }
 
@@ -1963,6 +2104,9 @@ async fn a_headless_worker_refuses_a_program_outside_its_job(temp: &kr_ipc::test
     );
 }
 
+/// What the probe's panic carries, so that a case that fails for another reason is not taken for it.
+const PROBE_FAILURE: &str = "an assertion that fails before the case's last line";
+
 /// A case that fails before its last line leaves no process of its own running: the guard ends each
 /// process the case made by its identity as the failed case unwinds. The process is shown running
 /// before the failure, so that its absence afterwards is the guard's doing.
@@ -1983,10 +2127,17 @@ fn a_process_a_case_made_is_ended_by_its_guard_when_an_assertion_fails_before_th
             kr_ipc::identity::ProcessState::Running,
             "control: the process runs until the case fails"
         );
-        panic!("an assertion that fails before the case's last line");
+        std::panic::panic_any(PROBE_FAILURE);
     });
-    assert!(outcome.is_err(), "the case failed before its end");
-
+    // The case failed by the probe's own panic, and not by its control: a control that failed would
+    // also have unwound the guard.
+    assert_eq!(
+        outcome
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied()),
+        Some(PROBE_FAILURE),
+        "the case failed before its end by the probe's own panic"
+    );
     // The handle this test holds on the process says when it has gone.
     let deadline = Instant::now() + PATIENCE;
     let mut ended = child.try_wait().expect("the process is asked about");

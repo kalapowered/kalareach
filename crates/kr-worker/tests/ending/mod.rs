@@ -7,8 +7,10 @@
 //!
 //! The guard names the process by its identity, the number the system gave it and the time the
 //! system says it was created, and ends it by that identity: a number that has passed to another
-//! process since is never signalled. A case keeps the guard in a local declared after the handle it
-//! holds on the process, so that the process is ended while the handle still pins its number.
+//! process since is never signalled. A case that also keeps a handle on the process declares the
+//! guard after the handle, so that the process is ended while the handle still pins its number;
+//! a guard that is returned together with the handle comes first in the pair, so that it runs
+//! first when the pair is dropped as one value.
 
 #![allow(
     dead_code,
