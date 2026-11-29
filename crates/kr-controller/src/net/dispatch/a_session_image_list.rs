@@ -337,15 +337,12 @@ fn ids(page: &SessionImagesResult) -> Vec<TransferId> {
         .collect()
 }
 
-/// The refusal a list is answered with.
-async fn refusal(connection: &super::RemoteConnection, session_id: SessionId) -> ProtocolError {
-    list(connection, session_id)
-        .await
-        .expect_err("the list is refused")
-}
+/// How long a case waits for a read to reach a pause, for what it does there to end, and for the
+/// read or the write that follows to finish.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Asks `request` of `connection`, stops it at `pause`, runs `during` once it is there, lets it go
-/// and returns its answer.
+/// and returns its answer. Each wait ends at `WAIT`.
 async fn stopped_at(
     connection: &super::RemoteConnection,
     request: Request,
@@ -360,21 +357,18 @@ async fn stopped_at(
     tokio::pin!(answering);
     tokio::select! {
         _ = &mut answering => panic!("the read was stopped at the pause"),
-        reached = arrived => reached.expect("the read reaches the place it is stopped at"),
+        reached = tokio::time::timeout(WAIT, arrived) => reached
+            .expect("the read reaches the place it is stopped at within the wait")
+            .expect("the pause's end is kept until the read reaches it"),
     }
-    during.await;
+    tokio::time::timeout(WAIT, during)
+        .await
+        .expect("what the case does at the pause ends within the wait");
     release.send(()).expect("the read goes on");
-    answering.await.expect("the read is answered")
-}
-
-fn error_of(frame: &ControlFrame) -> &ProtocolError {
-    match frame {
-        ControlFrame::Response(Response {
-            outcome: Outcome::Error(error),
-            ..
-        }) => error,
-        other => panic!("a refusal was expected: {other:?}"),
-    }
+    tokio::time::timeout(WAIT, answering)
+        .await
+        .expect("the read is answered within the wait")
+        .expect("the read is answered")
 }
 
 /// KR-REQ-13.22: a device that holds `session.view` and `files.read` over a session, with history
@@ -395,7 +389,9 @@ async fn a_device_with_both_rights_is_served_the_images_a_sessions_prompts_carri
         fx.uploader,
         "the files are another principal's"
     );
-    let page = list(&connection, fx.session()).await.expect("served");
+    let Ok(page) = list(&connection, fx.session()).await else {
+        panic!("a device with both rights is served the list");
+    };
     assert_eq!(ids(&page), [newest, middle, oldest]);
     assert!(page.next.0.is_none(), "one page holds them all");
     for (image, offset) in page.images.iter().zip([30, 20, 10]) {
@@ -453,7 +449,10 @@ async fn a_list_holds_only_its_own_sessions_files_and_a_session_outside_the_gran
         [ours]
     );
     assert_eq!(
-        refusal(&narrow, other).await.code,
+        list(&narrow, other)
+            .await
+            .expect_err("a session outside the grant's selector is refused")
+            .code,
         ErrorCode::PermissionDenied
     );
 
@@ -471,7 +470,14 @@ async fn a_list_holds_only_its_own_sessions_files_and_a_session_outside_the_gran
         ..request_for(fx.session(), None)
     };
     let answer = connection.read(&malformed).await;
-    assert_eq!(error_of(&answer).code, ErrorCode::InvalidArgument);
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(refused),
+        ..
+    }) = &answer
+    else {
+        panic!("a request whose session does not parse is refused: {answer:?}");
+    };
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
     fx.world.serving.abort();
 }
 
@@ -489,7 +495,9 @@ async fn a_list_reaches_back_no_further_than_the_grant_it_is_decided_under() {
     fx.at(30);
     let third = fx.sent();
     let none = fx.connection(64, fx.grant(&BOTH, None));
-    let error = refusal(&none, fx.session()).await;
+    let error = list(&none, fx.session())
+        .await
+        .expect_err("a grant with no history bound is refused");
     assert_eq!(error.code, ErrorCode::PermissionDenied);
     assert!(
         error.message.contains("attachments"),
@@ -539,17 +547,26 @@ async fn a_list_needs_both_session_view_and_files_read() {
     );
     let no_view = fx.connection(70, fx.grant(&[ActionRight::FilesRead], Some(0)));
     assert_eq!(
-        refusal(&no_view, fx.session()).await.code,
+        list(&no_view, fx.session())
+            .await
+            .expect_err("a grant without session.view is refused")
+            .code,
         ErrorCode::PermissionDenied
     );
     let no_files = fx.connection(71, fx.grant(&[ActionRight::SessionView], Some(0)));
     assert_eq!(
-        refusal(&no_files, fx.session()).await.code,
+        list(&no_files, fx.session())
+            .await
+            .expect_err("a grant without files.read is refused")
+            .code,
         ErrorCode::PermissionDenied
     );
     let viewer = fx.sharing(72, &[ActionRight::SessionView], None, fx.base);
     assert_eq!(
-        refusal(&viewer, fx.session()).await.code,
+        list(&viewer, fx.session())
+            .await
+            .expect_err("a viewer share without files.read is refused")
+            .code,
         ErrorCode::PermissionDenied
     );
     let reader = fx.sharing(73, &BOTH, None, fx.base);
@@ -562,7 +579,7 @@ async fn a_list_needs_both_session_view_and_files_read() {
 
 /// KR-REQ-13.22 and KR-REQ-10.12: a list is refused by name while privacy mode is on; once it is
 /// off again a file prompted before is absent and one prompted after is listed, and the file's
-/// row, payload and its uploader's `upload.status` are as they were; and a page whose read
+/// uploader's `upload.status` is as it was; and a page whose read
 /// privacy mode moved under, between the store's read and the write, is not sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_list_is_held_to_the_privacy_state_it_was_read_under() {
@@ -585,7 +602,9 @@ async fn a_list_is_held_to_the_privacy_state_it_was_read_under() {
     let recorded = status(before);
 
     fx.move_privacy_to(1, true);
-    let error = refusal(&connection, fx.session()).await;
+    let error = list(&connection, fx.session())
+        .await
+        .expect_err("a list is refused while privacy mode is on");
     assert_eq!(error.code, ErrorCode::ResourceUnavailable);
     assert!(error.message.contains("privacy"), "{}", error.message);
 
@@ -621,8 +640,18 @@ async fn a_list_is_held_to_the_privacy_state_it_was_read_under() {
     assert!(writing.write_answer(writing.output(), answered).await);
     let frames = recording.frames();
     assert_eq!(frames.len(), 1);
-    assert_eq!(error_of(&frames[0]).code, ErrorCode::ResourceUnavailable);
-    let words = &error_of(&frames[0]).message;
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(replaced),
+        ..
+    }) = &frames[0]
+    else {
+        panic!(
+            "a page whose privacy state moved is replaced: {:?}",
+            frames[0]
+        );
+    };
+    assert_eq!(replaced.code, ErrorCode::ResourceUnavailable);
+    let words = &replaced.message;
     assert!(
         words.contains("privacy state that has since changed"),
         "the refusal says what happened to the list: {words}"
@@ -695,8 +724,9 @@ async fn a_list_is_refused_for_a_session_that_closed_before_or_while_it_was_read
         [sent]
     );
     assert_eq!(
-        refusal(&connection, SessionId::new(kr_ipc::new_uuid()))
+        list(&connection, SessionId::new(kr_ipc::new_uuid()))
             .await
+            .expect_err("an unknown session is refused")
             .code,
         ErrorCode::UnknownSession
     );
@@ -714,7 +744,17 @@ async fn a_list_is_refused_for_a_session_that_closed_before_or_while_it_was_read
         },
     )
     .await;
-    assert_eq!(error_of(answered.frame()).code, ErrorCode::SessionClosed);
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(withheld),
+        ..
+    }) = answered.frame()
+    else {
+        panic!(
+            "a closure while the list is read withholds the page: {:?}",
+            answered.frame()
+        );
+    };
+    assert_eq!(withheld.code, ErrorCode::SessionClosed);
 
     // The second page of a list, after the session closed.
     let second = connection
@@ -726,7 +766,14 @@ async fn a_list_is_refused_for_a_session_that_closed_before_or_while_it_was_read
             }),
         ))
         .await;
-    assert_eq!(error_of(&second).code, ErrorCode::SessionClosed);
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(second_refused),
+        ..
+    }) = &second
+    else {
+        panic!("the second page of a closed session is refused: {second:?}");
+    };
+    assert_eq!(second_refused.code, ErrorCode::SessionClosed);
 
     // Closed before the read: the refusal comes first and the later pause is never reached.
     let (mut arrived, release) = controller.pause_after_the_store_read();
@@ -734,7 +781,10 @@ async fn a_list_is_refused_for_a_session_that_closed_before_or_while_it_was_read
         .send(())
         .expect("the pause is let go before it is reached");
     assert_eq!(
-        refusal(&connection, fx.session()).await.code,
+        list(&connection, fx.session())
+            .await
+            .expect_err("a closed session is refused")
+            .code,
         ErrorCode::SessionClosed
     );
     assert!(arrived.try_recv().is_err(), "the store was not read");
@@ -764,7 +814,16 @@ async fn a_page_is_refused_when_the_registration_is_withdrawn_while_the_list_is_
         .authorised()
         .await
         .expect_err("the registration is withdrawn");
-    let told = error_of(answered.frame());
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(told),
+        ..
+    }) = answered.frame()
+    else {
+        panic!(
+            "a page is refused once the registration is withdrawn: {:?}",
+            answered.frame()
+        );
+    };
     assert_eq!(told.code, expected.code);
     assert_eq!(told.message, expected.message);
     fx.world.serving.abort();
@@ -788,9 +847,17 @@ async fn the_list_is_served_to_a_paired_device_and_refused_in_process_and_at_the
     let in_process = controller
         .read_method(&connection.device.principal(), &request, false)
         .await;
-    assert_eq!(error_of(&in_process).code, ErrorCode::InvalidArgument);
-    let at_the_socket = crate::service::Controller::read_not_listed(&request)
-        .expect("the local socket does not list the method");
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(refused),
+        ..
+    }) = &in_process
+    else {
+        panic!("the list is refused in process: {in_process:?}");
+    };
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
+    let Some(at_the_socket) = crate::service::Controller::read_not_listed(&request) else {
+        panic!("the local socket does not list the method");
+    };
     assert!(matches!(
         at_the_socket,
         ControlFrame::Response(Response {
@@ -833,7 +900,7 @@ async fn written_at_the_feed(
     let (arrived, go) = controller.pause_after_the_feed_is_read();
     let writing =
         tokio::spawn(async move { connection.write_answer(connection.output(), answered).await });
-    tokio::task::spawn_blocking(move || arrived.recv_timeout(std::time::Duration::from_secs(30)))
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(WAIT))
         .await
         .expect("the wait ends")
         .expect("the writer reaches the place it is stopped at");
@@ -843,7 +910,10 @@ async fn written_at_the_feed(
         Ends::TheFeedRefuses => controller.raise_the_unverified_withdrawal_refusal().await,
     }
     go.send(()).expect("the writer goes on");
-    let stood = writing.await.expect("the write ends");
+    let stood = tokio::time::timeout(WAIT, writing)
+        .await
+        .expect("the write ends within the wait")
+        .expect("the write ends");
     (stood, recording.frames(), page, bounded)
 }
 
