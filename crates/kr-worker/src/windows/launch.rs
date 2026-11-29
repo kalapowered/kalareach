@@ -1670,7 +1670,6 @@ mod platform {
         let created = {
             // Held for the call that creates the process and not a moment longer: while the ends
             // are inheritable, no other start this worker makes may run.
-            let _inheriting = inheriting();
             let made_inheritable = given.iter().try_for_each(|end| set_inheritable(end, true));
             let outcome = made_inheritable.and_then(|()| {
                 // SAFETY: every pointer is to a local that outlives the call. The command line is
