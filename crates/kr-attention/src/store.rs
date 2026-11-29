@@ -105,7 +105,8 @@ use crate::visit::{Change, Omitted, SessionLog, Visit};
 /// The schema this build writes and reads.
 ///
 /// A store written under any other version is refused rather than read, except the ones from
-/// [`OLDEST_SCHEMA_VERSION`] up, which are brought forward once as they are opened. Two things in
+/// [`OLDEST_SCHEMA_VERSION`] up, which are brought forward once as they are opened, and the one
+/// at [`READS_THROUGH_SCHEMA_VERSION`], which is read as it is found. Two things in
 /// here are derived rather than stored on their own - an item's key, and the order a review page
 /// continues by - so a row written under a different derivation would be read under a name that
 /// does not describe it, which is worse than not reading it at all. Every row also has to carry
@@ -117,6 +118,29 @@ use crate::visit::{Change, Omitted, SessionLog, Visit};
 /// rules for an action whose upstream result is unknown and for action results the host cannot
 /// read; its tables are those of version 12.
 pub const SCHEMA_VERSION: i64 = 13;
+
+/// The schema above [`SCHEMA_VERSION`] that this build reads without writing it.
+///
+/// Version 14 is version 13's tables with one more word among the rules an item's `rule` holds,
+/// `attention.automation_notice`, which this build knows and no code of it raises. A store that
+/// records 14 is opened as it is found: nothing is brought forward, no version is written, and it
+/// is refused, whole and unchanged, unless its tables and indexes are exactly version 13's, because
+/// opening rewrites every row and would lose what a column of a later schema holds. A row of a
+/// rule this build does not know is refused whole at 14 as at 13, so a store whose item names a
+/// later release's rule is not opened by a build that lacks it. A store at 15 is refused.
+///
+/// The build that writes version 14 writes exactly version 13's tables. Any other change to what
+/// version 14 holds takes version 15, which a build before the one that writes it reads ahead.
+pub const READS_THROUGH_SCHEMA_VERSION: i64 = 14;
+
+// The arm of `prepare` that opens version 14 as found compares the store with version 13's tables,
+// so the version this build reads through stays the one above the one it writes. A build that
+// writes 14, or moves either number, does not compile until it removes that arm and this assertion.
+const _: () = assert!(
+    READS_THROUGH_SCHEMA_VERSION == SCHEMA_VERSION + 1 && READS_THROUGH_SCHEMA_VERSION == 14,
+    "the arm of `prepare` that opens version 14 as found is for a build that writes 13 and reads \
+     through 14: a build that changes either number removes this assertion with the arm"
+);
 
 /// The oldest schema this build brings forward rather than refusing: see `migrate_forward`.
 pub const OLDEST_SCHEMA_VERSION: i64 = 9;
@@ -1038,6 +1062,32 @@ fn start_source(stored: &str) -> Result<ProcessStartSource> {
     }
 }
 
+/// Every table and index one database holds, each with the statement that made it and that
+/// statement's white space left out: a column added by `ALTER TABLE` is appended to the text with
+/// white space of its own, and reads the same as one made with the table.
+fn definition_of(connection: &Connection) -> Result<Vec<(String, String)>> {
+    let mut statement = connection.prepare(
+        "SELECT type || ' ' || name, COALESCE(sql, '') FROM sqlite_master
+          WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut definition = Vec::new();
+    for row in rows {
+        let (object, sql) = row?;
+        definition.push((object, sql.split_whitespace().collect()));
+    }
+    Ok(definition)
+}
+
+/// What a database made from nothing holds: the tables and indexes version 13 stands for.
+fn definition_of_version_13() -> Result<Vec<(String, String)>> {
+    let fresh = Connection::open_in_memory()?;
+    fresh.execute_batch(SCHEMA)?;
+    definition_of(&fresh)
+}
+
 fn unreadable(field: &'static str) -> Error {
     Error::StoreUnreadable { field }
 }
@@ -1617,7 +1667,8 @@ impl Store {
     ///
     /// Returns [`Error::StoreAliased`] when the platform says more than one name reaches the file,
     /// [`Error::StoreUnavailable`] when the file cannot be opened or the schema cannot be created,
-    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know.
+    /// and [`Error::StoreUnreadable`] when the file records a schema this build does not know, or
+    /// one it reads through whose tables are not version 13's.
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
         // The resolved path, never the name that reached here: SQLite reads a name beginning
         // `file:` as a URI and `:memory:` as a database of its own, and neither is the file this
@@ -1680,6 +1731,14 @@ impl Store {
             Some(version) if version == SCHEMA_VERSION => {}
             Some(version) if (OLDEST_SCHEMA_VERSION..SCHEMA_VERSION).contains(&version) => {
                 migrate_forward(&mut connection, version)?;
+            }
+            Some(version) if version == READS_THROUGH_SCHEMA_VERSION => {
+                // Read as found, before `SCHEMA` below could make a table the store lacks. What is
+                // compared is the tables themselves, not the number, which only says what the build
+                // that wrote it meant.
+                if definition_of(&connection)? != definition_of_version_13()? {
+                    return Err(unreadable("schema"));
+                }
             }
             Some(_) => return Err(unreadable("schema version")),
             None => {

@@ -2446,7 +2446,7 @@ fn a_store_from_before_the_receipt_rule_was_read_is_brought_forward_once() {
     drop(Attention::open(&path, reading(3_000), &opener()).expect("a store of schema 13 opens"));
     assert_eq!(stored_version(), 13, "and stays there");
 
-    set_version(14);
+    set_version(15);
     assert!(
         matches!(
             Attention::open(&path, reading(4_000), &opener()),
@@ -2454,9 +2454,9 @@ fn a_store_from_before_the_receipt_rule_was_read_is_brought_forward_once() {
                 field: "schema version"
             })
         ),
-        "a store of a schema after this build's is refused rather than read"
+        "a store of a schema after the one this build reads through is refused rather than read"
     );
-    assert_eq!(stored_version(), 14, "and is left as it was");
+    assert_eq!(stored_version(), 15, "and is left as it was");
 }
 
 /// A bringing forward that cannot record the schema it reached is refused whole: what it made
@@ -2529,6 +2529,7 @@ fn a_store_that_holds_an_item_of_the_receipt_rule_is_read_listed_and_kept() {
     an_item_of_a_later_rule_is_read_listed_and_kept(
         "attention.receipt_uncertain",
         "the receipt rule",
+        13,
     );
 }
 
@@ -2539,12 +2540,25 @@ fn a_store_that_holds_an_item_of_the_results_gap_rule_is_read_listed_and_kept() 
     an_item_of_a_later_rule_is_read_listed_and_kept(
         "attention.receipts_gap",
         "the results gap rule",
+        13,
     );
 }
 
-/// Writes the item of a rule a later release raises, named `rule` in the messages, into a store of
-/// schema 13 and opens it twice.
-fn an_item_of_a_later_rule_is_read_listed_and_kept(word: &str, rule: &str) {
+/// A store of schema 14 that holds an item of a workflow's notice rule, which the release that
+/// writes 14 raises, is read by this build: it opens, lists the item with the rule's word, and
+/// every opening writes the whole state again without losing it, leaving the store at 14.
+#[test]
+fn a_store_at_14_that_holds_an_item_of_the_automation_notice_rule_is_read_listed_and_kept() {
+    an_item_of_a_later_rule_is_read_listed_and_kept(
+        "attention.automation_notice",
+        "the automation notice rule",
+        14,
+    );
+}
+
+/// Writes the item of a rule a later release raises, named `rule` in the messages, into a store
+/// that records schema `version` and opens it twice.
+fn an_item_of_a_later_rule_is_read_listed_and_kept(word: &str, rule: &str, version: i64) {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("attention.db");
     let mut attention =
@@ -2558,7 +2572,8 @@ fn an_item_of_a_later_rule_is_read_listed_and_kept(word: &str, rule: &str) {
     raw.execute_batch(&format!(
         "UPDATE attention_items SET
              rule = '{word}',
-             key = '{word}|' || substr(key, length('attention.command_failed|') + 1);"
+             key = '{word}|' || substr(key, length('attention.command_failed|') + 1);
+         UPDATE attention_schema SET version = {version};"
     ))
     .expect("the item of the later rule");
     drop(raw);
@@ -2596,6 +2611,174 @@ fn an_item_of_a_later_rule_is_read_listed_and_kept(word: &str, rule: &str) {
             stored,
             [word],
             "the write of opening {opening} keeps the item and its word"
+        );
+        let recorded: i64 = rusqlite::Connection::open(&path)
+            .expect("the file opens")
+            .query_row("SELECT version FROM attention_schema", [], |row| row.get(0))
+            .expect("a version");
+        assert_eq!(
+            recorded, version,
+            "opening {opening} leaves the store at the schema it was found at"
+        );
+    }
+}
+
+/// Makes a store with one item, closes it, and returns the directory, the path and a function that
+/// runs a batch of SQL against the file, as a release of another schema would leave it.
+fn a_store_with_one_item() -> (tempfile::TempDir, std::path::PathBuf) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("attention.db");
+    let mut attention =
+        Attention::open(&path, reading(0), &opener()).expect("the feature store opens");
+    attention
+        .apply(&failed(1, 1_000), reading(1_000))
+        .expect("the store records the decision");
+    drop(attention);
+    (directory, path)
+}
+
+fn run_sql(path: &std::path::Path, sql: &str) {
+    rusqlite::Connection::open(path)
+        .expect("the file opens")
+        .execute_batch(sql)
+        .expect("the batch runs");
+}
+
+fn recorded_version(path: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .expect("the file opens")
+        .query_row("SELECT version FROM attention_schema", [], |row| row.get(0))
+        .expect("a version")
+}
+
+/// A store that records schema 14, the version after the one this build writes, is opened as it is
+/// found: its item is kept, no version is written, and a store that an earlier release brought
+/// forward from schema 9 by adding columns opens the same way. A store that records 15 is refused
+/// and left as it was.
+#[test]
+fn a_store_recorded_at_14_is_opened_as_found_and_one_at_15_is_refused() {
+    let (_directory, path) = a_store_with_one_item();
+    run_sql(&path, "UPDATE attention_schema SET version = 14;");
+    for opening in 1..=2 {
+        let attention = Attention::open(&path, reading(1_000 * (opening + 1)), &opener())
+            .unwrap_or_else(|error| panic!("opening {opening} of a store at 14: {error:?}"));
+        assert_eq!(
+            only_item(&attention).rule,
+            AttentionRule::CommandFailed,
+            "the item it held is kept"
+        );
+        drop(attention);
+        assert_eq!(recorded_version(&path), 14, "no version is written");
+    }
+
+    // The tables as an earlier release made them from a store of schema 9: the three columns added
+    // by `ALTER TABLE`, not made with the table.
+    run_sql(
+        &path,
+        "ALTER TABLE attention_items DROP COLUMN decided_at_ms;
+         ALTER TABLE attention_items DROP COLUMN decided_generation;
+         ALTER TABLE attention_items DROP COLUMN decided_private;
+         UPDATE attention_schema SET version = 9;",
+    );
+    drop(Attention::open(&path, reading(5_000), &opener()).expect("schema 9 is brought forward"));
+    assert_eq!(recorded_version(&path), 13);
+    run_sql(&path, "UPDATE attention_schema SET version = 14;");
+    drop(
+        Attention::open(&path, reading(6_000), &opener())
+            .expect("a store brought forward from 9 opens at 14 as found"),
+    );
+    assert_eq!(recorded_version(&path), 14);
+
+    run_sql(&path, "UPDATE attention_schema SET version = 15;");
+    assert!(
+        matches!(
+            Attention::open(&path, reading(7_000), &opener()),
+            Err(kr_attention::Error::StoreUnreadable {
+                field: "schema version"
+            })
+        ),
+        "a store after the one this build reads through is refused"
+    );
+    assert_eq!(recorded_version(&path), 15, "and is left as it was");
+}
+
+/// A store at 14 with a row that names a rule this build does not know is refused whole, on the
+/// rule, and left as it was found: nothing of it is read as a default rule or as no row.
+#[test]
+fn a_store_at_14_with_a_row_of_an_unknown_rule_is_refused_whole_and_left_as_found() {
+    let (_directory, path) = a_store_with_one_item();
+    run_sql(
+        &path,
+        "UPDATE attention_schema SET version = 14;
+         UPDATE attention_items SET rule = 'attention.not_a_rule';",
+    );
+    assert!(matches!(
+        Attention::open(&path, reading(2_000), &opener()),
+        Err(kr_attention::Error::StoreUnreadable { field: "rule" })
+    ));
+    assert_eq!(recorded_version(&path), 14, "the version is as found");
+    let held: String = rusqlite::Connection::open(&path)
+        .expect("the file opens")
+        .query_row("SELECT rule FROM attention_items", [], |row| row.get(0))
+        .expect("the row");
+    assert_eq!(held, "attention.not_a_rule", "and so is the row");
+}
+
+/// A store at 14 is opened only when its schema is exactly the one this build writes: one more
+/// column, one more table, a missing table and a missing column are each refused, on the schema,
+/// and the store is left as it was found, because opening rewrites every row and would lose what
+/// the extra column holds.
+#[test]
+fn a_store_at_14_whose_schema_is_not_the_one_this_build_writes_is_refused_and_left_as_found() {
+    let cases = [
+        (
+            "one more column",
+            "ALTER TABLE attention_items ADD COLUMN later INTEGER;",
+        ),
+        (
+            "one more table",
+            "CREATE TABLE attention_later (id INTEGER PRIMARY KEY);",
+        ),
+        ("a missing table", "DROP TABLE attention_actions;"),
+        (
+            "a missing column",
+            "ALTER TABLE attention_items DROP COLUMN decided_private;",
+        ),
+    ];
+    for (name, change) in cases {
+        let (_directory, path) = a_store_with_one_item();
+        run_sql(
+            &path,
+            &format!("{change} UPDATE attention_schema SET version = 14;"),
+        );
+        let objects = |path: &std::path::Path| -> Vec<(String, String)> {
+            let raw = rusqlite::Connection::open(path).expect("the file opens");
+            let mut statement = raw
+                .prepare("SELECT name, COALESCE(sql, '') FROM sqlite_master ORDER BY name")
+                .expect("a statement");
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .expect("the rows")
+                .collect::<Result<_, _>>()
+                .expect("the objects")
+        };
+        let before = objects(&path);
+        assert!(
+            matches!(
+                Attention::open(&path, reading(2_000), &opener()),
+                Err(kr_attention::Error::StoreUnreadable { field: "schema" })
+            ),
+            "{name}: a store at 14 with another schema is refused"
+        );
+        assert_eq!(
+            recorded_version(&path),
+            14,
+            "{name}: the version is as found"
+        );
+        assert_eq!(
+            objects(&path),
+            before,
+            "{name}: the schema is as found, with nothing made again"
         );
     }
 }
