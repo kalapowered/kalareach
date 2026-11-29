@@ -100,6 +100,48 @@ pub fn admit_request(params: &SessionExternalStartParams, profile: WorkerProfile
     Ok(())
 }
 
+/// Refuses a program that is not one the operating system starts itself.
+///
+/// Only `.exe` and `.com` are programs. A batch file is run by `cmd.exe`, a script by its
+/// interpreter, and a program a runtime runs by that runtime: the process that starts is the
+/// interpreter or the runtime, and its identity is not the program's.
+///
+/// # Errors
+///
+/// Returns the reason by name.
+pub fn refuse_program(program: &std::path::Path) -> std::result::Result<(), String> {
+    let extension = program
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("exe" | "com") => Ok(()),
+        Some("cmd" | "bat") => Err(format!(
+            "{} is a batch file, which cmd.exe runs, and the process that would start is cmd.exe, \
+             not the program",
+            program.display()
+        )),
+        Some("ps1") => Err(format!(
+            "{} is a PowerShell script, which an interpreter runs, and the process that would \
+             start is the interpreter, not the program",
+            program.display()
+        )),
+        Some("js" | "mjs" | "cjs" | "vbs" | "wsf" | "py") => Err(format!(
+            "{} is a script, which a runtime runs, and the process that would start is the \
+             runtime, not the program",
+            program.display()
+        )),
+        Some(other) => Err(format!(
+            "{} is a .{other} file, and only a .exe or a .com program is started here",
+            program.display()
+        )),
+        None => Err(format!(
+            "{} has no extension, and only a .exe or a .com program is started here",
+            program.display()
+        )),
+    }
+}
+
 /// The base name of the program's executable, which is all the record keeps of it, within the
 /// bound the protocol states for the name the start answers.
 #[must_use]
@@ -141,7 +183,7 @@ pub fn start(
     let program = std::path::Path::new(&params.program);
     // What the platform would refuse about the program is refused before anything is written: a
     // program that is not started leaves no line in the record.
-    crate::windows::launch::refuse_program(program).map_err(WorkerError::InvalidArgument)?;
+    refuse_program(program).map_err(WorkerError::InvalidArgument)?;
     crate::windows::launch::command_line(program, &params.arguments)
         .map_err(WorkerError::InvalidArgument)?;
     let directory = program
@@ -208,4 +250,35 @@ pub fn start(
                  a job holds the session"
             .to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::refuse_program;
+
+    #[test]
+    fn only_an_exe_or_a_com_is_a_program() {
+        for accepted in [
+            "C:\\bin\\agent.exe",
+            "C:\\bin\\AGENT.EXE",
+            "C:\\bin\\old.com",
+        ] {
+            assert_eq!(refuse_program(Path::new(accepted)), Ok(()), "{accepted}");
+        }
+        for (refused, named) in [
+            ("C:\\npm\\codex.cmd", "batch file"),
+            ("C:\\npm\\codex.BAT", "batch file"),
+            ("C:\\npm\\codex.ps1", "PowerShell script"),
+            ("C:\\npm\\codex.js", "runtime"),
+            ("C:\\npm\\codex.mjs", "runtime"),
+            ("C:\\bin\\agent.dll", ".dll file"),
+            ("C:\\bin\\agent", "no extension"),
+        ] {
+            let why = refuse_program(Path::new(refused)).expect_err(refused);
+            assert!(why.contains(named), "{refused}: {why}");
+            assert!(why.contains(refused), "{why}");
+        }
+    }
 }
