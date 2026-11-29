@@ -2474,9 +2474,9 @@ fn the_updates_section_is_refused_by_name_when_its_source_is_not_a_channel_addre
 }
 
 /// KR-REQ-26.09: a change of the updates section names the section whole. Choosing automatic writes
-/// the policy and its source, and the document is stamped at level 8; choosing manual takes the
+/// the policy and its source, and the document is stamped at level 10; choosing manual takes the
 /// section out, so the document is stamped at the level its other sections need and a release at
-/// level 7 can edit it again. The change is refused by name when it chooses automatic with no
+/// level 9 can edit it again. The change is refused by name when it chooses automatic with no
 /// source.
 #[test]
 fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall() {
@@ -2501,7 +2501,7 @@ fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall
     assert_eq!(automatic.document.updates.source(), Some(SOURCE));
     assert_eq!(
         json(&automatic.contents)["level"],
-        8,
+        10,
         "{}",
         automatic.contents
     );
@@ -2526,11 +2526,11 @@ fn an_update_change_writes_the_whole_section_and_clearing_it_lets_the_level_fall
         manual.contents
     );
     assert_eq!(json(&manual.contents)["level"], 7, "{}", manual.contents);
-    let at_level_7 = load_in(Some(manual.contents.as_bytes()), &BEFORE_UPDATES);
-    assert!(at_level_7.newer.is_none(), "{:?}", at_level_7.newer);
+    let at_level_9 = load_in(Some(manual.contents.as_bytes()), &BEFORE_UPDATES);
+    assert!(at_level_9.newer.is_none(), "{:?}", at_level_9.newer);
     assert!(
-        edit_in(&at_level_7, &Change::SessionLimit(Some(2)), &BEFORE_UPDATES).is_ok(),
-        "a release at level 7 edits the document again"
+        edit_in(&at_level_9, &Change::SessionLimit(Some(2)), &BEFORE_UPDATES).is_ok(),
+        "a release at level 9 edits the document again"
     );
 
     let no_source = Change::Updates(UpdatesSelection {

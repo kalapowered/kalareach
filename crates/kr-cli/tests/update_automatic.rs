@@ -432,7 +432,7 @@ fn automatic_is_chosen_only_by_the_typed_word() {
     let written = document(&host).expect("the document was written");
     assert_eq!(written["updates"]["policy"], "automatic", "{written}");
     assert_eq!(written["updates"]["source"], SOURCE, "{written}");
-    assert_eq!(written["level"], 8, "{written}");
+    assert_eq!(written["level"], 10, "{written}");
 
     // No flag stands for the word: a command that names none is still asked.
     let mut again = Window::run(&host, &arguments, &[]);
@@ -463,7 +463,7 @@ fn manual_takes_the_section_out_with_no_terminal_and_no_word() {
     window.wait_for("Type automatic to turn automatic updates on: ");
     window.type_line("automatic");
     assert_eq!(window.ended().0, 0);
-    assert_eq!(document(&host).expect("written")["level"], 8);
+    assert_eq!(document(&host).expect("written")["level"], 10);
 
     let output = kr(&host, &["host", "update", "--policy", "manual"]);
     assert!(output.status.success(), "{}", said(&output));
@@ -471,7 +471,7 @@ fn manual_takes_the_section_out_with_no_terminal_and_no_word() {
     let written = document(&host).expect("the document is still there");
     assert!(written.get("updates").is_none(), "{written}");
     assert!(
-        written["level"].as_u64().is_some_and(|level| level < 8),
+        written["level"].as_u64().is_some_and(|level| level < 10),
         "the level fell with the section: {written}"
     );
     let revision = written["revision"].clone();
@@ -1678,7 +1678,7 @@ fn automatic_log(host: &Host) -> String {
     std::fs::read_to_string(host.store.root().join(AUTOMATIC_LOG)).unwrap_or_default()
 }
 
-/// Writes a document at level 8 whose `updates` section holds `policy` and, when given, `source`,
+/// Writes a document at level 10 whose `updates` section holds `policy` and, when given, `source`,
 /// as a hand-edit or an earlier release may leave it.
 fn write_policy(host: &Host, policy: &str, source: Option<&str>) {
     let path = host.tree.environment().state_dir().join("config.json");
@@ -1687,7 +1687,7 @@ fn write_policy(host: &Host, policy: &str, source: Option<&str>) {
     if let Some(source) = source {
         updates["source"] = Value::from(source);
     }
-    let document = serde_json::json!({ "level": 8, "updates": updates });
+    let document = serde_json::json!({ "level": 10, "updates": updates });
     std::fs::write(&path, serde_json::to_vec(&document).expect("a document")).expect("written");
     #[cfg(unix)]
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))

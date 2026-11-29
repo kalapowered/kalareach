@@ -887,7 +887,7 @@ fn a_package_managers_newer_kr_does_not_switch_the_host_before_the_policy_is_rea
     let path = home.host.tree.environment().state_dir().join("config.json");
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
     let document = serde_json::json!({
-        "level": 8,
+        "level": 10,
         "updates": { "policy": "automatic", "source": "https://updates.example/channel" },
     });
     std::fs::write(&path, serde_json::to_vec(&document).expect("a document")).expect("written");

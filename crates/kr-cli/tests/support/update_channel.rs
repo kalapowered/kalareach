@@ -538,7 +538,7 @@ fn write_the_channel(host: &Host, source: &str, proxy: Option<&str>) {
     let path = host.tree.environment().state_dir().join("config.json");
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
     let mut document = serde_json::json!({
-        "level": 8,
+        "level": 10,
         "updates": { "policy": "automatic", "source": source },
     });
     if let Some(proxy) = proxy {
