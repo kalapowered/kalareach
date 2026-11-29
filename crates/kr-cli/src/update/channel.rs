@@ -534,10 +534,17 @@ pub async fn read(
              <file> takes a release that carries the next root",
         ));
     }
+    // One entry for each name, the one the library serves: a name that a delegated role lists
+    // again is the top role's entry, and the choice reads the entry that the archive is held to.
+    let served: Vec<_> = repository
+        .all_targets()
+        .filter_map(|(name, _)| {
+            let signed = repository.targets().signed.find_target(name, false).ok()?;
+            Some((name.raw(), &signed.custom))
+        })
+        .collect();
     let pick = newest(
-        repository
-            .all_targets()
-            .map(|(name, target)| (name.raw(), &target.custom)),
+        served.into_iter(),
         (&current.release, current.sequence.get()),
     );
     publish_files(&copy, &stored).map_err(Failure::Refused)?;

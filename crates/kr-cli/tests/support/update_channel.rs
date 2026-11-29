@@ -4,7 +4,6 @@
 
 // built with the update library's own editor, signed with the keys of this suite's channel root.
 
-
 use std::io::Read as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -305,32 +304,89 @@ impl<'a> Signed<'a> {
 /// Publishes `releases` as a channel in `files`: their archives under `targets/`, and metadata at
 /// `version` that expires at `expires`, signed for the root every release of this suite carries.
 fn publish_channel(files: &Path, releases: &[&Assembled], version: u64, expires: &str) {
-    let entries: Vec<_> = releases.iter().map(|release| Signed::honest(release)).collect();
+    let entries: Vec<_> = releases
+        .iter()
+        .map(|release| Signed::honest(release))
+        .collect();
     publish_entries(files, &entries, version, expires);
 }
 
 /// As [`publish_channel`], with each entry as it is given.
 fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &str) {
+    publish_entries_and_role(files, signed, &[], version, expires);
+}
+
+/// An entry of a channel as the editor signs it, with the file it names written under `targets/`.
+struct Staged {
+    file: String,
+    path: PathBuf,
+    sequence: u64,
+    release: String,
+    platform: String,
+    claims_more: u64,
+    padding: usize,
+}
+
+impl Staged {
+    /// The entry the editor signs for `entry`, whose archive is written to `targets`.
+    fn of(entry: &Signed<'_>, targets: &Path) -> Self {
+        let path = targets.join(&entry.file);
+        entry.archive.archive(&path);
+        Self {
+            file: entry.file.clone(),
+            path,
+            sequence: entry.sequence,
+            release: entry.release.clone(),
+            platform: entry.platform.clone(),
+            claims_more: entry.claims_more,
+            padding: entry.padding,
+        }
+    }
+
+    /// The signed words of the entry: the file's own length and digest, and what its `custom` says.
+    async fn target(&self) -> tough::schema::Target {
+        let mut target = tough::schema::Target::from_path(&self.path)
+            .await
+            .expect("a target");
+        target.length += self.claims_more;
+        target.custom = HashMap::from([
+            ("release".to_owned(), Value::from(self.release.as_str())),
+            ("sequence".to_owned(), Value::from(self.sequence)),
+            ("target".to_owned(), Value::from(self.platform.as_str())),
+        ]);
+        if self.padding > 0 {
+            target
+                .custom
+                .insert("padding".to_owned(), Value::from("x".repeat(self.padding)));
+        }
+        target
+    }
+}
+
+/// As [`publish_entries`], and a role that the top role delegates to lists `delegated` as well, each
+/// under the file name the top role may list too: the library finds the top role's entry for such
+/// a name, and a walk over every entry of every role finds both.
+fn publish_entries_and_role(
+    files: &Path,
+    signed: &[Signed<'_>],
+    delegated: &[Signed<'_>],
+    version: u64,
+    expires: &str,
+) {
     let targets = files.join("targets");
     let metadata = files.join("metadata");
     std::fs::create_dir_all(&targets).expect("a folder");
     std::fs::create_dir_all(&metadata).expect("a folder");
     let root = files.join("root.json");
     std::fs::write(&root, the_root()).expect("a root");
-    let mut entries = Vec::new();
-    for entry in signed {
-        let path = targets.join(&entry.file);
-        entry.archive.archive(&path);
-        entries.push((
-            entry.file.clone(),
-            path,
-            entry.sequence,
-            entry.release.clone(),
-            entry.platform.clone(),
-            entry.claims_more,
-            entry.padding,
-        ));
-    }
+    let entries: Vec<Staged> = signed
+        .iter()
+        .map(|entry| Staged::of(entry, &targets))
+        .collect();
+    let listed_again: Vec<Staged> = delegated
+        .iter()
+        .map(|entry| Staged::of(entry, &targets))
+        .collect();
     let expires: jiff::Timestamp = expires.parse().expect("a time");
     std::thread::scope(|scope| {
         scope
@@ -352,23 +408,6 @@ fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &
                             .snapshot_expires(expires)
                             .timestamp_version(version)
                             .timestamp_expires(expires);
-                        for (name, path, sequence, release, platform, claims_more, padding) in &entries {
-                            let mut target = tough::schema::Target::from_path(path)
-                                .await
-                                .expect("a target");
-                            target.length += *claims_more;
-                            target.custom = HashMap::from([
-                                ("release".to_owned(), Value::from(release.as_str())),
-                                ("sequence".to_owned(), Value::from(*sequence)),
-                                ("target".to_owned(), Value::from(platform.as_str())),
-                            ]);
-                            if *padding > 0 {
-                                target
-                                    .custom
-                                    .insert("padding".to_owned(), Value::from("x".repeat(*padding)));
-                            }
-                            editor.add_target(name.as_str(), target).expect("added");
-                        }
                         let sources: Vec<Box<dyn tough::key_source::KeySource>> = keys()
                             .metadata_documents
                             .iter()
@@ -377,6 +416,56 @@ fn publish_entries(files: &Path, signed: &[Signed<'_>], version: u64, expires: &
                                     as Box<dyn tough::key_source::KeySource>
                             })
                             .collect();
+                        for entry in &entries {
+                            editor
+                                .add_target(entry.file.as_str(), entry.target().await)
+                                .expect("added");
+                        }
+                        if !listed_again.is_empty() {
+                            let names = listed_again
+                                .iter()
+                                .map(|entry| {
+                                    tough::schema::PathPattern::new(entry.file.as_str())
+                                        .expect("a pattern")
+                                })
+                                .collect();
+                            editor
+                                .delegate_role(
+                                    "listed",
+                                    &sources,
+                                    tough::schema::PathSet::Paths(names),
+                                    false,
+                                    NonZeroU64::new(1).expect("a threshold"),
+                                    expires,
+                                    version,
+                                )
+                                .await
+                                .expect("a delegated role")
+                                .sign_targets_editor(&sources)
+                                .await
+                                .expect("the top role signed")
+                                .change_delegated_targets("listed")
+                                .expect("the delegated role")
+                                .targets_version(version)
+                                .expect("a version")
+                                .targets_expires(expires)
+                                .expect("an expiry");
+                            for entry in &listed_again {
+                                editor
+                                    .add_target(entry.file.as_str(), entry.target().await)
+                                    .expect("added");
+                            }
+                            editor
+                                .sign_targets_editor(&sources)
+                                .await
+                                .expect("the delegated role signed")
+                                .change_delegated_targets("targets")
+                                .expect("the top role")
+                                .targets_version(version)
+                                .expect("a version")
+                                .targets_expires(expires)
+                                .expect("an expiry");
+                        }
                         editor
                             .sign(&sources)
                             .await

@@ -1477,6 +1477,60 @@ fn an_archive_that_is_not_the_release_its_entry_lists_is_refused() {
     }
 }
 
+/// KR-REQ-26.09: the release taken is chosen among the entries the update library serves, one for
+/// each name: the top role's entry for a name a delegated role lists again is the entry that
+/// counts, in the choice as in the check of the archive. A delegated role that lists the older
+/// release at a higher sequence does not turn the choice to it, and the newest release is taken,
+/// for the update a person runs and for an automatic one.
+#[test]
+fn an_entry_a_delegated_role_lists_again_does_not_change_the_release_that_is_taken() {
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let three = Assembled::at_this_level("0.3.0+cccccccccccc", 3);
+    for more in [&[][..], &["--automatic"][..]] {
+        let host = installed();
+        let files = host.scratch("channel");
+        publish_entries_and_role(
+            &files,
+            &[Signed::honest(&two), Signed::honest(&three)],
+            &[Signed {
+                sequence: 100,
+                ..Signed::honest(&two)
+            }],
+            1,
+            FAR,
+        );
+        let server = ChannelServer::start(&files);
+        choose_channel(&host, &server.address());
+
+        let (output, said) = from_channel(&host, more);
+        assert!(
+            output.status.success(),
+            "{more:?}: {said} {}",
+            words(&output)
+        );
+        assert_eq!(
+            said["target"],
+            three.name().as_str(),
+            "{more:?}: the newest release is taken: {said}"
+        );
+        assert_eq!(
+            host.store.current().expect("reads"),
+            Some(three.name().clone())
+        );
+        let asked = server.releases_asked_for();
+        assert_eq!(asked.len(), 1, "{more:?}: one release was read: {asked:?}");
+        assert!(
+            percent_decoded(&asked[0]).ends_with(&Signed::honest(&three).file),
+            "{more:?}: and it was the newest: {asked:?}"
+        );
+        assert!(
+            !host.store.release_directory(two.name()).exists(),
+            "{more:?}: the older release was not admitted into the store"
+        );
+        assert_staging_is_empty(&host);
+    }
+}
+
 /* -------------------------------------------------------------------------------------------- */
 /* The automatic gate, the exit each end has, and the log                                         */
 /* -------------------------------------------------------------------------------------------- */
