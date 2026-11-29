@@ -63,6 +63,7 @@ pub mod local_endpoints;
 pub mod machine;
 pub mod mailbox_reader;
 pub mod managed_transport;
+pub mod peer_check;
 pub mod privacy;
 pub mod processes;
 pub mod project;
