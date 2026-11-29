@@ -147,8 +147,9 @@ pub(super) fn person_refusal(
             "that backup generation is not one this host admitted".to_owned(),
         ));
     };
-    // Remove with `VERSION_WITHOUT_CIPHERTEXT_RELEASE`, on the same condition: once no store at
-    // version 8 can be opened, every store records a version whose rule admits these deletions.
+    // Remove when this build writes version 9, with the arm below for a store at version 8 and the
+    // words for it at the end: every store this build opens then records a version whose rule
+    // admits these deletions, so this read is always true.
     let version: i64 = reader
         .read_one(sql!("SELECT version FROM schema_version"), [], |row| {
             row.get(0)
