@@ -2,7 +2,7 @@
 //!
 //! The core does no input or output. A caller reads the agent's lines, hands each to
 //! [`Core::receive`] or [`Core::oversized`], writes the frames [`Core::take_frames`] returns, and
-//! reads what happened from [`Core::take_events`]. The deadlines read the clock the caller passes
+//! reads what happened from [`Core::next_event`]. The deadlines read the clock the caller passes
 //! in, so a test moves time by moving its clock.
 //!
 //! The core is closed. It advertises no file access and no terminal, offers no authentication, and
