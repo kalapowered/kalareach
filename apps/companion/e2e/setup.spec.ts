@@ -2193,7 +2193,9 @@ test.describe('the first-start assistant', () => {
     }))
     expect(left.holders, 'elements that still hold the room').toBe(0)
     expect(left.padding, 'the scroll padding after the view is left').toBe('auto')
-    expect(left.margin, 'the scroll margin after the view is left').toBe('0px')
+    // The page keeps the 6 px for the focus ring at the foot of every view (`components.css`), and
+    // nothing of the setup bar's room: the bar's height and the gap would read far more.
+    expect(left.margin, 'the scroll margin after the view is left').toBe('6px')
   })
 
   test('measures the room under the setup bar again after a small change of the text size that leaves the bar content box as it was', async ({
