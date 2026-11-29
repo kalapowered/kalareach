@@ -619,9 +619,10 @@ impl RemoteConnection {
         })
     }
 
-    /// Turns the version an apply or a revert names back into the host's own: the request that is
-    /// claimed, performed and recorded names the host's number, so a repeat of it finds the record
-    /// whatever the numbers the device is shown now.
+    /// Turns the version an apply or a revert names back into the host's own: the request the
+    /// change-set service claims, performs and records names the host's number, so a repeat of it
+    /// finds the record whatever the numbers the device is shown now. The route of the action holds
+    /// the request as the device sent it.
     async fn turned_working_tree_params(
         &self,
         method: Method,
@@ -774,7 +775,8 @@ impl RemoteConnection {
     }
 
     /// Returns the materialisation `mutation` asks for with the version it names turned back into
-    /// the host's own, which is the request that is claimed, performed and recorded.
+    /// the host's own, which is the request the change-set service claims, performs and records.
+    /// The route of the action holds the request as the device sent it.
     async fn turned_materialisation(
         &self,
         mutation: &MutationRequest,
