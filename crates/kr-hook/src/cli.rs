@@ -105,8 +105,13 @@ pub fn is_application_word(word: &str) -> bool {
 }
 
 /// Words that have the form of an application word and are none: `launch` is this forwarder's
-/// launcher command, and `relay` is kept for no application, so an invocation that names it ends in
-/// the usage error and no hook runs for it.
+/// launcher command, and `relay` is a reserved word that this command line refuses, so an
+/// invocation that names it ends in the usage error and no hook runs for it.
+///
+/// `relay` stays reserved because the forwarder of the retained 0.78 release still has a `relay`
+/// command, and `hand_over` can run another level's forwarder with the same arguments, so the word
+/// would name a command there and no application. It goes when no supported level's forwarder has
+/// that command.
 const RESERVED_WORDS: [&str; 2] = ["launch", "relay"];
 
 /// The application word of an invocation clap did not name, when it is exactly `<application> hook`

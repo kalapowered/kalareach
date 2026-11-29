@@ -58,7 +58,12 @@ use crate::broker::framing::Framing;
 pub const BRIDGE_FRAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The words the forwarder never serves as an application word: its launcher's command, and
-/// `relay`, which its command line refuses.
+/// `relay`, a reserved word that its command line refuses.
+///
+/// `relay` stays reserved because the forwarder of the retained 0.78 release still has a `relay`
+/// command, and `kr-hook`'s `hand_over` can run another level's forwarder with the same
+/// arguments, so the word would name a command there and no application. It goes when no
+/// supported level's forwarder has that command.
 const RESERVED_WORDS: [&str; 2] = ["launch", "relay"];
 
 /// Returns whether `word` is a word of lower-case letters, digits and hyphens that does not begin
@@ -74,8 +79,9 @@ pub fn plain_word(word: &str) -> bool {
 
 /// The registrations the installed forwarder, `kr-hook`, answers to: a hook for any application
 /// whose name is a word (lower-case letters, digits and hyphens, not beginning with a hyphen) that
-/// is not one of the forwarder's own subcommands, and Claude Code's Channels server. A registration
-/// for any other pair starts a forwarder that refuses its command line, so the host places none.
+/// is not a reserved word (`launch`, the forwarder's launcher command, and `relay`, which its
+/// command line refuses), and Claude Code's Channels server. A registration for any other pair
+/// starts a forwarder that refuses its command line, so the host places none.
 #[must_use]
 pub fn forwarder_serves(application: &str, surface: BridgeSurface) -> bool {
     match (application, surface) {
@@ -1256,7 +1262,8 @@ mod tests {
 
     /// KR-REQ-11.44: the forwarder serves a hook for any application word it is started with, and
     /// the Channels server for Claude Code: not a surface it serves to no other application, not
-    /// one of its own subcommands, not a label, and not a word that starts with a hyphen.
+    /// a reserved word (`launch`, or `relay`, which its command line refuses), not a label, and not
+    /// a word that starts with a hyphen.
     #[test]
     fn kr_req_11_44_the_forwarder_serves_each_application_word_it_is_started_with() {
         for (word, surface) in [

@@ -1418,8 +1418,9 @@ jobs:
       # daemon's binary as that task's starter, so the daemon and the worker are built before the
       # suites that use them run.
       #
-      # The forwarder is built with them: the worker's transport suite launches the forwarder as a
-      # launched agent's relay and as its bridge, and finds it beside the test executable.
+      # The forwarder is built with them: the suites of `kr-cli` that assemble a release take the
+      # programs built beside their test executables, the forwarder among them, and fail when one
+      # is missing.
       #
       # The release tool is built with them as well: `kr-cli`'s `stack_windows` case reads the
       # header of `kr`, the control daemon, the worker, the plugin host and that tool.

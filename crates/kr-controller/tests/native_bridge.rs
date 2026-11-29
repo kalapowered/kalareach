@@ -5626,9 +5626,10 @@ fn kr_req_11_42_every_command_a_registration_runs_is_the_forwarder_in_a_form_the
 // ---------------------------------------------------------------------------------------------
 
 /// KR-REQ-11.44: a registration that starts an invocation the installed forwarder does not accept
-/// is refused before anything is written, naming the invocation: one of its own subcommands named
-/// as an application, and a channel for an application other than Claude Code. The line the
-/// package ships is the control.
+/// is refused before anything is written, naming the invocation: a reserved word named as an
+/// application (`launch`, the forwarder's launcher command, and `relay`, which its command line
+/// refuses), and a channel for an application other than Claude Code. The line the package ships
+/// is the control.
 #[cfg(unix)]
 #[test]
 fn kr_req_11_44_a_registration_the_forwarder_does_not_accept_is_refused_before_anything_is_written()
