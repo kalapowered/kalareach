@@ -269,9 +269,10 @@ A session that has closed is refused as `SESSION_CLOSED`, and one the host does 
 `UNKNOWN_SESSION`. A session that closes before the second look gets no page. The second look is the host's last
 check of the session, so a session that closes after it, while the answer is written, still gets
 the page that was read. Between the read and the write of the answer, a change of privacy mode
-makes the host send `RESOURCE_UNAVAILABLE` in place of the page, and a grant that is revoked in
-that time makes it send the refusal for that instead. If the device's registration is withdrawn,
-the host closes the connection and sends nothing.
+makes the host send `RESOURCE_UNAVAILABLE` in place of the page, and a refusal that the authority
+feed raises in that time makes it send that refusal instead. If a grant the device acts under is
+revoked in that time, or the device's registration is withdrawn, the host closes the connection and
+sends nothing.
 
 ## Storage layout
 
