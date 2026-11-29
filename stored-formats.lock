@@ -854,10 +854,10 @@
         "recording": {
           "kind": "sqlite_user_version"
         },
-        "version": 8,
+        "version": 9,
         "migrates_from": 6
       },
-      "digest": "5297efa657df1edc6932477fc767217b87ec2261540a7960adf54d60d68e3057",
+      "digest": "c741e34ed92cb5ab3195731ec76178b23aeb82323c3195ca02282e5ff3dfcfab",
       "kept": [
         "WorkflowDefinition",
         "ErrorCode",
@@ -872,6 +872,10 @@
         "RequestReviewParams",
         "AttentionNoticeParams",
         "SessionCreateParams",
+        "WorkflowRunStatus",
+        "ChangesetMaterializeParams",
+        "ChangesetCaptureParams",
+        "StoredApplyParams",
         "StoredEvent, JournalEventKind, EventChain (crates/kr-automation/src/store.rs)"
       ]
     }
