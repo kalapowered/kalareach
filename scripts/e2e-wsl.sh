@@ -400,6 +400,22 @@ closed_row_in() {
   return 1
 }
 
+# The first value one named string key carries in a compacted document, or nothing. These are this
+# product's own documents and the key is named in full, so the match is exact; and finding nothing
+# is not a failure here, because the check that follows says what was missing.
+json_string() {
+  awk -v key="\"$1\":\"" '
+    {
+      start = index($0, key)
+      if (start == 0) { exit }
+      rest = substr($0, start + length(key))
+      end = index(rest, "\"")
+      if (end == 0) { exit }
+      print substr(rest, 1, end - 1)
+      exit
+    }'
+}
+
 # The closure record in a compacted document, whole: the object that follows `"closure":`, closed
 # where its braces close, with a brace inside a string left alone. Two documents that were given
 # the same record carry the same text here.
@@ -425,6 +441,12 @@ closure_text() {
       }
       exit 1
     }'
+}
+
+# Succeeds when a closure record, as `closure_text` gives it, is the record of the named session: the
+# `session_id` it carries is that session's, and a session is named.
+closure_is_of() {
+  [ -n "$2" ] && [ "$(printf '%s' "$1" | json_string session_id)" = "$2" ]
 }
 
 # The self-test runs the program above on this host, against trees of its own, and checks what it
@@ -981,6 +1003,22 @@ self_test_closure_text() {
   fi
 }
 
+# A closure is read as a session's own only where it names that session: the closure of the session
+# that closed before this one, or of one the listing says nothing about, is not this one's, and a
+# closure read out of a row names the session whose row it came out of.
+self_test_closure_owner() {
+  local row
+  closure_is_of "$self_test_gone_closure" gone-2 || return 1
+  if closure_is_of "$self_test_gone_closure" live-1; then return 1; fi
+  if closure_is_of "$self_test_gone_closure" gone; then return 1; fi
+  if closure_is_of "$self_test_gone_closure" ''; then return 1; fi
+  if closure_is_of "$self_test_odd_closure" gone-2; then return 1; fi
+  if closure_is_of 'not a closure' gone-2; then return 1; fi
+  if closure_is_of '' ''; then return 1; fi
+  row="$(closed_row_in "$self_test_listing" gone-2)" || return 1
+  closure_is_of "$(printf '%s' "$row" | closure_text)" gone-2 || return 1
+}
+
 # Runs one case and says how it ended. A case that fails shows what the removal said.
 self_test_case() {
   local status=0
@@ -1122,6 +1160,8 @@ STAND_IN
     "a row is cut out of a listing by its braces, whichever key it begins with and wherever it lies"
   self_test_case self_test_closure_text \
     "a closure is the same text in a row and in a refusal, and another record is another text"
+  self_test_case self_test_closure_owner \
+    "a closure is read as a session's own only where it names that session"
 
   echo "self-test: $self_test_passed passed, $self_test_failed failed, $self_test_not_run not run here"
   [ "$self_test_failed" -eq 0 ]
@@ -1522,22 +1562,6 @@ inside() {
 # One line of JSON with the spaces taken out, so an assertion can name a whole key path.
 compact() { tr -d ' \n\r'; }
 
-# The first value one named string key carries in a compacted document, or nothing. These are this
-# product's own documents and the key is named in full, so the match is exact; and finding nothing
-# is not a failure here, because the check that follows says what was missing.
-json_string() {
-  awk -v key="\"$1\":\"" '
-    {
-      start = index($0, key)
-      if (start == 0) { exit }
-      rest = substr($0, start + length(key))
-      end = index(rest, "\"")
-      if (end == 0) { exit }
-      print substr(rest, 1, end - 1)
-      exit
-    }'
-}
-
 # The row of `kr list --include-closed` inside a distribution for one session, once the
 # distribution's own daemon says that session is closed and how; a failure while it does not.
 # Closing is asynchronous, so a distribution stopped before the record is written would test
@@ -1892,6 +1916,8 @@ done
   fail "$second did not record $created_here as closed within a minute of closing it"
 retained_closure="$(printf '%s' "$retained_row" | closure_text)" ||
   fail "the closure $second recorded for $created_here could not be read: $retained_row"
+closure_is_of "$retained_closure" "$created_here" ||
+  fail "the closure $second recorded for $created_here is not that session's: $retained_closure"
 wsl.exe -t "$second" >/dev/null 2>&1 || fail "the second distribution could not be stopped again"
 sleep 2
 [ "$(state_of "$second")" = "Stopped" ] ||
