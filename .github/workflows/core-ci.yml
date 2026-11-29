@@ -1316,7 +1316,7 @@ jobs:
       #   - the forwarder: all of `kr-hook`.
       # The second leg runs:
       #   - the worker over its own pipe and the launch endpoint: `windows_endpoint`, `listener`,
-      #     `transport`, `broker`, `gateway`, `agent_service`, `windows_inheritance`,
+      #     `transport`, `broker`, `gateway`, `live_ownership`, `agent_service`, `windows_inheritance`,
       #     `windows_environment`, `windows_pipes`, `connectors`, `launch_probe`, `command_backends`, `windows` (a real pseudo-console, a real PowerShell
       #     and a real job object), `question_bindings`, `questions_answer`, `authority`,
       #     `persistence`, `snapshot`, `terminal`, `session`, `local_owner`, `input_lease`, `fence`,
@@ -1575,8 +1575,8 @@ jobs:
       # and one outside every job, in another launch's job, with the wrong credential, with an
       # environment session identifier alone, or presenting an identity the kernel did not name is
       # refused. The registration directory and the credential file are read back by their
-      # access-control lists, from the opened object. The transport, broker, gateway, listener and
-      # live-ownership suites beside it run over that same endpoint.
+      # access-control lists, from the opened object. The transport, broker, gateway and listener
+      # suites beside it run over that same endpoint.
       - name: Test the launch endpoint, the registration and the credential
         if: ${{ !cancelled() && matrix.part == 'second' }}
         run: cargo test --locked -p kr-worker --test windows_endpoint
