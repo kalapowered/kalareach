@@ -2868,4 +2868,51 @@ fn a_draft_action_kept_under_a_word_no_build_here_defines_is_not_answered_with_t
         stale.to_string().contains("A_CODE_FROM_A_LATER_BUILD"),
         "{stale}"
     );
+
+    // A create kept under that word is answered from its record too, before anything is written.
+    let create_id = kr_ipc::new_uuid();
+    let create = draft_action(&harness, create_id, "draft.create", b"two");
+    harness
+        .service
+        .record_action(
+            &harness.actor,
+            create_id,
+            "draft.create",
+            create.payload_digest,
+            &kr_transfer::RetainedOutcome::Error {
+                code: ErrorCode::DraftConflict,
+                detail: "the draft moved".to_owned(),
+            },
+        )
+        .expect("the refusal is recorded");
+    rusqlite::Connection::open(kr_transfer::StagingArea::store_path(
+        &harness.host.environment(),
+    ))
+    .expect("opens the journal")
+    .execute(
+        "UPDATE actions SET error_code = 'A_CODE_FROM_A_LATER_BUILD' WHERE action_id = ?1",
+        [create_id.as_bytes().to_vec()],
+    )
+    .expect("writes the word of a later build");
+    let again = harness
+        .service
+        .draft_create(
+            &harness.actor,
+            &DraftCreateParams {
+                environment_id: harness.environment_id(),
+                device_id: Nullable::null(),
+                session_id: Nullable::null(),
+                application_instance_id: Nullable::null(),
+                text: "two".to_owned(),
+            },
+            Some(crate::support::a_binding()),
+            Some(&create),
+            None,
+        )
+        .expect_err("the record answers the repeat of the create");
+    assert_eq!(again.code(), ErrorCode::OutcomeUnknown, "{again}");
+    assert!(
+        again.to_string().contains("A_CODE_FROM_A_LATER_BUILD"),
+        "{again}"
+    );
 }
