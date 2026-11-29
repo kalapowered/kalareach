@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Scans what a push run left behind for what must never reach the artefacts, and copies the rest.
+
+    push-scan.py --raw <folder> --out <folder> [--state <folder>] [--sender <file>]
+                 [--adb <program> --serial <serial> --app <package>] [--in-place <file>]...
+
+The run keeps every raw output in one folder. This reads each file of it, and of the gateway's state
+folder where the inventory below names one, for the marks of a credential, and copies a file to
+`--out` only when it holds none. A file that holds a mark, cannot be read, or is not a plain file is
+not copied. Nothing printed names a value: a line holds a file's name relative to its folder and the
+kind of mark.
+
+The marks are a private-key header, a Google access token's prefix, any 32-character run of the
+sender key's base64 body (also across the line ends a log writes the key with), the key's id, the
+service account's address, the phone's registration token, and the shape of a registration token
+(`<id>:<body>`, matched inside words, with edges). The last is the only token mark when no phone is
+asked, so a run that ended early is scanned for it too.
+
+The phone's token is read here, through `adb`, from the application's own preferences, and held in
+memory: it is on no command line and in no file. When it is asked for and cannot be read, nothing is
+copied. A scan with no phone says `token-scan=no`, and a run does not count it as a token scan.
+
+The inventory of the state folder is fixed. The gateway's and the send gate's logs are copied when
+clean. The folders `wrangler-logs`, `registry` and `tmp` and the trace store of the gateway's local
+state are read in place and never copied. The files that hold the account, the send gate's secret,
+the records and the rest of the local state (which holds the registration token by design) are not
+read: they stay where they are and go with the run's folder.
+
+Exit status: 0 when every file was copied, 2 when any was kept or the scan could not be made.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+# The gateway's deployment name in the script's state folder.
+DEPLOYMENT = "push"
+STATE_LOGS = {f"{DEPLOYMENT}.log": "gateway.log", "send-gate.log": "send-gate.log"}
+STATE_FOLDERS = (
+    "wrangler-logs",
+    "registry",
+    "tmp",
+    os.path.join(DEPLOYMENT, "v3", "observability"),
+)
+TOKEN_STORE = "shared_prefs/to.kala.reach.push.xml"
+TOKEN_ENTRY = re.compile(r'<string name="registration_token">([^<]+)</string>')
+
+DASHES = "-" * 5
+PRIVATE_KEY_HEADER = re.compile(DASHES + "BEGIN [A-Z ]*" + "PRIVATE" + " KEY" + DASHES)
+ACCESS_TOKEN = re.compile(r"ya29\.[A-Za-z0-9_-]")
+TOKEN_SHAPE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{11,}:[A-Za-z0-9_-]{100,}(?![A-Za-z0-9_-])")
+BASE64_RUN = re.compile(r"[A-Za-z0-9+/=]{32,}")
+LINE_ENDS = re.compile(r"\\n|\\r|\r|\n")
+WINDOW = 32
+
+
+class ScanRefused(Exception):
+    """The scan could not be made; the word names why and holds no value."""
+
+
+def sender_marks(path):
+    """The exact strings and the key-body windows that the sender file's account gives."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            account = json.load(handle)
+        key = account["private_key"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ScanRefused("sender-unreadable") from None
+    body = "".join(line for line in str(key).splitlines() if line and not line.startswith(DASHES))
+    windows = {body[at : at + WINDOW] for at in range(len(body) - WINDOW + 1)}
+    exact = {}
+    for kind, field in (("key-id", "private_key_id"), ("client-email", "client_email")):
+        value = account.get(field)
+        if isinstance(value, str) and value:
+            exact[kind] = value
+    return exact, windows
+
+
+def phone_token(adb, serial, app, runner):
+    """The registration token the application keeps, read through `adb` and never written."""
+    try:
+        done = runner(
+            [adb, "-s", serial, "shell", "run-as", app, "cat", TOKEN_STORE],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        raise ScanRefused("token-unreadable") from None
+    found = TOKEN_ENTRY.search(done.stdout or "") if done.returncode == 0 else None
+    if found is None:
+        raise ScanRefused("token-unreadable")
+    return found.group(1)
+
+
+def kinds_in(text, exact, windows):
+    """The kinds of mark `text` holds, each once."""
+    found = []
+    if PRIVATE_KEY_HEADER.search(text):
+        found.append("private-key-header")
+    if ACCESS_TOKEN.search(text):
+        found.append("access-token")
+    if TOKEN_SHAPE.search(text):
+        found.append("token-shape")
+    for kind, value in exact.items():
+        if value in text:
+            found.append(kind)
+    if windows:
+        # A log writes a key's line ends as `\\n` or as a line end, and a short line cuts a run.
+        for run in BASE64_RUN.findall(LINE_ENDS.sub("", text)):
+            if any(run[at : at + WINDOW] in windows for at in range(len(run) - WINDOW + 1)):
+                found.append("key-body")
+                break
+    return found
+
+
+def read_whole(path):
+    """The file as text with one character for each byte, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read().decode("latin-1")
+    except OSError:
+        return None
+
+
+def is_plain(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def walk(root):
+    """Every entry under `root`, as (relative name, path); links and folders are not followed."""
+    for here, folders, files in os.walk(root, followlinks=False):
+        for name in sorted(folders + files):
+            path = os.path.join(here, name)
+            if name in files or os.path.islink(path):
+                yield os.path.relpath(path, root), path
+
+
+def copy_clean(path, out, name):
+    destination = os.path.join(out, name)
+    os.makedirs(os.path.dirname(destination), mode=0o700, exist_ok=True)
+    with open(path, "rb") as source, open(
+        destination, "wb", opener=lambda target, flags: os.open(target, flags, 0o600)
+    ) as sink:
+        sink.write(source.read())
+
+
+def scan(raw, out, state, sender, in_place, token, say):
+    exact, windows = sender_marks(sender) if sender else ({}, set())
+    if token:
+        exact["token"] = token
+    to_copy = []  # (path, name in the artefacts)
+    to_read = []  # (path, name in the lines)
+    kept = set()
+
+    def refuse(name, kind):
+        say(f"scan hit file={name} kind={kind}")
+        kept.add(name)
+
+    for name, path in walk(raw):
+        if is_plain(path):
+            to_copy.append((path, name))
+        else:
+            refuse(name, "not-a-plain-file")
+    if state:
+        for name, target in STATE_LOGS.items():
+            if os.path.lexists(os.path.join(state, name)):
+                path = os.path.join(state, name)
+                if is_plain(path):
+                    to_copy.append((path, target))
+                else:
+                    refuse(name, "not-a-plain-file")
+        for folder in STATE_FOLDERS:
+            count = 0
+            for name, path in walk(os.path.join(state, folder)):
+                count += 1
+                if is_plain(path):
+                    to_read.append((path, os.path.join(folder, name)))
+                else:
+                    refuse(os.path.join(folder, name), "not-a-plain-file")
+            say(f"scan listed folder={folder} files={count}")
+    for path in in_place:
+        if os.path.lexists(path):
+            to_read.append((path, os.path.basename(path)))
+
+    copied = 0
+    for path, name in to_copy:
+        text = read_whole(path)
+        if text is None:
+            refuse(name, "unreadable")
+            continue
+        kinds = kinds_in(text, exact, windows)
+        for kind in kinds:
+            refuse(name, kind)
+        if not kinds:
+            copy_clean(path, out, name)
+            copied += 1
+    for path, name in to_read:
+        text = read_whole(path)
+        if text is None:
+            refuse(name, "unreadable")
+            continue
+        kinds = kinds_in(text, exact, windows)
+        for kind in kinds:
+            refuse(name, kind)
+    say(f"scan summary scanned={len(to_copy) + len(to_read)} copied={copied} kept={len(kept)}")
+    return 2 if kept else 0
+
+
+def main(argv, runner=subprocess.run, write=print):
+    parser = argparse.ArgumentParser(add_help=False)
+    for flag in ("--raw", "--out", "--state", "--sender", "--adb", "--serial", "--app"):
+        parser.add_argument(flag)
+    parser.add_argument("--in-place", action="append", default=[])
+    options = parser.parse_args(argv)
+    if not options.raw or not options.out or bool(options.adb) != bool(options.serial) or bool(
+        options.adb
+    ) != bool(options.app):
+        write("scan refused reason=usage")
+        return 2
+    try:
+        token = (
+            phone_token(options.adb, options.serial, options.app, runner) if options.adb else None
+        )
+        write(f"scan token-scan={'yes' if token else 'no'}")
+        os.makedirs(options.out, mode=0o700, exist_ok=True)
+        return scan(
+            options.raw, options.out, options.state, options.sender, options.in_place, token, write
+        )
+    except ScanRefused as refusal:
+        write(f"scan refused reason={refusal}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

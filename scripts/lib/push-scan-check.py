@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Shows that the push run's scan keeps every mark of a credential out of the artefacts.
+
+    python3 -I scripts/lib/push-scan-check.py
+
+Each case builds a run's folders in a temporary folder of its own, runs the scan in this process,
+and reads what was printed and what was copied. The scan's call to `adb` is a stand-in that
+answers from the case, so nothing is started and nothing is signalled.
+"""
+
+import base64
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("push_scan", HERE / "push-scan.py")
+push_scan = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(push_scan)
+
+DASHES = "-" * 5
+BODY = base64.b64encode(os.urandom(1200)).decode()
+KEY_ID = "0123456789abcdef0123456789abcdef01234567"
+EMAIL = "sender@demo-project.iam.gserviceaccount.com"
+TOKEN = "dGhlLXRva2Vu:" + "A" * 20 + "-_" * 60
+LINES = [BODY[at : at + 64] for at in range(0, len(BODY), 64)]
+PEM = DASHES + "BEGIN " + "PRIVATE" + " KEY" + DASHES + "\n" + "\n".join(LINES) + "\n"
+PEM += DASHES + "END " + "PRIVATE" + " KEY" + DASHES + "\n"
+
+
+def adb_with(token_xml, code=0):
+    def run(command, **_):
+        run.calls.append(command)
+        return subprocess.CompletedProcess(command, code, token_xml, "")
+
+    run.calls = []
+    return run
+
+
+class Case:
+    def __init__(self):
+        self._folder = tempfile.TemporaryDirectory()
+        root = Path(self._folder.name)
+        self.raw, self.out, self.state = root / "raw", root / "out", root / "state"
+        for folder in (self.raw, self.state):
+            folder.mkdir()
+        self.sender = root / "sender.json"
+        self.sender.write_text(
+            json.dumps({"private_key": PEM, "private_key_id": KEY_ID, "client_email": EMAIL})
+        )
+        self.said = []
+
+    def put(self, folder, name, text):
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="latin-1")
+        return path
+
+    def scan(self, *extra, runner=None):
+        arguments = ["--raw", str(self.raw), "--out", str(self.out), "--state", str(self.state)]
+        code = push_scan.main(arguments + list(extra), runner or adb_with(""), self.said.append)
+        return code, "\n".join(self.said)
+
+    def copied(self):
+        return sorted(
+            str(path.relative_to(self.out)) for path in self.out.rglob("*") if path.is_file()
+        )
+
+    def close(self):
+        self._folder.cleanup()
+
+
+class PushScan(unittest.TestCase):
+    def case(self):
+        made = Case()
+        self.addCleanup(made.close)
+        return made
+
+    def test_a_clean_run_is_copied_whole_with_the_state_logs_beside_it(self):
+        c = self.case()
+        c.put(c.raw, "logcat.log", "an ordinary line\n")
+        c.put(c.raw, "recorded/inject-1.json", "{}")
+        c.put(c.state, "push.log", "the gateway\n")
+        c.put(c.state, "send-gate.log", "attempt 1\n")
+        code, said = c.scan("--sender", str(c.sender))
+        self.assertEqual(code, 0, said)
+        self.assertEqual(
+            c.copied(),
+            ["gateway.log", "logcat.log", "recorded/inject-1.json", "send-gate.log"],
+        )
+        self.assertIn("token-scan=no", said)
+
+    def test_each_mark_keeps_its_file_back_and_names_the_file_and_the_kind_only(self):
+        spliced = BODY[100:140]
+        escaped = "\\n".join(BODY[at : at + 15] for at in range(10, 70, 15))
+        split = "\n".join(BODY[at : at + 15] for at in range(10, 70, 15))
+        marks = {
+            "private-key-header": DASHES + "BEGIN " + "PRIVATE" + " KEY" + DASHES,
+            "access-token": "Bearer ya29." + "a0AfH6" * 8,
+            "key-body": "key " + spliced,
+            "key-body-escaped": "key " + escaped,
+            "key-body-split": "key " + split,
+            "key-id": "id " + KEY_ID,
+            "client-email": "mail " + EMAIL,
+            "token-shape": 'registration_token="' + TOKEN + '"',
+        }
+        for label, text in marks.items():
+            with self.subTest(label):
+                c = self.case()
+                c.put(c.raw, "bad.log", "before\n" + text + "\nafter\n")
+                c.put(c.raw, "good.log", "nothing here\n")
+                code, said = c.scan("--sender", str(c.sender))
+                self.assertEqual(code, 2, said)
+                self.assertEqual(c.copied(), ["good.log"])
+                self.assertIn("scan hit file=bad.log kind=", said)
+                for value in (BODY[100:140], KEY_ID, EMAIL, "ya29.", TOKEN):
+                    self.assertNotIn(value, said)
+
+    def test_the_phone_token_is_read_through_adb_and_is_a_mark(self):
+        c = self.case()
+        c.put(c.raw, "run.txt", "token=short-made-up-value\n")
+        runner = adb_with('<map><string name="registration_token">short-made-up-value</string></map>')
+        code, said = c.scan("--adb", "adb", "--serial", "emulator-5596", "--app", "to.kala.reach", runner=runner)
+        self.assertEqual(code, 2, said)
+        self.assertIn("token-scan=yes", said)
+        self.assertIn("scan hit file=run.txt kind=token", said)
+        self.assertNotIn("short-made-up-value", said)
+        self.assertEqual(
+            runner.calls,
+            [["adb", "-s", "emulator-5596", "shell", "run-as", "to.kala.reach", "cat", push_scan.TOKEN_STORE]],
+        )
+        self.assertEqual(c.copied(), [])
+
+    def test_a_token_that_cannot_be_read_copies_nothing(self):
+        for runner in (adb_with("", 1), adb_with("<map></map>"), adb_with('<string name="registration_token_at_ms">1</string>')):
+            c = self.case()
+            c.put(c.raw, "clean.log", "fine\n")
+            code, said = c.scan("--adb", "adb", "--serial", "s", "--app", "a", runner=runner)
+            self.assertEqual(code, 2, said)
+            self.assertIn("scan refused reason=token-unreadable", said)
+            self.assertEqual(c.copied(), [])
+
+    def test_a_sender_that_cannot_be_read_copies_nothing(self):
+        c = self.case()
+        c.put(c.raw, "clean.log", "fine\n")
+        code, said = c.scan("--sender", str(c.raw / "absent.json"))
+        self.assertEqual((code, c.copied()), (2, []))
+        self.assertIn("reason=sender-unreadable", said)
+
+    def test_the_state_inventory_reads_the_named_places_and_no_others(self):
+        c = self.case()
+        c.put(c.state, "wrangler-logs/log.txt", "key " + KEY_ID)
+        c.put(c.state, "registry/one", "clean")
+        c.put(c.state, "tmp/miniflare/x", "mail " + EMAIL)
+        c.put(c.state, "push/v3/observability/trace", "id " + KEY_ID)
+        # What holds the account, the gate's secret and the local state's registration is not read.
+        c.put(c.state, "push.env", PEM + KEY_ID)
+        c.put(c.state, "send-gate.token", KEY_ID)
+        c.put(c.state, "push/v3/do/store", TOKEN)
+        code, said = c.scan("--sender", str(c.sender))
+        self.assertEqual(code, 2, said)
+        for name in ("wrangler-logs/log.txt", "tmp/miniflare/x", "push/v3/observability/trace"):
+            self.assertIn(f"scan hit file={name} ", said)
+        for name in ("push.env", "send-gate.token", "push/v3/do/store", "registry/one"):
+            self.assertNotIn(name + " ", said.replace("listed folder=registry", ""))
+        self.assertIn("scan listed folder=registry files=1", said)
+        self.assertEqual(c.copied(), [])
+
+    def test_a_log_of_the_state_with_a_mark_is_not_copied(self):
+        c = self.case()
+        c.put(c.state, "push.log", "mail " + EMAIL)
+        c.put(c.raw, "ok.log", "fine")
+        code, said = c.scan("--sender", str(c.sender))
+        self.assertEqual((code, c.copied()), (2, ["ok.log"]))
+        self.assertIn("scan hit file=gateway.log kind=client-email", said)
+
+    def test_a_link_and_an_unreadable_file_are_kept_back(self):
+        c = self.case()
+        c.put(c.raw, "real.log", "fine")
+        os.symlink(c.raw / "real.log", c.raw / "link.log")
+        locked = c.put(c.raw, "locked.log", "fine")
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o600)
+        code, said = c.scan()
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan hit file=link.log kind=not-a-plain-file", said)
+        self.assertIn("scan hit file=locked.log kind=unreadable", said)
+        self.assertEqual(c.copied(), ["real.log"])
+
+    def test_the_run_log_is_read_in_place_and_never_copied(self):
+        c = self.case()
+        log = c.put(c.raw.parent, "run.log", "id " + KEY_ID)
+        code, said = c.scan("--in-place", str(log), "--sender", str(c.sender))
+        self.assertEqual((code, c.copied()), (2, []))
+        self.assertIn("scan hit file=run.log kind=key-id", said)
+
+    def test_copies_are_private(self):
+        c = self.case()
+        c.put(c.raw, "a/b.log", "fine")
+        c.scan()
+        self.assertEqual(os.stat(c.out / "a/b.log").st_mode & 0o077, 0)
+        self.assertEqual(os.stat(c.out / "a").st_mode & 0o077, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
