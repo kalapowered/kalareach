@@ -105,6 +105,13 @@
 # is a break, a route change, a call or Siri): that needs a phone, and this run claims no production
 # stop point.
 #
+# The native-failure mode takes `guarded` as its third argument. The host's voice service is then the
+# one the live case puts in front of a real account: the host reads the stand-in's rate through a
+# guard that stops any start whose seconds, rate version, price, hold or reasoning budget are not the
+# run's, and the phone asks for the 60 seconds the run allows. The stand-in keeps a ledger, and once
+# the phone has ended the call the host judges the hold, the rate version and the settled balance of
+# that call with the live case's own assertions, as a check of the report.
+#
 # The emulator's audio: the outage and delegating modes start it with `-audio none` unless
 # `KR_EMULATOR_AUDIO_ARGS` says otherwise (it may be set to an empty string); a run may also pass
 # `QEMU_AUDIO_OUT_DRV`, `QEMU_WAV_PATH` and `QEMU_AUDIO_IN_DRV` through the environment. The input
@@ -126,6 +133,7 @@
 #
 # Usage:
 #   scripts/e2e-voice-call-device.sh ios [native-failure|outage]
+#   scripts/e2e-voice-call-device.sh ios|android native-failure guarded
 #   scripts/e2e-voice-call-device.sh android [native-failure|outage|lock-screen|capture-silenced]
 #   scripts/e2e-voice-call-device.sh ios|android delegating [<leg>]
 #
@@ -141,7 +149,7 @@ companion="$here/apps/companion"
 platform="${1:-}"
 mode="${2:-native-failure}"
 usage() {
-    printf 'usage: %s ios|android [native-failure|outage]\n       %s android lock-screen|capture-silenced\n       %s ios|android delegating [production|positive|first_utterance|mute|gap|dtx|malformed|late_fragment|broker_disagrees]\n' "$0" "$0" "$0" >&2
+    printf 'usage: %s ios|android [native-failure|outage]\n       %s ios|android native-failure guarded\n       %s android lock-screen|capture-silenced\n       %s ios|android delegating [production|positive|first_utterance|mute|gap|dtx|malformed|late_fragment|broker_disagrees]\n' "$0" "$0" "$0" "$0" >&2
     exit 2
 }
 case "$platform" in
@@ -158,6 +166,7 @@ esac
 # `scripts/lib/leg-server.py`); every other mode runs as it always has.
 kr_guarded=0
 [ "$mode" != capture-silenced ] || kr_guarded=1
+guard_call=""
 all_legs=(production positive first_utterance mute gap dtx malformed late_fragment broker_disagrees)
 legs=("")
 if [ "$mode" = delegating ]; then
@@ -172,6 +181,8 @@ if [ "$mode" = delegating ]; then
         [ "$known" = 1 ] || usage
         legs=("$wanted")
     fi
+elif [ "${3:-}" = guarded ] && [ "$mode" = native-failure ]; then
+    guard_call=1
 elif [ -n "${3:-}" ]; then
     usage
 fi
@@ -184,7 +195,7 @@ fi
 # shellcheck source=scripts/lib/host-program.sh
 . "$here/scripts/lib/host-program.sh"
 kr_artifacts_dir
-artefacts_base="$kr_artifacts/voice-call-device-$platform-$mode${KR_RUN_TAG:+-$KR_RUN_TAG}"
+artefacts_base="$kr_artifacts/voice-call-device-$platform-$mode${guard_call:+-guarded}${KR_RUN_TAG:+-$KR_RUN_TAG}"
 app_id=to.kala.reach
 # What belongs to one run (one call): set by `begin_run`, ended by `end_run`.
 leg=""
@@ -439,7 +450,7 @@ start_harness() { # <peer>
     KR_HARNESS_DIR="$harness" KR_HARNESS_PEER="$1" KR_HARNESS_SECONDS=900 \
         KR_HARNESS_AUDIO_PORT="$audio_port" KR_HARNESS_AUDIO_TOKEN="$audio_token" \
         KR_HARNESS_SESSIONS="$sessions" KR_HARNESS_LEG="$harness_leg" \
-        KR_HARNESS_PLATFORM="$platform" KR_TEST_ARTIFACTS_DIR="$artefacts" \
+        KR_HARNESS_PLATFORM="$platform" KR_TEST_ARTIFACTS_DIR="$artefacts" KR_HARNESS_GUARD="$guard_call" \
         host_start "$harness_exe" --ignored --exact a_phone_is_paired_and_runs_a_call_against_a_real_host --nocapture \
         >"$artefacts/harness.log" 2>&1 8>&- &
     harness_pid=$!
@@ -481,6 +492,9 @@ harness = {
 if mode == "delegating":
     harness["leg"] = leg
     harness["session_ids"] = json.load(open(ready, encoding="utf-8")).get("session_ids", [])
+seconds = json.load(open(ready, encoding="utf-8")).get("call_seconds")
+if seconds is not None:
+    harness["call_seconds"] = seconds
 print(json.dumps({"run": run, "harness": harness}))
 PY
     )

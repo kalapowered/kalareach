@@ -140,6 +140,9 @@ pub struct Harness {
     /// How many seconds a connected call is given to show its audio, in the outage mode.
     #[serde(default = "media_seconds")]
     pub media_seconds: u64,
+    /// The seconds the call asks the host to be authorised for.
+    #[serde(default = "call_seconds")]
+    pub call_seconds: u32,
     /// Which leg the delegating mode plays.
     #[serde(default)]
     pub leg: Leg,
@@ -151,6 +154,13 @@ pub struct Harness {
 
 const fn media_seconds() -> u64 {
     MEDIA_SECONDS
+}
+
+/// The authorised duration of a call that a run does not name one for.
+const CALL_SECONDS: u32 = 600;
+
+const fn call_seconds() -> u32 {
+    CALL_SECONDS
 }
 
 impl Harness {
@@ -401,6 +411,7 @@ pub(super) async fn connect<R: Runtime>(app: &AppHandle<R>, checks: &mut Checks<
 async fn start<R: Runtime>(
     app: &AppHandle<R>,
     session_ids: &[String],
+    seconds: u32,
     checks: &mut Checks<'_>,
 ) -> Option<String> {
     let session = session_ids
@@ -489,7 +500,7 @@ async fn start<R: Runtime>(
         json!({
             "provider": "managed",
             "session_ids": [session],
-            "duration_seconds": 600,
+            "duration_seconds": seconds,
             "reasoning_budget_minor": null,
             "prepared": digest,
             "expected_rate_version": prepared["provider"]["managed"]["terms"]["rate"]["version"],
@@ -1240,7 +1251,8 @@ pub async fn call_check_with<R: Runtime>(
     }
     if pair(app, invitation, &mut checks).await
         && connect(app, &mut checks).await
-        && let Some(voice_session_id) = start(app, &harness.session_ids, &mut checks).await
+        && let Some(voice_session_id) =
+            start(app, &harness.session_ids, harness.call_seconds, &mut checks).await
     {
         match mode {
             Mode::NativeFailure => {

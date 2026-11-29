@@ -38,6 +38,13 @@
 //! phone's figure of the first audio played out is written, beside the machine it was taken with,
 //! as one section of the run's evidence; it asserts no value.
 //!
+//! A guarded run (`KR_HARNESS_GUARD=1`, from the script's `guarded` option) puts the live case's
+//! guard in front of the host's voice service, with the limits of a call of the least length the
+//! service accepts, and the stand-in keeps a ledger. The phone asks for those seconds (`ready.json`
+//! names them as `call_seconds`), the guard holds the limits at the start, and once the phone has
+//! ended the call the report holds the live case's own verdict on its hold, its rate version and
+//! its settled balance. The stand-in stands for the service in every run of this suite.
+//!
 //! The case that names a live service (`a_phone_runs_a_live_call_through_the_managed_voice_service`)
 //! reads the variables that name the service, the account and the limits (see that case), and
 //! refuses to create a call from them until a phone makes the call: a run from the environment
@@ -423,11 +430,20 @@ async fn a_phone_is_paired_and_runs_a_call_against_a_real_host() {
         .keep_for_test(stand_in.host_grant())
         .await;
 
+    // A guarded run puts the live case's guard in front of the host's service, and the phone then
+    // asks for the seconds its limits allow.
+    let guarded = if std::env::var("KR_HARNESS_GUARD").as_deref() == Ok("1") {
+        Some(guard_the_host(&host, &stand_in).await)
+    } else {
+        None
+    };
+
     write_private(
         &directory.join("ready.json"),
         &serde_json::json!({
             "origin": stand_in.origin(),
             "token": TOKEN,
+            "call_seconds": guarded.as_ref().map(|guarded| guarded.terms.seconds),
             "session_ids": workers
                 .iter()
                 .map(|worker| worker.session_id.to_string())
@@ -520,7 +536,9 @@ async fn a_phone_is_paired_and_runs_a_call_against_a_real_host() {
     }
 
     let control = stand_in.control().report();
+    let guard = guarded.as_ref().map(|guarded| guarded.report(&stand_in));
     let report = serde_json::json!({
+        "guard": guard,
         "creations": stand_in.count("/api/voice/sessions"),
         // The closes the host sent, which it signs with its own account's token: the phone may close
         // a call over HTTP too, with its own, and that is not the host telling the service.
@@ -1264,21 +1282,19 @@ impl std::fmt::Debug for Evidence {
     }
 }
 
-/// Makes the call through the host, from the controls to the stop, and returns what the service
-/// was seen to do. Nothing is asserted about the settled balance here.
-async fn make_the_call(
+/// Puts the guard in front of the host's voice service and returns it. The host's own sign-in at the
+/// service is the token the terms hold: it is not the host owner's own browser sign-in, which this
+/// case does not show. The service behind the guard is the one the daemon builds from its
+/// document, built the same way.
+async fn attach_the_guard(
     host: &Host,
-    owner: &DeviceKeys,
     clocks: &Clocks,
     terms: &LiveTerms,
-) -> Result<Evidence, Failure> {
-    // The host's own sign-in at the service: the token the account's file holds. It is not the host
-    // owner's own browser sign-in, which this case does not show.
+) -> Result<Arc<Observing>, Failure> {
     let account = host.controller().host_account();
     account
         .keep_for_test(voice_support::grant_for_token(&terms.token))
         .await;
-    // The service the daemon builds from its document, the same way it builds it.
     let gateway = GatewayOrigin::new(&terms.origin).map_err(|error| {
         Failure::Start(format!(
             "the origin is not one a service can be reached at: {error}"
@@ -1296,6 +1312,89 @@ async fn make_the_call(
     host.controller()
         .voice()
         .attach_provider(Some(Arc::clone(&observing) as Arc<dyn VoiceProviderService>));
+    Ok(observing)
+}
+
+/// What the guard and the run's limits stand for in a guarded device run.
+struct Guarded {
+    observing: Arc<Observing>,
+    terms: LiveTerms,
+    quote: Quote,
+}
+
+/// The balance of the ledger a guarded run's stand-in keeps, and the seconds it meters.
+const GUARDED_BALANCE: u64 = 1_000;
+const GUARDED_METERED_SECONDS: u64 = 20;
+
+/// Puts the guard in front of the host's service, with the limits of a call of the least length
+/// the service accepts at the stand-in's rate, and reads the quote through it, as the phone's own
+/// read will.
+async fn guard_the_host(host: &Host, stand_in: &StandIn) -> Guarded {
+    stand_in.keep_a_ledger(GUARDED_BALANCE, GUARDED_METERED_SECONDS);
+    let terms = LiveTerms {
+        origin: stand_in.origin().to_owned(),
+        token: voice_support::HOST_TOKEN.to_owned(),
+        seconds: LIVE_MINIMUM_SECONDS,
+        rate_version: "2026-09".to_owned(),
+        max_units: u64::from(LIVE_MINIMUM_SECONDS),
+        balance_before: GUARDED_BALANCE,
+        balance_after_file: PathBuf::new(),
+        from_environment: false,
+    };
+    let observing = attach_the_guard(host, &Clocks::system(), &terms)
+        .await
+        .unwrap_or_else(|failure| panic!("{failure}"));
+    observing
+        .terms()
+        .await
+        .expect("the stand-in publishes its rate");
+    let quote = observing
+        .quote()
+        .expect("the stand-in's rate is one that can be shown");
+    Guarded {
+        observing,
+        terms,
+        quote,
+    }
+}
+
+impl Guarded {
+    /// The live case's own verdict on the call the phone made, and what the guard saw: `ok`, or
+    /// what the call did not show.
+    fn report(&self, stand_in: &StandIn) -> serde_json::Value {
+        let seen = self.observing.seen();
+        let verdict = if let Some(why) = seen.blocked.first() {
+            format!("the guard stopped a start: {why}")
+        } else {
+            match evidence_of(&seen, &self.quote, SystemTime::now()) {
+                Err(failure) => failure.to_string(),
+                Ok(evidence) => match stand_in.balance() {
+                    None => "the stand-in kept no ledger".to_owned(),
+                    Some(after) => assert_the_settlement(&self.terms, &evidence, after)
+                        .map_or_else(
+                            |settled| Failure::Call(Assertion::Settled(settled)).to_string(),
+                            |()| "ok".to_owned(),
+                        ),
+                },
+            }
+        };
+        serde_json::json!({
+            "verdict": verdict,
+            "requested": seen.requested,
+            "blocked": seen.blocked,
+        })
+    }
+}
+
+/// Makes the call through the host, from the controls to the stop, and returns what the service
+/// was seen to do. Nothing is asserted about the settled balance here.
+async fn make_the_call(
+    host: &Host,
+    owner: &DeviceKeys,
+    clocks: &Clocks,
+    terms: &LiveTerms,
+) -> Result<Evidence, Failure> {
+    let observing = attach_the_guard(host, clocks, terms).await?;
 
     let (_device, session) = net_support::paired_device(
         host,
@@ -1406,6 +1505,17 @@ async fn make_the_call(
     }
 
     let seen = observing.seen();
+    evidence_of(&seen, &quote, stopped_at)
+}
+
+/// What the guard saw of the last call, as the evidence of it: the start the service answered with
+/// a running call, held as the quote said, and the answer to the close. `stopped_at` is when the
+/// host's stop returned.
+fn evidence_of(
+    seen: &Observed,
+    quote: &Quote,
+    stopped_at: SystemTime,
+) -> Result<Evidence, Failure> {
     let (Some(VoiceStart::Started(answer)), Some(requested_seconds)) =
         (seen.starts.last(), seen.requested.last())
     else {
@@ -1418,7 +1528,7 @@ async fn make_the_call(
             "the host reports a confirmed close and no answer to it was recorded".to_owned(),
         ));
     };
-    Ok(assert_the_answer(answer, *requested_seconds, &quote)?.with(
+    Ok(assert_the_answer(answer, *requested_seconds, quote)?.with(
         quote.clone(),
         *requested_seconds,
         closure,

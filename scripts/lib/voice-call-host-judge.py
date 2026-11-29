@@ -72,6 +72,13 @@ def checks_for(report, mode, platform, send_unmeasured):
             len(report["control_tokens"]),
         ),
     ]
+    if report.get("guard") is not None:
+        # The live case's own assertions of the call, run on what the guard saw and the stand-in's ledger.
+        checks.append((
+            "the guarded call was held and settled as the quote said",
+            int(report["guard"].get("verdict") == "ok"),
+            report["guard"].get("verdict"),
+        ))
     if mode in ("native-failure", "lock-screen", "capture-silenced"):
         checks += [
             ("the host told the service the call is over", int(report["host_closes"] >= 1), report["host_closes"]),

@@ -123,6 +123,7 @@ async fn scene_over(sessions: u64, timings: Timings) -> Scene {
         invitation: String::new(),
         mode: Mode::NativeFailure,
         media_seconds: 60,
+        call_seconds: 600,
         leg: Leg::Positive,
         session_ids: workers
             .iter()
@@ -177,6 +178,7 @@ impl Scene {
             invitation: invitation.to_owned(),
             mode,
             media_seconds: 3,
+            call_seconds: 600,
             leg: Leg::Positive,
             session_ids: self.harness.session_ids.clone(),
         }
