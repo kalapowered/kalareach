@@ -378,6 +378,7 @@ class PushScan(unittest.TestCase):
         self.assertFalse((c.out / "driving-test.xcresult").exists(), said)
         self.assertEqual((c.out / "fine.log").read_text(), "fine")
         self.assertTrue((c.out / "shared").is_symlink())
+        self.assertTrue(keep.exists(), said)
         self.assertEqual(keep.read_text(), "keep")
         self.assertEqual(sorted(path.name for path in elsewhere.raw.iterdir()), ["sub"])
 

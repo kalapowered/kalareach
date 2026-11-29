@@ -179,6 +179,10 @@ struct Setup<'a> {
     /// The emulator's process ends once its device has answered the script's check that it is
     /// KalaReach's, and the serial stays listed, as it would if another emulator took it.
     emulator_ends_after_check: bool,
+    /// The emulator's process ends while the script removes the application it may have left, the
+    /// first call to the device after the check that the device is KalaReach's, and the serial stays
+    /// listed.
+    emulator_ends_at_uninstall: bool,
     /// The emulator's process ends while the script removes the forwards of its ports, which is the
     /// first thing the script's own end asks of the device, and the serial stays listed.
     emulator_ends_in_cleanup: bool,
@@ -536,6 +540,10 @@ fn run_with(
         (setup.devices_fail, "devices-fail"),
         (setup.emulator_ends_after_check, "emulator-ends-after-check"),
         (setup.emulator_ends_in_cleanup, "emulator-ends-in-cleanup"),
+        (
+            setup.emulator_ends_at_uninstall,
+            "emulator-ends-at-uninstall",
+        ),
     ] {
         if wanted {
             fs::write(root.join(name), "").expect("a flag");
@@ -643,6 +651,7 @@ fn run_with(
             "case \"$*\" in\n\
              *'reverse --remove-all'*) [ -f \"{ends_in_cleanup}\" ] && {{ : >\"{gone}\"; n=0; while kill -0 \"$(cat \"{emulator_pid}\" 2>/dev/null)\" 2>/dev/null && [ \"$n\" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done; }}; exit 0 ;;\n\
              *'emu kill'*) [ -f \"{emulator_stays}\" ] || : >\"{stopped}\" ;;\n\
+             *uninstall*) [ -f \"{ends_at_uninstall}\" ] && {{ : >\"{gone}\"; n=0; while kill -0 \"$(cat \"{emulator_pid}\" 2>/dev/null)\" 2>/dev/null && [ \"$n\" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done; }}; [ -f \"{installs_fail}\" ] && exit 1 ;;\n\
              *install*) [ -f \"{installs_fail}\" ] && exit 1 ;;\n\
              *get-state*) echo device ;;\n\
              *'pm list packages'*) [ -f \"{query_empty}\" ] && exit 0; echo package:android; [ -f \"{query_fails}\" ] && exit 1; [ -f \"{package_stays}\" ] && echo package:to.kala.reach; exit 0 ;;\n\
@@ -665,6 +674,7 @@ fn run_with(
             devices_fail = root.join("devices-fail").display(),
             ends_after_check = root.join("emulator-ends-after-check").display(),
             ends_in_cleanup = root.join("emulator-ends-in-cleanup").display(),
+            ends_at_uninstall = root.join("emulator-ends-at-uninstall").display(),
             gone = root.join("emulator-gone").display(),
             emulator_pid = root.join("emulator-pid").display(),
             stopped = stopped.display(),
@@ -2932,6 +2942,42 @@ fn an_emulator_whose_process_ended_and_whose_serial_another_device_took_is_not_t
     assert!(
         kept_run_folders(&run).is_empty(),
         "{:?}\n{}",
+        kept_run_folders(&run),
+        run.output
+    );
+}
+
+#[test]
+fn an_emulator_whose_process_ends_right_after_the_check_is_sent_nothing_and_its_serial_is_not_read()
+{
+    let run = push_run(Setup {
+        emulator_ends_at_uninstall: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    let first = run
+        .calls
+        .iter()
+        .position(|call| call.starts_with("adb ") && call.contains(" uninstall "))
+        .expect("the script's first call to the device after the check");
+    let after: Vec<&String> = run.calls[first + 1..]
+        .iter()
+        .filter(|call| call.starts_with("adb "))
+        .collect();
+    assert!(
+        after.is_empty(),
+        "nothing is sent to the serial, and its list is not read, once the process that held it has ended: {after:?}\n{}",
+        run.output
+    );
+    assert!(
+        matches!(run.status, Some(code) if code != 0),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+    assert!(
+        kept_run_folders(&run).is_empty(),
+        "nothing of this run is on a device that is gone: {:?}\n{}",
         kept_run_folders(&run),
         run.output
     );
