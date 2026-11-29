@@ -6704,6 +6704,7 @@ async fn an_answer_is_not_inserted_into_the_thread_the_agent_selected_after_aski
                 draft_id,
                 text,
                 sender,
+                attachments,
             },
         ),
     ] = carried.as_slice()
@@ -6713,6 +6714,7 @@ async fn an_answer_is_not_inserted_into_the_thread_the_agent_selected_after_aski
     assert_eq!(sent_to.as_ref(), Some(&thread));
     assert_eq!(*draft_id, None);
     assert_eq!(text.as_deref(), Some(PROMPT));
+    assert!(attachments.is_empty(), "this prompt carries no file");
     // The sender is what the host verified of the local caller: its operating-system identity,
     // entering by local IPC, with no device and no grant.
     assert!(
