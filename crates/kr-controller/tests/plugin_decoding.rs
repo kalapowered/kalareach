@@ -721,6 +721,13 @@ async fn kr_req_05_07_a_request_whose_host_is_killed_during_its_held_decode_is_d
     // for the replacement is counted before anything asks it.
     let queue = world.broker().decode_queue();
     let hold = queue.hold();
+    // The task is woken and waited for at the hold, or it could take the job before the count.
+    queue.wake();
+    until(
+        "the task that asks components to stop at the hold",
+        || async { hold.parked().then_some(()) },
+    )
+    .await;
     world.let_the_decodes_go();
     world.let_the_compiles_go();
     world.until_ready(1).await;
