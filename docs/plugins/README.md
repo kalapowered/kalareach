@@ -720,9 +720,9 @@ component fault disables rich meaning without stalling or discarding valid nativ
   classified as a mutation, and used by one operation only. A table that declares none leaves the
   member out and has the host send no prompt, steer or cancellation of its own. A package that
   declares it states `"sdk_range": ">=0.1.6, <0.2.0"`. A prompt submission can also state
-  `attachments`, the array of its parameters that the files of a prompt are appended to and what
-  each file is written as ([SDK reference](sdk.md#what-the-host-writes-for-its-own-operations)); a
-  package that states it declares `"sdk_range": ">=0.1.12, <0.2.0"`.
+  `attachments`: the array of its parameters that receives a prompt's files, and what each file is
+  written as ([SDK reference](sdk.md#what-the-host-writes-for-its-own-operations)). A package that
+  states it declares `"sdk_range": ">=0.1.12, <0.2.0"`.
 - **Messages:** The `messages` member of an application server's table names the top-level members,
   other than the message identifier and method, that a message is read by: `params`, `result` and
   `error` each hold the name of one. A request names the method member, and a response names exactly
