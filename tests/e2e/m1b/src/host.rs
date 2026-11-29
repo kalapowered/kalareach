@@ -4822,6 +4822,10 @@ mod shutdown_tests {
             &kr_ipc::new_uuid().to_string(),
         );
         let host = killed_stand_in_host(&run, Restart::Declared, |_| {});
+        assert!(
+            running(&worker.identity),
+            "the stand-in worker had ended before the case looked at what the kill recorded"
+        );
         let workers: Vec<String> = run
             .owned()
             .into_iter()
