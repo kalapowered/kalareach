@@ -1971,7 +1971,10 @@ mod platform {
                 .stderr(Stdio::null())
                 .spawn()
                 .expect("the shell starts");
-            let plan = Plan::in_directory(".");
+            // The helper programs the read starts write their two output files into this folder, a
+            // private one that is removed with the case, never into the source tree.
+            let scratch = kr_ipc::testing::PrivateTempDir::create();
+            let plan = Plan::in_directory(scratch.path());
             let deadline = Deadline::after(Duration::from_secs(10));
             let mut machine = Machine {
                 mark: "",
