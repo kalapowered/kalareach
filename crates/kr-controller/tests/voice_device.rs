@@ -2365,6 +2365,72 @@ mod tests {
         );
     }
 
+    /// The text of a creation under the stand-in's default quote (a price of 1, a minimum of 15
+    /// seconds, `usd`) that accepts the figures with `minimum` and `currency` written as given, so
+    /// that a number is spelled as a caller spells it and not as a value renders it. `currency` is
+    /// the JSON of the string, with its quotes.
+    fn creation_text(minimum: &str, currency: &str) -> String {
+        format!(
+            r#"{{"offerSdp":"v=0\r\n","hostId":"host","durationSeconds":60,"expectedRateVersion":"2026-09","acceptedRate":{{"minorUnitsPerSecond":"1","minimumSeconds":{minimum},"currency":{currency}}}}}"#
+        )
+    }
+
+    /// S6: the stand-in reads a minimum as the service does: any JSON number with a whole value from
+    /// 0 to 1800, however it is written (`15`, `15.0`, `15e0`, `1.5e1`). One that equals the quote's
+    /// starts the call; one that does not is a 409; a number that is not whole or is out of range is
+    /// a 400, and nothing is held for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_stand_in_reads_a_minimum_that_is_a_whole_number_however_it_is_written() {
+        for spelling in ["15", "15.0", "15e0", "1.5e1", "150e-1", "15E0", "15.000"] {
+            let stand_in = StandIn::start().await;
+            stand_in.keep_a_ledger(1_000, 20);
+
+            let answer = post(
+                stand_in.origin(),
+                "/api/voice/sessions",
+                &creation_text(spelling, r#""usd""#),
+            )
+            .await;
+
+            assert!(
+                answer.starts_with("HTTP/1.1 200"),
+                "{spelling} is the quote's 15 seconds: {answer}"
+            );
+            assert_eq!(stand_in.held(), Some(60), "{spelling}");
+        }
+
+        let stand_in = StandIn::start().await;
+        stand_in.keep_a_ledger(1_000, 20);
+        for spelling in ["0", "0.0", "14.0", "1800", "1800.0", "1.8e3", "18e2"] {
+            let answer = post(
+                stand_in.origin(),
+                "/api/voice/sessions",
+                &creation_text(spelling, r#""usd""#),
+            )
+            .await;
+            assert!(
+                answer.starts_with("HTTP/1.1 409"),
+                "{spelling} is a whole minimum other than the quote's: {answer}"
+            );
+        }
+        for spelling in [
+            "15.5", "0.5", "1800.5", "1801", "1801.0", "1.801e3", "-1", "-1.0", "1e4", "1e-1",
+        ] {
+            let answer = post(
+                stand_in.origin(),
+                "/api/voice/sessions",
+                &creation_text(spelling, r#""usd""#),
+            )
+            .await;
+            assert!(
+                answer.starts_with("HTTP/1.1 400"),
+                "{spelling} is not a whole number from 0 to 1800: {answer}"
+            );
+        }
+        assert_eq!(stand_in.held(), None, "a refused creation holds nothing");
+        assert_eq!(stand_in.balance(), Some(1_000));
+    }
+
     /// S3: the stand-in accepts a creation without an accepted rate, on the version alone, as the
     /// service does for a client that does not send one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

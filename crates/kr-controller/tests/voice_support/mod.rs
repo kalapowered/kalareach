@@ -249,11 +249,13 @@ fn read_creation(
         .filter(|digits| plain_count(digits))
         .and_then(|digits| digits.parse::<u64>().ok())
         .ok_or(malformed)?;
+    // A whole number from 0 to 1800 however it is written: the service reads `15.0` and `15e0` as
+    // the integer 15, and a minimum that is not whole or is out of range is malformed.
     let minimum = figures
         .get("minimumSeconds")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|seconds| u32::try_from(seconds).ok())
-        .filter(|seconds| *seconds <= 1800)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|seconds| seconds.fract() == 0.0 && (0.0..=1800.0).contains(seconds))
+        .map(|seconds| seconds as u32)
         .ok_or(malformed)?;
     let currency = figures
         .get("currency")
