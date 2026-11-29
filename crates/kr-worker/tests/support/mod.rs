@@ -541,6 +541,28 @@ pub fn judge_policy(listing: &str, rule: &str, program: &Path) -> Result<String,
     }
 }
 
+/// The PowerShell text that lists the active policy for `judge_policy`: each profile's state and
+/// the rule named `rule` with the program of its application filter.
+///
+/// # Panics
+///
+/// Panics when `rule` holds a character other than a letter, a digit, a dot, a dash or an
+/// underscore: the name goes into the text as it is.
+pub fn policy_script(rule: &str) -> String {
+    assert!(
+        rule.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+        "the rule's name is letters, digits, dot, dash and underscore"
+    );
+    format!(
+        "$ErrorActionPreference = 'Stop'; \
+         foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore)) {{ 'profile ' + $p.Name + ' enabled ' + $p.Enabled + ' local-rules ' + $p.AllowLocalFirewallRules }}; \
+         foreach ($r in @(Get-NetFirewallRule -PolicyStore ActiveStore -Name '{rule}' -ErrorAction SilentlyContinue)) {{ \
+           $f = $r | Get-NetFirewallApplicationFilter; \
+           'active-rule ' + $r.Name + ' enabled ' + $r.Enabled + ' action ' + $r.Action + ' direction ' + $r.Direction + ' program ' + $f.Program }}"
+    )
+}
+
 /// What the host's active policy says: for each profile whether it is on and applies the rules
 /// made on this host, and the rule named `rule` as the active policy holds it.
 ///
@@ -549,18 +571,7 @@ pub fn judge_policy(listing: &str, rule: &str, program: &Path) -> Result<String,
 /// Returns why the rule cannot be shown to be in force: a run that cannot check it does not start
 /// the program.
 pub fn policy_in_place(rule: &str, program: &Path) -> Result<String, String> {
-    assert!(
-        rule.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
-        "the rule's name is letters, digits, dot, dash and underscore"
-    );
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; \
-         foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore)) {{ 'profile ' + $p.Name + ' enabled ' + $p.Enabled + ' local-rules ' + $p.AllowLocalFirewallRules }}; \
-         foreach ($r in @(Get-NetFirewallRule -PolicyStore ActiveStore -Name '{rule}' -ErrorAction SilentlyContinue)) {{ \
-           $f = $r | Get-NetFirewallApplicationFilter -PolicyStore ActiveStore; \
-           'active-rule ' + $r.Name + ' enabled ' + $r.Enabled + ' action ' + $r.Action + ' direction ' + $r.Direction + ' program ' + $f.Program }}"
-    );
+    let script = policy_script(rule);
     let mut command = Command::new("powershell");
     command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
     let text = run_bounded(command, POLICY_BOUND)

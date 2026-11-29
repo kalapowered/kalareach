@@ -157,6 +157,37 @@ fn a_policy_that_keeps_the_rule_from_applying_is_refused() {
     }
 }
 
+#[test]
+fn the_rules_program_is_read_from_the_rule_piped_to_the_application_filter() {
+    let script = support::policy_script("kr-codex-block");
+    let filters: Vec<&str> = script
+        .match_indices("Get-NetFirewallApplicationFilter")
+        .map(|(at, _)| script[at..].split(';').next().expect("a call"))
+        .collect();
+    assert_eq!(filters.len(), 1, "{script}");
+    // The filter cmdlet takes the rule from the pipe and then reads the store the rule came from;
+    // naming a store beside the piped rule is a parameter set the cmdlet does not have.
+    assert!(!filters[0].contains("-PolicyStore"), "{}", filters[0]);
+    assert!(
+        script.contains("$r | Get-NetFirewallApplicationFilter"),
+        "{script}"
+    );
+    assert!(
+        script.contains("Get-NetFirewallRule -PolicyStore ActiveStore -Name 'kr-codex-block'"),
+        "the rule itself is still read from the active store: {script}"
+    );
+    assert!(
+        script.contains("Get-NetFirewallProfile -PolicyStore ActiveStore"),
+        "{script}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the rule's name is letters")]
+fn a_rule_name_that_could_change_the_script_is_refused() {
+    let _ = support::policy_script("x'; Remove-Item C:\\ -Recurse; '");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_process_that_ends_but_leaves_a_child_holding_its_output_is_refused_within_the_bound() {
