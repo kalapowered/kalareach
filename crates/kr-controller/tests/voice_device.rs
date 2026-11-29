@@ -993,9 +993,10 @@ impl LiveTerms {
 /// limits, names the approved rate version and asks for no reasoning budget, and finds, when the
 /// rate is read again right before it, the rate table, the price, the billing minimum and the
 /// currency that the last read through this service showed, the approved version, and the whole
-/// duration at that price within the most the run allows. The interval between that read and the
-/// broker's creation is the service's to close: the start it sends on carries the figures that last
-/// read showed.
+/// duration at that price within the most the run allows. The limits are the run's, not a start's:
+/// one start goes on in a run, and every later one is stopped, so that the run's units are held and
+/// spent once. The interval between that read and the broker's creation is the service's to close:
+/// the start it sends on carries the figures that last read showed.
 struct Observing {
     /// The service the daemon itself would have built.
     inner: Arc<dyn VoiceProviderService>,
@@ -1082,6 +1083,22 @@ impl Observing {
             );
         }
         None
+    }
+
+    /// Takes the run's one start for a start that is about to go on, or says why it may not have
+    /// it. The look and the taking are one step under one lock: two starts that are in the rate's
+    /// read together cannot both pass.
+    fn takes_the_runs_start(&self, seconds: u32) -> Option<String> {
+        let mut seen = self.seen();
+        if seen.requested.is_empty() {
+            seen.requested.push(seconds);
+            return None;
+        }
+        Some(
+            "a start was already sent on in this run, and the run's limits hold for the whole \
+             run, which allows one start"
+                .to_owned(),
+        )
     }
 
     /// Why a start may not be sent on when the rate it would run under is not the one the last
@@ -1177,10 +1194,13 @@ impl VoiceProviderService for Observing {
         request: &'a VoiceSessionRequest,
     ) -> ServiceFuture<'a, VoiceStart> {
         Box::pin(async move {
-            let stopped = match self.stops(request) {
-                Some(why) => Some(why),
-                None => self.stops_for_the_rate(request).await,
-            };
+            let mut stopped = self.stops(request);
+            if stopped.is_none() {
+                stopped = self.stops_for_the_rate(request).await;
+            }
+            if stopped.is_none() {
+                stopped = self.takes_the_runs_start(request.duration_seconds);
+            }
             if let Some(why) = stopped {
                 self.seen().blocked.push(why.clone());
                 return Ok(VoiceStart::Refused(Box::new(VoiceRefusal {
@@ -1203,7 +1223,6 @@ impl VoiceProviderService for Observing {
                     .push("no rate was read before the start".to_owned());
                 return Err(ClientError::Withheld);
             };
-            self.seen().requested.push(request.duration_seconds);
             let accepting = VoiceSessionRequest {
                 accepted_rate: Some(accepted_rate),
                 ..request.clone()
@@ -3240,22 +3259,34 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_start_with_a_reasoning_budget_is_stopped_on_this_machine() {
         let stand_in = StandIn::start().await;
+        // The run's limits hold for the whole run, which allows one start, so each start that is sent
+        // on below is a run of its own. The run may spend 60 units and 60 seconds at 1 a second is 60:
+        // the start is at the limit.
+        for budget in [None, Some(0)] {
+            let service = Arc::new(Counting::default());
+            let observing = Observing::new(
+                Arc::clone(&service) as Arc<dyn VoiceProviderService>,
+                &terms_for(&stand_in),
+            );
+            // The guard's own read of the terms: the service quotes 1 a second under version 2026-09.
+            observing.terms().await.expect("the service's terms");
+            let mut request = start_request(60, "2026-09");
+            request.reasoning_budget_minor = budget;
+            let _ = observing.dispatch(StartAttempt::none(), &request).await;
+            assert_eq!(
+                service.starts(),
+                1,
+                "a start with the budget {budget:?} is sent on"
+            );
+            assert!(observing.seen().blocked.is_empty());
+        }
+
         let service = Arc::new(Counting::default());
         let observing = Observing::new(
             Arc::clone(&service) as Arc<dyn VoiceProviderService>,
             &terms_for(&stand_in),
         );
-        // The guard's own read of the terms: the service quotes 1 a second under version 2026-09.
         observing.terms().await.expect("the service's terms");
-        // The run may spend 60 units and 60 seconds at 1 a second is 60: the start is at the limit.
-        for budget in [None, Some(0)] {
-            let mut request = start_request(60, "2026-09");
-            request.reasoning_budget_minor = budget;
-            let _ = observing.dispatch(StartAttempt::none(), &request).await;
-        }
-        assert_eq!(service.starts(), 2, "a start without a budget is sent on");
-        assert!(observing.seen().blocked.is_empty());
-
         for budget in [1, 500, u64::MAX] {
             let mut request = start_request(60, "2026-09");
             request.reasoning_budget_minor = Some(budget);
@@ -3276,8 +3307,8 @@ mod tests {
             "{:?}",
             seen.blocked
         );
-        assert_eq!(service.starts(), 2, "no start with a budget was sent on");
-        assert_eq!(seen.requested.len(), 2);
+        assert_eq!(service.starts(), 0, "no start with a budget was sent on");
+        assert!(seen.requested.is_empty(), "no start was taken for the run");
     }
 
     /// Red 23: the start guard's own bounds. A start for fewer seconds than the service accepts, for
@@ -3345,6 +3376,9 @@ mod tests {
         fn terms(&self) -> ServiceFuture<'_, VoiceProviderTerms> {
             let (version, per_second) = self.quote.lock().expect("the quote").clone();
             Box::pin(async move {
+                // The answer is not ready at once, so a case can have two starts in the guard's
+                // read of the rate together.
+                tokio::task::yield_now().await;
                 let metadata = serde_json::from_value(serde_json::json!({
                     "enabled": true,
                     "model": "gpt-live-1",
@@ -3482,11 +3516,18 @@ mod tests {
         assert!(blocked[0].contains("reasoning budget"), "{blocked:?}");
         assert_eq!(service.starts(), 0, "the service was not asked to start");
 
+        // A start that is sent on is the run's only one, so each budget has a guard of its own.
         for budget in [None, Some(0)] {
+            let each = Observing::new(
+                Arc::clone(&service) as Arc<dyn VoiceProviderService>,
+                &limits(),
+            );
+            each.terms().await.expect("the rate is read");
             let mut asks = start_request(60, "2026-09");
             asks.reasoning_budget_minor = budget;
-            let answer = observing.dispatch(StartAttempt::none(), &asks).await;
+            let answer = each.dispatch(StartAttempt::none(), &asks).await;
             assert!(answer.is_err(), "{budget:?} is sent on: {answer:?}");
+            assert!(each.seen().blocked.is_empty());
         }
         assert_eq!(service.starts(), 2);
         assert_eq!(observing.seen().blocked.len(), 1);
@@ -3518,6 +3559,60 @@ mod tests {
             "{blocked:?}"
         );
         assert_eq!(service.starts(), 0, "the service was not asked to start");
+    }
+
+    /// Red 36: the run's limits hold for the whole run, not for each start. After a start was sent
+    /// on, the guard stops every later one with the run's own words, whatever its seconds and version,
+    /// and the service behind it is asked once. Two starts that are in the guard's read of the rate
+    /// together are one start sent on and one stopped, not two sent on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_second_start_in_one_run_is_stopped_by_the_guard_itself() {
+        let service = Priced::quoting("2026-09", 1);
+        let observing = Observing::new(
+            Arc::clone(&service) as Arc<dyn VoiceProviderService>,
+            &limits(),
+        );
+        observing.terms().await.expect("the rate is read");
+        let first = observing
+            .dispatch(StartAttempt::none(), &start_request(60, "2026-09"))
+            .await;
+        assert!(first.is_err(), "the first start is sent on: {first:?}");
+
+        let again = observing
+            .dispatch(StartAttempt::none(), &start_request(60, "2026-09"))
+            .await;
+
+        assert!(
+            matches!(again, Ok(VoiceStart::Refused(_))),
+            "a refusal is an answer: {again:?}"
+        );
+        let blocked = observing.seen().blocked.clone();
+        assert_eq!(blocked.len(), 1, "{blocked:?}");
+        assert!(blocked[0].contains("already sent on"), "{blocked:?}");
+        assert_eq!(service.starts(), 1, "the service was asked once");
+        assert_eq!(observing.seen().requested, vec![60]);
+
+        let service = Priced::quoting("2026-09", 1);
+        let observing = Observing::new(
+            Arc::clone(&service) as Arc<dyn VoiceProviderService>,
+            &limits(),
+        );
+        observing.terms().await.expect("the rate is read");
+        let asks = start_request(60, "2026-09");
+        let (one, other) = tokio::join!(
+            observing.dispatch(StartAttempt::none(), &asks),
+            observing.dispatch(StartAttempt::none(), &asks),
+        );
+        assert_eq!(
+            [one.is_err(), other.is_err()]
+                .iter()
+                .filter(|sent| **sent)
+                .count(),
+            1,
+            "one start is sent on and one is stopped: {one:?} and {other:?}"
+        );
+        assert_eq!(service.starts(), 1, "the service was asked once");
+        assert_eq!(observing.seen().blocked.len(), 1);
     }
 
     /// Red 29: the folder of the file for the balance after the call must be there, and the file
@@ -3734,6 +3829,7 @@ mod tests {
                 minor_units_per_second: 1,
                 request_minimum_seconds: 60,
                 billing_minimum_seconds: 15,
+                currency: "usd".to_owned(),
             },
         }
     }
