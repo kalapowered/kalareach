@@ -2149,12 +2149,12 @@ executable, with no input and no output, none of the worker's handles and none o
 whose name begins with `KR_`, and the session's closure lists it while it runs, as a surviving
 resource of the kind `external`, and never ends it. `kr` prints the process identifier and the
 start value of the process it started, which are what to end it by with the system's own tools.
-`--json` prints `{ "session_id", "pid", "start": { "pid", "source", "start_value" } }`.
+`--json` prints `{ "session_id", "start": { "pid", "source", "start_value" } }`.
 
 The command runs only in a terminal that is not a KalaReach session. Inside one it refuses before it
 sends anything, with exit 8 and `PERMISSION_DENIED`, because a command inside the session could
 start a replacement for itself that the session's job does not hold; the worker asks the kernel who
-is calling and refuses such a caller too. Only a worker on Windows that is bound to the person's
+is calling and refuses such a caller too. The check reads the caller against the session the request names. A process inside a different session of the same person that does not use `kr` and connects to this session's worker directly is outside this session as the worker reads it, so the worker serves it and the program runs outside both sessions' jobs. That is a stated limit of this method, not a case the worker closes. Only a worker on Windows that is bound to the person's
 desktop starts a program: a worker with a desktop of its own, and a worker on any other platform,
 refuses with `UNSUPPORTED_CAPABILITY`. A session has at most sixteen such programs that still run.
 

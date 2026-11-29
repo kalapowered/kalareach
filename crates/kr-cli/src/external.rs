@@ -117,7 +117,6 @@ async fn start(paths: &HostPaths, arguments: ExternalStartArguments, json: bool)
 fn started_document(started: &SessionExternalStartResult) -> Document {
     Document::new()
         .with("session_id", output::said(&started.session_id))
-        .with("pid", started.process.pid.get())
         .with(
             "start",
             Document::new()
@@ -125,4 +124,38 @@ fn started_document(started: &SessionExternalStartResult) -> Document {
                 .with("source", crate::shown::wire_word(started.process.source))
                 .with("start_value", output::said(&started.process.start_value)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+    use kr_protocol::ids::SessionId;
+    use kr_protocol::scalars::Uuid;
+    use kr_protocol::session_external::SessionExternalStartResult;
+
+    use super::started_document;
+
+    /// KR-REQ-07.63: the document of a start names the process once, by the identifier and the start
+    /// the person ends it by.
+    #[test]
+    fn the_document_of_a_start_names_the_process_once() {
+        let started = SessionExternalStartResult {
+            session_id: SessionId::new(Uuid::from_bytes([1; 16])),
+            process: ProcessStartIdentity::new(
+                4242,
+                ProcessStartSource::WindowsProcessCreationTime,
+                77,
+            ),
+            name: "tool.exe".to_owned(),
+        };
+        let document = started_document(&started).json();
+        assert!(
+            document.get("pid").is_none(),
+            "the identifier is in the start member only: {document}"
+        );
+        assert_eq!(
+            document["start"]["pid"], "4242",
+            "the start member names the process: {document}"
+        );
+    }
 }
