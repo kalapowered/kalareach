@@ -1021,6 +1021,15 @@ fn login_start_refusal(
             own,
             startup.as_str()
         ),
+        // A document that cannot be used says once what is wrong and how to put it right, and
+        // choosing a start does not mend it.
+        None if chosen.state.is_a_problem() => {
+            return Some(shown!(
+                "the login entry starts the control daemon through the standalone start; nothing \
+                 was started; {}",
+                chosen.setup_action()
+            ));
+        }
         None => chosen.nothing_chosen(),
     };
     Some(shown!(
@@ -4747,6 +4756,11 @@ mod tests {
         assert!(
             !words.contains(SETUP_ACTION) && !words.contains("does not choose it"),
             "choosing a start does not mend a document that cannot be used: {words}"
+        );
+        assert_eq!(
+            words.matches("cannot be used").count(),
+            1,
+            "the document's own words are said once: {words}"
         );
     }
 
