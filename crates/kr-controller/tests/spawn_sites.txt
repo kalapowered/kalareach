@@ -397,7 +397,7 @@ crates/kr-worker/src/broker/channels.rs | ChannelDispatch::submit_gated | detach
 crates/kr-worker/src/broker/channels.rs | serve | tokio::spawn | crate::broker::attach::deliver_to_views | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/broker/channels.rs | serve | tokio::spawn | write_answers | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/broker/commands.rs | CommandBackends::create | .spawn | serve | 1 | other_crate | - | worker program: linked; the worker runs it
-crates/kr-worker/src/broker/commands.rs | CommandBackends::create | .spawn_blocking | closure{.send} | 1 | other_crate | - | worker program: linked; the worker runs it
+crates/kr-worker/src/broker/commands.rs | CommandBackends::create | .spawn_blocking | closure{crate::broker::image::hold} | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/broker/commands.rs | admit | tokio::spawn | crate::broker::channels::serve | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/broker/commands.rs | admit | tokio::task::spawn_blocking | closure{verify} | 1 | joined | - | awaited where it stands
 crates/kr-worker/src/broker/commands.rs | continue_launch | tokio::spawn | gateway_run::accept | 1 | other_crate | - | worker program: linked; the worker runs it

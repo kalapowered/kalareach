@@ -255,7 +255,8 @@ struct Backend {
     /// The file the program was read through, opened for readers only and kept until the process
     /// made from it has been shown to be created from it.
     ///
-    /// While it is held nothing can rename, delete, write or copy over the file, so the path the
+    /// It is opened before the directory and before the hash, and the hash reads through it. While
+    /// it is held nothing can rename, delete, write or copy over the file, so the path the
     /// launcher runs is the file that was hashed. It is given up when the verdict is taken.
     #[cfg(windows)]
     held_image: Arc<Mutex<Option<std::fs::File>>>,
@@ -1667,9 +1668,25 @@ impl CommandBackends {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             self.handle.spawn_blocking(move || {
-                // The directory first, here rather than under the session's lock, because a path
-                // on a filesystem that has stopped answering can hold its open for as long as it
-                // likes. Opened now, what the launch is granted is the directory at the reported
+                // Windows holds the executable first, before the directory is opened and before the
+                // file is hashed, and the hash reads through the file that is held: what is hashed
+                // and what the launch is shown against is one file object, which nothing can
+                // rename, delete, write or copy over from here until the verdict. The hold is kept
+                // where the launch can be held to it, and the hash reads through a duplicate of the
+                // handle, so a reader of the held file never waits for the hash.
+                #[cfg(windows)]
+                let hashing = crate::broker::image::hold(&path).and_then(|file| {
+                    let duplicate = file
+                        .try_clone()
+                        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+                    *holding
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
+                    Ok(duplicate)
+                });
+                // The directory, here rather than under the session's lock, because a path on a
+                // filesystem that has stopped answering can hold its open for as long as it likes.
+                // Opened now, what the launch is granted is the directory at the reported
                 // revision, whatever the path names later; one that cannot be opened leaves the
                 // launch with no directory, and every reverse file request refused. An open that
                 // outlasts the admission's wait for the identity below refuses the launch, which
@@ -1709,24 +1726,29 @@ impl CommandBackends {
                         let _ = granted.set(opened);
                     }
                 }
-                let read = crate::broker::image::read_holding(&path, &hashed, &stopped).map(
-                    |(hashed, held)| {
-                        // Kept where the launch can be held to it; elsewhere the file is let go
-                        // as soon as it has been read.
-                        #[cfg(windows)]
-                        {
-                            *holding
+                #[cfg(windows)]
+                let read = hashing
+                    .and_then(|file| {
+                        crate::broker::image::hash_held(&file, &path, &hashed, &stopped)
+                    })
+                    .inspect_err(|_| {
+                        // A file that was refused is not held.
+                        drop(
+                            holding
                                 .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
-                        }
-                        #[cfg(not(windows))]
-                        drop(held);
-                        let version = connector
-                            .qualified_version(&hashed.digest)
-                            .map(str::to_owned);
-                        ExecutableIdentity { hashed, version }
-                    },
-                );
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .take(),
+                        );
+                    });
+                // Elsewhere the file is let go as soon as it has been read.
+                #[cfg(not(windows))]
+                let read = crate::broker::image::read_identity(&path, &hashed, &stopped);
+                let read = read.map(|hashed| {
+                    let version = connector
+                        .qualified_version(&hashed.digest)
+                        .map(str::to_owned);
+                    ExecutableIdentity { hashed, version }
+                });
                 let _ = identity_sender.send(Some(read));
             })
         };
