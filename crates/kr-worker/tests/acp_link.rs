@@ -267,3 +267,44 @@ async fn the_handshake_deadline_ends_the_agent_while_the_agent_takes_no_byte_of_
         "and nothing follows it: {after:?}"
     );
 }
+
+/// A writer that takes no byte and says so.
+struct Closed;
+
+impl AsyncWrite for Closed {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Poll::Ready(Ok(0))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_writer_that_takes_no_byte_and_says_so_is_an_error_not_a_wait() {
+    let (_agent, output) = tokio::io::duplex(1024);
+    let clock = ManualClock::new();
+    let core = Core::new(
+        Config {
+            cwd: "/work".to_owned(),
+            member: member(AcpDialect::Qoder),
+            expected_version: "1.1.63".to_owned(),
+        },
+        clock.now(),
+    );
+    let mut link = Link::new(BufReader::new(output), Closed, core, Arc::new(clock));
+    let error = link
+        .flush()
+        .await
+        .expect_err("a write of no byte is an error");
+    assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+}

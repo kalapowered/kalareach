@@ -894,6 +894,7 @@ fn an_oversized_approval_under_a_fifteen_digit_id_is_answered() {
     let mut agent = open(AcpDialect::Qoder);
     agent.oversized(&approval_prefix("123456789012345"));
     let frames = agent.frames();
+    assert!(!frames.is_empty(), "the approval is answered");
     assert_eq!(frames[0]["id"], 123_456_789_012_345_u64);
     assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
     assert_eq!(agent.ended(), None);
@@ -1042,6 +1043,104 @@ fn a_malformed_error_during_the_handshake_does_not_end_it() {
             .any(|event| matches!(event, Event::Ready { .. })),
         "the session opens"
     );
+}
+
+#[test]
+fn a_request_that_offers_only_one_of_the_two_answer_ids_is_still_shown() {
+    let mut agent = open(AcpDialect::Qoder);
+    agent.feed(
+        &json!({"jsonrpc": "2.0", "id": 3, "method": "session/request_permission",
+        "params": permission_params("read", &[
+            ("proceed_once", "allow_once"), ("proceed_always", "allow_always")])}),
+    );
+    let events = agent.events();
+    assert!(
+        matches!(events.as_slice(), [Event::Approval { request, .. }] if request.can_accept()),
+        "a request with no cancel is shown and can be accepted, not {events:?}"
+    );
+    assert!(agent.frames().is_empty(), "the agent waits for the person");
+    agent.clock.advance(Duration::from_secs(1));
+    agent.feed(
+        &json!({"jsonrpc": "2.0", "id": 4, "method": "session/request_permission",
+        "params": permission_params("read", &[("cancel", "reject_once")])}),
+    );
+    let events = agent.events();
+    assert_eq!(notices(&events), 1, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Approval { request, .. } if !request.can_accept())),
+        "a request with only cancel is shown and can be declined: {events:?}"
+    );
+    assert!(agent.frames().is_empty(), "the agent waits for the person");
+}
+
+#[test]
+fn a_frame_that_is_not_marked_json_rpc_2_0_changes_nothing_and_counts_toward_the_twenty() {
+    let mut agent = open(AcpDialect::Qoder);
+    let prompt = agent.core.submit("go").expect("a prompt");
+    agent.frames();
+    for marker in [Some(json!("1.0")), Some(json!(2.0)), None] {
+        let marked = |mut frame: Value| {
+            if let Some(marker) = &marker {
+                frame["jsonrpc"] = marker.clone();
+            }
+            frame
+        };
+        agent.clock.advance(Duration::from_secs(1));
+        agent.feed(&marked(
+            json!({"id": prompt, "result": {"stopReason": "end_turn"}}),
+        ));
+        agent.feed(&marked(
+            json!({"id": 9, "method": "session/request_permission",
+            "params": permission_params("read", &once_and_cancel())}),
+        ));
+        agent.feed(&marked(json!({"method": "session/update", "params": {
+            "sessionId": SESSION, "update": {"sessionUpdate": "agent_message_chunk"}}})));
+        let events = agent.events();
+        assert!(
+            events.iter().all(|event| matches!(event, Event::Notice(_))),
+            "{marker:?}: nothing but a notice, not {events:?}"
+        );
+        assert!(agent.frames().is_empty(), "{marker:?}");
+    }
+    let mut agent = open(AcpDialect::Qoder);
+    for _ in 0..19 {
+        agent
+            .core
+            .receive(br#"{"id":1,"result":{}}"#, agent.clock.now());
+    }
+    assert_eq!(agent.ended(), None);
+    agent
+        .core
+        .receive(br#"{"id":1,"result":{}}"#, agent.clock.now());
+    assert!(
+        agent
+            .ended()
+            .is_some_and(|why| why.contains("not JSON-RPC")),
+        "twenty frames with no marker in a row end the agent"
+    );
+}
+
+#[test]
+fn a_prefix_the_members_list_adds_is_refused_together_with_the_two_the_core_always_refuses() {
+    let mut listed = member(AcpDialect::Qoder);
+    listed.text_prefixes = vec!["!".to_owned()];
+    let mut agent = open_with(listed);
+    for text in ["!x", "  !x", "/x"] {
+        assert_eq!(
+            agent.core.submit(text),
+            Err(Refusal::Text(TextRefusal::AgentCommand)),
+            "submit {text:?}"
+        );
+        assert_eq!(
+            agent.core.queue(text),
+            Err(Refusal::Text(TextRefusal::AgentCommand)),
+            "queue {text:?}"
+        );
+    }
+    assert!(agent.frames().is_empty());
+    assert!(agent.core.submit("hello").is_ok(), "other text is sent");
 }
 
 #[test]

@@ -566,3 +566,33 @@ fn is_whole_response(object: &serde_json::Map<String, Value>) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use kr_plugin_sdk::acp::{AcpDialect, AcpMember};
+    use kr_transport::clock::{ContinuousClock, SystemContinuousClock};
+
+    use super::*;
+
+    #[test]
+    fn the_count_of_notices_that_were_not_shown_stops_at_its_largest_value() {
+        let mut core = Core::new(
+            Config {
+                cwd: "/work".to_owned(),
+                member: AcpMember {
+                    protocol_version: 1,
+                    dialect: AcpDialect::Qoder,
+                    allowed_kinds: Vec::new(),
+                    text_prefixes: Vec::new(),
+                },
+                expected_version: "1.1.63".to_owned(),
+            },
+            SystemContinuousClock::new().now(),
+        );
+        core.notices.shown = MAX_NOTICES_A_TURN;
+        core.notices.skipped = u32::MAX - 1;
+        core.notice("one more than the count can hold");
+        core.notice("and another");
+        assert_eq!(core.notices.skipped, u32::MAX);
+    }
+}
