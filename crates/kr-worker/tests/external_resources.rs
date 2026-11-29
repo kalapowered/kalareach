@@ -254,3 +254,60 @@ fn the_request_for_a_program_outside_the_job_is_bounded_and_needs_a_desktop() {
         assert_eq!(refusal.code(), ErrorCode::UnsupportedCapability);
     }
 }
+
+/// KR-REQ-07.63: the name the worker answers a start with is within the bound the protocol states
+/// for it, on a character boundary, and is the one the closure lists.
+///
+/// A Windows file name can be longer than 255 bytes in UTF-8 while it stays within the system's own
+/// limit in UTF-16, so a name of two-byte characters is cut, never in the middle of one.
+#[test]
+fn the_name_of_a_program_is_within_the_bound_and_cut_on_a_character_boundary() {
+    use kr_worker::external::base_name;
+    use kr_worker::ownership::MAX_EXTERNAL_NAME_BYTES;
+
+    let long = format!("{}.exe", "\u{e9}".repeat(200));
+    assert!(
+        long.len() > MAX_EXTERNAL_NAME_BYTES,
+        "control: the file name is over the bound"
+    );
+    let program = std::path::Path::new(if cfg!(windows) {
+        r"C:\Programs"
+    } else {
+        "/programs"
+    })
+    .join(&long);
+    let name = base_name(&program.to_string_lossy());
+    assert!(
+        name.len() <= MAX_EXTERNAL_NAME_BYTES,
+        "the answer holds {} bytes, over the bound of {MAX_EXTERNAL_NAME_BYTES}",
+        name.len()
+    );
+    assert!(
+        long.starts_with(&name) && !name.is_empty(),
+        "the answer is the start of the file name, cut between characters"
+    );
+    assert_eq!(
+        name.len(),
+        254,
+        "as many whole two-byte characters as the bound holds"
+    );
+
+    let mut owned = owned();
+    owned.begin_external().expect("room for one");
+    let mut child = a_program_that_runs();
+    let identity = kr_ipc::identity::process_start_identity(child.id()).expect("an identity");
+    owned.add_external(identity, &long);
+    let listing = listed(&owned);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        listing.len(),
+        1,
+        "the closure lists the program once: {listing:?}"
+    );
+    assert!(
+        listing[0].contains(&name),
+        "the closure's detail names the program as the answer does: {} / {name}",
+        listing[0]
+    );
+}
