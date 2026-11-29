@@ -17,10 +17,20 @@ use kr_protocol::gateway::{PendingResource, PendingState};
 use kr_protocol::local::ControllerConnectionRole;
 use kr_protocol::session::Durability;
 use kr_worker::broker::decoding::{NotDecoded, Verdict};
+use kr_worker::plugin_observation::CALL_WAIT;
 use plugin_world::observing::{
-    Observing, Options, Spec, binding, digest, instance, package, request, request_noting,
+    HeldDecode, Observing, Options, Spec, binding, digest, instance, kill_the_runtime, package,
+    request, request_noting, service_id, until_the_replacement_waits,
 };
 use plugin_world::{PATIENCE, until};
+use std::time::{Duration, Instant};
+
+/// The latest a case may end the plugin host after it handed the worker the request, for the
+/// worker to be inside its call to the component when the host ends. The worker waits
+/// [`CALL_WAIT`] for the answer and its client allows the round trip on top of that, counted from
+/// the moment the worker begins the call; the case counts from the moment it handed over the frame,
+/// which is never later, and keeps a second back.
+const KILL_WITHIN: Duration = CALL_WAIT.saturating_sub(Duration::from_secs(1));
 
 /// The recorded request the upstream gave `id`, whatever has become of it.
 fn resource_for(world: &Observing, id: &str) -> Option<PendingResource> {
@@ -525,6 +535,190 @@ async fn kr_req_11_26_a_binding_has_a_share_of_the_decode_queue_and_a_request_pa
         world.reason(1).contains("1 request was not decoded"),
         "{}",
         world.reason(1)
+    );
+}
+
+/// What a decode that waits at the plugin host's gate meets first: the gate, or the request read
+/// and made an approval, which is what a host without the gate does with it.
+async fn the_gate_or_the_approval(world: &Observing, id: &str) -> Option<HeldDecode> {
+    until(
+        "the decode to reach the gate or the request to be read",
+        || async {
+            if let Some(held) = world.a_decode_is_held() {
+                return Some(Some(held));
+            }
+            approval_for(world, id).map(|_| None)
+        },
+    )
+    .await
+}
+
+/// KR-REQ-05.07: the native terminal's answer reaches the upstream while the plugin runtime is
+/// unavailable, for a request whose decode the runtime was holding when it ended.
+///
+/// The plugin host holds the component inside its decode of the request. The host is ended inside
+/// the worker's wait for the answer, and the replacement's registration waits at the compile gate,
+/// so the runtime stays away. The worker records no failure before the host ends and one when it
+/// does. The terminal answers that request, and the upstream is written the answer once, with the
+/// runtime still away; the request settles and nothing reads it afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_05_07_a_native_answer_reaches_the_server_while_the_plugin_runtime_is_unavailable() {
+    let Some(world) =
+        Observing::start(Options::with(vec![Spec::decoder(1, "hostile-decoder")])).await
+    else {
+        return;
+    };
+    world.until_ready(1).await;
+    world.hold_the_decodes();
+    let sent_at = Instant::now();
+    world.send(&request(31));
+    let held = the_gate_or_the_approval(&world, "31").await;
+    assert!(
+        held.is_some(),
+        "the component read the request without its decode reaching the gate"
+    );
+    let held = held.expect("a held decode");
+    let host = world.hosted.published().expect("the runtime is published");
+    assert_eq!(held.host, host.pid.get(), "the host that holds the decode");
+    assert_eq!(held.binding, service_id(1).to_string());
+    assert_eq!(held.request, "31");
+    assert!(
+        !world.reason(1).contains("not decoded"),
+        "{}",
+        world.reason(1)
+    );
+    let waiting = resource_for(&world, "31").expect("the request is recorded");
+    assert_eq!(waiting.state, PendingState::Pending);
+    assert!(!waiting.interpretation_verified);
+
+    kill_the_runtime(&world).await;
+    assert!(
+        sent_at.elapsed() <= KILL_WITHIN,
+        "the host ended {:?} after the request was handed over; the worker waits {CALL_WAIT:?}",
+        sent_at.elapsed()
+    );
+    let reason = world.until_reason(1, NotDecoded::Failed.words()).await;
+    assert!(reason.contains("1 request was not decoded"), "{reason}");
+    until_the_replacement_waits(&world).await;
+
+    world.terminal.write(&answer(31)).await;
+    until_answered(&world, 31).await;
+    assert!(
+        world.a_compile_is_held(),
+        "the runtime was back before the upstream was written the answer"
+    );
+    let answers = answers_to(&world, 31);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&answers[0]).expect("the answer is JSON"),
+        answer(31)
+    );
+    let settled = until("the request to be settled", || async {
+        resource_for(&world, "31").filter(|resource| resource.state != PendingState::Pending)
+    })
+    .await;
+    assert!(!settled.interpretation_verified, "{settled:?}");
+
+    // The runtime comes back, and nothing asks it about the request that was answered.
+    world.let_the_decodes_go();
+    world.let_the_compiles_go();
+    world.until_ready(1).await;
+    let account = world.raw_account(1).await.expect("the component answers");
+    assert!(account.starts_with("decode=0;"), "{account}");
+    assert_eq!(answers_to(&world, 31).len(), 1);
+}
+
+/// KR-REQ-05.07: a request whose plugin host ended during its decode is decoded after the
+/// replacement, as the same request, from the bytes the broker kept, for the same binding, worker
+/// and gateway, and the terminal answered nothing first.
+///
+/// The decode is held at the plugin host's gate and the host is ended inside the worker's wait. The
+/// request stays pending and uninterpreted, and the upstream is written nothing. The replacement
+/// registers the component, the gate is open for it, and it decodes the request once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_05_07_a_request_whose_host_is_killed_during_its_held_decode_is_decoded_after_the_replacement()
+ {
+    let Some(world) =
+        Observing::start(Options::with(vec![Spec::decoder(1, "hostile-decoder")])).await
+    else {
+        return;
+    };
+    world.until_ready(1).await;
+    let worker = std::sync::Arc::clone(world.broker());
+    let lane = world.broker().observation();
+    let connection = lane.connection();
+    world.hold_the_decodes();
+    let frame = request(41);
+    let sent = frame.to_string();
+    let sent_at = Instant::now();
+    world.send(&frame);
+    let held = the_gate_or_the_approval(&world, "41").await;
+    assert!(
+        held.is_some(),
+        "the component read the request without its decode reaching the gate"
+    );
+    let held = held.expect("a held decode");
+    assert_eq!(held.binding, service_id(1).to_string());
+    assert_eq!(held.request, "41");
+    let stranded = resource_for(&world, "41").expect("the request is recorded");
+    assert_eq!(stranded.state, PendingState::Pending);
+    assert!(!stranded.interpretation_verified);
+
+    kill_the_runtime(&world).await;
+    assert!(
+        sent_at.elapsed() <= KILL_WITHIN,
+        "the host ended {:?} after the request was handed over; the worker waits {CALL_WAIT:?}",
+        sent_at.elapsed()
+    );
+    let reason = world.until_reason(1, NotDecoded::Failed.words()).await;
+    assert!(reason.contains("1 request was not decoded"), "{reason}");
+    assert_eq!(resource_for(&world, "41"), Some(stranded.clone()));
+    assert!(
+        world.written.lock().expect("not poisoned").is_empty(),
+        "the upstream was written {:?}",
+        world.written.lock().expect("not poisoned")
+    );
+
+    // The replacement registers the component with the gate open, and decodes the request.
+    until_the_replacement_waits(&world).await;
+    world.let_the_decodes_go();
+    world.let_the_compiles_go();
+    let approval = approved(&world, "41").await;
+    assert_eq!(approval.resource_id, stranded.resource_id);
+    assert_eq!(approval.request, stranded.request);
+    assert_eq!(approval.source_generation, stranded.source_generation);
+    assert_eq!(approval.recorded_at, stranded.recorded_at);
+    assert_eq!(approval.application_instance_id, instance());
+    assert_eq!(approval.state, PendingState::Pending);
+    let entry = world
+        .broker()
+        .decoding(approval.resource_id)
+        .expect("the ledger reads")
+        .expect("the interpretation is recorded with its decoder");
+    assert_eq!(entry.binding_id, binding(1));
+    assert_eq!(entry.plugin_id, package());
+    assert_eq!(entry.source_bytes.as_slice(), sent.as_bytes());
+    assert_eq!(
+        entry.source_digest,
+        kr_protocol::scalars::Digest256::from_bytes(kr_cbor::sha256(sent.as_bytes()))
+    );
+    assert!(std::sync::Arc::ptr_eq(&worker, world.broker()));
+    assert!(
+        lane.connection() > connection,
+        "the link is on a later connection"
+    );
+    let replacement = world.hosted.published().expect("the runtime is published");
+    assert_ne!(replacement.pid.get(), held.host, "another host decoded it");
+    let account = world.raw_account(1).await.expect("the component answers");
+    let given = format!(
+        "decode=1;encode=0;last=native_protocol/41/{}/{:016x}",
+        sent.len(),
+        digest(sent.as_bytes())
+    );
+    assert!(account.contains(&given), "{account} does not say {given}");
+    assert!(
+        world.written.lock().expect("not poisoned").is_empty(),
+        "the terminal answered first"
     );
 }
 

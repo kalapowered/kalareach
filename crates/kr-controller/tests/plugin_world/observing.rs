@@ -43,6 +43,12 @@ use super::{Epoch, Hosted, PATIENCE, Wire, component, hosted_running, until, wir
 const COMPILE_GATE: &str = "hold-compiles";
 const COMPILE_GATE_REACHED: &str = "hold-compiles.reached";
 
+/// The plugin host's decode gate and the file it makes beside it when a component's decode is
+/// holding at the gate (`DECODE_GATE` and `DECODE_GATE_REACHED` in `kr-plugin-runtime`'s
+/// `runtime::host`, which a host built with the `testing` feature reads).
+const DECODE_GATE: &str = "hold-decodes";
+const DECODE_GATE_REACHED: &str = "hold-decodes.reached";
+
 /// The instance every binding here observes.
 pub fn instance() -> ApplicationInstanceId {
     ApplicationInstanceId::new(Uuid::from_bytes([2; 16]))
@@ -227,6 +233,18 @@ impl Options {
             holding_compiles: false,
         }
     }
+}
+
+/// A decode that the plugin host holds at its gate, as the host says of it: the process that holds
+/// it, the binding whose component is deciding, and the native request the component was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldDecode {
+    /// The plugin host's process number.
+    pub host: u64,
+    /// The binding, as the plugin service names it.
+    pub binding: String,
+    /// The native request identifier, as the upstream spelled it.
+    pub request: String,
 }
 
 /// What a `recording` component says it was offered.
@@ -769,6 +787,62 @@ impl Observing {
         }
     }
 
+    /// Closes the plugin host's decode gate: a component that is asked to decode a request waits
+    /// inside its decode, after it has been given the request, until [`Self::let_the_decodes_go`]
+    /// is called, and [`Self::a_decode_is_held`] says none until one does.
+    pub fn hold_the_decodes(&self) {
+        let directory = self.hosted.environment().state_dir().to_path_buf();
+        match std::fs::remove_file(directory.join(DECODE_GATE_REACHED)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("the mark of a held decode is not cleared: {error}"),
+        }
+        std::fs::write(directory.join(DECODE_GATE), b"closed").expect("the gate is closed");
+    }
+
+    /// Opens the decode gate: the decodes the plugin host holds go on, and the ones it is asked
+    /// for from now on are not held.
+    pub fn let_the_decodes_go(&self) {
+        let gate = self.hosted.environment().state_dir().join(DECODE_GATE);
+        match std::fs::remove_file(&gate) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("the decode gate is not opened: {error}"),
+        }
+    }
+
+    /// The decode the plugin host holds at its gate, as the host marked it, where it holds one.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the mark is there and is not the host's.
+    pub fn a_decode_is_held(&self) -> Option<HeldDecode> {
+        let mark = self
+            .hosted
+            .environment()
+            .state_dir()
+            .join(DECODE_GATE_REACHED);
+        let text = match std::fs::read_to_string(&mark) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("the mark of a held decode is not read: {error}"),
+        };
+        let member = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name))
+                .map(str::to_owned)
+        };
+        Some(HeldDecode {
+            host: member("host=")
+                .and_then(|host| host.parse().ok())
+                .unwrap_or_else(|| panic!("the mark of a held decode names no host: {text:?}")),
+            binding: member("binding=")
+                .unwrap_or_else(|| panic!("the mark of a held decode names no binding: {text:?}")),
+            request: member("request=")
+                .unwrap_or_else(|| panic!("the mark of a held decode names no request: {text:?}")),
+        })
+    }
+
     /// Waits until a binding is registered and ready to be offered observations.
     pub async fn until_ready(&self, number: u8) {
         let lane = self.broker().observation();
@@ -1209,6 +1283,12 @@ pub async fn kill_the_runtime(world: &Observing) {
 /// registration is queued behind the gate.
 pub async fn lose_the_runtime(world: &Observing) {
     kill_the_runtime(world).await;
+    until_the_replacement_waits(world).await;
+}
+
+/// Waits until the registration of the component in the replacement runtime is queued behind the
+/// compile gate, which [`kill_the_runtime`] closed.
+pub async fn until_the_replacement_waits(world: &Observing) {
     until(
         "the replacement's registration to wait at the gate",
         || async { world.a_compile_is_held().then_some(()) },
