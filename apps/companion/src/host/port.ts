@@ -452,8 +452,9 @@ export interface SetupIdentity {
 
 /**
  * Where the reading of the host's worker stands: no host at all, a host paired from somewhere else
- * (its files are not here), a host on this machine of a release that names no worker, a name that
- * is not a file this application reads, or a file that was named.
+ * (its files are not here), a host on this machine that names no worker (a release that does not,
+ * or a worker whose path is not valid Unicode text), a name that is not a file this application
+ * reads, or a file that was named.
  */
 export type SetupHelperStatus = 'no_host' | 'elsewhere' | 'not_reported' | 'refused' | 'named'
 

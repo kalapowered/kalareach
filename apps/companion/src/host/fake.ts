@@ -6163,8 +6163,8 @@ function setupHelper(
   const unverified =
     'This reads the signature on the file the host names, once, now. It does not show that a ' +
     'worker that is already running is that file, or that the host starts the same file next time. ' +
-    'The file is checked before and after the reading, and a link on its path that was pointed at ' +
-    'another file and back between the two checks would not be seen.'
+    'The file is checked before and after the reading, and a link or a directory on its path that ' +
+    'was pointed at another file and back between the two checks would not be seen.'
   if (!connected) {
     return { status: 'no_host', program: null, signature: null, stable: false, note: null, unverified }
   }

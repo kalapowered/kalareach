@@ -160,7 +160,8 @@ pub enum HelperStatus {
     NoHost,
     /// The host is a paired one, somewhere else.
     Elsewhere,
-    /// The host on this machine did not name a worker: it is of an earlier release.
+    /// The host on this machine did not name a worker: it is of an earlier release, or the path of
+    /// its worker is not valid Unicode text.
     NotReported,
     /// The host named something that is not a file this application can read.
     Refused,
@@ -190,9 +191,9 @@ pub struct Helper {
 const HELPER_UNVERIFIED: &str = "This reads the signature on the file the host names, once, now. \
                                  It does not show that a worker that is already running is that \
                                  file, or that the host starts the same file next time. The file \
-                                 is checked before and after the reading, and a link on its path \
-                                 that was pointed at another file and back between the two checks \
-                                 would not be seen.";
+                                 is checked before and after the reading, and a link or a \
+                                 directory on its path that was pointed at another file and back \
+                                 between the two checks would not be seen.";
 
 /// The signature on an executable, as the platform reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
