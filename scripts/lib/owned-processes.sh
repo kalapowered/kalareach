@@ -85,3 +85,33 @@ end_owned_processes() {
     end_process "$number" "$started" "$program"
   done
 }
+
+# end_own_job <job spec>
+# Ends a background job of THIS shell through the shell's own job table, by the job's own text, and
+# by no number kept from earlier. The spec is matched against the job's command as bash stores it,
+# before any expansion, so write it from the script's own text of that command (`%?/bin/kr-controller`
+# for `( cd "$run_root" && exec "$run_root/bin/kr-controller" ... ) > ... &`, in single quotes).
+#
+# The signal is sent only while the table lists the job as running, and then through `kill` on the
+# spec. What this rests on, in bash 3.2.57 (the shell macOS ships) and the bashes after it:
+#   - A script that never sets `-m` has no job control, so `kill` on a job spec signals each process
+#     of that job that the table still holds as alive, one by one, and skips a process the shell has
+#     already collected (bash's `kill_pid` keeps SIGCHLD blocked from that check to the signal).
+#   - The shell marks a child dead and collects it in one step, and a non-interactive shell does not
+#     delete the job from its table when the child ends, so a number that has passed to another
+#     process after the child ended is not reached by way of the job.
+#   - `kill` on a spec answers 1 with "no such job" for a job the shell has removed, and 0 with
+#     nothing sent for one it has collected but still lists; this function accepts both.
+# owned-processes-check.sh shows these on stand-in jobs, inside a process namespace and on a hosted
+# macOS runner whose /bin/bash is 3.2.57; it signals real processes, so it is not run anywhere else.
+end_own_job() {
+  local number running
+  number="$(jobs -p "$1" 2>/dev/null)" || number=''
+  for running in $(jobs -rp); do
+    if [ -n "$number" ] && [ "$running" = "$number" ]; then
+      kill -TERM "$1" 2>/dev/null || true
+      return 0
+    fi
+  done
+  echo "no job of this script that is still running matches $1, so none is ended"
+}
