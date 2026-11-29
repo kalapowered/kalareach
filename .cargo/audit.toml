@@ -99,6 +99,21 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant
     "RUSTSEC-2026-0371", # zbus_names
     "RUSTSEC-2026-0372", # zvariant_derive
+    # curve25519-dalek 4.1.3 has an arithmetic fault in its AVX-512 backend: a scalar multiplication
+    # by an attacker-chosen Edwards or Ristretto point can give a wrong result. The advisory names
+    # no other backend and lists 5.1.0 as the first patched release. In 4.1.3 the AVX-512 code
+    # compiles only under `all(curve25519_dalek_backend = "simd", nightly)`, and the crate's build
+    # script sets `nightly` only when the compiler is a nightly one, while rust-toolchain.toml pins
+    # a stable release. So the workspace's builds do not compile it: on x86-64 the crate's backend
+    # is the AVX2 one, which the advisory does not name, and elsewhere the serial one. With the
+    # other copy at 5.1.0, the one route to a copy older than that is 4.1.3. It comes with spake2
+    # 0.4.0, which the workspace pins for the pairing library (kr-pairing), as
+    # `cargo tree -i curve25519-dalek@4.1.3 -e normal,build` shows. spake2 has no release that
+    # takes a patched curve25519-dalek: its newest, 0.5.0-pre.0, asks for 5.0.0-pre.5 and for
+    # release candidates of hkdf, rand_core and sha2. The tool ignores an advisory by its
+    # identifier, so a later route to an older copy would pass unseen: read each lock change for
+    # one. Remove this once the lock carries no curve25519-dalek older than 5.1.0.
+    "RUSTSEC-2026-0620",
 ]
 
 [output]
