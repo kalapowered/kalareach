@@ -8,6 +8,12 @@
 //!
 //! The part counts rather than looks up. A read of one review subject answers that subject or
 //! nothing, so it cannot show that no other turn was reviewed; the page of a whole session can.
+//!
+//! Part 14.35g is the same claim for a turn that ends in an agent served through the host's
+//! gateway. There the identifier of the turn is the agent's own, which no script knows, so
+//! [`gateway_turn`] takes it from two sources that do not come from the review: the turn the host
+//! started, and the turns the agent's own record names. Neither the judges of this part nor their
+//! failures print a turn's identifier: a failure says counts and flags.
 
 use kr_protocol::attention::{
     AttentionItem, AttentionRule, ReviewState, ReviewSubject, SemanticChange, SemanticChangeKind,
@@ -253,6 +259,39 @@ pub fn second_turn(
         version: review.current_version.get(),
         revision: item.revision,
     })
+}
+
+/// The first end of a turn that the agent ran behind the host's gateway, judged against two
+/// sources that the review does not come from: `started`, the turn the host started, and
+/// `agent_turns`, the turns the agent's own record names. The agent ran exactly the one turn the
+/// host started and no other, and the page holds the one review of that turn that
+/// [`first_turn`] describes.
+///
+/// # Errors
+///
+/// Returns what the record and the page hold as counts and flags: never a turn's identifier.
+pub fn gateway_turn(
+    session: SessionId,
+    started: &str,
+    _agent_turns: &[String],
+    page: &Page,
+) -> Result<Seen, String> {
+    first_turn(session, started, page)
+}
+
+/// The review after the owner acknowledged `first`, for a turn that ended behind the gateway, as
+/// [`acknowledged`] judges it.
+///
+/// # Errors
+///
+/// Returns what the page holds as counts and flags: never a turn's identifier.
+pub fn gateway_acknowledged(
+    session: SessionId,
+    started: &str,
+    first: Seen,
+    page: &Page,
+) -> Result<(), String> {
+    acknowledged(session, started, first, page)
 }
 
 #[cfg(test)]
@@ -577,5 +616,140 @@ mod tests {
         for one in reviews {
             assert!(second_turn(here, THREAD, first, &page(vec![one], items(), 2)).is_err());
         }
+    }
+
+    /// The turn the host started, and another turn, as the agent's own record names them.
+    const STARTED: &str = "9c2d41b0-5f3e-4a6b-8d7c-1e0f2a3b4c5d";
+    const OTHER: &str = "0b7e55aa-6c41-4f08-9e12-7d3a8c6f1b24";
+
+    /// The page of one review of `turn`, with its item and one change.
+    fn one_turn_page(here: SessionId, turn: &str) -> Page {
+        page(vec![review(here, turn, 7, None)], vec![item(here, 3)], 1)
+    }
+
+    /// Whether a failure text names either turn: a turn's identifier is in no failure text, since a
+    /// real agent's identifier is its own.
+    fn names_a_turn(why: &str) -> bool {
+        why.contains(STARTED) || why.contains(OTHER)
+    }
+
+    /// The control of the gateway units: the one turn that the host started, that the agent's
+    /// record names alone, and that the page holds as one review, one item and one change.
+    #[test]
+    fn a_gateway_turn_that_the_agent_ran_once_is_one_review_one_item_and_one_change() {
+        let here = session(1);
+        let seen = gateway_turn(
+            here,
+            STARTED,
+            &[STARTED.to_owned()],
+            &one_turn_page(here, STARTED),
+        )
+        .expect("the page of the one turn the agent ran");
+        assert_eq!(
+            seen,
+            Seen {
+                version: 7,
+                revision: 3
+            }
+        );
+    }
+
+    /// A record that names another turn than the one the host started is not the turn's, though the
+    /// review is of the turn the host started.
+    #[test]
+    fn a_record_that_names_another_turn_than_the_one_started_fails_the_check_of_part_14_35g() {
+        let here = session(1);
+        let why = gateway_turn(
+            here,
+            STARTED,
+            &[OTHER.to_owned()],
+            &one_turn_page(here, STARTED),
+        )
+        .expect_err("a record of another turn fails the check");
+        assert!(!names_a_turn(&why), "a failure names no turn: {why}");
+    }
+
+    /// A record of two turns is not the one turn the host started, whichever order it names them
+    /// in, though the page holds one review of the started turn.
+    #[test]
+    fn two_turns_in_the_record_and_one_review_fail_the_check_of_part_14_35g() {
+        let here = session(1);
+        let page = one_turn_page(here, STARTED);
+        for record in [[STARTED, OTHER], [OTHER, STARTED]] {
+            let record = record.map(str::to_owned);
+            let why = gateway_turn(here, STARTED, &record, &page)
+                .expect_err("a record of two turns fails the check");
+            assert!(!names_a_turn(&why), "a failure names no turn: {why}");
+        }
+    }
+
+    /// A record that names no turn shows no turn that the agent ran.
+    #[test]
+    fn an_empty_record_fails_the_check_of_part_14_35g() {
+        let here = session(1);
+        let why = gateway_turn(here, STARTED, &[], &one_turn_page(here, STARTED))
+            .expect_err("an empty record fails the check");
+        assert!(!names_a_turn(&why), "a failure names no turn: {why}");
+    }
+
+    /// A page that is not the one review of the started turn fails with counts and flags: the
+    /// review of another turn, a second review, a review that is not outstanding, and no change.
+    #[test]
+    fn a_gateway_page_that_fails_says_no_turn_identifier_in_its_failure() {
+        let here = session(1);
+        let record = [STARTED.to_owned()];
+        let items = || vec![item(here, 3)];
+        let settled = ReviewState {
+            outstanding: false,
+            ..review(here, STARTED, 7, None)
+        };
+        let pages = [
+            page(vec![review(here, OTHER, 7, None)], items(), 1),
+            page(
+                vec![review(here, STARTED, 7, None), review(here, OTHER, 8, None)],
+                items(),
+                1,
+            ),
+            page(vec![settled], items(), 1),
+            page(vec![review(here, STARTED, 7, None)], items(), 0),
+        ];
+        for one in &pages {
+            let why = gateway_turn(here, STARTED, &record, one)
+                .expect_err("a page that is not the one review fails the check");
+            assert!(!names_a_turn(&why), "a failure names no turn: {why}");
+        }
+    }
+
+    /// The acknowledgement of a gateway turn is judged as any turn's, and its failure says no turn's
+    /// identifier.
+    #[test]
+    fn a_gateway_acknowledgement_that_fails_says_no_turn_identifier_in_its_failure() {
+        let here = session(1);
+        let first = Seen {
+            version: 7,
+            revision: 3,
+        };
+        let done = page(
+            vec![review(here, STARTED, 7, Some(7))],
+            vec![acknowledged_item(here, 3)],
+            1,
+        );
+        assert_eq!(gateway_acknowledged(here, STARTED, first, &done), Ok(()));
+        let open = page(
+            vec![review(here, STARTED, 7, None)],
+            vec![acknowledged_item(here, 3)],
+            1,
+        );
+        let why = gateway_acknowledged(here, STARTED, first, &open)
+            .expect_err("a review still outstanding fails the check");
+        assert!(!names_a_turn(&why), "a failure names no turn: {why}");
+        let elsewhere = page(
+            vec![review(here, OTHER, 7, Some(7))],
+            vec![acknowledged_item(here, 3)],
+            1,
+        );
+        let why = gateway_acknowledged(here, STARTED, first, &elsewhere)
+            .expect_err("a review of another turn fails the check");
+        assert!(!names_a_turn(&why), "a failure names no turn: {why}");
     }
 }
