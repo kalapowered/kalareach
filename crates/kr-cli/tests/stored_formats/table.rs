@@ -583,14 +583,16 @@ pub fn table() -> Vec<Store> {
                 protocol::<pairing::OwnerConfirmationProof>("OwnerConfirmationProof"),
                 protocol::<pairing::PresenceAssertion>("PresenceAssertion"),
                 // What the signer table's reader matches in its text columns: the key algorithm
-                // and the application exactly, and the declaration whose label rule it applies.
+                // and the application exactly, the label's byte limit, which the declaration's
+                // schema does not carry, and the declaration whose label pattern it applies.
                 Kept::Words(
-                    "presence signer algorithm and application",
+                    "presence signer algorithm, application and label limit",
                     vec![
                         pairing::SecurityKeyAlgorithm::SkSshEd25519
                             .as_str()
                             .to_owned(),
                         pairing::PRESENCE_APPLICATION.to_owned(),
+                        pairing::MAX_PRESENCE_SIGNER_LABEL_LEN.to_string(),
                     ],
                 ),
                 protocol::<pairing::PresenceSignerDeclaration>("PresenceSignerDeclaration"),

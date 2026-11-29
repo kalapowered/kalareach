@@ -613,7 +613,7 @@
         "migrates_from": 1,
         "reads_through": 28
       },
-      "digest": "231ae04ec57173bd24fa76dc6fd28fd6b12a9673f640997d8174de2e770a04b5",
+      "digest": "1a7ec7149e138b303110912c99ae87b5f8a153527f2a9491aac251b5ae1d9c36",
       "kept": [
         "SessionCreateParams",
         "ClosureRecord",
@@ -651,7 +651,7 @@
         "OwnerConfirmationRequest",
         "OwnerConfirmationProof",
         "PresenceAssertion",
-        "words of presence signer algorithm and application",
+        "words of presence signer algorithm, application and label limit",
         "PresenceSignerDeclaration",
         "StoredPolicy, StoredFeed, StoredEnrolment, StoredBinding, StoredLeaseRecord, StoredRevocation, StoredRemoval (crates/kr-controller/src/grants/durable.rs)",
         "StoredCommitment (crates/kr-controller/src/net/invitations.rs)",
