@@ -1429,12 +1429,12 @@ impl OwnedProcesses {
     }
 
     /// Returns whether a process is running below the server `root`, which a server that has gone
-    /// stays in the record for: the ending of it finds what it left behind through it.
+    /// stays in the record for, after its retirement too: the ending of it finds what it left
+    /// behind through it, and the closure names the server beside what it left.
     fn runs_below(&self, root: &(u64, u64)) -> bool {
-        self.backends.contains_key(root)
-            && self.under_backends.iter().any(|(below, (_, under, _))| {
-                under == root && below != root && self.live.contains_key(below)
-            })
+        self.under_backends.iter().any(|(below, (_, under, _))| {
+            under == root && below != root && self.live.contains_key(below)
+        })
     }
 
     /// Says once that the record was full, and which process it had no room for.
@@ -5860,6 +5860,41 @@ mod tests {
         let notes = owned.unestablished();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("could not be read"), "{notes:?}");
+    }
+
+    /// KR-REQ-07.60: a server whose retirement found a process still running below it stays a row
+    /// of the record, after its own process ended, for as long as that process runs: the closure
+    /// names the server beside what it left. When that process ends too, both rows go at the next
+    /// trim.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_retired_server_that_left_something_running_keeps_its_row_until_that_ends() {
+        use crate::broker::server::Emptiness;
+        let (mut alive, ids) = strangers(2);
+        let (server, below) = (&ids[0], &ids[1]);
+        let mut owned = session_with(server);
+        record_below(&mut owned, below, server, server);
+        owned.retire_backend(server, Emptiness::Nonempty);
+        assert!(!owned.is_backend(server));
+
+        // The server's own process ends, and the process below it runs on.
+        drop(alive.remove(0));
+        owned.read_live();
+        owned.forget_ended();
+        assert!(
+            owned.seen.contains_key(&key(server)),
+            "the row of a server that left something running was dropped"
+        );
+        assert!(owned.record().processes.contains(below));
+
+        // That process ends too: nothing is left to name.
+        drop(alive.remove(0));
+        owned.read_live();
+        owned.forget_ended();
+        assert!(
+            !owned.seen.contains_key(&key(server)) && !owned.seen.contains_key(&key(below)),
+            "the rows of what ended were kept"
+        );
     }
 
     /// KR-REQ-07.60: starting a server drops nothing from a record that has room, so the closure
