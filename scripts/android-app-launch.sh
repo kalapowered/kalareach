@@ -494,7 +494,7 @@ device_is_quiet() {
 # The Google programs of the device start after the boot and again when a package is installed, and
 # fill its memory while they do: the application is installed, and then started, on a device that has
 # stopped losing programs to its low-memory killer.
-quiet_looks=0
+quiet_looks=0 quiet_full_look=0 quiet_last_note=""
 wait_for "the device to be quiet before the application is installed" device_is_quiet
 say "the device is quiet: $quiet_note"
 quiet_note=""
@@ -506,7 +506,7 @@ bounded $((deadline * 4)) "$adb" -s "$serial" install -r "$apk" > /dev/null || {
 installed=1
 say "ok: the application installed"
 
-quiet_looks=0
+quiet_looks=0 quiet_full_look=0 quiet_last_note=""
 wait_for "the device to be quiet before the application is started" device_is_quiet
 say "the device is quiet: $quiet_note"
 quiet_note=""
