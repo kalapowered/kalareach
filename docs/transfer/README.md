@@ -241,18 +241,24 @@ opened.
 ### Listing a session's images
 
 `session.images` is a read that only a paired device makes. Its parameters name the session and,
-for every page after the first, the cursor the page before it returned (`after`); the device must
-hold `session.view` and `files.read` over that session, and the host decides them again on every
-page, under the grant the device acts with. The answer is a page of `images`, newest first, each
-an attachment handle with its host-made thumbnail and `sent_at_ms`, the moment of the first
-prompt marker the host stored for the file in that session, and `next`, the cursor of the page
-after it or null when there is none. A prompt that left no marker, because it was recorded before
-the host kept markers or because its marker could not be written, does not count: a later prompt
-that carried the file can give the moment. Images are ordered by `sent_at_ms` and then by transfer, descending, and
-a page holds as many as fit in the host's result bound of 768 KiB, so no count is promised. A
-session with no image answers an empty page and no cursor, which is a success and not a refusal. A
+for every page after the first, the cursor the page before it returned (`after`). The device must
+hold `session.view` and `files.read` over that session, and the host decides both again on every
+page, under the grant the device acts with.
+
+The answer is a page of `images`, newest first, and `next`, the cursor of the page after it or
+null when there is none. Each image is an attachment handle with its host-made thumbnail and
+`sent_at_ms`, the moment of the first prompt marker the host stored for the file in that session.
+A prompt that left no marker, because it was recorded before the host kept markers or because its
+marker could not be written, does not count; a later prompt that carried the file can give the
+moment. Images are ordered by `sent_at_ms` and then by transfer, descending. A page holds as many
+images as fit in the host's result bound of 768 KiB, so no count is promised.
+
+A session with no image answers an empty page and no cursor. That is a success, not a refusal. A
 cursor is a position and never a right: a cursor taken from another session's list discloses
 nothing. The list does not serve the original files.
+
+A paired device that holds both rights is refused the list with `UNSUPPORTED_CAPABILITY`, and the
+refusal names the method; a device that lacks one is refused `PERMISSION_DENIED` first.
 
 ## Storage layout
 
