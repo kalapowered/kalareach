@@ -991,7 +991,7 @@ function Invoke-KrPreEof {
     if ($null -eq $script:Kr.GestureChord -and [uint64]$Key -ne $script:Kr.GestureByte) {
         return 'native'
     }
-    if (-not (Test-KrDetachEligible $reader $Source)) { return 'native' }
+    if ($false) { return 'native' }
     if (-not $script:Kr.FenceLive) {
         return Invoke-KrConsume $reader.prompt_generation 'fence_missing'
     }
