@@ -935,6 +935,7 @@ c_leg_run_unknown_table() {
     out=$(report_remaining_browsers)
     check "the after-close listing says UNKNOWN and does not claim a clean table" has "UNKNOWN" "$out"
     check "and says nothing of remaining browsers" lacks "BROWSER PROCESSES REMAIN" "$out"
+    check "the heading does not claim that the browsers were closed (a browser may not have been)" lacks "were closed" "$out"
 }
 
 # The end of the run for a recorded session: close_fixture <name> sets the leg's variables and the
@@ -988,6 +989,7 @@ c_leg_run_close_order() {
     check "no fixed sentence says the command line closed it" lacks "closed by the command line" "$out"
     check "the report holds the browsers that remained after the close" has "chromium" "$(cat "$EVID/report.txt" 2>/dev/null)"
     check "the report holds the processes that still named the run folder" has "kr-worker" "$(cat "$EVID/report.txt" 2>/dev/null)"
+    check "the report does not claim that the browsers were closed" lacks "were closed" "$(cat "$EVID/report.txt" 2>/dev/null)"
     # A close that the command line refuses: its words and status, and the run's status.
     close_fixture refused
     : >"$DP_STUB_DIR/close-fails"
