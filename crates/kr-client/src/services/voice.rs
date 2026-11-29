@@ -179,6 +179,12 @@ pub struct VoiceSessionRequest {
     /// is no longer current with the rate as it is now ([`VoiceStart::RateChanged`]). A request
     /// that names none is refused here, before it is sent.
     pub expected_rate_version: Option<String>,
+    /// The figures behind that version, as the person was shown them.
+    ///
+    /// When present, the service also refuses a start whose current price, minimum or currency
+    /// differs ([`VoiceStart::RateChanged`]), so a call is held at exactly what was accepted. A
+    /// request without it is compared on the version alone.
+    pub accepted_rate: Option<AcceptedRate>,
     /// The latest instant at which this request may still be written, on the clock the provider was
     /// given ([`ManagedVoiceBroker::with_continuous_clock`] for the managed broker, the
     /// constructor of the own-key provider for that one).
@@ -189,6 +195,27 @@ pub struct VoiceSessionRequest {
     /// sets no limit. A limit on a broker that has no clock sends nothing: a limit that cannot be
     /// read is not one that has been kept.
     pub send_by: Option<ContinuousInstant>,
+}
+
+/// The price, the minimum and the currency of the quote a person was shown.
+///
+/// A version names a rate table, and a start that carries nothing else runs under whatever the
+/// service quotes when the request arrives. With these figures the service compares what it would
+/// charge now with what was accepted, and answers a difference as [`VoiceStart::RateChanged`] with
+/// the rate as it is now, before it holds or charges anything.
+///
+/// A service that does not read the member refuses the whole request
+/// ([`VoiceRefusalReason::InvalidRequest`]), which is the answer that says it cannot keep the
+/// figures. A caller must not send that request again without them: the call would then run under
+/// figures nobody accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedRate {
+    /// Minor units per second, as the quote stated them.
+    pub minor_units_per_second: u64,
+    /// The shortest duration the provider sells, in seconds, as the quote stated it. At most 1800.
+    pub minimum_seconds: u32,
+    /// The currency code, spelled as the quote spelled it. Three characters.
+    pub currency: String,
 }
 
 impl fmt::Debug for VoiceSessionRequest {
@@ -221,7 +248,26 @@ struct CreationBody {
     reasoning_budget: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     device_id: Option<String>,
+    /// The figures behind the version, when the caller accepted them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted_rate: Option<CreationAcceptedRate>,
 }
+
+/// The accepted rate in the spelling the service reads: the price a decimal string, as every
+/// amount of money is, and exactly these three members.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CreationAcceptedRate {
+    minor_units_per_second: String,
+    minimum_seconds: u32,
+    currency: String,
+}
+
+/// The longest minimum, in seconds, that a quote can state: the longest call the service sells.
+const ACCEPTED_MINIMUM_SECONDS_LIMIT: u32 = 1800;
+
+/// The characters of a currency code.
+const CURRENCY_CODE_CHARACTERS: usize = 3;
 
 impl VoiceSessionRequest {
     /// Checks what this client can check before spending a request on it.
@@ -263,6 +309,28 @@ impl VoiceSessionRequest {
                  metadata read answered it",
             ));
         };
+        // The figures are the service's to compare, and these are the bounds its reader holds
+        // them to. A start outside them would be refused as malformed, so none is sent.
+        let accepted_rate = match &self.accepted_rate {
+            None => None,
+            Some(rate) => {
+                if rate.currency.chars().count() != CURRENCY_CODE_CHARACTERS {
+                    return Err(local(
+                        "an accepted rate names its currency by a three-character code",
+                    ));
+                }
+                if rate.minimum_seconds > ACCEPTED_MINIMUM_SECONDS_LIMIT {
+                    return Err(local(
+                        "an accepted minimum is at most the longest call, 1800 seconds",
+                    ));
+                }
+                Some(CreationAcceptedRate {
+                    minor_units_per_second: rate.minor_units_per_second.to_string(),
+                    minimum_seconds: rate.minimum_seconds,
+                    currency: rate.currency.clone(),
+                })
+            }
+        };
         Ok(CreationBody {
             offer_sdp: self.offer_sdp.clone(),
             host_id: self.host_id.clone(),
@@ -270,6 +338,7 @@ impl VoiceSessionRequest {
             expected_rate_version,
             reasoning_budget: self.reasoning_budget_minor.map(|minor| minor.to_string()),
             device_id: self.device_id.clone(),
+            accepted_rate,
         })
     }
 }
@@ -1997,6 +2066,7 @@ mod tests {
                 kr_transport::random::fresh_uuid_v4().expect("an identifier"),
             ),
             expected_rate_version: Some("2026-09-a".to_owned()),
+            accepted_rate: None,
             send_by: None,
         };
         renders_only(
@@ -2784,6 +2854,7 @@ mod tests {
                 kr_transport::random::fresh_uuid_v4().expect("an identifier"),
             ),
             expected_rate_version: version.map(str::to_owned),
+            accepted_rate: None,
             send_by: None,
         }
     }
@@ -3037,6 +3108,205 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].url, "https://reach.example/api/voice/sessions");
         assert_eq!(sent[0].body["expectedRateVersion"], "2026-09-a");
+    }
+
+    /// The figures of a quote, for a start that accepts them.
+    fn accepted(price: u64, minimum: u32, currency: &str) -> AcceptedRate {
+        AcceptedRate {
+            minor_units_per_second: price,
+            minimum_seconds: minimum,
+            currency: currency.to_owned(),
+        }
+    }
+
+    /// A start that names the rate version and accepts `rate`.
+    fn start_accepting(rate: AcceptedRate) -> VoiceSessionRequest {
+        let mut request = start_request(Some("2026-09-a"));
+        request.accepted_rate = Some(rate);
+        request
+    }
+
+    /// K1: a start that accepts figures posts them beside the version, the price as a decimal
+    /// string, the minimum as a number and the currency as it was spelled.
+    #[tokio::test]
+    async fn a_start_posts_the_figures_it_accepts_beside_the_rate_version() {
+        let service = Scripted::answering([(200, created())]);
+
+        let _ = broker(&service)
+            .start(&start_accepting(accepted(2, 15, "usd")))
+            .await
+            .expect("an answer");
+
+        let sent = service.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body["expectedRateVersion"], "2026-09-a");
+        assert_eq!(
+            sent[0].body["acceptedRate"],
+            serde_json::json!({
+                "minorUnitsPerSecond": "2", "minimumSeconds": 15, "currency": "usd"
+            })
+        );
+    }
+
+    /// K2: a start that accepts no figures posts no member for them, so its body is the one a
+    /// service that predates the member reads.
+    #[tokio::test]
+    async fn a_start_that_accepts_no_figures_posts_the_earlier_members_only() {
+        let service = Scripted::answering([(200, created())]);
+
+        let _ = broker(&service)
+            .start(&start_request(Some("2026-09-a")))
+            .await
+            .expect("an answer");
+
+        let sent = service.sent();
+        assert_eq!(sent.len(), 1);
+        let mut members: Vec<&str> = sent[0]
+            .body
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        members.sort_unstable();
+        assert_eq!(
+            members,
+            [
+                "durationSeconds",
+                "expectedRateVersion",
+                "hostId",
+                "offerSdp"
+            ]
+        );
+    }
+
+    /// K3a: figures whose currency is not three characters are refused here and nothing is sent;
+    /// a three-character spelling goes out as it was written.
+    #[tokio::test]
+    async fn accepted_figures_with_a_currency_that_is_not_three_characters_are_never_sent() {
+        let service = Scripted::answering([
+            (200, created()),
+            (200, created()),
+            (200, created()),
+            (200, created()),
+        ]);
+        let client = broker(&service);
+
+        for currency in ["", "us", "usdx"] {
+            assert!(
+                client
+                    .start(&start_accepting(accepted(1, 15, currency)))
+                    .await
+                    .is_err(),
+                "{currency:?} is not a currency code"
+            );
+        }
+        assert!(
+            service.sent().is_empty(),
+            "a start that names no currency is never sent"
+        );
+
+        let _ = client
+            .start(&start_accepting(accepted(1, 15, "USD")))
+            .await
+            .expect("an answer");
+        let sent = service.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body["acceptedRate"]["currency"], "USD");
+    }
+
+    /// K3b: figures whose minimum is above the longest call are refused here and nothing is sent;
+    /// the longest and the shortest minimum go out.
+    #[tokio::test]
+    async fn an_accepted_minimum_above_the_longest_call_is_never_sent() {
+        let service = Scripted::answering([
+            (200, created()),
+            (200, created()),
+            (200, created()),
+            (200, created()),
+        ]);
+        let client = broker(&service);
+
+        for minimum in [1801, u32::MAX] {
+            assert!(
+                client
+                    .start(&start_accepting(accepted(1, minimum, "usd")))
+                    .await
+                    .is_err(),
+                "{minimum} seconds are more than any call lasts"
+            );
+        }
+        assert!(
+            service.sent().is_empty(),
+            "a start that accepts such a minimum is never sent"
+        );
+
+        for minimum in [0, 1800] {
+            let _ = client
+                .start(&start_accepting(accepted(1, minimum, "usd")))
+                .await
+                .expect("an answer");
+        }
+        let sent = service.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].body["acceptedRate"]["minimumSeconds"], 0);
+        assert_eq!(sent[1].body["acceptedRate"]["minimumSeconds"], 1800);
+    }
+
+    /// K4: a service that finds a price moved under the version the start names answers with that
+    /// same version in the quote, and the client still hands the quote on as the rate as it is
+    /// now: it never reads the version in the quote as "nothing changed".
+    #[tokio::test]
+    async fn a_changed_price_under_the_same_version_is_still_a_changed_rate() {
+        let service = Scripted::answering([(
+            409,
+            serde_json::json!({"ok": false, "error": {
+                "code": "CONFLICT", "reason": "rate_changed",
+                "message": "The rate changed after it was shown.",
+                "rate": {
+                    "version": "2026-09-a", "minorUnitsPerSecond": "3",
+                    "minimumSeconds": 15, "currency": "usd"
+                }
+            }}),
+        )]);
+
+        let start = broker(&service)
+            .start(&start_accepting(accepted(1, 15, "usd")))
+            .await
+            .expect("an answer");
+
+        let VoiceStart::RateChanged { rate, .. } = &start else {
+            panic!("a moved price is a changed rate: {start:?}");
+        };
+        assert_eq!(rate.version, "2026-09-a");
+        assert_eq!(rate.amount_per_second(), Some(3));
+        assert_eq!(rate.minimum_seconds, 15);
+        assert_eq!(rate.currency, "usd");
+    }
+
+    /// K5: a service that predates the member refuses the request as a malformed one. That is a
+    /// refusal with its reason and no call, sent once: nothing here asks again without the figures.
+    #[tokio::test]
+    async fn a_service_that_does_not_read_the_figures_refuses_the_start_and_is_asked_once() {
+        let service = Scripted::answering([(
+            400,
+            serde_json::json!({"ok": false, "error": {
+                "code": "INVALID_REQUEST", "reason": "invalid_request",
+                "message": "The request has a member the contract does not list."
+            }}),
+        )]);
+
+        let start = broker(&service)
+            .start(&start_accepting(accepted(1, 15, "usd")))
+            .await
+            .expect("an answer");
+
+        let VoiceStart::Refused(refusal) = &start else {
+            panic!("a request the service cannot read is refused: {start:?}");
+        };
+        assert_eq!(refusal.reason, VoiceRefusalReason::InvalidRequest);
+        assert!(start.session().is_none());
+        assert_eq!(service.sent().len(), 1, "the start was not sent again");
     }
 
     /// A refusal for a changed rate is a typed state carrying the rate as it is now, and it is

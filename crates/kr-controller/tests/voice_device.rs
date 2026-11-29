@@ -2250,6 +2250,7 @@ mod tests {
             device_id: None,
             action_id: ActionId::new(kr_ipc::new_uuid()),
             expected_rate_version: Some(version.to_owned()),
+            accepted_rate: None,
             send_by: None,
         }
     }

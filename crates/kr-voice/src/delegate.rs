@@ -1356,6 +1356,9 @@ impl Coordinator {
             // the rate it would charge now, so the comparison is its to make; this host only
             // makes sure the version that reaches it is the one the device named.
             expected_rate_version: params.expected_rate_version.0.clone(),
+            // The product's device path names the version only; the figures behind it reach the
+            // service once `voice.start` carries them.
+            accepted_rate: None,
             send_by: admission.send_by(),
         };
         // What a provider writes before it asks for a call is written first, so that the check
