@@ -119,7 +119,7 @@ impl Record {
             },
             current_process_start_identity().expect("this process"),
         );
-        owned.add_backend(server.identity().clone());
+        owned.add_backend(server.identity().clone(), false, None);
         Self {
             owned: Mutex::new(owned),
             forced: Mutex::new(Vec::new()),

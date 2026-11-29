@@ -326,7 +326,7 @@ pub(super) async fn start(
                     detail: "the session that was to own the server has gone".to_owned(),
                 })?;
             let mut session = runtime.session();
-            session.record_backend(server.identity().clone())
+            session.record_backend(server.identity().clone(), false, None)
         }
         .map_err(|detail| BrokerError::PreconditionFailed { detail })?;
         server

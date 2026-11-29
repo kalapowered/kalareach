@@ -179,6 +179,10 @@ pub struct OwnedProcesses {
     /// of their own: an application's server, whose commands leave its process group and its
     /// session. Each is a root of a tree that [`Self::observe`] reads by parentage.
     backends: BTreeMap<(u64, u64), ProcessStartIdentity>,
+    /// The job each backend root runs in, where the platform holds a server by a job: the record
+    /// holds it, so that an observation reads the processes the server started from the job it
+    /// was given, and a copy of the record reads the job it holds, never the registry's.
+    jobs: BTreeMap<(u64, u64), std::sync::Arc<BackendJob>>,
     /// Every recorded process that is a backend root or was read below one, with the root it is
     /// below and the process it was read as a child of (a root's own is itself), that has not been
     /// read as ended. It is what the next reading of the trees starts from, so a process whose
@@ -332,6 +336,15 @@ pub fn own_cgroup() -> Option<String> {
 /// session for a control daemon's own scope.
 pub const LEFT_FOR_A_DAEMON: &str = "left_for_a_daemon";
 
+/// The job a server of the session runs in, on a platform that holds a server by one.
+#[cfg(windows)]
+pub use crate::windows::job::AgentJob as BackendJob;
+
+/// No platform but Windows holds a server by a job, so nothing has this type there.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub enum BackendJob {}
+
 /// The most processes a session records at once.
 ///
 /// A session that runs builds for a long time sees thousands of short-lived processes. The record
@@ -340,7 +353,9 @@ pub const LEFT_FOR_A_DAEMON: &str = "left_for_a_daemon";
 /// processes that ended of their own accord are dropped from it first, because a closure has
 /// nothing to say about them; one that is still full refuses to record another and says so. A
 /// server the session starts is always recorded. While a reading is made on a copy of the record,
-/// nothing is dropped, and the record may hold twice as many until the reading is put back.
+/// nothing is dropped, and the record may hold twice as many until the reading is put back. A
+/// server whose retirement has not been recorded is never dropped, however full the record is: its
+/// own process can have ended with a command still running below it.
 pub const MAX_RECORDED_PROCESSES: usize = 1024;
 
 /// A process read below a backend root: the process, the root it is below, and the process it
@@ -394,6 +409,7 @@ impl OwnedProcesses {
             cgroup: own_cgroup(),
             outstanding: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             backends: BTreeMap::new(),
+            jobs: BTreeMap::new(),
             under_backends: BTreeMap::new(),
             #[cfg(target_os = "linux")]
             elsewhere: std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new())),
@@ -474,6 +490,7 @@ impl OwnedProcesses {
                 // is what a departure read of the process has to be applied through.
                 outstanding: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1)),
                 backends: self.backends.clone(),
+                jobs: self.jobs.clone(),
                 under_backends: self.under_backends.clone(),
                 #[cfg(target_os = "linux")]
                 elsewhere: std::sync::Arc::clone(&self.elsewhere),
@@ -588,7 +605,13 @@ impl OwnedProcesses {
         let mut placed = Vec::new();
         let mut contested = Vec::new();
         for (this, position) in &copy_under {
-            if under_then.contains(this) || !self.seen.contains_key(this) || self.is_flagged(this) {
+            // A position below a root that was retired while the copy was out is not placed: the
+            // retirement settled what ran below that root.
+            if under_then.contains(this)
+                || !self.seen.contains_key(this)
+                || self.is_flagged(this)
+                || !self.backends.contains_key(&position.1)
+            {
                 continue;
             }
             // A process the record had no room for is not a place to be below: the process is
@@ -793,13 +816,25 @@ impl OwnedProcesses {
     /// later daemon asks it with a terminate only, never a hang-up. A boundary that is complete
     /// says so no longer: what this host reads below the root is read by parentage, and a process
     /// that leaves between two readings is not seen.
-    pub fn add_backend(&mut self, root: ProcessStartIdentity) {
-        if self.boundary.is_complete_boundary() {
+    ///
+    /// `within_boundary` says that the server runs inside the session's own boundary, which then
+    /// holds what it starts, and `job` is the job the server runs in where the platform holds a
+    /// server by one: the record keeps it until [`Self::retire_backend`].
+    pub fn add_backend(
+        &mut self,
+        root: ProcessStartIdentity,
+        within_boundary: bool,
+        job: Option<std::sync::Arc<BackendJob>>,
+    ) {
+        if self.boundary.is_complete_boundary() && !within_boundary {
             self.note_unestablished(
                 "a server the session started is outside its ownership boundary, and what it \
                  started is read by parentage, so a process that left it between two readings \
                  is not recorded",
             );
+        }
+        if let Some(job) = job {
+            self.jobs.insert(key(&root), job);
         }
         self.backends.insert(key(&root), root.clone());
         self.under_backends
@@ -807,7 +842,8 @@ impl OwnedProcesses {
         // A server is recorded whatever the record holds: it is the root of a tree that is read
         // from it, so a server left out would be a tree nothing reads, and a record that said it
         // was written would not name the process a later daemon has to stop. A session has few,
-        // and one that has ended is dropped like any other when the record is full.
+        // and each stays until its retirement is recorded, however full the record is: a server
+        // whose own process has ended can have a command still running below it.
         self.live.insert(key(&root), root.clone());
         self.seen.entry(key(&root)).or_insert(Recorded {
             identity: root,
@@ -1311,6 +1347,7 @@ impl OwnedProcesses {
             .filter(|(kept, recorded)| {
                 **kept != root
                     && !recorded.forced
+                    && !self.backends.contains_key(*kept)
                     && !self.live.contains_key(*kept)
                     && !self.runs_below(kept)
                     && !(if read_the_kernel {
@@ -1727,6 +1764,70 @@ impl OwnedProcesses {
         ));
     }
 
+    /// Reads every tree below a backend root, from the job the record holds for it.
+    ///
+    /// A server's job holds the server and every process its descendants created as their own
+    /// children, so the reading is the job's own list and needs no parentage. Each process is
+    /// described by the operating system before it is recorded, so a number a stranger holds is
+    /// never claimed; one that cannot be described, and a job that will not say what it holds, are
+    /// noted as something this host could not establish. A root with no job kept is noted too,
+    /// because nothing reads what it started.
+    #[cfg(windows)]
+    fn observe_backends(&mut self) {
+        use crate::windows::job::MemberReading;
+
+        let roots: Vec<((u64, u64), ProcessStartIdentity)> = self
+            .backends
+            .iter()
+            .map(|(this, root)| (*this, root.clone()))
+            .collect();
+        let mut found = Vec::new();
+        let mut unreadable = 0_usize;
+        for (root_key, root) in roots {
+            let Some(job) = self.jobs.get(&root_key).cloned() else {
+                self.note_unestablished(format!(
+                    "no job is kept for the server {}, so what it started was not read",
+                    root.pid
+                ));
+                continue;
+            };
+            match job.process_ids() {
+                Ok(members) => {
+                    for pid in members {
+                        match job.member(pid) {
+                            MemberReading::Held(identity) => {
+                                if key(&identity) != root_key {
+                                    self.under_backends.entry(key(&identity)).or_insert((
+                                        identity.clone(),
+                                        root_key,
+                                        root_key,
+                                    ));
+                                }
+                                found.push(identity);
+                            }
+                            // A number the job listed that a process outside it holds now is a
+                            // stranger.
+                            MemberReading::NotHeld => {}
+                            MemberReading::Unreadable(_) => unreadable += 1,
+                        }
+                    }
+                }
+                Err(error) => self.note_unestablished(format!(
+                    "the job of the server {} would not say which processes it holds: {error}",
+                    root.pid
+                )),
+            }
+        }
+        if unreadable > 0 {
+            self.note_unestablished(format!(
+                "the job of a server holds {unreadable} process(es) this host could not describe, \
+                 so they are not in the record"
+            ));
+        }
+        self.take(found);
+        self.forget_places_of_what_ended();
+    }
+
     /// Reads every tree below a backend root, by parentage and start identity.
     ///
     /// The reading starts from every recorded process that is a backend root or was read below
@@ -1735,6 +1836,7 @@ impl OwnedProcesses {
     /// only if that parent is still the process that was recorded when the children had been read.
     /// A kernel that keeps no list of a process's children cannot be read this way, and says so as
     /// something this host could not establish.
+    #[cfg(not(windows))]
     fn observe_backends(&mut self) {
         if self.backends.is_empty() {
             return;
@@ -2795,7 +2897,7 @@ mod tests {
             },
             identity(root.id()),
         );
-        owned.add_backend(identity(backend.id()));
+        owned.add_backend(identity(backend.id()), false, None);
         let found = tree_once_read(&mut owned);
         for process in &left {
             assert!(
@@ -4149,7 +4251,7 @@ mod tests {
             },
             kr_ipc::identity::ended_process_identity(4_000_004),
         );
-        owned.add_backend(server.clone());
+        owned.add_backend(server.clone(), false, None);
         owned
     }
 
@@ -5644,10 +5746,10 @@ mod tests {
     }
 
     /// KR-REQ-07.60: a server is recorded whatever the record holds, so the record a session
-    /// writes after starting one always names it; and a server that has ended is dropped when the
-    /// record is full, unless something it started is still running.
+    /// writes after starting one always names it; and a server whose process has ended is not
+    /// forgotten while the record is full, because its retirement has not been recorded.
     #[test]
-    fn a_server_is_recorded_when_the_record_is_full_and_dropped_once_it_has_ended() {
+    fn an_active_root_is_not_forgotten_under_record_pressure() {
         use std::process::Command;
         let mut owned = OwnedProcesses::establish(
             OwnershipBoundary::TerminalGroup {
@@ -5673,7 +5775,7 @@ mod tests {
             .collect();
         // The record is full: the root and two running processes.
         owned.take([identities[0].clone(), identities[1].clone()]);
-        owned.add_backend(identities[2].clone());
+        owned.add_backend(identities[2].clone(), false, None);
         let record = owned.record();
         assert_eq!(record.backends, vec![identities[2].clone()]);
         assert!(record.processes.contains(&identities[2]));
@@ -5685,8 +5787,8 @@ mod tests {
         owned.take([identities[3].clone()]);
         assert!(owned.surviving().contains(&identities[3]));
         assert!(
-            !owned.is_backend(&identities[2]),
-            "a server that ended with nothing below it is forgotten"
+            owned.is_backend(&identities[2]),
+            "a server whose retirement is not recorded is not forgotten when its process ended"
         );
         for child in &mut children {
             let _ = child.kill();
@@ -5723,7 +5825,7 @@ mod tests {
         owned.take([identities[0].clone()]);
         let _ = children[0].kill();
         let _ = children[0].wait();
-        owned.add_backend(identities[1].clone());
+        owned.add_backend(identities[1].clone(), false, None);
         assert!(
             owned
                 .terminated()
