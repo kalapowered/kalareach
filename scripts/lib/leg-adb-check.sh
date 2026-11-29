@@ -1572,7 +1572,7 @@ with open(out, "w") as f:
 PY
 }
 j_cases() {
-    local jpid kpid i how mark stop mark2 stop2 mark3 stop3
+    local jpid kpid cpid4 krc i how mark stop mark2 stop2 mark3 stop3 mark4 stop4
     new_case hold
     j_canary "$cdir/rec"
     j_reuse "$cdir/rec"
@@ -1582,6 +1582,8 @@ j_cases() {
     stop2="$cdir/rec/canary2-stop"
     mark3="$cdir/rec/canary3-mark"
     stop3="$cdir/rec/canary3-stop"
+    mark4="$cdir/rec/canary4-mark"
+    stop4="$cdir/rec/canary4-stop"
     # J2: a live job of this shell is signalled by its number.
     python3 -I "$cdir/rec/canary.py" "$mark2" "$stop2" >/dev/null 2>&1 </dev/null &
     kpid=$!
@@ -1591,11 +1593,22 @@ j_cases() {
     same "J2 a live job of this shell gets the signal that kill_job sends it, once" "$(lines_of "$mark2"):$(head -1 "$mark2" 2>/dev/null)" "1:SIGTERM"
     : >"$stop2"
     wait "$kpid" 2>/dev/null
-    # J2: a live process that is no job of this shell (a subshell that has ended started it) is not signalled.
+    # J2: a live process that is no job of this shell (a subshell that has ended started it) is not signalled, and a
+    # live job of this shell that stands in the table beside it gets nothing either: a kill_job that took the job number
+    # from the table without the process number it was given would signal that job. The call is made in this shell, as
+    # the call above is, so that `jobs` reads this shell's table.
+    python3 -I "$cdir/rec/canary.py" "$mark4" "$stop4" >/dev/null 2>&1 </dev/null &
+    cpid4=$!
+    wait_for 10 "$mark4.ready"
     ( python3 -I "$cdir/rec/canary.py" "$mark3" "$stop3" >/dev/null 2>&1 </dev/null & echo $! >"$cdir/rec/pid3" )
     wait_for 10 "$mark3.ready"
-    same "J2 a live process that is no job of this shell is not signalled, and kill_job says so" "$(kill_job TERM "$(cat "$cdir/rec/pid3")"; echo $?):$(lines_of "$mark3")" "1:0"
+    kill_job TERM "$(cat "$cdir/rec/pid3")"
+    krc=$?
+    sleep 0.5
+    same "J2 a live process that is no job of this shell is not signalled, a live job beside it gets no signal, and kill_job says so" "$krc:$(lines_of "$mark3"):$(lines_of "$mark4")" "1:0:0"
     : >"$stop3"
+    : >"$stop4"
+    wait "$cpid4" 2>/dev/null
     # J1: a job of this shell ends and bash reaps it; a process that is no job of this shell then holds its process
     # number, and the signal sent to the ended job reaches nothing.
     # The kernel hands out the numbers below 300 only once; the job gets one above, so that its number can come round.
