@@ -695,3 +695,62 @@ fn a_decline_of_a_request_that_offers_a_mode_is_the_outcome_cancelled_even_with_
     let frames = agent.frames();
     assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
 }
+
+#[test]
+fn a_request_that_offers_neither_proceed_once_nor_cancel_is_answered_cancelled_with_a_notice() {
+    let mut agent = open(AcpDialect::Qoder);
+    let none: [&[(&str, &str)]; 3] = [
+        &[],
+        &[("proceed_always", "allow_always")],
+        &[("plan", "allow_once"), ("yolo", "allow_once")],
+    ];
+    for (number, options) in none.iter().enumerate() {
+        agent.clock.advance(Duration::from_secs(1));
+        let id = number + 3;
+        agent.feed(
+            &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": permission_params("read", options)}),
+        );
+        let events = agent.events();
+        assert!(
+            matches!(events.as_slice(), [Event::Notice(_)]),
+            "{options:?}: a notice and nothing to answer, not {events:?}"
+        );
+        let frames = agent.frames();
+        assert_eq!(frames.len(), 1, "{options:?}");
+        assert_eq!(frames[0]["id"], id);
+        assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
+    }
+}
+
+#[test]
+fn a_request_that_can_only_be_declined_is_shown_with_a_notice() {
+    let mut agent = open(AcpDialect::Gemini);
+    let only_decline: [(&str, Vec<(&str, &str)>); 3] = [
+        ("think", once_and_cancel()),
+        (
+            "read",
+            vec![
+                ("proceed_once", "allow_once"),
+                ("proceed_once", "allow_once"),
+                ("cancel", "reject_once"),
+            ],
+        ),
+        ("read", with_a_mode()),
+    ];
+    for (number, (kind, options)) in only_decline.iter().enumerate() {
+        agent.clock.advance(Duration::from_secs(1));
+        agent.feed(&json!({"jsonrpc": "2.0", "id": number + 3,
+            "method": "session/request_permission",
+            "params": permission_params(kind, options)}));
+        let events = agent.events();
+        assert_eq!(notices(&events), 1, "{kind} {options:?}: {events:?}");
+        assert!(
+            events.iter().any(
+                |event| matches!(event, Event::Approval { request, .. } if !request.can_accept())
+            ),
+            "{kind} {options:?}: the person can still decline"
+        );
+        assert!(agent.frames().is_empty(), "and the agent waits for that");
+    }
+}

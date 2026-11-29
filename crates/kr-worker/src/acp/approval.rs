@@ -139,6 +139,12 @@ impl Permission {
         self.can_accept
     }
 
+    /// Whether the request offers `proceed_once` or `cancel`, the two options a decision maps to.
+    #[must_use]
+    pub fn offers_a_mapped_option(&self) -> bool {
+        self.count(ALLOW_ONCE, None) + self.count(REJECT_ONCE, None) > 0
+    }
+
     fn count(&self, id: &str, kind: Option<&str>) -> usize {
         self.offers
             .iter()
