@@ -455,9 +455,12 @@ it would charge now. When the two differ it refuses before anything is held, and
 A client that holds the figures behind the version also sends them as the service's `acceptedRate`:
 the price per second, the minimum seconds and the currency of the quote the person was shown. The
 service then compares those figures too, so a price, a minimum or a currency that differs is refused
-the same way, as `rate_changed` with the rate as it is now, before anything is held. A start without
-the member is compared on the version alone. A service that predates the member refuses the whole
-request as malformed, and a client does not send that start again without the figures. The host's own
+the same way, as `rate_changed` with the rate as it is now, before a new call is held. A start without
+the member is compared on the version alone. A start that repeats the offer of a call that exists is
+answered from that call, with the figures it recorded and its first duration, so the figures bind a
+new call and promise nothing about a replayed one; a `rate_changed` answer to such a start describes
+that call, whose own hold stands. A service that predates the member refuses the whole request as
+malformed, and a client does not send that start again without the figures. The host's own
 `voice.start` carries the version only, so a call started through the device path binds the version
 and not the figures; nothing here shows that the figures bind that path.
 

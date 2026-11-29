@@ -742,7 +742,8 @@ enum Failure {
     /// The start's outcome is not known: the service may have created and held a call.
     Unknown(String),
     /// The service refused the start because the rate it would run under is not the one this run
-    /// accepted, and answered with the rate as it is now. Nothing was held or charged.
+    /// accepted, and answered with the rate as it is now. The request created no new call; an
+    /// answer that names an existing call describes that call, whose own hold stands.
     RateMoved { rate: VoiceRate },
     /// The start answered something other than a running call, or the call could not be stopped.
     Start(String),
@@ -773,8 +774,8 @@ impl std::fmt::Display for Failure {
             ),
             Self::RateMoved { rate } => write!(
                 formatter,
-                "the service refused the start, nothing was held: the rate it would run under is no \
-                 longer the one this run accepted, and is now {rate:?}"
+                "the service refused the start and the request created no new call: the rate it \
+                 would run under is no longer the one this run accepted, and is now {rate:?}"
             ),
             Self::Start(why) => write!(formatter, "the call did not run: {why}"),
             Self::Call(assertion) => write!(formatter, "the call did not show: {assertion:?}"),
@@ -1577,8 +1578,10 @@ async fn balance_read_after_the_call(file: PathBuf) -> Option<u64> {
 /// The start carries the figures the run accepted (`acceptedRate`: the quote's price, billing minimum
 /// and currency, spelled as it spelled them), and a service that reads them refuses a start whose
 /// current price, minimum or currency differs, before it holds anything. So a rate that moves after
-/// the guard's last read ends the leg as `Failure::RateMoved` and nothing is held. Named limits: a
-/// service deployed before the member refuses the whole request as malformed
+/// the guard's last read and the service's compare of the creation ends the leg as
+/// `Failure::RateMoved`, and the request creates no new call. A rate that moves after the service
+/// compared the creation does not end the leg: that call is held at the accepted figures and runs.
+/// Named limits: a service deployed before the member refuses the whole request as malformed
 /// (`Failure::Refused("invalid_request")`), and this case never sends the request again without it;
 /// the figures are echoed by this case from the quote it read, not shown to a person; and the
 /// device harness builds its host's provider without this wrapper, so a call started through the
