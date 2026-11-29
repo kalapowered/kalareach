@@ -10,13 +10,15 @@
 //!
 //! | Row | What is checked here |
 //! | --- | --- |
-//! | KR-REQ-07.64 | The mode is read from what the program prints, and a nonzero exit status does not change that; the program runs in the launch's directory with no input; one that prints too much or never finishes records no mode and is ended with everything it started; one that cannot start says so; a program is held to the deadline it is given, and an answer after it is not taken; the probe runs in the environment it is given and in no other; one that is created after the deadline is ended by the thread that created it, and the call returns at the deadline; one that prints and keeps running, or whose descendant holds the output, is ended within the cleanup bound; the whole call, a wait for a thread included, takes no longer than the deadline and the cleanup bound |
+//! | KR-REQ-07.64 | The mode is read from what the program prints, and a nonzero exit status does not change that; the program runs in the launch's directory with no input; one that prints too much or never finishes records no mode and is ended with everything it started; one that cannot start says so; a program is held to the deadline it is given, and an answer after it is not taken; the probe runs in the environment it is given and in no other; one that is created after the deadline is ended by the thread that created it, and the call returns at the deadline; one that prints and keeps running, or whose descendant holds the output, is ended within the cleanup bound; the whole call, a wait for a thread included, takes no longer than the deadline and the cleanup bound; a call that returns at the probe's answer leaves the ending of the process to the probe's thread, which keeps what the call was given until the process is ended, and the call that waits for the cleanup still does; a call that starts no thread says that no process was made; a job that is not empty when the cleanup ends is told apart from an empty one and from one that cannot be read |
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kr_plugin_sdk::launch_probe::LaunchProbe;
-use kr_worker::broker::probe::{self, ProbeRun, Probed, ThreadEnd};
+use kr_worker::broker::probe::{self, LeftInJob, ProbeRun, Probed, ThreadEnd};
 
 /// How long a probe is given in the tests that do not test the deadline.
 const GENEROUS: Duration = Duration::from_secs(60);
@@ -1143,4 +1145,424 @@ fn kr_req_07_64_output_past_the_cap_that_is_read_after_the_deadline_is_late() {
         "output past the cap that was read after the deadline is late: {probed:?}"
     );
     assert_eq!(probed.mode, None, "{probed:?}");
+}
+
+/// What a call is asked to keep until the probe's thread has ended the process: it records when it
+/// is dropped, and whether the stand-in's process was gone by then.
+struct Kept {
+    directory: PathBuf,
+    dropped: Arc<AtomicBool>,
+    process_gone: Arc<AtomicBool>,
+}
+
+/// What a case reads of a [`Kept`] it has handed over.
+struct Watch {
+    dropped: Arc<AtomicBool>,
+    process_gone: Arc<AtomicBool>,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let gone = written_pid(&self.directory, "main.pid")
+            .is_some_and(|pid| kr_ipc::identity::process_start_identity(pid).is_err());
+        self.process_gone.store(gone, Ordering::SeqCst);
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+fn kept_in(directory: &Path) -> (Kept, Watch) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let process_gone = Arc::new(AtomicBool::new(false));
+    (
+        Kept {
+            directory: directory.to_path_buf(),
+            dropped: Arc::clone(&dropped),
+            process_gone: Arc::clone(&process_gone),
+        },
+        Watch {
+            dropped,
+            process_gone,
+        },
+    )
+}
+
+/// The stand-in that writes its number and prints a mode. On Unix it closes its output and goes on
+/// running, so that the answer is complete and the process is still there for the probe to end; a
+/// Windows stand-in's output ends with it.
+fn printing_and_running() -> Standin {
+    Standin::running(
+        r#"echo $$ > main.pid; printf '{"mode":"elevated"}'; exec 1>&-; sleep 600"#,
+        r#"[IO.File]::WriteAllText('main.pid', [string]$PID); [Console]::Out.Write('{"mode":"elevated"}')"#,
+    )
+}
+
+/// How long a case holds the process's collection back: past the cleanup bound, so that the
+/// cleanup is still going when the call that returns at the answer has returned.
+const COLLECTION_HELD: Duration = Duration::from_secs(5);
+
+/// How long a case holds the thread back before it ends the process, so that the call that returns
+/// at the answer has returned while the process still runs.
+const CLEANUP_HELD_BACK: Duration = Duration::from_secs(2);
+
+/// KR-REQ-07.64: a call that returns at the probe's answer leaves the ending of the process to the
+/// probe's thread, and what the call was given to keep stays with that thread until the process has
+/// been ended.
+///
+/// The thread is held back after it has told the call its answer and before it ends the process. So
+/// when the call returns, the stand-in is still running, the thread's end is not yet noted and what
+/// the call kept is not yet dropped. The case decides by those states and not by a time. When the
+/// thread has ended, the keep was dropped before the end was noted, and after the process was gone.
+#[test]
+fn kr_req_07_64_an_answer_is_returned_while_the_process_is_still_running() {
+    let here = directory();
+    let standin = printing_and_running();
+    probe::seams::delay_at(
+        probe::seams::Point::Cleanup,
+        here.path(),
+        Some(CLEANUP_HELD_BACK),
+    );
+    let (kept, watch) = kept_in(here.path());
+    let probed = probe::answer_within(
+        &standin.program,
+        &standin.probe(&[]),
+        &[],
+        here.path(),
+        &given(&[]),
+        &ProbeRun::within(GENEROUS),
+        probe::MAX_OUTPUT_BYTES,
+        kept,
+    );
+    assert_eq!(probed.mode.as_deref(), Some("elevated"), "{probed:?}");
+    assert!(!probed.late, "{probed:?}");
+    let pid = written_pid(here.path(), "main.pid").expect("main.pid was written");
+    if cfg!(unix) {
+        assert!(
+            kr_ipc::identity::process_start_identity(pid).is_ok(),
+            "the call returned at the answer, while the stand-in was still running"
+        );
+    }
+    assert!(
+        probed.thread.get().is_none(),
+        "the thread had not ended when the call returned: {probed:?}"
+    );
+    assert!(
+        !watch.dropped.load(Ordering::SeqCst),
+        "what the call kept was dropped before the process was ended"
+    );
+    let end = thread_end(&probed);
+    probe::seams::delay_at(probe::seams::Point::Cleanup, here.path(), None);
+    assert!(
+        end.collected_in_bound,
+        "the process was ended and collected within the bound: {end:?}"
+    );
+    assert_eq!(
+        end.left_in_job,
+        if cfg!(windows) {
+            LeftInJob::Count(0)
+        } else {
+            LeftInJob::NoJob
+        },
+        "a job whose processes were ended is empty, and Unix keeps none: {end:?}"
+    );
+    assert!(
+        watch.dropped.load(Ordering::SeqCst),
+        "the thread dropped what it kept before it noted its end"
+    );
+    assert!(
+        watch.process_gone.load(Ordering::SeqCst),
+        "the process was gone when what the call kept was dropped"
+    );
+}
+
+/// KR-REQ-07.64: a cleanup that outlasts the bound is noted as one, and what the call kept is let go
+/// after the process has been collected, however long that took.
+///
+/// The process's collection is held past the cleanup bound, so the thread is at its cleanup when the
+/// call returns, and gives up on the bound and then collects the process when the hold is over.
+#[test]
+fn kr_req_07_64_a_cleanup_that_outlasts_the_bound_keeps_what_the_call_kept_until_it_ends() {
+    let here = directory();
+    let standin = printing_and_running();
+    probe::seams::hold_collection(here.path(), Some(COLLECTION_HELD));
+    let (kept, watch) = kept_in(here.path());
+    let probed = probe::answer_within(
+        &standin.program,
+        &standin.probe(&[]),
+        &[],
+        here.path(),
+        &given(&[]),
+        &ProbeRun::within(GENEROUS),
+        probe::MAX_OUTPUT_BYTES,
+        kept,
+    );
+    assert_eq!(probed.mode.as_deref(), Some("elevated"), "{probed:?}");
+    assert!(
+        probed.thread.get().is_none(),
+        "the thread was still at its cleanup when the call returned: {probed:?}"
+    );
+    assert!(
+        !watch.dropped.load(Ordering::SeqCst),
+        "what the call kept was dropped before the process was collected"
+    );
+    let end = thread_end(&probed);
+    probe::seams::hold_collection(here.path(), None);
+    assert!(
+        !end.collected_in_bound,
+        "the collection was held past the cleanup bound: {end:?}"
+    );
+    assert!(
+        watch.dropped.load(Ordering::SeqCst),
+        "the thread dropped what it kept before it noted its end"
+    );
+    assert!(
+        watch.process_gone.load(Ordering::SeqCst),
+        "the process was collected when what the call kept was dropped"
+    );
+}
+
+/// KR-REQ-07.64: the call that waits for the cleanup still does, whether the thread answered with a
+/// mode or answered that it was late, and its time is taken after the wait.
+///
+/// The collection is held past the bound, so the thread's cleanup takes all of it, and a call that
+/// returned before it would have a time shorter than the bound. A call that is held back until its
+/// deadline has passed has the thread's answer in hand and says late all the same.
+#[test]
+fn kr_req_07_64_the_call_that_waits_for_the_cleanup_still_waits_and_counts_its_time() {
+    let here = directory();
+    let standin = printing_and_running();
+    probe::seams::hold_collection(here.path(), Some(COLLECTION_HELD));
+    let probed = probe::run_within(
+        &standin.program,
+        &standin.probe(&[]),
+        &[],
+        here.path(),
+        &given(&[]),
+        &ProbeRun::within(GENEROUS),
+        probe::MAX_OUTPUT_BYTES,
+    );
+    probe::seams::hold_collection(here.path(), None);
+    assert_eq!(probed.mode.as_deref(), Some("elevated"), "{probed:?}");
+    assert!(
+        probed.took >= probe::CLEANUP_BOUND,
+        "the call waited for the process to be collected, to the bound: {:?}",
+        probed.took
+    );
+
+    let waiting = directory();
+    let never_prints = Standin::running(
+        "echo $$ > main.pid; sleep 600",
+        "[IO.File]::WriteAllText('main.pid', [string]$PID); Start-Sleep 600",
+    );
+    let deadline = Duration::from_secs(2);
+    probe::seams::hold_collection(waiting.path(), Some(COLLECTION_HELD));
+    probe::seams::delay_at(
+        probe::seams::Point::Receive,
+        waiting.path(),
+        Some(deadline + Duration::from_millis(300)),
+    );
+    let late = probe::run_within(
+        &never_prints.program,
+        &never_prints.probe(&[]),
+        &[],
+        waiting.path(),
+        &given(&[]),
+        &ProbeRun::within(deadline),
+        probe::MAX_OUTPUT_BYTES,
+    );
+    probe::seams::delay_at(probe::seams::Point::Receive, waiting.path(), None);
+    probe::seams::hold_collection(waiting.path(), None);
+    assert!(late.late, "{late:?}");
+    assert_eq!(late.mode, None, "{late:?}");
+    assert!(
+        late.took >= deadline + probe::CLEANUP_BOUND,
+        "a late answer that the call has in hand is still followed by the wait for the cleanup: {:?}",
+        late.took
+    );
+}
+
+/// KR-REQ-07.64: a call that starts no thread says so in the thread's cell, as a thread that holds no
+/// process does, and drops what it was given to keep.
+///
+/// Three calls start no thread: one whose launch passes an option with no value, one whose deadline
+/// has passed before it starts, and one whose system refuses the thread. The first two never reach a
+/// thread; the third is made to by the seam. Each leaves its cell set at once, so that nobody who
+/// waits on the cell waits for a process that was never made, and none leaves a process.
+#[test]
+fn kr_req_07_64_a_call_that_starts_no_thread_says_that_no_process_was_made() {
+    let standin = printing_and_running();
+    let no_process = |label: &str, probed: &Probed, watch: &Watch| {
+        let end = probed.thread.get().copied();
+        assert!(end.is_some(), "{label}: the cell was not set: {probed:?}");
+        let end = end.expect("the cell is set");
+        assert!(end.collected_in_bound, "{label}: {end:?}");
+        assert_eq!(end.left_in_job, LeftInJob::NoJob, "{label}: {end:?}");
+        assert!(
+            watch.dropped.load(Ordering::SeqCst),
+            "{label}: the call did not drop what it was to keep"
+        );
+        assert_eq!(probed.mode, None, "{label}: {probed:?}");
+    };
+
+    let here = directory();
+    let (kept, watch) = kept_in(here.path());
+    let valueless = probe::answer_within(
+        &standin.program,
+        &standin.probe(&["-c"]),
+        &["-c".to_owned()],
+        here.path(),
+        &given(&[]),
+        &ProbeRun::within(GENEROUS),
+        probe::MAX_OUTPUT_BYTES,
+        kept,
+    );
+    assert!(
+        valueless
+            .unread
+            .as_deref()
+            .is_some_and(|why| why.contains("with no value")),
+        "{valueless:?}"
+    );
+    assert!(!valueless.late, "{valueless:?}");
+    no_process("an option with no value", &valueless, &watch);
+
+    let passed = directory();
+    let (kept, watch) = kept_in(passed.path());
+    let expired = probe::answer_within(
+        &standin.program,
+        &standin.probe(&[]),
+        &[],
+        passed.path(),
+        &given(&[]),
+        &ProbeRun::within(Duration::ZERO),
+        probe::MAX_OUTPUT_BYTES,
+        kept,
+    );
+    assert!(expired.late, "{expired:?}");
+    assert_eq!(probe::seams::threads_started(passed.path()), 0);
+    no_process("a deadline that had passed", &expired, &watch);
+
+    let refused = directory();
+    let (kept, watch) = kept_in(refused.path());
+    probe::seams::refuse_thread(refused.path(), true);
+    let thread_refused = probe::answer_within(
+        &standin.program,
+        &standin.probe(&[]),
+        &[],
+        refused.path(),
+        &given(&[]),
+        &ProbeRun::within(GENEROUS),
+        probe::MAX_OUTPUT_BYTES,
+        kept,
+    );
+    probe::seams::refuse_thread(refused.path(), false);
+    assert!(
+        thread_refused
+            .unread
+            .as_deref()
+            .is_some_and(|why| why.contains("could not be started")),
+        "{thread_refused:?}"
+    );
+    assert!(!thread_refused.late, "{thread_refused:?}");
+    assert!(
+        written_pid(refused.path(), "main.pid").is_none(),
+        "the stand-in ran though no thread was started"
+    );
+    no_process("a refused thread", &thread_refused, &watch);
+}
+
+/// KR-REQ-07.64: on Windows a job that still holds a process when the cleanup ends is told apart from
+/// an empty one, from one that holds more, and from one that cannot be read.
+///
+/// The count is of the processes the job holds now, which falls to 0 once everything is ended and
+/// not of those it has ever held. The job is made to refuse to end, so that it keeps the stand-in,
+/// and a run in which the stand-in has started a process of its own is compared with one in which it
+/// has not: the job holds more. Then it is made to refuse to say what it holds. The probe is late in
+/// each run, so the cleanup is read whether or not the stand-in ever prints. Closing the job ends
+/// what it kept, so nothing is left.
+#[cfg(windows)]
+#[test]
+fn kr_req_07_64_a_job_that_keeps_a_process_is_told_apart_from_an_empty_one_and_an_unreadable_one() {
+    let alone = Standin::running(
+        "",
+        "[IO.File]::WriteAllText('main.pid', [string]$PID); Start-Sleep 600",
+    );
+    let with_a_descendant = Standin::running(
+        "",
+        r#"[IO.File]::WriteAllText('main.pid', [string]$PID); $child = Start-Process "$env:SystemRoot\System32\ping.exe" -ArgumentList '-n','600','127.0.0.1' -PassThru -WindowStyle Hidden; [IO.File]::WriteAllText('child.pid', [string]$child.Id); Start-Sleep 600"#,
+    );
+    let kept = |standin: &Standin, label: &str, files: &[&str]| {
+        let Attempt {
+            here,
+            probed,
+            deadline,
+            started,
+        } = until_started(
+            label,
+            start_allowance(),
+            files,
+            |directory, deadline, environment| {
+                probe::seams::leave_in_job(directory, true);
+                probe::answer_within(
+                    &standin.program,
+                    &standin.probe(&[]),
+                    &[],
+                    directory,
+                    environment,
+                    &ProbeRun::within(deadline),
+                    probe::MAX_OUTPUT_BYTES,
+                    (),
+                )
+            },
+        );
+        assert!(
+            started,
+            "premise: the stand-in wrote {files:?} within the longest deadline tried, {deadline:?}: {probed:?}"
+        );
+        let end = thread_end(&probed);
+        probe::seams::leave_in_job(here.path(), false);
+        assert!(
+            !end.collected_in_bound,
+            "the job was refused its ending, so the stand-in was still there: {end:?}"
+        );
+        let LeftInJob::Count(held) = end.left_in_job else {
+            panic!("the job was read: {end:?}");
+        };
+        assert!(held >= 1, "the job still held a process: {end:?}");
+        let left = survivors(here.path(), files);
+        assert!(
+            left.is_empty(),
+            "closing the job ended what it kept: {left:?}"
+        );
+        held
+    };
+    let one = kept(&alone, "a job that keeps its probe", &["main.pid"]);
+    let more = kept(
+        &with_a_descendant,
+        "a job that keeps its probe and a process it started",
+        &["main.pid", "child.pid"],
+    );
+    assert!(
+        more > one,
+        "a job that holds a process the probe started holds more: {one} against {more}"
+    );
+
+    let unreadable = directory();
+    probe::seams::unread_in_job(unreadable.path(), true);
+    let probed = probe::answer_within(
+        &alone.program,
+        &alone.probe(&[]),
+        &[],
+        unreadable.path(),
+        &given(&[]),
+        &ProbeRun::within(Duration::from_secs(3)),
+        probe::MAX_OUTPUT_BYTES,
+        (),
+    );
+    let end = thread_end(&probed);
+    probe::seams::unread_in_job(unreadable.path(), false);
+    assert_eq!(
+        end.left_in_job,
+        LeftInJob::Unreadable,
+        "a job that will not say what it holds is not an empty one: {end:?}"
+    );
 }
