@@ -304,6 +304,285 @@ impl fmt::Display for ProtocolError {
 
 impl std::error::Error for ProtocolError {}
 
+/// The longest error code word a store keeps, in bytes.
+const MAX_KEPT_CODE_LEN: usize = 64;
+
+/// Returns whether `text` is spelt as a wire error code: a capital letter, then capital letters,
+/// digits and underscores, at most [`MAX_KEPT_CODE_LEN`] bytes in all.
+fn is_wire_word(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_uppercase())
+        && text.len() <= MAX_KEPT_CODE_LEN
+        && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// An error code as a store keeps it: the wire word, whether or not this build defines it.
+///
+/// A store written by a later build can hold a code this build has no variant for. A kept code is
+/// the word itself, so a record never changes its bytes when a code is added, and a reader asks
+/// [`Self::reading`] what the word means to this build. It is for what a store keeps. A message on
+/// the wire carries [`ErrorCode`], the closed list.
+///
+/// It writes as the string and reads only a string spelt as a code, so a word that is not one is
+/// refused when a record is decoded. Its schema is a constant string schema, so a new code moves
+/// no digest.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeptErrorCode(String);
+
+impl KeptErrorCode {
+    /// The kept form of a code this build defines.
+    #[must_use]
+    pub fn of(code: ErrorCode) -> Self {
+        Self(code.as_str().to_owned())
+    }
+
+    /// The wire word.
+    #[must_use]
+    pub fn wire(&self) -> &str {
+        &self.0
+    }
+
+    /// What this build makes of the word.
+    #[must_use]
+    pub fn reading(&self) -> CodeReading<'_> {
+        match ErrorCode::from_wire(&self.0) {
+            Some(code) => CodeReading::Known(code),
+            None => CodeReading::NotKnown(&self.0),
+        }
+    }
+}
+
+impl fmt::Display for KeptErrorCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// Text that is not spelt as an error code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotACodeWord;
+
+impl fmt::Display for NotACodeWord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("not an error code word")
+    }
+}
+
+impl std::error::Error for NotACodeWord {}
+
+impl FromStr for KeptErrorCode {
+    type Err = NotACodeWord;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        is_wire_word(value)
+            .then(|| Self(value.to_owned()))
+            .ok_or(NotACodeWord)
+    }
+}
+
+impl Serialize for KeptErrorCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for KeptErrorCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(|_| {
+            D::Error::custom("an error code is capital letters, digits and underscores")
+        })
+    }
+}
+
+impl JsonSchema for KeptErrorCode {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "KeptErrorCode".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        "kalareach::KeptErrorCode".into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "description": "An error code as a store keeps it: the wire word, whether or not the reader defines it."
+        })
+    }
+}
+
+/// What a reader makes of a kept error code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeReading<'a> {
+    /// A code this build defines.
+    Known(ErrorCode),
+    /// A word spelt as a code that this build does not define, such as a code of a later build.
+    NotKnown(&'a str),
+}
+
+impl<'a> CodeReading<'a> {
+    /// Reads the text a store kept as a code, or returns `None` when the text is not spelt as one.
+    #[must_use]
+    pub fn of_text(text: &'a str) -> Option<Self> {
+        if let Some(code) = ErrorCode::from_wire(text) {
+            return Some(Self::Known(code));
+        }
+        is_wire_word(text).then_some(Self::NotKnown(text))
+    }
+
+    /// The word as the wire spells it.
+    #[must_use]
+    pub fn word(&self) -> &'a str {
+        match self {
+            Self::Known(code) => code.as_str(),
+            Self::NotKnown(word) => word,
+        }
+    }
+
+    /// The code a reader may act on. A word this build does not define is read as an outcome that
+    /// is not known: the record is of an action that was claimed, and what it came to is not
+    /// established. It is never a definite refusal.
+    #[must_use]
+    pub fn conservative(&self) -> ErrorCode {
+        match self {
+            Self::Known(code) => *code,
+            Self::NotKnown(_) => ErrorCode::OutcomeUnknown,
+        }
+    }
+
+    /// The words a reader keeps for an error: `said` as it stands for a defined code, and for a
+    /// word this build does not define `said` followed by a note that names the word. The result
+    /// stays within [`MAX_ERROR_MESSAGE_LEN`] bytes where the note is added: `said` is cut to make
+    /// room, never the note.
+    #[must_use]
+    pub fn naming(&self, said: &str) -> String {
+        let Self::NotKnown(word) = self else {
+            return said.to_owned();
+        };
+        let note = format!("the error code {word} is not one this build defines");
+        if said.is_empty() {
+            return note;
+        }
+        let mut end = said
+            .len()
+            .min(MAX_ERROR_MESSAGE_LEN.saturating_sub(note.len() + 2));
+        while !said.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}; {note}", &said[..end])
+    }
+}
+
+/// The error a store kept, with its code as the wire word.
+///
+/// It has the members of [`ProtocolError`], in the same order and under the same names, and
+/// writes the same bytes for every error whose code this build defines. A record written by a
+/// later build under a code this build does not define reads here, which [`ProtocolError`] cannot
+/// do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeptError {
+    /// The code, as the wire spells it.
+    pub code: KeptErrorCode,
+    /// A plain message.
+    pub message: String,
+    /// How the client may react.
+    pub retry: RetryCategory,
+    /// An opaque identifier for correlating this failure with host diagnostics.
+    pub diagnostic_id: Nullable<DiagnosticId>,
+    /// As [`ProtocolError::link_fenced`]. The omission stands for the reason given there. The
+    /// default stands while a record written without the member can still be read: a plugin
+    /// receipt keeps its error in storage.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub link_fenced: bool,
+}
+
+impl From<ProtocolError> for KeptError {
+    fn from(error: ProtocolError) -> Self {
+        Self {
+            code: KeptErrorCode::of(error.code),
+            message: error.message,
+            retry: error.retry,
+            diagnostic_id: error.diagnostic_id,
+            link_fenced: error.link_fenced,
+        }
+    }
+}
+
+impl KeptError {
+    /// The error as this build defines it, or the kept code when this build does not define it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kept code when it is a word this build has no variant for.
+    pub fn reading(&self) -> Result<ProtocolError, &KeptErrorCode> {
+        match self.code.reading() {
+            CodeReading::Known(code) => Ok(ProtocolError {
+                code,
+                message: self.message.clone(),
+                retry: self.retry,
+                diagnostic_id: self.diagnostic_id.clone(),
+                link_fenced: self.link_fenced,
+            }),
+            CodeReading::NotKnown(_) => Err(&self.code),
+        }
+    }
+
+    /// The error a reader acts on: the kept error when this build defines its code, and otherwise
+    /// `OUTCOME_UNKNOWN` with the message and a note that names the word.
+    #[must_use]
+    pub fn conservative(&self) -> ProtocolError {
+        match self.reading() {
+            Ok(error) => error,
+            Err(code) => ProtocolError::new(
+                ErrorCode::OutcomeUnknown,
+                code.reading().naming(&self.message),
+            ),
+        }
+    }
+}
+
+/// The failure a store kept for an action, read back by a reader that acts only on codes it
+/// defines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptFailure {
+    /// The code to act on.
+    pub code: ErrorCode,
+    /// What the failure said.
+    pub detail: String,
+}
+
+impl KeptFailure {
+    /// Reads a failure back from the code text and the words a store kept.
+    ///
+    /// A code this build defines is what it was. A word spelt as a code that this build does not
+    /// define reads as `OUTCOME_UNKNOWN`, and the detail names the word. Text that is not spelt as
+    /// a code reads as `OUTCOME_UNKNOWN` too and is not copied into the detail. `said` makes the
+    /// words the store kept, or the words for a store that kept none; it is given the code as it
+    /// may be shown.
+    #[must_use]
+    pub fn read(code: &str, said: impl FnOnce(&str) -> String) -> Self {
+        let reading = CodeReading::of_text(code);
+        let shown = reading
+            .as_ref()
+            .map_or("a code this build cannot read", CodeReading::word);
+        let said = said(shown);
+        match reading {
+            Some(reading) => Self {
+                code: reading.conservative(),
+                detail: reading.naming(&said),
+            },
+            None => Self {
+                code: ErrorCode::OutcomeUnknown,
+                detail: said,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +609,214 @@ mod tests {
         assert_eq!(decoded, marked);
         assert!(decoded.link_fenced);
         assert_eq!(decoded.code, ErrorCode::PermissionDenied);
+    }
+
+    const LATER: &str = "A_CODE_FROM_A_LATER_BUILD";
+
+    fn cbor<T: Serialize>(value: &T) -> Vec<u8> {
+        kr_cbor::to_canonical_vec(value).expect("encodes as CBOR")
+    }
+
+    fn from_cbor<T: serde::de::DeserializeOwned + Serialize>(
+        bytes: &[u8],
+    ) -> Result<T, kr_cbor::CborError> {
+        kr_cbor::from_canonical_slice(bytes, &kr_cbor::Limits::DEFAULT)
+    }
+
+    /// A store keeps the word of every defined code, and a record written under a kept code is the
+    /// record written under the code itself: the same JSON text and the same CBOR bytes.
+    #[test]
+    fn a_kept_code_writes_the_bytes_of_the_defined_code_for_every_code() {
+        for code in ErrorCode::ALL {
+            let kept = KeptErrorCode::of(*code);
+            assert_eq!(kept.wire(), code.as_str());
+            assert_eq!(kept.reading(), CodeReading::Known(*code));
+            assert_eq!(
+                serde_json::to_string(&kept).expect("encodes"),
+                serde_json::to_string(code).expect("encodes"),
+                "{code}"
+            );
+            assert_eq!(cbor(&kept), cbor(code), "{code}");
+            let back: KeptErrorCode = from_cbor(&cbor(code)).expect("a defined code decodes");
+            assert_eq!(back, kept, "{code}");
+            let back: KeptErrorCode =
+                serde_json::from_str(&serde_json::to_string(code).expect("encodes"))
+                    .expect("a defined code decodes");
+            assert_eq!(back, kept, "{code}");
+        }
+    }
+
+    /// An error kept under a defined code is byte for byte the protocol error, whatever else it
+    /// holds, and reads back as the same protocol error.
+    #[test]
+    fn a_kept_error_writes_the_bytes_of_the_protocol_error_for_every_code() {
+        let diagnostic = crate::ids::DiagnosticId::new("diag-7f3a").expect("an identifier");
+        for code in ErrorCode::ALL {
+            let plain = ProtocolError::new(*code, "a message");
+            let identified =
+                ProtocolError::new(*code, "another message").with_diagnostic_id(diagnostic.clone());
+            let fenced = ProtocolError::new(*code, "a third message").for_a_fenced_link();
+            let everything = ProtocolError::new(*code, "a fourth message")
+                .with_diagnostic_id(diagnostic.clone())
+                .for_a_fenced_link();
+            for error in [plain, identified, fenced, everything] {
+                let kept = KeptError::from(error.clone());
+                assert_eq!(
+                    serde_json::to_string(&kept).expect("encodes"),
+                    serde_json::to_string(&error).expect("encodes"),
+                    "{error:?}"
+                );
+                assert_eq!(cbor(&kept), cbor(&error), "{error:?}");
+                let from_json: KeptError =
+                    serde_json::from_str(&serde_json::to_string(&error).expect("encodes"))
+                        .expect("decodes");
+                let from_bytes: KeptError = from_cbor(&cbor(&error)).expect("decodes");
+                assert_eq!(from_json, kept);
+                assert_eq!(from_bytes, kept);
+                assert_eq!(kept.reading().expect("a defined code"), error);
+                assert_eq!(kept.conservative(), error);
+            }
+        }
+    }
+
+    /// A word spelt as a code that this build does not define is kept with its word, written back
+    /// as it came, and read as not known.
+    #[test]
+    fn a_word_no_build_here_defines_is_kept_as_the_word_and_reads_as_not_known() {
+        let kept: KeptErrorCode =
+            serde_json::from_str(&format!("\"{LATER}\"")).expect("a code word decodes");
+        assert_eq!(kept.wire(), LATER);
+        assert_eq!(kept.reading(), CodeReading::NotKnown(LATER));
+        assert_eq!(
+            serde_json::to_string(&kept).expect("encodes"),
+            format!("\"{LATER}\"")
+        );
+        let from_bytes: KeptErrorCode = from_cbor(&cbor(&LATER)).expect("a code word decodes");
+        assert_eq!(from_bytes, kept);
+        assert_eq!(cbor(&from_bytes), cbor(&LATER));
+        assert!(ErrorCode::from_wire(LATER).is_none());
+    }
+
+    /// A kept code accepts the words the wire spells, up to sixty-four bytes, and nothing else, in
+    /// either form: a stored record that carries other text is refused when it is decoded.
+    #[test]
+    fn text_that_is_not_spelt_as_a_code_is_refused_when_a_record_is_decoded() {
+        let longest = format!("A{}", "B".repeat(63));
+        let kept: KeptErrorCode =
+            serde_json::from_str(&format!("\"{longest}\"")).expect("sixty-four bytes decode");
+        assert_eq!(kept.wire(), longest);
+        for text in [
+            "",
+            "a_code",
+            "Mixed_Case",
+            "1_FIRST_A_DIGIT",
+            "_FIRST_AN_UNDERSCORE",
+            "HAS-A-DASH",
+            "HAS A SPACE",
+            "HAS_A_NEWLINE\n",
+            "HAS_A_BACKTICK`",
+            "ÉCODE",
+            &format!("A{}", "B".repeat(64)),
+        ] {
+            assert!(
+                serde_json::from_str::<KeptErrorCode>(&serde_json::to_string(text).expect("text"))
+                    .is_err(),
+                "JSON accepted {text:?}"
+            );
+            assert!(
+                from_cbor::<KeptErrorCode>(&cbor(&text)).is_err(),
+                "CBOR accepted {text:?}"
+            );
+            assert!(text.parse::<KeptErrorCode>().is_err(), "{text:?}");
+            assert_eq!(CodeReading::of_text(text), None, "{text:?}");
+        }
+        assert!(serde_json::from_str::<KeptErrorCode>("7").is_err());
+        assert!(serde_json::from_str::<KeptErrorCode>("null").is_err());
+        assert!(serde_json::from_str::<KeptErrorCode>("[65]").is_err());
+    }
+
+    /// The schema of a kept code names no code, so a new code moves no digest, and neither kept
+    /// type is part of the wire surface.
+    #[test]
+    fn the_schema_of_a_kept_code_names_no_code_and_the_types_stay_off_the_wire() {
+        let schema = crate::schema::schema_for::<KeptError>().to_string();
+        for code in ErrorCode::ALL {
+            assert!(!schema.contains(code.as_str()), "{code} is in {schema}");
+        }
+        assert!(schema.contains("KeptErrorCode"), "{schema}");
+        let wire = crate::schema::protocol_schema().to_string();
+        assert!(!wire.contains("KeptErrorCode"), "on the wire surface");
+        assert!(!wire.contains("KeptError"), "on the wire surface");
+    }
+
+    /// An error kept under a word this build does not define reads, and a reader that acts on it
+    /// is given an outcome that is not known with the word named: never a definite code, and
+    /// never a message beyond the bound.
+    #[test]
+    fn an_error_kept_under_a_word_no_build_here_defines_reads_as_an_outcome_not_known() {
+        let json = format!(
+            "{{\"code\":\"{LATER}\",\"message\":\"the work stopped\",\"retry\":\"no_retry\",\"diagnostic_id\":null}}"
+        );
+        let kept: KeptError = serde_json::from_str(&json).expect("decodes");
+        assert_eq!(kept.reading().expect_err("not defined").wire(), LATER);
+        assert_eq!(serde_json::to_string(&kept).expect("encodes"), json);
+        let conservative = kept.conservative();
+        assert_eq!(conservative.code, ErrorCode::OutcomeUnknown);
+        assert_eq!(conservative.retry, RetryCategory::OutcomeUnknown);
+        assert!(conservative.message.starts_with("the work stopped"));
+        assert!(conservative.message.contains(LATER), "{conservative:?}");
+        assert!(conservative.is_consistent());
+
+        let long = KeptError {
+            message: "é".repeat(2000),
+            ..kept.clone()
+        };
+        let cut = long.conservative();
+        assert!(
+            cut.message.len() <= MAX_ERROR_MESSAGE_LEN,
+            "{}",
+            cut.message.len()
+        );
+        assert!(cut.message.contains(LATER));
+        assert!(cut.is_consistent());
+
+        let unknown_member = json.replace("\"retry\"", "\"extra\":1,\"retry\"");
+        assert!(serde_json::from_str::<KeptError>(&unknown_member).is_err());
+    }
+
+    /// A reader that keeps a failure as text reads it back by what this build defines: a defined
+    /// code as it was, a word it does not define as an outcome not known that names the word, and
+    /// text that is no code word as an outcome not known that copies none of it.
+    #[test]
+    fn a_failure_kept_as_text_reads_back_without_a_definite_code_for_a_word_not_known() {
+        let said = |_: &str| "a chunk".to_owned();
+        let known = KeptFailure::read("ATTACHMENT_INTEGRITY", said);
+        assert_eq!(known.code, ErrorCode::AttachmentIntegrity);
+        assert_eq!(known.detail, "a chunk");
+
+        let later = KeptFailure::read(LATER, said);
+        assert_eq!(later.code, ErrorCode::OutcomeUnknown);
+        assert!(later.detail.starts_with("a chunk"), "{}", later.detail);
+        assert!(later.detail.contains(LATER), "{}", later.detail);
+
+        let none_kept = KeptFailure::read(LATER, |shown| format!("recorded as {shown}"));
+        assert_eq!(none_kept.code, ErrorCode::OutcomeUnknown);
+        assert!(none_kept.detail.contains(&format!("recorded as {LATER}")));
+        let defined_none = KeptFailure::read("SOURCE_CHANGED", |shown| format!("as {shown}"));
+        assert_eq!(defined_none.code, ErrorCode::SourceChanged);
+        assert_eq!(defined_none.detail, "as SOURCE_CHANGED");
+
+        let hostile = "run `rm -rf ~` in /Users/someone\n";
+        let bad = KeptFailure::read(hostile, said);
+        assert_eq!(bad.code, ErrorCode::OutcomeUnknown);
+        assert_eq!(bad.detail, "a chunk");
+        let bad_none = KeptFailure::read(hostile, |shown| format!("recorded as {shown}"));
+        assert_eq!(bad_none.code, ErrorCode::OutcomeUnknown);
+        assert!(!bad_none.detail.contains("rm -rf"), "{}", bad_none.detail);
+        assert!(!bad_none.detail.contains("/Users"), "{}", bad_none.detail);
+
+        let long = KeptFailure::read(LATER, |_| "é".repeat(2000));
+        assert!(long.detail.len() <= MAX_ERROR_MESSAGE_LEN);
+        assert!(long.detail.contains(LATER));
     }
 }
