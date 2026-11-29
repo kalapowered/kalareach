@@ -5542,3 +5542,122 @@ fn an_action_kept_under_a_word_no_build_here_defines_is_answered_as_an_outcome_n
     assert_eq!(code, ErrorCode::OutcomeUnknown);
     assert_eq!(detail, "it was refused");
 }
+
+/// Records a refusal for the `workspace.create` action `action`, then rewrites the code it is kept
+/// under to `text` and drops the detail it was kept with, as a store that held only the text would
+/// answer.
+fn keep_under_text_with_no_detail(
+    fixture: &Fixture,
+    actor: &kr_protocol::ids::ActorId,
+    action: Uuid,
+    digest: kr_protocol::scalars::Digest256,
+    text: &str,
+) {
+    fixture
+        .service()
+        .record_action(
+            actor,
+            action,
+            "workspace.create",
+            digest,
+            &kr_project::store::RetainedOutcome::Error {
+                code: ErrorCode::InvalidArgument,
+                detail: "it was refused".to_owned(),
+            },
+        )
+        .expect("the refusal is recorded");
+    rusqlite::Connection::open(
+        ProjectService::root_of(&fixture.host().environment())
+            .join(kr_project::store::STORE_FILE_NAME),
+    )
+    .expect("the journal opens")
+    .execute(
+        "UPDATE actions SET error_code = ?2, error_detail = NULL WHERE action_id = ?1",
+        rusqlite::params![action.as_bytes().to_vec(), text],
+    )
+    .expect("writes the text and drops the detail");
+}
+
+/// KR-REQ-09.07: an action kept under text that is no code word, with no detail kept, is settled as
+/// an outcome that is not known. What it says names the action and holds none of the text.
+#[test]
+fn an_action_kept_under_text_that_is_no_code_names_the_action_and_not_the_text() {
+    use kr_project::store::{ActionState, RetainedOutcome};
+    let fixture = Fixture::create();
+    let actor = kr_protocol::ids::ActorId::new("local:1").expect("an actor");
+    let digest = kr_protocol::scalars::Digest256::from_bytes([1; 32]);
+    let action = Uuid::from_bytes([4; 16]);
+    keep_under_text_with_no_detail(
+        &fixture,
+        &actor,
+        action,
+        digest,
+        "run `rm -rf ~` in /Users/someone\n",
+    );
+
+    let settled = fixture
+        .service()
+        .action_state(&actor, action, "workspace.create", digest)
+        .expect("the record reads");
+    let ActionState::Settled(RetainedOutcome::Error { code, detail }) = settled else {
+        panic!("a kept failure is settled: {settled:?}");
+    };
+    assert_eq!(code, ErrorCode::OutcomeUnknown);
+    assert!(detail.contains(&format!("action {action}")), "{detail}");
+    assert!(!detail.contains("rm -rf"), "{detail}");
+    assert!(!detail.contains("/Users/someone"), "{detail}");
+}
+
+/// KR-REQ-09.07: the repeat of a workspace create whose action is kept under text that is no code
+/// word, with no detail kept, is answered as an outcome that is not known. What it says names the
+/// action and holds none of the text.
+#[test]
+fn the_repeat_of_a_workspace_create_kept_under_text_that_is_no_code_names_the_action_and_not_the_text()
+ {
+    let fixture = Fixture::create();
+    let actor = kr_protocol::ids::ActorId::new("local:1").expect("an actor");
+    let digest = kr_protocol::scalars::Digest256::from_bytes([1; 32]);
+    let action = Uuid::from_bytes([5; 16]);
+    keep_under_text_with_no_detail(
+        &fixture,
+        &actor,
+        action,
+        digest,
+        "run `rm -rf ~` in /Users/someone\n",
+    );
+
+    let refused = fixture
+        .service()
+        .workspace_create(
+            &actor,
+            &WorkspaceCreateParams {
+                project_repository_id: ProjectRepositoryId::new(Uuid::from_bytes([0x75; 16])),
+                label: "a repeat".to_owned(),
+                kind: WorkspaceKind::SharedExisting,
+                isolation: Nullable(None),
+                policy: InclusionPolicy {
+                    dirty_files: InclusionChoice::Include,
+                    untracked_files: InclusionChoice::Include,
+                    submodules: InclusionChoice::Exclude,
+                    binary_files: InclusionChoice::Exclude,
+                    generated_artefacts: InclusionChoice::Exclude,
+                },
+                base_revision: Nullable(None),
+                base_change_set_id: Nullable(None),
+                destination: Nullable(None),
+                preview_only: false,
+            },
+            Some(&kr_project::store::Action {
+                actor_id: actor.clone(),
+                action_id: action,
+                method: "workspace.create".to_owned(),
+                payload_digest: digest,
+            }),
+        )
+        .expect_err("the repeat is answered from the record");
+    assert_eq!(refused.code(), ErrorCode::OutcomeUnknown);
+    let said = refused.to_string();
+    assert!(said.contains(&format!("action {action}")), "{said}");
+    assert!(!said.contains("rm -rf"), "{said}");
+    assert!(!said.contains("/Users/someone"), "{said}");
+}
