@@ -309,7 +309,7 @@ with `workflow.enable`. A paired device cannot resume a paused revision that has
 its own included: `workflow.enable` refuses it and says only the owner resumes it. A device can
 still pause one. Runs stay where the pause found them. A run waiting for a place waits until the
 owner enables the revision. A run that was running is recovered when the daemon starts. It ends
-paused, and stays paused after the enable, when the recovery reaches its apply node before the
+paused, and stays paused after the enable, when the recovery dispatches a node before the
 owner enables the revision. When the owner enables the revision first, the recovered run carries
 on and its apply node applies, on the owner's act. A `workflow.run` of a paused revision is
 refused as paused.
