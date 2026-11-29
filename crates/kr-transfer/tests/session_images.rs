@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use kr_protocol::ids::{ActionId, ApplicationInstanceId, DeviceId, DraftId, SessionId, TransferId};
+use kr_protocol::ids::{
+    ActionId, ApplicationInstanceId, DeviceId, DraftId, EnvironmentId, SessionId, TransferId,
+};
 use kr_protocol::insertion::ReportedOutcome;
 use kr_protocol::scalars::{Nullable, U64, Uuid};
 use kr_protocol::transfer::{
@@ -111,7 +113,10 @@ fn bind_file(harness: &Harness, draft: &DraftRecord, transfer: TransferId) -> Dr
                 transfer_id: transfer,
                 contribution: AttachmentContribution {
                     operation_id: "attach".to_owned(),
-                    accepted_media_types: vec!["image/png".to_owned()],
+                    accepted_media_types: vec![
+                        "image/png".to_owned(),
+                        "application/octet-stream".to_owned(),
+                    ],
                     max_byte_len: U64::new(1024 * 1024),
                     max_count: U64::new(64),
                     insertion_method: InsertionMethod::TypedSubmission,
@@ -917,4 +922,143 @@ fn a_batch_the_journal_rejects_is_followed_by_the_next() {
     let page = page_of(&harness, session(), 2, 0).expect("reads");
     assert_eq!(ids(&page.images), [old]);
     assert_eq!(page.next, Nullable::null());
+}
+
+/// KR-REQ-13.22: files whose first prompts carried one moment are paged in the order of their
+/// transfers, descending, and a page after a cursor starts at the file after the cursor's own: no
+/// file of that moment is skipped or listed twice.
+#[test]
+fn files_prompted_at_one_moment_are_paged_in_the_order_of_their_transfer_ids() {
+    let harness = Harness::create();
+    harness.clock.set(moment(100));
+    let mut expected = Vec::new();
+    for _ in 0..5 {
+        let created = draft(&harness);
+        let (_, file) = bind(&harness, &created, "photo.png");
+        prompt(&harness, created.draft_id, 2).expect("records");
+        expected.push(file);
+    }
+    expected.sort_by_key(|file| std::cmp::Reverse(*file.get().as_bytes()));
+
+    let whole = page_of(&harness, session(), 2, 0).expect("reads");
+    assert_eq!(ids(&whole.images), expected, "descending by transfer");
+    let one = kr_cbor::to_canonical_vec(&SessionImagesResult {
+        images: whole.images[..1].to_vec(),
+        next: Nullable::some(SessionImagesCursor {
+            sent_at_ms: whole.images[0].sent_at_ms,
+            transfer_id: expected[0],
+        }),
+    })
+    .expect("encodes")
+    .len() as u64;
+    // Room for two files and not for three.
+    let budget = one * 2 + one / 2;
+
+    let mut seen = Vec::new();
+    let mut after: Option<SessionImagesCursor> = None;
+    let mut pages = 0;
+    loop {
+        let page = harness
+            .service
+            .session_images(
+                harness.environment_id(),
+                session(),
+                Carried {
+                    generation: 2,
+                    floor_ms: 0,
+                },
+                after.as_ref(),
+                budget,
+            )
+            .expect("a page");
+        pages += 1;
+        assert!(pages <= 5, "the pages end");
+        seen.extend(ids(&page.images));
+        match page.next.0 {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    assert!(pages >= 3, "five files do not fit in fewer pages: {pages}");
+    assert_eq!(
+        seen, expected,
+        "every file once, in the order of a whole read"
+    );
+}
+
+/// KR-REQ-13.22: a prompted file that holds no preview is not listed, though its marker is held and
+/// its upload is published; the served picture of the same session is listed beside it.
+#[test]
+fn a_prompted_file_without_a_preview_is_not_listed() {
+    let harness = Harness::create();
+    let served = a_served_file(&harness, "served.png");
+    let created = draft(&harness);
+    let plain = harness.publish(b"plain bytes", "application/octet-stream", "notes.bin");
+    assert!(
+        !plain.preview.is_present(),
+        "a file that is no picture holds no preview"
+    );
+    bind_file(&harness, &created, plain.transfer_id);
+    prompt(&harness, created.draft_id, 2).expect("records");
+    assert_eq!(
+        rows(&side_path(&harness), "prompt_markers").len(),
+        2,
+        "the plain file's marker is held"
+    );
+    assert_eq!(ids(&list(&harness, 2, 0)), [served]);
+}
+
+/// KR-REQ-13.22: a marker whose draft the journal holds no prompt for is not listed: the journal
+/// is asked about every candidate, and the marker alone does not list a file.
+#[test]
+fn a_marker_the_journal_holds_no_prompt_for_is_not_listed() {
+    let harness = Harness::create();
+    let served = a_served_file(&harness, "served.png");
+    let created = draft(&harness);
+    let (_, orphan) = bind(&harness, &created, "orphan.png");
+    prompt(&harness, created.draft_id, 2).expect("records");
+    let listed: BTreeSet<_> = ids(&list(&harness, 2, 0)).into_iter().collect();
+    assert_eq!(
+        listed,
+        BTreeSet::from([served, orphan]),
+        "the control lists both"
+    );
+
+    let removed = Connection::open(journal_path(&harness))
+        .expect("opens")
+        .execute(
+            "DELETE FROM draft_prompts WHERE draft_id = ?1",
+            [created.draft_id.get().as_bytes().to_vec()],
+        )
+        .expect("removes the journal's prompt row");
+    assert_eq!(removed, 1);
+    assert_eq!(ids(&list(&harness, 2, 0)), [served]);
+}
+
+/// KR-REQ-13.22: a read made for another environment is refused by name, and the host's own is
+/// served in the same body.
+#[test]
+fn a_read_for_another_environment_is_refused() {
+    let harness = Harness::create();
+    let served = a_served_file(&harness, "served.png");
+    let carried = Carried {
+        generation: 2,
+        floor_ms: 0,
+    };
+    let elsewhere = EnvironmentId::new(Uuid::from_bytes([201; 16]));
+    let refused = harness
+        .service
+        .session_images(
+            elsewhere,
+            session(),
+            carried,
+            None,
+            MAX_TRANSFER_RESULT_BYTES,
+        )
+        .expect_err("another environment is refused");
+    assert!(
+        matches!(refused, TransferError::WrongEnvironment { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(ids(&list(&harness, 2, 0)), [served]);
 }
