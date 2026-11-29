@@ -1876,14 +1876,15 @@ test.describe('the first-start assistant', () => {
 
   /**
    * Moves the keyboard through the open step, forward and back, and checks every control that takes
-   * focus: it is shown whole above the bar, or it is on the list of controls that cannot be.
+   * focus: it is shown whole between the top bar's lower edge and the soft edge (the setup bar where
+   * no edge shows), or it is on the list of controls that cannot be. Returns where one is not.
    */
-  async function expectFocusWhole(
+  async function focusFindings(
     page: Page,
     browserName: string,
     tallerThanTheRoom: TallerList,
     topBarLies: boolean
-  ): Promise<void> {
+  ): Promise<string[]> {
     const option = browserName === 'webkit' && platform() === 'darwin'
     const found: string[] = []
     const expected = (await reachableInMain(page)).sort()
@@ -1927,8 +1928,14 @@ test.describe('the first-start assistant', () => {
         const boxTop = stop.top + stop.ring
         const boxBottom = stop.bottom - stop.ring
         const sizes = `box ${(boxBottom - boxTop).toFixed(1)} px, with its ring ${withRing.toFixed(1)} px, room ${room.toFixed(1)} px from ${stop.lineTop.toFixed(1)} to ${stop.fadeTop.toFixed(1)}; box ${boxTop.toFixed(1)} to ${boxBottom.toFixed(1)}`
+        // Where the two bars meet or overlap there is no room, and `fills` would pass whatever the
+        // control does (it asks for the least of the room and the control, which is not above zero).
+        if (!(room > 0.5)) {
+          found.push(`${where}: no room is left between ${topLine} and the soft edge or the bar (${sizes})`)
+          continue
+        }
         const named = tallerThanTheRoom[stop.label]?.[direction]
-        const rule = named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
+        const rule =named ?? tallerThanTheRoom[ANY_CONTROL]?.[direction]
         if (withRing <= room + 0.5) {
           if (named !== undefined) found.push(`${where}: now fits the room, so it is off the list of controls that cannot (${sizes})`)
           if (stop.top < stop.lineTop - 0.5) {
@@ -1960,7 +1967,19 @@ test.describe('the first-start assistant', () => {
     for (const label of Object.keys(tallerThanTheRoom).filter((each) => each !== ANY_CONTROL)) {
       expect(expected, `${label}, on the list of controls that cannot fit, is a control of the step`).toContain(label)
     }
-    expect(found, 'where a control that took focus is not whole between the top bar and the setup bar').toEqual([])
+    return found
+  }
+
+  async function expectFocusWhole(
+    page: Page,
+    browserName: string,
+    tallerThanTheRoom: TallerList,
+    topBarLies: boolean
+  ): Promise<void> {
+    expect(
+      await focusFindings(page, browserName, tallerThanTheRoom, topBarLies),
+      'where a control that took focus is not whole between the top bar and the setup bar'
+    ).toEqual([])
   }
 
   for (const [width, height] of BAR_WINDOWS) {
@@ -2029,6 +2048,19 @@ test.describe('the first-start assistant', () => {
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     expect((await barMaterial(page)).edgeShown, 'no soft edge').toBe(false)
     await expectFocusWhole(page, browserName, NO_CONTROL_FITS, true)
+  })
+
+  // Where the top bar and the setup bar lie over each other, no room is left between them, and a
+  // control under either bar still "fills" the room that is not there, so the `fills` rule cannot
+  // refuse it: the walk must refuse the room itself, at every stop.
+  test('refuses a window that leaves no room between the top bar and the setup bar', async ({ page, browserName }) => {
+    await openForBar(page, 'identity', 320, 400, LARGEST)
+    const found = await focusFindings(page, browserName, NO_CONTROL_FITS, true)
+    expect(found.length, 'the stops that the walk refused').toBeGreaterThan(0)
+    expect(
+      found.filter((each) => !each.includes('no room is left')),
+      'findings that are not the refusal of the room'
+    ).toEqual([])
   })
 
   test('measures the room under the setup bar, writes it only when the bar changes and removes it with the view', async ({
