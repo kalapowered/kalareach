@@ -306,6 +306,13 @@ async fn a_setting_the_host_cannot_follow_closes_the_route_and_nothing_goes_dire
             mac(proxy_at("user:secret@proxy.example.com")),
             Reason::Credentials,
         ),
+        // No colon, so the reader does not take the host for an IPv6 literal: the address reaches
+        // the parse with its user name and the route closes for the credential.
+        (
+            "a user name without a password",
+            mac(proxy_at("user@proxy.example.com")),
+            Reason::Credentials,
+        ),
         (
             "a store that cannot be read",
             Raw::Unreadable(Source::MacOs),
