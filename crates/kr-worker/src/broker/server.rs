@@ -414,14 +414,26 @@ async fn read_until_empty(
     seen
 }
 
+/// Waits for the server's own process to end until `until`, which is a moment and not a length of
+/// time: the wait is cut at it however long the tree's own wait takes to return.
+#[cfg(any(windows, test))]
+async fn root_ended_by(tree: &impl Tree, until: tokio::time::Instant) -> bool {
+    let left = until.saturating_duration_since(tokio::time::Instant::now());
+    tokio::time::timeout_at(until, tree.root_ended_within(left))
+        .await
+        .unwrap_or(false)
+}
+
 /// Ends the server's tree and says how it came out.
 ///
 /// **The order.** The server's own state is read, and its input is closed unless it is gone. The
 /// tree is read, and waited for until `begun` plus [`GRACE_WINDOW`] to be empty (not only for the
 /// server to be gone: a command that is ending after the input closed is not forced early, and a
-/// reading that fails does not end the wait). Nothing is forced before then. A tree that is still
-/// not empty is terminated, and the processes the last reading before that showed are noted as
-/// forced, or as not ended when the terminate is refused. Then the tree is read until it is empty
+/// reading that fails does not end the wait). A tree that reads empty while the server's own
+/// process still runs is not empty: the process is waited for until the same moment, and one that
+/// is still running then is ended with the tree, as below. Nothing is forced before then. A tree
+/// that is still not empty is terminated, and the processes the last reading before that showed
+/// are noted as forced, or as not ended when the terminate is refused. Then the tree is read until it is empty
 /// or [`FORCE_WAIT`] after the terminate has passed. A tree that reads empty says nothing of the
 /// server's own process, which the system ends on its own time after the terminate: the server is
 /// waited for until the same moment, so that it is found gone as soon as it is, and is
@@ -444,18 +456,30 @@ pub(crate) async fn end_tree(
     if running {
         tree.close_input();
     }
-    let seen = read_until_empty(tree, Reading::of(tree).await, begun + GRACE_WINDOW).await;
+    let window_over = begun + GRACE_WINDOW;
+    let seen = read_until_empty(tree, Reading::of(tree).await, window_over).await;
     if seen.is_empty() {
-        return Retirement {
-            ended: if running {
-                Ended::Input
-            } else {
-                Ended::Already
-            },
-            forced: Vec::new(),
-            survivors: Vec::new(),
-            emptiness: Emptiness::Empty,
-        };
+        if !running {
+            return Retirement {
+                ended: Ended::Already,
+                forced: Vec::new(),
+                survivors: Vec::new(),
+                emptiness: Emptiness::Empty,
+            };
+        }
+        // A tree that reads empty says nothing of the server's own process, which may still be
+        // ending, or may not end: it is waited for until the window is over, and found gone as
+        // soon as it is. A process still running then falls to the terminate below. The bound is
+        // the moment the window is over, held outside the wait too: a wait that the blocking pool
+        // delays does not move it.
+        if root_ended_by(tree, window_over).await {
+            return Retirement {
+                ended: Ended::Input,
+                forced: Vec::new(),
+                survivors: Vec::new(),
+                emptiness: Emptiness::Empty,
+            };
+        }
     }
     // The server is read again as the tree is ended: it can have ended of itself since.
     let running_at_the_end = tree.root_running().await;
