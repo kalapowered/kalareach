@@ -36,13 +36,16 @@ fn on_a_hosted_runner() -> bool {
 /// hosted macOS runner, a run of the disclosed checks sends no input to the application in front
 /// of the desktop, which is an application of the run's own and holds the focus throughout; writes
 /// nothing to the session's terminal; and leaves the file the person nominated and its directory
-/// as they were, and no instance of the application the launch check starts running.
+/// as they were, and of the application the launch check starts only the one instance it leaves
+/// open and names.
 ///
 /// A real session's worker is bound to the runner's desktop, and the control daemon's checks
 /// connection asks it for the checks. The request names no check: the worker performs those its
 /// own context allows, which are now the file read, the accessible element, the application launch
-/// and the screen image, and each of the four answers is held to have been established by the
-/// operation itself, so the watchers below had something to watch. The watchers are
+/// and the screen image. The file read, the accessible element and the screen image are each held
+/// to have been established by the operation itself, so the watchers below had something to
+/// watch; the launch check leaves its instance open, so its record is unavailable for now and says
+/// that it left a hidden instance open. The watchers are
 ///
 /// - an application of the run's own, a window with a text field that holds some given text and has
 ///   the focus, which records every key and mouse button that reaches it, the field's text, and
@@ -55,7 +58,9 @@ fn on_a_hosted_runner() -> bool {
 /// - the file the person nominates, with a file beside it: the names in the directory and each
 ///   one's bytes, modification time and mode bits are, when the checks have answered, as they
 ///   were;
-/// - the processes of the launch check: none that carries its own mark is left running.
+/// - the processes of the launch check: exactly one carries its own mark, the instance it left
+///   open, and its record names that process. The run ends nothing, since the runner's desktop
+///   belongs to the run.
 ///
 /// The person's sentinels are typed after the checks, which is how a recording is known to be
 /// complete and the window known to take what is typed: one is typed into the window with System
@@ -369,7 +374,8 @@ mod hosted {
         (left(directory), names)
     }
 
-    /// The processes that carry the launch check's own mark, which no run of it may leave behind.
+    /// The processes that carry the launch check's own mark, which a run of it leaves as one
+    /// instance and names in its record.
     ///
     /// The mark names the process that made it, and the worker is this one.
     async fn instances_the_launch_left() -> String {
@@ -391,6 +397,17 @@ mod hosted {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// The words of the launch record's reason, or nothing where the record has none.
+    fn launch_reason(answer: &DesktopChecksAnswer) -> String {
+        answer
+            .records
+            .iter()
+            .find(|record| record.capability.as_str() == capabilities::APPLICATION_LAUNCH)
+            .and_then(|record| record.disabled_reason.as_ref())
+            .map(|reason| reason.as_str().to_owned())
+            .unwrap_or_default()
     }
 
     /// A worker for a desktop-bound session, serving its endpoint in this process, and the session's
@@ -723,13 +740,29 @@ mod hosted {
                 CapabilityEvidenceSource::DisclosedProbe,
                 "{record:?}"
             );
-            assert_eq!(
-                record.state,
-                CapabilityState::QualifiedAvailable,
-                "{} was not established, so what it did to the desktop was not watched: {:?}",
-                record.capability.as_str(),
-                record.disabled_reason
-            );
+            if record.capability.as_str() == capabilities::APPLICATION_LAUNCH {
+                // The launch check leaves the instance it starts open and says so, so its record
+                // is never an established launch: it is unavailable for now and names the instance.
+                assert_eq!(
+                    record.state,
+                    CapabilityState::TemporarilyUnavailable,
+                    "the launch check left an instance open: {:?}",
+                    record.disabled_reason
+                );
+                assert!(
+                    launch_reason(&answer).contains("left a hidden instance open"),
+                    "{:?}",
+                    record.disabled_reason
+                );
+            } else {
+                assert_eq!(
+                    record.state,
+                    CapabilityState::QualifiedAvailable,
+                    "{} was not established, so what it did to the desktop was not watched: {:?}",
+                    record.capability.as_str(),
+                    record.disabled_reason
+                );
+            }
         }
 
         // The person's file and the directory around it.
@@ -738,11 +771,19 @@ mod hosted {
             before,
             "the person's files are as they were after the checks"
         );
-        // The application the launch check started.
+        // The application the launch check started: exactly one process carries its mark, and the
+        // launch record names that process. The run ends nothing.
+        let left = instances_the_launch_left().await;
+        let numbers: Vec<&str> = left.split_whitespace().collect();
         assert_eq!(
-            instances_the_launch_left().await,
-            "",
-            "the launch check left an application it started running"
+            numbers.len(),
+            1,
+            "exactly one process carries the launch check's mark: {left:?}"
+        );
+        let named = launch_reason(&answer);
+        assert!(
+            named.contains(&format!("process {}, started at ", numbers[0])),
+            "the launch record names the instance that stands: {named}"
         );
         // The window has the focus still: it has not lost it since the checks began.
         kept_the_focus(&window.said(), from, "the checks had answered");
