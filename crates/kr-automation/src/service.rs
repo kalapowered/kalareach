@@ -462,7 +462,23 @@ impl AutomationService {
         now_ms: u64,
     ) -> Result<WorkflowEnableResult> {
         let acted = self.store.act(submitted, now_ms, |journal| {
-            visible(journal, params.workflow_id, params.revision, submitted)?;
+            let installed = visible(journal, params.workflow_id, params.revision, submitted)?;
+            // Before the first write: `act` commits what an effect wrote before a refusal it
+            // decided, so a refusal made after `set_enabled` would leave the revision enabled.
+            // A paused revision that carries an apply node is resumed by the owner at this host,
+            // who submits no grant, and not by a paired device: the pause may be the hold made on
+            // a node stored before this host carried the kind out, or a restriction a device or a
+            // breached limit made, and a device must not lift it for a node that writes.
+            if submitted.caller_grant.is_some()
+                && installed.paused
+                && crate::definition::carries_an_apply_node(&installed.definition)
+            {
+                return Err(AutomationError::PermissionDenied(format!(
+                    "workflow revision {} holds an apply_diff node and is paused; only the owner \
+                     at this host resumes it",
+                    params.revision.get()
+                )));
+            }
             journal.set_enabled(params.workflow_id, params.revision.get(), true)?;
             journal.resume_workflow(params.workflow_id, params.revision.get(), now_ms)?;
             let result = WorkflowEnableResult {

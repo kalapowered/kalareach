@@ -10819,3 +10819,171 @@ async fn an_automation_run_is_not_shown_when_a_fence_lands_after_the_route_answe
     assert_eq!(read.node_receipts.len(), 1, "the run's node ran once");
     host.clients.abort();
 }
+
+/// KR-REQ-18.04: a paired device cannot resume a paused revision that carries an apply node, and
+/// the owner at the host can. A pause on such a revision may be the hold made on a node stored
+/// before this host carried the kind out, so a device must not lift it for a node that writes. A
+/// revision never paused, and a revision with no apply node, are enabled by a device as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_device_cannot_resume_a_paused_apply_workflow_and_the_owner_can() {
+    let owner = kr_crypto::keys::DeviceKeys::generate().expect("owner keys");
+    let host = net_support::Host::start(&owner).await;
+    let device = net_support::Device::create().await;
+    let record = net_support::pair_with(
+        &host,
+        &device,
+        &owner,
+        net_support::proposal(&[
+            ActionRight::AutomationManage,
+            ActionRight::FilesApplyDiff,
+            ActionRight::TerminalInput,
+            ActionRight::SessionCreate,
+            ActionRight::SessionClose,
+            ActionRight::WorkspaceManage,
+        ]),
+    )
+    .await;
+    let session = net_support::connect(&host, &device, &record).await;
+    let (local, _) = net_support::local_session(&host).await;
+    let own_grant = record.grant.grant_id;
+    let apply = definition(
+        workflow_id(80),
+        own_grant,
+        "applies a version",
+        WorkflowNode {
+            node_id: "apply".to_owned(),
+            action_kind: WorkflowActionKind::ApplyDiff,
+            action_params: apply_params(
+                WorkspaceId::new(Uuid::from_bytes([0x44; 16])),
+                kr_protocol::changeset::VersionRef {
+                    change_set_id: kr_protocol::ids::ChangeSetId::new(Uuid::from_bytes([0x45; 16])),
+                    version: kr_protocol::ids::ChangeSetVersion::new(1),
+                },
+                b"",
+            )
+            .to_string(),
+            declared_environment: Nullable::null(),
+        },
+    );
+    let plain = definition(
+        workflow_id(81),
+        own_grant,
+        "runs tests",
+        WorkflowNode {
+            node_id: "tests".to_owned(),
+            action_kind: WorkflowActionKind::RunTests,
+            action_params: tests_params(),
+            declared_environment: Nullable::null(),
+        },
+    );
+
+    async fn call(
+        session: &kr_client::session::Session,
+        environment_id: EnvironmentId,
+        method: Method,
+        document: &WorkflowDefinition,
+    ) -> std::result::Result<ParamsValue, ProtocolError> {
+        match method {
+            Method::WorkflowInstall => {
+                device_mutation(
+                    session,
+                    environment_id,
+                    method,
+                    &WorkflowInstallParams {
+                        workflow_id: document.workflow_id,
+                        revision: document.revision,
+                        definition: document.clone(),
+                        grant_reference: document.grant_reference,
+                    },
+                )
+                .await
+            }
+            Method::WorkflowEnable => {
+                device_mutation(
+                    session,
+                    environment_id,
+                    method,
+                    &WorkflowEnableParams {
+                        workflow_id: document.workflow_id,
+                        revision: document.revision,
+                    },
+                )
+                .await
+            }
+            Method::WorkflowPause => {
+                device_mutation(
+                    session,
+                    environment_id,
+                    method,
+                    &WorkflowPauseParams {
+                        workflow_id: document.workflow_id,
+                        revision: document.revision,
+                        reason: Nullable::null(),
+                    },
+                )
+                .await
+            }
+            other => unreachable!("{other:?} is not one of the three"),
+        }
+    }
+    async fn is_paused(
+        session: &kr_client::session::Session,
+        document: &WorkflowDefinition,
+    ) -> bool {
+        let read: WorkflowReadResult = session
+            .read(Method::WorkflowRead, &WorkflowReadParams::default())
+            .await
+            .expect("the workflows are read");
+        read.definitions
+            .iter()
+            .find(|summary| summary.workflow_id == document.workflow_id)
+            .expect("the definition is listed")
+            .paused
+    }
+    let environment_id = host.environment_id;
+
+    // Controls: a device enables a revision that was never paused, and pauses and resumes one
+    // that carries no apply node.
+    for document in [&apply, &plain] {
+        call(&session, environment_id, Method::WorkflowInstall, document)
+            .await
+            .expect("a device installs under its own grant");
+    }
+    call(&session, environment_id, Method::WorkflowEnable, &apply)
+        .await
+        .expect("(i) a device enables an apply revision that was never paused");
+    call(&session, environment_id, Method::WorkflowEnable, &plain)
+        .await
+        .expect("a device enables a revision with no apply node");
+    call(&session, environment_id, Method::WorkflowPause, &plain)
+        .await
+        .expect("a device pauses it");
+    call(&session, environment_id, Method::WorkflowEnable, &plain)
+        .await
+        .expect("(iii) a device resumes a paused revision that has no apply node");
+    assert!(!is_paused(&session, &plain).await);
+
+    // The apply revision is paused; the device cannot resume it.
+    call(&session, environment_id, Method::WorkflowPause, &apply)
+        .await
+        .expect("a device pauses its own apply revision");
+    assert!(is_paused(&session, &apply).await);
+    let refused = call(&session, environment_id, Method::WorkflowEnable, &apply).await;
+    assert!(
+        refused.is_err(),
+        "(ii) a device cannot resume a paused apply revision: {refused:?}"
+    );
+    let refusal = refused.expect_err("checked above");
+    assert_eq!(refusal.code, ErrorCode::PermissionDenied, "{refusal:?}");
+    assert!(refusal.message.contains("owner"), "{refusal:?}");
+    assert!(is_paused(&session, &apply).await, "it is still paused");
+
+    // The owner at the host resumes it.
+    call(&local, environment_id, Method::WorkflowEnable, &apply)
+        .await
+        .expect("(iv) the owner at the host resumes it");
+    assert!(
+        !is_paused(&session, &apply).await,
+        "the owner's enable resumed the revision"
+    );
+}
