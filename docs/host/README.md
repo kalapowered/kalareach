@@ -2281,10 +2281,10 @@ the session's worker to start a program that closing the session does not end, s
 a simulator the person wants to keep. The registry takes the local socket alone, `kr` refuses to run
 inside a session, and the worker asks the kernel who is calling and refuses a caller inside the
 session, or one the kernel cannot place, with `PERMISSION_DENIED`: a command inside the session could
-otherwise start a replacement for itself that the job does not hold. Only a worker on Windows that is
+otherwise start a replacement for itself that the job does not hold. The check reads the caller against the session the request names. A process inside a different session of the same person that does not use `kr` and connects to this session's worker directly is outside this session as the worker reads it, so the worker serves it and the program runs outside both sessions' jobs. That is a stated limit of this method, not a case the worker closes. Only a worker on Windows that is
 bound to the person's desktop starts the program. A worker with a desktop of its own, and a worker
 on any other platform, refuses with `UNSUPPORTED_CAPABILITY`; a program that is not an absolute
-path, or an argument over its bound, is `INVALID_ARGUMENT`. The program is created suspended and in no job of the worker's; the kernel is
+path, an argument over its bound, a program that is not a `.exe` or `.com` file and a command line over the platform's bound are `INVALID_ARGUMENT`, and none of them leaves a line in the record. The program is created suspended and in no job of the worker's; the kernel is
 asked that the session's job does not hold it, and one the job holds is ended before it runs. It
 starts in the folder of its own executable, with the null device for its standard streams, none of
 the worker's handles and none of the worker's environment variables whose name begins with `KR_`;

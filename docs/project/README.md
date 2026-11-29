@@ -1061,7 +1061,9 @@ writing of another program, below. A closure that lists such a program beside a 
 kinds above keeps what that survivor keeps.
 
 A closure that lists nothing releases the session even where its ownership coverage is
-incomplete. The closure the host writes over a crashed worker lists a reason on macOS, and on
+incomplete. The closure the host writes over a crashed worker lists a reason on macOS, on Windows
+when the worker had started a program outside the session's job (the stored record says one was
+started and the closure cannot list it), and on
 Linux unless the worker ran in a service of its own and the cleanup read that service's control
 group empty: a process that began after the worker's last record, or that left the session
 unseen, is not found there. A crashed session on those hosts therefore counts until the daemon
