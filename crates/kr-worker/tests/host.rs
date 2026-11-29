@@ -3818,6 +3818,186 @@ async fn the_doctor_says_whether_the_environments_task_can_start_workers() {
     daemon.stop().await;
 }
 
+/// The doctor's line about the peer check the workers stated, where it has one.
+#[cfg(windows)]
+fn peer_check_line(
+    doctor: kr_protocol::hostinfo::HostDoctorResult,
+) -> Option<kr_protocol::hostinfo::DoctorCheck> {
+    doctor
+        .checks
+        .into_iter()
+        .find(|check| check.id() == "gateway-peer-check")
+}
+
+/// Starts a daemon, makes one session through it and returns that session with the doctor's line
+/// about the peer check, and ends the daemon: the line a worker's own report made.
+///
+/// With `temporary_folder`, the worker the daemon starts is given that folder as its temporary
+/// folder, which is where its check makes the folder it makes its socket in.
+#[cfg(windows)]
+async fn the_peer_check_line_after_a_create(
+    host: &Host,
+    temporary_folder: Option<&Path>,
+) -> (SessionCreateResult, kr_protocol::hostinfo::DoctorCheck) {
+    let environment = host.paths();
+    let inner = host.platform_supervisor();
+    let supervisor = match temporary_folder {
+        Some(folder) => host.temp.supervisor(Box::new(WorkerWithVariable {
+            name: "TMP",
+            value: folder.display().to_string(),
+            inner,
+        })),
+        None => host.temp.supervisor(inner),
+    };
+    let daemon = start_daemon(
+        host.temp.root(),
+        &environment,
+        supervisor,
+        host.worker.clone(),
+        None,
+    )
+    .await
+    .expect("the daemon starts");
+    let mut client = host.client().await;
+    let created = create(&mut client, host).await;
+    let line = peer_check_line(doctor_of(&mut client).await)
+        .expect("a Windows daemon with a running session has a line about the peer check");
+    close(&mut client, host, created.session.session_id).await;
+    drop(client);
+    daemon.stop().await;
+    (created, line)
+}
+
+/// KR-REQ-07.45: a worker whose check of its host could not be made starts all the same. Its
+/// session is created and live, and the doctor says what the worker found and that a command
+/// integration that needs a gateway runs as typed; a worker whose host lets the check be made
+/// states that it passed.
+///
+/// The worker's temporary folder is a folder that exists, whose path is over what a Unix-domain
+/// socket's path can hold, so the socket its check asks with cannot be made there and the check
+/// states that it could not set it up. The worker is the real one, started through the host's own
+/// task.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_never_stops_a_start() {
+    use kr_protocol::hostinfo::DoctorStatus;
+
+    let host = Host::create();
+    let long = host.temp.root().join("t".repeat(130));
+    std::fs::create_dir(&long).expect("makes a temporary folder with a long name");
+    assert!(
+        long.as_os_str().len() > 128,
+        "the folder's path is over what a socket's path holds"
+    );
+    let (created, line) = the_peer_check_line_after_a_create(&host, Some(&long)).await;
+    assert_eq!(
+        created.session.state,
+        SessionState::Live,
+        "the session started whatever its worker found"
+    );
+    assert_eq!(line.status, DoctorStatus::Warning);
+    assert!(
+        line.detail().contains("could not set up the socket"),
+        "{}",
+        line.detail()
+    );
+    assert!(
+        line.detail().contains("runs without it, as typed"),
+        "{}",
+        line.detail()
+    );
+    assert!(line.remedy().is_some());
+    drop(host);
+
+    // A host with an ordinary temporary folder: the worker's check passes.
+    let host = Host::create();
+    let (created, line) = the_peer_check_line_after_a_create(&host, None).await;
+    assert_eq!(created.session.state, SessionState::Live);
+    assert_eq!(line.status, DoctorStatus::Ok, "{}", line.detail());
+    assert!(
+        line.detail()
+            .contains("passed in 1 of the running sessions"),
+        "{}",
+        line.detail()
+    );
+}
+
+/// A worker states its peer check once, to the daemon that started it, so a daemon that starts
+/// again reads the worker it adopts as not known, and says so as Ok and not as a warning. It does
+/// not put its own answer in the worker's place: the line says "not known" and nothing of a pass.
+/// A session created after the restart states its own, and the line counts each.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_that_starts_again_reads_an_adopted_worker_as_unknown() {
+    use kr_protocol::hostinfo::DoctorStatus;
+
+    let host = Host::create();
+    let first = host.start().await;
+    let mut client = host.client().await;
+    let adopted = create(&mut client, &host).await;
+    let before = peer_check_line(doctor_of(&mut client).await)
+        .expect("a Windows daemon with a running session has a line about the peer check");
+    assert_eq!(before.status, DoctorStatus::Ok);
+    assert!(
+        before
+            .detail()
+            .contains("passed in 1 of the running sessions"),
+        "the daemon the worker reported to knows its class: {}",
+        before.detail()
+    );
+    drop(client);
+    first.stop().await;
+
+    let second = host.start().await;
+    let mut client = host.client().await;
+    let started = tokio::time::Instant::now();
+    let after = loop {
+        if let Some(line) = peer_check_line(doctor_of(&mut client).await) {
+            break line;
+        }
+        assert!(
+            started.elapsed() < LIVENESS_DEADLINE,
+            "the replacement daemon never adopted the worker"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(after.status, DoctorStatus::Ok, "{}", after.detail());
+    assert!(
+        after
+            .detail()
+            .contains("is not known in 1 of the running sessions"),
+        "{}",
+        after.detail()
+    );
+    assert!(
+        !after.detail().contains("passed"),
+        "the daemon's own answer is not the worker's: {}",
+        after.detail()
+    );
+
+    // A session this daemon starts states its own.
+    let created = create(&mut client, &host).await;
+    let counted = peer_check_line(doctor_of(&mut client).await).expect("a line");
+    assert!(
+        counted
+            .detail()
+            .contains("passed in 1 of the running sessions"),
+        "{}",
+        counted.detail()
+    );
+    assert!(
+        counted
+            .detail()
+            .contains("is not known in 1 of the running sessions"),
+        "{}",
+        counted.detail()
+    );
+    close(&mut client, &host, created.session.session_id).await;
+    close(&mut client, &host, adopted.session.session_id).await;
+    drop(client);
+    second.stop().await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // KR-REQ-07.66, KR-REQ-24.25: what a crashed worker leaves, and who stops it
 // ---------------------------------------------------------------------------------------------
