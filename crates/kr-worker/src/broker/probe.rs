@@ -17,8 +17,14 @@
 //! process, reading its output, ending it and collecting it. The operation runs on one thread of its
 //! own, which owns the process until it has ended it, so a process created after the deadline has
 //! passed is ended at once by the thread that created it, and a caller that gave up at the deadline
-//! has left nothing running that the thread does not end. The call returns by the deadline plus
-//! [`CLEANUP_BOUND`] at the latest.
+//! has left nothing running that the thread does not end.
+//!
+//! Two calls run the operation. [`answer_within`] returns at the answer, or at the deadline as late,
+//! and leaves the cleanup to the thread: what the caller asks it to keep, such as a permit or a
+//! hold on the executable, is dropped by the thread after the process has been ended, and the
+//! thread's end, with what the job still held, is noted in the cell the caller made beside the
+//! deadline. [`run_within`] is the same call that also waits for the cleanup, to the deadline plus
+//! [`CLEANUP_BOUND`] at the latest, and counts its time after that wait.
 //!
 //! The answer is a word or no word. A probe that cannot be started, does not finish, prints too
 //! much or prints something the declaration cannot read records no mode and says why, and does not
@@ -62,6 +68,12 @@ pub struct ProbeRun {
     /// Set by the caller that gives up before the probe has ended. The thread sees it when it
     /// creates, reads and ends, and ends what it owns. Once it is set, no answer counts as in time.
     pub cancel: Arc<AtomicBool>,
+    /// How the probe's own thread ended. The thread sets it when it ends, which for a late probe is
+    /// after the call has returned. A call that starts no thread sets it itself, as for a thread
+    /// that held no process, so that nobody who waits on it waits for a process that was never made.
+    /// The caller owns the cell, made beside `cancel`, so it can read it whatever became of the
+    /// call, including one it gave up on before the call returned.
+    pub end: Arc<OnceLock<ThreadEnd>>,
 }
 
 impl ProbeRun {
@@ -73,6 +85,7 @@ impl ProbeRun {
             begin,
             by: begin + deadline,
             cancel: Arc::default(),
+            end: Arc::default(),
         }
     }
 
@@ -99,11 +112,13 @@ pub struct Probed {
     /// something no mode can be read from. It holds also for an application that printed a mode
     /// and then went on running, whose output the host does not use.
     pub late: bool,
-    /// From the run's first instant to the return of the call, a wait for a thread included.
+    /// From the run's first instant to the return of the call, a wait for a thread included, and
+    /// for [`run_within`] the wait for the cleanup.
     pub took: Duration,
-    /// How the probe's own thread ended. It is set when that thread ends, which for a late probe
-    /// is after the call has returned, and on Unix for a process that was not collected within the
-    /// cleanup bound is after the thread has collected it.
+    /// How the probe's own thread ended: the run's `end` cell. It is set when that thread ends,
+    /// which for a late probe, and for an answer that [`answer_within`] returned, is after the call
+    /// has returned, and on Unix for a process that was not collected within the cleanup bound is
+    /// after the thread has collected it.
     pub thread: Arc<OnceLock<ThreadEnd>>,
 }
 
@@ -116,6 +131,44 @@ pub struct ThreadEnd {
     /// when the thread holds no process: none was created, or a start that created one gave up on
     /// ending it within the bound.
     pub collected_in_bound: bool,
+    /// What the probe's job still held when the cleanup ended.
+    pub left_in_job: LeftInJob,
+}
+
+/// What a probe's job still held when its cleanup ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftInJob {
+    /// No job was read: this platform keeps none for a probe, or no process was made to be in one.
+    NoJob,
+    /// The processes the job held when the cleanup ended, which is none for a job whose processes
+    /// were all ended. It counts the processes the job holds now and not those it has held.
+    Count(u32),
+    /// The job would not say what it held, so the cleanup is not known to have ended everything.
+    Unreadable,
+}
+
+/// How the cleanup of a probe's process ended.
+#[derive(Clone, Copy, Debug)]
+struct Ended {
+    collected_in_bound: bool,
+    left_in_job: LeftInJob,
+}
+
+impl Ended {
+    /// A cleanup that leaves no job to read: Unix keeps none, whatever became of the process.
+    #[cfg(unix)]
+    const fn without_a_job(collected_in_bound: bool) -> Self {
+        Self {
+            collected_in_bound,
+            left_in_job: LeftInJob::NoJob,
+        }
+    }
+
+    /// What a thread that holds no process reports.
+    const NO_PROCESS: Self = Self {
+        collected_in_bound: true,
+        left_in_job: LeftInJob::NoJob,
+    };
 }
 
 impl Probed {
@@ -176,7 +229,20 @@ struct Work {
     environment: Vec<(OsString, OsString)>,
     run: ProbeRun,
     cap: usize,
-    end: Arc<OnceLock<ThreadEnd>>,
+    /// What the caller asked the thread to keep until the process has been ended.
+    keep: Box<dyn Send>,
+}
+
+/// How a call stands when it has started the probe's thread and waited for its answer.
+enum Reached {
+    /// The call is over: it started no thread, or the thread did not answer by the deadline, or
+    /// its answer was lost.
+    Over(Probed),
+    /// The thread's answer, and the end of the channel the thread tells the rest on.
+    Answered {
+        answer: Answer,
+        rest: mpsc::Receiver<Message>,
+    },
 }
 
 /// Runs `probe` against `executable` for a launch whose own arguments are `launch`, in
@@ -190,9 +256,9 @@ struct Work {
 /// environment that launch runs in, and the doctor gives its own process's variables. It runs in the
 /// launch's own directory, and belongs on a thread that may block.
 ///
-/// The call returns by `run.by` plus [`CLEANUP_BOUND`] at the latest. Where the probe is not done
-/// at `run.by` the call returns it as late and the probe's thread, which owns the process, goes on
-/// to end it.
+/// The call returns by `run.by` plus [`CLEANUP_BOUND`] at the latest: it waits for the thread to
+/// end the process. Where the probe is not done at `run.by` the call returns it as late and the
+/// probe's thread, which owns the process, goes on to end it.
 #[must_use]
 pub fn run_within(
     executable: &Path,
@@ -203,26 +269,117 @@ pub fn run_within(
     run: &ProbeRun,
     cap: usize,
 ) -> Probed {
-    let thread: Arc<OnceLock<ThreadEnd>> = Arc::default();
-    let finish = |probed: Probed| Probed {
+    match reach(
+        executable,
+        probe,
+        launch,
+        directory,
+        environment,
+        run,
+        cap,
+        Box::new(()),
+    ) {
+        Reached::Over(probed) => probed,
+        Reached::Answered { answer, rest } => {
+            // The process is ended before the call returns, for as long as the bound allows.
+            let ended_by = run.by + CLEANUP_BOUND;
+            let _ = rest.recv_timeout(ended_by.saturating_duration_since(Instant::now()));
+            conclude(read_answer(answer, executable, probe, run, cap), run)
+        }
+    }
+}
+
+/// Runs `probe` as [`run_within`] does, and returns at the answer: it does not wait for the thread
+/// to end the process.
+///
+/// The answer is the thread's, or `run.by` for a probe that has not answered by then, which is late
+/// and has the thread told to give up. The thread goes on to end the process and everything it
+/// started, within [`CLEANUP_BOUND`], and then drops `keep`, so that what the caller asks to be kept
+/// until then, such as a permit or a hold on the executable, is not let go while a process of the
+/// probe may still be made or run. Its end, with what the job still held, is set in `run.end`: a
+/// caller that needs the cleanup read waits on that cell, and one that made the cell reads it
+/// whatever became of the call.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn answer_within(
+    executable: &Path,
+    probe: &LaunchProbe,
+    launch: &[String],
+    directory: &Path,
+    environment: &[(OsString, OsString)],
+    run: &ProbeRun,
+    cap: usize,
+    keep: impl Send + 'static,
+) -> Probed {
+    match reach(
+        executable,
+        probe,
+        launch,
+        directory,
+        environment,
+        run,
+        cap,
+        Box::new(keep),
+    ) {
+        Reached::Over(probed) => probed,
+        Reached::Answered { answer, .. } => {
+            conclude(read_answer(answer, executable, probe, run, cap), run)
+        }
+    }
+}
+
+/// What a call has said about itself once it ends: its time, taken now, and the cell its thread
+/// ends in.
+fn conclude(probed: Probed, run: &ProbeRun) -> Probed {
+    Probed {
         took: run.begin.elapsed(),
-        thread: Arc::clone(&thread),
+        thread: Arc::clone(&run.end),
         ..probed
-    };
-    let shown = executable.display();
-    let late = || {
-        Probed::late(format!(
-            "{shown} did not finish within {} ms",
-            run.by.saturating_duration_since(run.begin).as_millis()
-        ))
-    };
+    }
+}
+
+/// The answer of a probe that did not finish by the deadline.
+fn late(executable: &Path, run: &ProbeRun) -> Probed {
+    Probed::late(format!(
+        "{} did not finish within {} ms",
+        executable.display(),
+        run.by.saturating_duration_since(run.begin).as_millis()
+    ))
+}
+
+/// Notes that a call which started no thread ended as a thread that holds no process does.
+fn ended_without_a_process(run: &ProbeRun) {
+    let _ = run.end.set(ThreadEnd {
+        took: run.begin.elapsed(),
+        collected_in_bound: Ended::NO_PROCESS.collected_in_bound,
+        left_in_job: Ended::NO_PROCESS.left_in_job,
+    });
+}
+
+/// Starts the probe's thread and waits for its answer until the deadline: the part of both calls
+/// that comes before they differ in what they wait for after it.
+#[allow(clippy::too_many_arguments)]
+fn reach(
+    executable: &Path,
+    probe: &LaunchProbe,
+    launch: &[String],
+    directory: &Path,
+    environment: &[(OsString, OsString)],
+    run: &ProbeRun,
+    cap: usize,
+    keep: Box<dyn Send>,
+) -> Reached {
     let arguments = match probe.invocation(launch) {
         Ok(arguments) => arguments,
-        Err(why) => return finish(Probed::unread(why)),
+        Err(why) => {
+            ended_without_a_process(run);
+            return Reached::Over(conclude(Probed::unread(why), run));
+        }
     };
     // A call that waited for a thread until its deadline has passed starts nothing.
     if run.expired() {
-        return finish(late());
+        ended_without_a_process(run);
+        return Reached::Over(conclude(late(executable, run), run));
     }
     let (sender, receiver) = mpsc::channel();
     let work = Work {
@@ -232,33 +389,72 @@ pub fn run_within(
         environment: environment.to_vec(),
         run: run.clone(),
         cap,
-        end: Arc::clone(&thread),
+        keep,
     };
     #[cfg(feature = "testing")]
     seams::thread_started(directory);
-    let _ = std::thread::spawn(move || operate(&work, &sender));
+    if let Err(error) = begin_thread(work, sender) {
+        ended_without_a_process(run);
+        return Reached::Over(conclude(
+            Probed::unread(format!(
+                "a thread to run {} could not be started: {error}",
+                executable.display()
+            )),
+            run,
+        ));
+    }
     let waited = run.by.saturating_duration_since(Instant::now());
     #[cfg(feature = "testing")]
     seams::pause_at(seams::Point::Receive, directory);
-    let answer = match receiver.recv_timeout(waited) {
-        Ok(Message::Answered(answer)) => answer,
+    match receiver.recv_timeout(waited) {
+        Ok(Message::Answered(answer)) => Reached::Answered {
+            answer,
+            rest: receiver,
+        },
         Ok(Message::Cleaned) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return finish(Probed::unread(format!(
-                "what {shown} printed was lost when its reader ended"
-            )));
+            Reached::Over(conclude(
+                Probed::unread(format!(
+                    "what {} printed was lost when its reader ended",
+                    executable.display()
+                )),
+                run,
+            ))
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
             // The thread owns the process, and ends it when it sees this or when its create returns.
             run.cancel.store(true, Ordering::SeqCst);
-            return finish(late());
+            Reached::Over(conclude(late(executable, run), run))
         }
-    };
-    // The process is ended before the call returns, for as long as the bound allows.
-    let ended_by = run.by + CLEANUP_BOUND;
-    let _ = receiver.recv_timeout(ended_by.saturating_duration_since(Instant::now()));
-    finish(match answer {
+    }
+}
+
+/// Starts the probe's own thread, which owns `work`. A system that refuses the thread says so, and
+/// what `work` holds is dropped.
+fn begin_thread(work: Work, answers: mpsc::Sender<Message>) -> std::io::Result<()> {
+    #[cfg(feature = "testing")]
+    if seams::thread_refused(&work.directory) {
+        return Err(std::io::Error::other("refused by a case"));
+    }
+    std::thread::Builder::new()
+        .name("launch-probe".to_owned())
+        .spawn(move || operate(work, &answers))
+        .map(|_| ())
+}
+
+/// What the answer of the thread is, as the call reports it.
+fn read_answer(
+    answer: Answer,
+    executable: &Path,
+    probe: &LaunchProbe,
+    run: &ProbeRun,
+    cap: usize,
+) -> Probed {
+    let shown = executable.display();
+    match answer {
         // However soon the call has it, an answer that was complete after the deadline is late.
-        Answer::Printed { complete, .. } if !run.complete_in_time(complete) => late(),
+        Answer::Printed { complete, .. } if !run.complete_in_time(complete) => {
+            late(executable, run)
+        }
         Answer::Printed { bytes, .. } => probe.read_mode(&bytes).map_or_else(
             || {
                 Probed::unread(format!(
@@ -270,13 +466,14 @@ pub fn run_within(
         ),
         Answer::TooMuch => Probed::unread(format!("{shown} printed more than {cap} bytes")),
         Answer::Unread(why) => Probed::unread(why),
-        Answer::Late => late(),
-    })
+        Answer::Late => late(executable, run),
+    }
 }
 
 /// The probe's own thread: creates the process, reads what it prints until the deadline, tells the
-/// call, ends the process and collects it.
-fn operate(work: &Work, answers: &mpsc::Sender<Message>) {
+/// call, ends the process and collects it, drops what the caller asked it to keep, and notes how it
+/// ended.
+fn operate(work: Work, answers: &mpsc::Sender<Message>) {
     #[cfg(feature = "testing")]
     seams::pause_at(seams::Point::Create, &work.directory);
     let (answer, mut process) = match Process::start(
@@ -298,26 +495,32 @@ fn operate(work: &Work, answers: &mpsc::Sender<Message>) {
             let answer = if work.run.expired() {
                 Answer::Late
             } else {
-                read_output(&mut process, work)
+                read_output(&mut process, &work)
             };
             (answer, Some(process))
         }
     };
     let _ = answers.send(Message::Answered(answer));
-    let collected_in_bound = process
-        .as_mut()
-        .is_none_or(|process| process.end(Instant::now() + CLEANUP_BOUND));
+    #[cfg(feature = "testing")]
+    seams::pause_at(seams::Point::Cleanup, &work.directory);
+    let ended = process.as_mut().map_or(Ended::NO_PROCESS, |process| {
+        process.end(Instant::now() + CLEANUP_BOUND)
+    });
     let _ = answers.send(Message::Cleaned);
     // A process the kernel has not let go of within the bound is collected by the thread that owns
     // it, when the kernel does, so that none stays uncollected for the rest of this process's life.
     #[cfg(unix)]
-    if let Some(process) = process.as_mut().filter(|_| !collected_in_bound) {
+    if let Some(process) = process.as_mut().filter(|_| !ended.collected_in_bound) {
         process.collect();
     }
     drop(process);
-    let _ = work.end.set(ThreadEnd {
+    // What the caller asked to be kept is let go once the process has been ended, and before the
+    // end is noted, so that whoever reads the end finds it let go.
+    drop(work.keep);
+    let _ = work.run.end.set(ThreadEnd {
         took: work.run.begin.elapsed(),
-        collected_in_bound,
+        collected_in_bound: ended.collected_in_bound,
+        left_in_job: ended.left_in_job,
     });
 }
 
@@ -403,6 +606,8 @@ pub mod seams {
         /// In the call, after it has worked out how long to wait for the thread's answer and
         /// before it waits.
         Receive,
+        /// After the thread has told the call its answer and before it ends the process.
+        Cleanup,
     }
 
     static DELAYS: Mutex<Vec<(Point, PathBuf, Duration)>> = Mutex::new(Vec::new());
@@ -412,6 +617,66 @@ pub mod seams {
     static STARTED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     static REACHED: Mutex<Vec<(Point, PathBuf)>> = Mutex::new(Vec::new());
+
+    /// The directories whose probe is refused a thread.
+    static THREAD_REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// The directories whose probe's job is refused its ending.
+    #[cfg(windows)]
+    static JOB_LEFT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// The directories whose probe's job refuses to say what it holds.
+    #[cfg(windows)]
+    static JOB_UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn set_member(list: &Mutex<Vec<PathBuf>>, directory: &Path, member: bool) {
+        let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
+        list.retain(|here| here != directory);
+        if member {
+            list.push(directory.to_path_buf());
+        }
+    }
+
+    fn is_member(list: &Mutex<Vec<PathBuf>>, directory: &Path) -> bool {
+        list.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|here| here == directory)
+    }
+
+    /// Makes a probe that is to run in `directory` find that the system refuses it a thread, as one
+    /// that is out of them would, or stops doing so.
+    pub fn refuse_thread(directory: &Path, refuse: bool) {
+        set_member(&THREAD_REFUSED, directory, refuse);
+    }
+
+    pub(super) fn thread_refused(directory: &Path) -> bool {
+        is_member(&THREAD_REFUSED, directory)
+    }
+
+    /// Makes the job of a probe that is to run in `directory` refuse to be ended, so that it keeps
+    /// the probe's process, or stops doing so. The job's closing still ends what it holds.
+    #[cfg(windows)]
+    pub fn leave_in_job(directory: &Path, leave: bool) {
+        set_member(&JOB_LEFT, directory, leave);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn job_left(directory: &Path) -> bool {
+        is_member(&JOB_LEFT, directory)
+    }
+
+    /// Makes the job of a probe that is to run in `directory` refuse to say what it holds, or stops
+    /// doing so.
+    #[cfg(windows)]
+    pub fn unread_in_job(directory: &Path, unread: bool) {
+        set_member(&JOB_UNREAD, directory, unread);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn job_unread(directory: &Path) -> bool {
+        is_member(&JOB_UNREAD, directory)
+    }
 
     /// Whether a probe that runs in `directory` has come to `point`, whether or not a delay holds it
     /// there.
@@ -449,9 +714,11 @@ pub mod seams {
         }
     }
 
-    /// Makes the collection of a probe that is to run in `directory` wait this long after its
-    /// creation, as one the kernel does not let go of would, or stops doing so. Each directory is
-    /// held on its own.
+    /// Makes the collection of a probe that is to run in `directory` wait this long, as one the
+    /// kernel does not let go of would, or stops doing so. On Unix the wait counts from the
+    /// process's creation; on Windows it counts from the call that ends the process, that is, from
+    /// the answer, so that it holds for the whole bound after the answer whenever the answer comes.
+    /// Each directory is held on its own.
     pub fn hold_collection(directory: &Path, hold: Option<Duration>) {
         let mut holds = COLLECTION_HOLD
             .lock()
@@ -470,6 +737,16 @@ pub mod seams {
             .iter()
             .find(|(here, _)| here == directory)
             .map(|(_, hold)| std::time::Instant::now() + *hold)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn collection_hold(directory: &Path) -> Option<Duration> {
+        COLLECTION_HOLD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(here, _)| here == directory)
+            .map(|(_, hold)| *hold)
     }
 
     pub(super) fn pause_at(point: Point, directory: &Path) {
@@ -558,8 +835,8 @@ impl Process {
     }
 
     /// Ends the probe's group and the probe by its own number, waits for the probe until `until`,
-    /// and says whether the probe was collected.
-    fn end(&mut self, until: Instant) -> bool {
+    /// and says whether the probe was collected. Unix keeps no job for a probe.
+    fn end(&mut self, until: Instant) -> Ended {
         if let Some(group) = i32::try_from(self.child.id())
             .ok()
             .and_then(rustix::process::Pid::from_raw)
@@ -572,11 +849,11 @@ impl Process {
         let _ = self.child.kill();
         while !self.collected() {
             if Instant::now() >= until {
-                return false;
+                return Ended::without_a_job(false);
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        true
+        Ended::without_a_job(true)
     }
 
     /// Whether the probe has been collected, or cannot be asked about.
@@ -606,6 +883,9 @@ struct Process {
     output: std::fs::File,
     /// The job the probe runs in: kill-on-close, so nothing it started outlives it.
     job: crate::windows::job::AgentJob,
+    /// How long a case holds the probe's collection back, counted from the call that ends it.
+    #[cfg(feature = "testing")]
+    held_for: Option<Duration>,
 }
 
 #[cfg(windows)]
@@ -641,7 +921,23 @@ impl Process {
             CLEANUP_BOUND,
         )?;
         let output = child.stdout.take().expect("the output is piped");
-        Ok(Self { child, output, job })
+        // Set once the process is made, so that they touch the probe's ending and not its start.
+        #[cfg(feature = "testing")]
+        {
+            if seams::job_left(directory) {
+                job.refuse_to_end(true);
+            }
+            if seams::job_unread(directory) {
+                job.refuse_to_list(true);
+            }
+        }
+        Ok(Self {
+            child,
+            output,
+            job,
+            #[cfg(feature = "testing")]
+            held_for: seams::collection_hold(directory),
+        })
     }
 
     /// Waits up to `wait` for the output to have data or to end.
@@ -661,14 +957,51 @@ impl Process {
         self.output.read(buffer)
     }
 
-    /// Ends the probe's job and waits for the probe until `until`, and says whether the probe
-    /// ended.
-    fn end(&mut self, until: Instant) -> bool {
+    /// Ends the probe's job, waits for the probe until `until`, says whether the probe ended, and
+    /// reads what the job still holds, within the same time.
+    fn end(&mut self, until: Instant) -> Ended {
         let _ = self.job.terminate(1);
-        matches!(
+        #[cfg(feature = "testing")]
+        if let Some(held_for) = self.held_for {
+            // A kernel that does not let go of the process, from this call: the wait is over at the
+            // bound, or when the hold is.
+            let held_until = Instant::now() + held_for;
+            std::thread::sleep(
+                held_until
+                    .min(until)
+                    .saturating_duration_since(Instant::now()),
+            );
+            if held_until > until {
+                return Ended {
+                    collected_in_bound: false,
+                    left_in_job: self.left_in_job(until),
+                };
+            }
+        }
+        let collected_in_bound = matches!(
             self.child
                 .wait_for(until.saturating_duration_since(Instant::now())),
             Ok(Some(_))
-        )
+        );
+        Ended {
+            collected_in_bound,
+            left_in_job: self.left_in_job(until),
+        }
+    }
+
+    /// What the job holds now, read until it holds nothing or `until` has passed, once at least. The
+    /// probe's process ending does not empty the job: what it started is ended by the job's ending,
+    /// which takes a moment. The count is of the processes the job holds, not of those it has held.
+    fn left_in_job(&self, until: Instant) -> LeftInJob {
+        loop {
+            match self.job.process_ids() {
+                Err(_) => return LeftInJob::Unreadable,
+                Ok(held) if held.is_empty() => return LeftInJob::Count(0),
+                Ok(held) if Instant::now() >= until => {
+                    return LeftInJob::Count(u32::try_from(held.len()).unwrap_or(u32::MAX));
+                }
+                Ok(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
     }
 }
