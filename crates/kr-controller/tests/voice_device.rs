@@ -1513,6 +1513,8 @@ async fn a_phone_runs_a_live_call_through_the_managed_voice_service() {
 mod tests {
     use std::collections::HashMap;
 
+    use kr_protocol::ids::ActionId;
+
     use super::*;
 
     fn conditions() -> record::Conditions {
@@ -2193,21 +2195,26 @@ mod tests {
         }
     }
 
+    /// A start request for `seconds` that names `version` as the rate it expects.
+    fn start_request(seconds: u32, version: &str) -> VoiceSessionRequest {
+        VoiceSessionRequest {
+            offer_sdp: "v=0\r\n".to_owned(),
+            host_id: "host".to_owned(),
+            duration_seconds: seconds,
+            reasoning_budget_minor: None,
+            device_id: None,
+            expected_rate_version: Some(version.to_owned()),
+            send_by: None,
+        }
+    }
+
     /// Red 22: a start made before any quote was accepted is stopped on this machine, and the
     /// service behind it is not asked to start anything.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_start_before_any_quote_was_accepted_is_stopped_on_this_machine() {
         let stand_in = StandIn::start().await;
         let observing = Observing::new(Arc::new(Unasked), &terms_for(&stand_in));
-        let request = VoiceSessionRequest {
-            offer_sdp: "v=0\r\n".to_owned(),
-            host_id: "host".to_owned(),
-            duration_seconds: 60,
-            reasoning_budget_minor: None,
-            device_id: None,
-            expected_rate_version: Some("2026-09".to_owned()),
-            send_by: None,
-        };
+        let request = start_request(60, "2026-09");
 
         let answer = observing.start(&request).await;
 
@@ -2223,6 +2230,80 @@ mod tests {
             seen.blocked[0]
         );
         assert!(seen.requested.is_empty(), "no start was sent on");
+    }
+
+    /// Red 23: the start guard's own bounds. A start for fewer seconds than the service accepts, for
+    /// more than the run allows, or naming a rate version the run did not approve is stopped before
+    /// the quote is looked at; a start within all three is not stopped by them. The bounds are the
+    /// guard's own: a bad duration or version also stops earlier, in the terms' controls and in the
+    /// quote's, so only a start made to the guard directly reaches them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_outside_the_runs_seconds_or_rate_version_is_stopped_by_the_guard_itself() {
+        let stand_in = StandIn::start().await;
+        let observing = Observing::new(Arc::new(Unasked), &terms_for(&stand_in));
+
+        assert_eq!(
+            observing.stops(&start_request(60, "2026-09")),
+            None,
+            "the terms' own start is not stopped by its bounds"
+        );
+        let short = observing
+            .stops(&start_request(59, "2026-09"))
+            .unwrap_or_default();
+        assert!(
+            short.contains("fewer than the service accepts"),
+            "{short:?}"
+        );
+        let long = observing
+            .stops(&start_request(61, "2026-09"))
+            .unwrap_or_default();
+        assert!(long.contains("more than this run may ask for"), "{long:?}");
+        let other = observing
+            .stops(&start_request(60, "2026-10"))
+            .unwrap_or_default();
+        assert!(
+            other.contains("rate version this run did not approve"),
+            "{other:?}"
+        );
+    }
+
+    /// Red 24: an origin that is not on this machine fails the leg at the named local control, before
+    /// the host starts: the call this case makes carries an offer that no connection stands behind.
+    /// `voice.example` is a reserved name that cannot resolve, so no run of this red, mutated or not,
+    /// reaches a provider.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_origin_off_this_machine_fails_the_leg_at_a_control_before_the_host_starts() {
+        let stand_in = StandIn::start().await;
+        let mut terms = terms_for(&stand_in);
+        terms.origin = "https://voice.example".to_owned();
+
+        let failure = leg(&terms, &stand_in)
+            .await
+            .expect_err("an origin the offer cannot be given to");
+
+        assert_eq!(
+            failure,
+            Failure::Control(Control::OfferNeedsAPhone {
+                origin: "https://voice.example".to_owned()
+            })
+        );
+        assert!(
+            stand_in.seen().is_empty(),
+            "nothing was asked of the stand-in"
+        );
+    }
+
+    /// Red 25: a start whose connection ended after the request was sent is an unknown outcome, said
+    /// so, whatever shape the error took: the service may have created and held a call. Red 20 reaches
+    /// the same result through the service's typed answer; this is the client error with that code.
+    #[test]
+    fn a_start_whose_connection_ended_after_it_was_sent_is_reported_as_an_unknown_outcome() {
+        let failure = start_failure(&ClientError::SubmissionUncertain {
+            action_id: ActionId::new(kr_ipc::new_uuid()),
+        });
+
+        assert!(matches!(failure, Failure::Unknown(_)), "{failure}");
+        assert!(failure.to_string().contains("not known"), "{failure}");
     }
 
     /// An account's file that others can read is refused, and the token of one only its owner
