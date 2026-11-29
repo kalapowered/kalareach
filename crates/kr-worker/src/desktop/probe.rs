@@ -1891,21 +1891,26 @@ mod platform {
 
         fn facts(&mut self, process: u32) -> Option<Facts> {
             let number = process.to_string();
-            let said = |keyword: &str| match bounded(
+            // The executable is the process lister's own answer. The arguments are the kernel's
+            // vector, because the lister joins them with spaces and a last argument that holds a
+            // space could then not be told from two. A record the kernel's reader refuses is no
+            // arguments at all, which reads as unreadable.
+            let executable = match bounded(
                 Check::ApplicationLaunch,
                 "/bin/ps",
-                &["-ww", "-o", keyword, "-p", &number],
+                &["-ww", "-o", "comm=", "-p", &number],
                 self.plan,
                 self.deadline,
             )
             .exit
             {
-                Exit::Succeeded(said) if !said.trim().is_empty() => Some(said.trim().to_owned()),
-                _ => None,
+                Exit::Succeeded(said) if !said.trim().is_empty() => said.trim().to_owned(),
+                _ => return None,
             };
+            let arguments = crate::broker::adoption::arguments_of(process)?.vector;
             Some(Facts {
-                executable: said("comm=")?,
-                arguments: said("args=")?,
+                executable,
+                arguments,
             })
         }
 
@@ -1952,6 +1957,46 @@ mod platform {
 
     /// The part of the launch check's time that is kept for finding and ending the instance.
     const CLEANUP_RESERVE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[cfg(test)]
+    mod tests {
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+
+        use super::{Deadline, Machine, Plan, Processes as _};
+
+        /// The platform's read of a process gives its arguments as the kernel keeps them, each one
+        /// whole: a last argument that holds a space stays one argument. The process is one this
+        /// case starts and ends itself, by closing its input, through its own handle.
+        #[test]
+        fn the_platform_reads_the_arguments_of_a_process_with_their_boundaries() {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "read x", "sh", "two words"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("the shell starts");
+            let plan = Plan::in_directory(".");
+            let deadline = Deadline::after(Duration::from_secs(10));
+            let mut machine = Machine {
+                mark: "",
+                plan: &plan,
+                deadline: &deadline,
+            };
+            let facts = machine.facts(child.id());
+            drop(child.stdin.take());
+            // `read` meets the end of its input and the shell exits with a failure status, which
+            // is how this case ends it; only that it ends matters.
+            child.wait().expect("the shell ends");
+            let facts = facts.expect("the platform read the process");
+            assert_eq!(facts.executable, "/bin/sh");
+            assert_eq!(
+                facts.arguments,
+                ["/bin/sh", "-c", "read x", "sh", "two words"]
+            );
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

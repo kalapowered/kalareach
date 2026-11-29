@@ -66,8 +66,9 @@ impl Mark {
 pub(super) struct Facts {
     /// The path of the executable the process runs.
     pub(super) executable: String,
-    /// The process's own arguments, the first being the program's name, separated by spaces.
-    pub(super) arguments: String,
+    /// The process's own arguments as the kernel keeps them, the first being the program's name,
+    /// each one whole.
+    pub(super) arguments: Vec<String>,
 }
 
 /// What reading one process's identity gave.
@@ -140,13 +141,11 @@ fn started_after(identity: &ProcessStartIdentity, mark: &Mark) -> bool {
 
 /// Whether the last of the arguments is the whole mark.
 ///
-/// A longer word that contains the mark, a mark in the middle of the arguments and a mark inside a
-/// quoted command are not the mark as an argument of the process itself.
-fn carries_the_mark(arguments: &str, mark: &Mark) -> bool {
-    arguments
-        .split_whitespace()
-        .next_back()
-        .is_some_and(|last| last == mark.text())
+/// The arguments are the process's own, each one whole. A longer argument that contains the mark,
+/// one that holds the mark after a space, a mark in the middle of the arguments and a mark inside
+/// a quoted command are not the mark as the last argument of the process itself.
+fn carries_the_mark(arguments: &[String], mark: &Mark) -> bool {
+    arguments.last().is_some_and(|last| *last == mark.text())
 }
 
 /// Whether the executable is the application's own, as the platform installs it.
@@ -413,7 +412,7 @@ mod tests {
     fn calculator() -> Facts {
         Facts {
             executable: EXECUTABLE.to_owned(),
-            arguments: format!("{EXECUTABLE} {}", mark().text()),
+            arguments: vec![EXECUTABLE.to_owned(), mark().text()],
         }
     }
 
@@ -571,7 +570,11 @@ mod tests {
 
         let launcher = Facts {
             executable: "/usr/bin/open".to_owned(),
-            arguments: format!("open -g -j -n -a Calculator --args {}", mark().text()),
+            arguments: ["open", "-g", "-j", "-n", "-a", "Calculator", "--args"]
+                .iter()
+                .map(|word| (*word).to_owned())
+                .chain([mark().text()])
+                .collect(),
         };
         assert!(
             !is_the_instance(&at, &launcher, &mark(), APPLICATION),
@@ -579,7 +582,7 @@ mod tests {
         );
         let wrapped = Facts {
             executable: EXECUTABLE.to_owned(),
-            arguments: format!("{EXECUTABLE} {}-1", mark().text()),
+            arguments: vec![EXECUTABLE.to_owned(), format!("{}-1", mark().text())],
         };
         assert!(
             !is_the_instance(&at, &wrapped, &mark(), APPLICATION),
@@ -587,7 +590,7 @@ mod tests {
         );
         let first = Facts {
             executable: EXECUTABLE.to_owned(),
-            arguments: format!("{EXECUTABLE} {} --other", mark().text()),
+            arguments: vec![EXECUTABLE.to_owned(), mark().text(), "--other".to_owned()],
         };
         assert!(
             !is_the_instance(&at, &first, &mark(), APPLICATION),
@@ -615,6 +618,30 @@ mod tests {
     }
 
     #[test]
+    fn a_last_argument_is_the_whole_mark_or_it_is_not_the_mark() {
+        let text = mark().text();
+        let arguments = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(carries_the_mark(&arguments(&[EXECUTABLE, &text]), &mark()));
+        for not_the_mark in [
+            arguments(&[EXECUTABLE, &format!("other text {text}")]),
+            arguments(&[EXECUTABLE, &format!("{text} other")]),
+            arguments(&[EXECUTABLE, &text, "x"]),
+            arguments(&[EXECUTABLE]),
+            Vec::new(),
+        ] {
+            assert!(
+                !carries_the_mark(&not_the_mark, &mark()),
+                "{not_the_mark:?} does not end in the whole mark"
+            );
+        }
+    }
+
+    #[test]
     fn one_accepted_instance_is_read_around_its_arguments_and_left_named() {
         let mut recorder = Recorder::one_instance(7, 20).then(vec![ProcessState::Running]);
         let found = run(&mut recorder);
@@ -638,11 +665,16 @@ mod tests {
         for facts in [
             Facts {
                 executable: "/usr/bin/open".to_owned(),
-                arguments: format!("open -g --args {}", mark().text()),
+                arguments: vec![
+                    "open".to_owned(),
+                    "-g".to_owned(),
+                    "--args".to_owned(),
+                    mark().text(),
+                ],
             },
             Facts {
                 executable: EXECUTABLE.to_owned(),
-                arguments: format!("{EXECUTABLE} {}0", mark().text()),
+                arguments: vec![EXECUTABLE.to_owned(), format!("{}0", mark().text())],
             },
         ] {
             let mut recorder = Recorder::new(4)
