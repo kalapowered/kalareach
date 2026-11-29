@@ -162,7 +162,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::voice::host_control::{HostLimits, HostLink, LinkError, LinkFuture};
+    use crate::voice::host_control::{HostLimits, HostLink, LinkFuture, WriteError};
 
     /// A host that records the arms it is written, takes the notes and the mute, and answers a
     /// heartbeat with an open call.
@@ -190,7 +190,7 @@ mod tests {
                     dropped: false,
                     provider_close: kr_protocol::scalars::Nullable::null(),
                 }),
-                _ if refuse => Err(LinkError::NotSent),
+                _ if refuse => Err(WriteError::NotSent),
                 _ => Ok(VoiceControlAnswer::Admitted {
                     note: kr_protocol::scalars::Nullable::null(),
                 }),
@@ -203,7 +203,7 @@ mod tests {
             _action_id: ActionId,
             _params: &'a VoiceContextSendParams,
         ) -> LinkFuture<'a, VoiceContextSendResult> {
-            Box::pin(async { Err(LinkError::NotSent) })
+            Box::pin(async { Err(WriteError::NotSent) })
         }
     }
 

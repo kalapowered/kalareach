@@ -711,7 +711,7 @@ const EXCEPTIONS: [Exception; 83] = [
     },
     Exception {
         file: "voice/host.rs",
-        function: "revoke",
+        function: "revoke_over",
         needle: COMPARED,
         lines: 1,
         reason: "the refusal of the revocation of a voice session, answered on a connection that is open; it decides nothing about a connection that was not opened",

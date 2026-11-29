@@ -38,14 +38,14 @@ fn quiet() -> HostLimits {
 enum Step {
     Answer(VoiceControlAnswer),
     Hang,
-    Fail(LinkError),
+    Fail(WriteError),
 }
 
 /// A host that answers each `voice.control` as scripted and keeps what it was sent.
 struct Script {
     steps: Mutex<VecDeque<Step>>,
     seen: Mutex<Vec<(ActionId, VoiceControlParams)>>,
-    context: Mutex<VecDeque<std::result::Result<VoiceContextSendResult, LinkError>>>,
+    context: Mutex<VecDeque<std::result::Result<VoiceContextSendResult, WriteError>>>,
 }
 
 impl Script {
@@ -92,7 +92,7 @@ impl HostLink for Script {
             .lock()
             .expect("the script")
             .pop_front()
-            .unwrap_or(Err(LinkError::NotSent));
+            .unwrap_or(Err(WriteError::NotSent));
         Box::pin(async move { answer })
     }
 }
@@ -188,7 +188,7 @@ async fn two_heartbeats_in_a_row_that_get_no_answer_are_told_once_and_an_answer_
     let script = Script::new([
         open_beat(Vec::new()),
         Step::Hang,
-        Step::Fail(LinkError::Unknown),
+        Step::Fail(WriteError::Unknown),
         Step::Hang,
         open_beat(Vec::new()),
     ]);
@@ -406,7 +406,7 @@ async fn a_write_the_host_does_not_answer_is_unanswered_after_its_bound_and_one_
         Step::Hang,
         Step::Hang,
         Step::Hang,
-        Step::Fail(LinkError::NotSent),
+        Step::Fail(WriteError::NotSent),
     ]);
     let (control, _events) = HostControl::open(script, voice_session(), quiet());
     tokio::task::yield_now().await;
@@ -525,8 +525,8 @@ async fn a_look_for_the_final_status_asks_again_while_the_host_closes_and_offers
 #[tokio::test(start_paused = true)]
 async fn a_look_asks_again_after_a_request_that_was_not_sent_or_whose_answer_was_lost() {
     let script = Script::new([
-        Step::Fail(LinkError::NotSent),
-        Step::Fail(LinkError::Unknown),
+        Step::Fail(WriteError::NotSent),
+        Step::Fail(WriteError::Unknown),
         closed_beat(VoiceProviderClose::Confirmed),
     ]);
     let evidence = CloseEvidence::default();
@@ -541,7 +541,7 @@ async fn a_look_ends_with_no_word_when_the_host_holds_no_such_call_or_refuses_or
         Step::Answer(VoiceControlAnswer::Refused {
             reason: VoiceHostRefusal::UnknownCall,
         }),
-        Step::Fail(LinkError::Refused("no".to_owned())),
+        Step::Fail(WriteError::Refused("no".to_owned())),
         Step::Answer(VoiceControlAnswer::NotHeard),
         Step::Hang,
     ];

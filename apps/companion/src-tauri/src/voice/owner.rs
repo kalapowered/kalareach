@@ -4583,7 +4583,7 @@ mod tests {
         );
     }
 
-    use crate::voice::host_control::{HostLink, LinkError, LinkFuture};
+    use crate::voice::host_control::{HostLink, LinkFuture, WriteError};
     use kr_protocol::voice_host::{
         VoiceContextSendParams, VoiceContextSendResult, VoiceControlAnswer, VoiceControlParams,
         VoiceHostCallState,
@@ -4625,7 +4625,7 @@ mod tests {
             _action_id: ActionId,
             _params: &'a VoiceContextSendParams,
         ) -> LinkFuture<'a, VoiceContextSendResult> {
-            Box::pin(async { Err(LinkError::NotSent) })
+            Box::pin(async { Err(WriteError::NotSent) })
         }
     }
 

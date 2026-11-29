@@ -42,6 +42,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::commands::{MUTATION_TTL, NoPreconditions};
+use crate::connection::Unopened;
 
 /// How many news items wait for the owner to read them.
 const NEWS_QUEUE: usize = 128;
@@ -61,7 +62,7 @@ pub(super) struct HostLimits {
 
 /// Why a write to the host did not go through.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum LinkError {
+pub(super) enum WriteError {
     /// Nothing was written: the request was not composed, or no window admitted it.
     NotSent,
     /// The request may have been written, and no answer of the method's shape came back.
@@ -72,7 +73,7 @@ pub(super) enum LinkError {
 
 /// The pending answer of a write to the host.
 pub(super) type LinkFuture<'a, T> =
-    Pin<Box<dyn Future<Output = std::result::Result<T, LinkError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = std::result::Result<T, WriteError>> + Send + 'a>>;
 
 /// How the two host methods are written to the host: over the call's connection, or, for a case,
 /// by a stand-in.
@@ -156,7 +157,7 @@ impl SessionLink {
         method: Method,
         action_id: ActionId,
         params: &P,
-    ) -> std::result::Result<T, LinkError>
+    ) -> std::result::Result<T, WriteError>
     where
         P: serde::Serialize + Sync,
         T: kr_protocol::wire::WireMessage,
@@ -178,7 +179,7 @@ impl SessionLink {
                 MUTATION_TTL,
             )
             .await
-            .map_err(|_| LinkError::NotSent)?;
+            .map_err(|_| WriteError::NotSent)?;
         // The device never repeats one of these under the same action, and an action it keeps
         // unsettled is counted against it: it is settled whatever the host answered, and also
         // when a time-out drops this write before the host answers.
@@ -186,19 +187,25 @@ impl SessionLink {
         let sent = session.send(&composed).await;
         settling.settle().await;
         match sent {
-            Ok(Settled::Result(value)) => value.to_typed::<T>().map_err(|_| LinkError::Unknown),
+            Ok(Settled::Result(value)) => value.to_typed::<T>().map_err(|_| WriteError::Unknown),
             // A receipt shows that the host holds the action, never what became of it.
-            Ok(Settled::Receipt(_)) => Err(LinkError::Unknown),
-            Err(ClientError::Host(error)) => Err(LinkError::Refused(error.message)),
-            Err(
-                ClientError::Cbor(_)
-                | ClientError::NoActionWindow
-                | ClientError::Misdirected { .. }
-                | ClientError::StillAccounting
-                | ClientError::TooManyOutstandingMutations { .. }
-                | ClientError::TooManyUnresolvedActions { .. },
-            ) => Err(LinkError::NotSent),
-            Err(_) => Err(LinkError::Unknown),
+            Ok(Settled::Receipt(_)) => Err(WriteError::Unknown),
+            Err(error) => Err(match Unopened::of_connection(&session, &error) {
+                // The host refused the connection itself, for its bound or at its admission: the
+                // connection is lost, as it is for every dialer, and the host answered none of
+                // this write. Only a refusal of the request itself is the host's answer to it.
+                Some(_) => WriteError::Unknown,
+                None => match error {
+                    ClientError::Host(error) => WriteError::Refused(error.message),
+                    ClientError::Cbor(_)
+                    | ClientError::NoActionWindow
+                    | ClientError::Misdirected { .. }
+                    | ClientError::StillAccounting
+                    | ClientError::TooManyOutstandingMutations { .. }
+                    | ClientError::TooManyUnresolvedActions { .. } => WriteError::NotSent,
+                    _ => WriteError::Unknown,
+                },
+            }),
         }
     }
 }
@@ -369,10 +376,10 @@ pub(super) async fn final_close_word(
                 // Still closing: asked again below. A call that is not closing yet is no better.
                 Ok(
                     Ok(VoiceControlAnswer::Heartbeat { .. })
-                    | Err(LinkError::NotSent | LinkError::Unknown),
+                    | Err(WriteError::NotSent | WriteError::Unknown),
                 ) => {}
                 // The host holds no such call, refused, answered another shape, or did not answer.
-                Ok(Ok(_) | Err(LinkError::Refused(_))) | Err(_) => return,
+                Ok(Ok(_) | Err(WriteError::Refused(_))) | Err(_) => return,
             }
             tokio::time::sleep(limits.beat).await;
         }
@@ -475,9 +482,9 @@ impl HostControl {
         let action_id = ActionId::new(kr_ipc::new_uuid());
         match tokio::time::timeout(self.within, self.link.control(action_id, &params)).await {
             Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(LinkError::NotSent)) => Err(HostSendError::NotSent),
-            Ok(Err(LinkError::Refused(_))) => Err(HostSendError::Refused(None)),
-            Ok(Err(LinkError::Unknown)) | Err(_) => Err(HostSendError::Unanswered),
+            Ok(Err(WriteError::NotSent)) => Err(HostSendError::NotSent),
+            Ok(Err(WriteError::Refused(_))) => Err(HostSendError::Refused(None)),
+            Ok(Err(WriteError::Unknown)) | Err(_) => Err(HostSendError::Unanswered),
         }
     }
 
@@ -561,9 +568,9 @@ impl HostControl {
             Ok(Ok(VoiceContextSendResult::Refused { reason })) => {
                 Err(HostSendError::Refused(Some(reason)))
             }
-            Ok(Err(LinkError::NotSent)) => Err(HostSendError::NotSent),
-            Ok(Err(LinkError::Refused(_))) => Err(HostSendError::Refused(None)),
-            Ok(Err(LinkError::Unknown)) | Err(_) => Err(HostSendError::Unanswered),
+            Ok(Err(WriteError::NotSent)) => Err(HostSendError::NotSent),
+            Ok(Err(WriteError::Refused(_))) => Err(HostSendError::Refused(None)),
+            Ok(Err(WriteError::Unknown)) | Err(_) => Err(HostSendError::Unanswered),
         }
     }
 }
