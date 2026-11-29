@@ -3099,7 +3099,13 @@ async fn finish_binding(
 ///
 /// A table no signed record qualifies for this executable is a launch that fails here, and the
 /// program runs as typed.
-#[cfg(unix)]
+#[cfg_attr(
+    windows,
+    expect(
+        dead_code,
+        reason = "the Windows commit path calls it once it runs a gateway's server"
+    )
+)]
 fn pin_tables(
     broker: &Broker,
     backend: &Backend,

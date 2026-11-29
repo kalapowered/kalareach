@@ -1617,7 +1617,6 @@ impl Broker {
     /// # Errors
     ///
     /// Returns [`BrokerError::UnknownSubject`] when this broker holds no such instance.
-    #[cfg(unix)]
     pub fn withhold_thread(&self, application_instance_id: ApplicationInstanceId) -> Result<()> {
         let mut state = self.state();
         let instance = state
