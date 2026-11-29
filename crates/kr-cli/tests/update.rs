@@ -11782,6 +11782,44 @@ async fn the_lock_names_every_store_at_the_version_and_digest_the_code_has() {
     );
 }
 
+/// KR-REQ-26.10, KR-REQ-10.52: the lock's digest and kept labels for the registry are what a
+/// registry file of this build and the table's entries give, with no daemon. The lock case above
+/// needs a running host; this one reads the registry's definitions from a file `Registry::open`
+/// makes, so a change to a word, a rule or a limit the registry's entry keeps fails here by itself.
+#[test]
+fn the_registry_digest_is_the_locks_without_a_daemon() {
+    let temp = tempfile::tempdir().expect("a directory");
+    let path = temp.path().join("registry.sqlite");
+    drop(
+        kr_controller::registry::Registry::open(
+            &path,
+            kr_protocol::ids::EnvironmentId::new(Uuid::from_bytes([9; 16])),
+        )
+        .expect("a registry"),
+    );
+    let table = stored_formats::table::table();
+    let store = table
+        .iter()
+        .find(|store| store.entry.store == "registry")
+        .expect("the registry is in the table");
+    let ddl = stored_formats::ddl_of(&path).expect("the registry's definitions");
+    let observed = stored_formats::observe(store, &ddl).expect("what the registry keeps is read");
+    let lock = stored_formats::Lock::committed();
+    let locked = lock
+        .stores
+        .iter()
+        .find(|locked| locked.entry.store == "registry")
+        .expect("the lock lists the registry");
+    assert_eq!(
+        observed.digest, locked.digest,
+        "what the registry keeps has changed: raise its version and write the lock"
+    );
+    assert_eq!(
+        observed.kept, locked.kept,
+        "the registry keeps other names than the lock lists: write the lock"
+    );
+}
+
 /// KR-REQ-15.20: the host the lock is made from has changed privacy mode, so the record the lock
 /// holds the tables of is one a daemon wrote after a change: it holds the moment the change took
 /// effect and the generation it took effect at.
