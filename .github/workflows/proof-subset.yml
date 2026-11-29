@@ -1,0 +1,512 @@
+name: proof-subset
+
+# Proof workflow made from core-ci.yml at 5c73801045ceca93c3c56c0fc7df161e69958de3.
+# Jobs: android-app (each as core-ci defines it), run on a push to this branch alone.
+on:
+  push:
+    branches: ["proof/stack-android-1"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The plugin runtime's tests run real components. A run that has not built them would skip those
+  # cases with a printed reason, which is right on a developer's machine and wrong here: the build
+  # step below is part of this job, so an absent component is a failure.
+  KR_REQUIRE_PLUGIN_FIXTURES: "1"
+  # Section 27 puts every test artefact in one platform-resolved directory and asks for a release
+  # run's evidence to be retained. Each performance measurement writes its host, its figure and its
+  # verdict here before it asserts anything, so a run the target failed on keeps the number.
+  KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
+  # The deployment the checkpoint step reports on. It is an address and not a credential, so it is
+  # named here in the open rather than kept as a secret: the legs sign with keys they make for the
+  # run and spend nothing, so an address is the whole of what that step needs. They take back what
+  # they published, but not what each key's principal made in the service's directory: mailboxes,
+  # ledgers, sync collections and authority feeds stay, with their billing rows, and nothing
+  # removes them. So the legs run only at a push to main and at a manual run that sets
+  # `deployment_legs`. It is deliberately not KR_DEPLOYED_ORIGIN, which would turn the offline
+  # legs in every other job's test run into calls on this deployment as well.
+  KR_CHECKPOINT_ORIGIN: "https://reach.kala.to"
+  # This workspace's test build is large: a debug build of every crate's test targets, and for the
+  # timed measurements an optimised one, in one directory. Debug information is the greater part of
+  # that and nothing a job here reads - a panic still names its file and its line - so the
+  # profiles the jobs build in carry none. It is set for every job rather than for some, because
+  # the settings are part of what a built crate is: jobs that differ in them cannot use one
+  # another's build output, and the caches below are made of it.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # No job has a reason to keep incremental artefacts between steps, and the cache would hold them.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # The companion on an Android phone, as a person gets it: the debug application packaged for the
+  # two architectures an emulator and a phone run, the packaged classes and identifiers read back,
+  # and then the application started on an emulator, with the native library's own cases run there
+  # beside it. The minified release a store ships is built and read back as well, since only it
+  # shows what the minifier does to the classes that native code finds by name. The job above lints
+  # Rust and builds nothing, and the unit tests of the phone's Kotlin, which this job runs in its
+  # last step with no device, load no library and open no page; a library that links but does not
+  # load, a plugin the system cannot instantiate and a page that never opens all pass those. The
+  # emulator is the Android SDK's own, started with the hardware acceleration a hosted Linux runner
+  # offers.
+  #
+  # No cache is saved: the repository's caches are at their limit, and a cache saved here would
+  # take the room of one every other job restores. The job's time is the cost of that, and so is
+  # every fetch from the public package servers, which answer a runner that asks too often with
+  # "too many requests". Three things make a short refusal survivable: the fetch of the Gradle
+  # distribution is tried again by its own step; Gradle is told to wait longer between the tries of
+  # each refused dependency fetch, which survives a refusal that stops within about two minutes
+  # for each fetch (a nested lookup can wait about twice that); and a build that still fails with
+  # the refusal in its output is run once more after ten minutes, with Gradle's own waits coming
+  # after that. A refusal that outlasts that fails the job as before. The fetches of the Android
+  # SDK manager, pnpm, rustup and Cargo are not covered: they keep their own defaults (see the
+  # steps).
+  #
+  # Every step has a limit of its own, so that a step that hangs is ended, and the evidence upload
+  # after it still has its time. A step that installs or builds has twice the longest it took in the
+  # 59 to 65 hosted runs of 16 to 24 November, all of them with no cache, since the job restores
+  # none, rounded up: the NDK, emulator and system image 5 (1.6 at most), the debug build 26 (13.0,
+  # run 45345872273) and the minified build 47 (23.2, run 44759162215); the two builds have five
+  # minutes more, 31 and 52, for the ten-minute wait before the second run that a refusal brings. That
+  # wait of ten minutes and the second run are inside those limits, not added to them (the steps
+  # say when the second run fits). The steps that only set up or read, none of which took more than
+  # 1.5 minutes, have 5, or 6 for the disk, as the other jobs' do; the evidence upload has 3, its
+  # pause 2 and its second try 3, as in the macOS jobs.
+  # The step that fetches the Gradle distribution has 12: five tries, each of which downloads one
+  # file, and the waits between them, 30, 60, 90 and 120 seconds, 300 in all. The step that sets
+  # Gradle's waits has 5, as the steps that only set up. The step that starts the emulator has 73:
+  # its own waits can add up to 3990 seconds, the boot's 600, the launch script's fourteen deadlines
+  # of 240 seconds (the install's four, nine waits, two of them for a quiet device, and the two
+  # looks after them) and 30 for its clean-up, and a run that waits that long should still reach
+  # its own error line and keep the device's log; the 6.5 minutes over are for the device's
+  # creation and the library's cases, which took 4.7 minutes in all in the longest of 63 runs. The
+  # step that runs the application's Kotlin unit tests has 20: one Gradle process that compiles one
+  # module and runs its cases, which need no device, in the project that the builds before it have
+  # already run. All the limits add up to 254 of the job's 257 minutes, which leaves 3 for the
+  # set-up and clean-up that no step limit counts. The whole job took 42.4 minutes at most (run
+  # 45051604117).
+  android-app:
+    name: android-app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 257
+    steps:
+      # The runner arrives with toolchains this project never uses; the Android SDK stays, with the
+      # emulator and a system image to be added to it.
+      - name: Free the disk the build needs
+        timeout-minutes: 6
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Check out
+        timeout-minutes: 5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Install pnpm
+        timeout-minutes: 5
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 11.14.0
+
+      # No package cache: the job saves none (see the job's comment), and the packages come from the
+      # registry.
+      - name: Install Node
+        timeout-minutes: 5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.23.1
+          package-manager-cache: false
+
+      - name: Install the pinned toolchain
+        timeout-minutes: 5
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      # The architectures the universal package carries: the phone's, and the emulator's.
+      - name: Install the Android targets
+        timeout-minutes: 5
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
+      # The NDK the application's Gradle project pins is not on the runner's image, whose NDKs are
+      # others. The emulator and the system image are the device the application is started on:
+      # Android 16 with Google Play and 16 KB memory pages, the device the project's own scripts
+      # use. The versions installed are printed, since the SDK manager is given no pin for the
+      # emulator and the image.
+      - name: Install the Android NDK, the emulator and a system image
+        timeout-minutes: 5
+        run: |
+          manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$manager" ]; then
+            echo "::error::the runner's Android SDK has no command-line tools at $manager"
+            exit 1
+          fi
+          yes | "$manager" --licenses > "$RUNNER_TEMP/sdkmanager.log"
+          yes | "$manager" --install "ndk;28.2.13676358" "emulator" \
+            "system-images;android-36;google_apis_playstore_ps16k;x86_64" >> "$RUNNER_TEMP/sdkmanager.log"
+          tail -n 5 "$RUNNER_TEMP/sdkmanager.log"
+          "$manager" --list_installed | grep -E 'ndk;28|emulator|system-images'
+          {
+            echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358"
+            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358"
+            echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358"
+            echo "ANDROID_NDK=$ANDROID_HOME/ndk/28.2.13676358"
+          } >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        timeout-minutes: 5
+        run: pnpm install --frozen-lockfile
+
+      # The script that reads the package back is held to its answers first, on archives made for the
+      # purpose: a check that passes whatever it is given would be found by nothing else here.
+      - name: Check the class check
+        timeout-minutes: 5
+        run: node apps/companion/scripts/android-classes-selftest.mjs
+
+      # The distribution the wrapper names comes from the Gradle service, a server of its own that
+      # refuses a runner at times. Asking for the version fetches it and runs nothing of the build,
+      # so a refusal is tried again here, and only here: five tries, with 30, 60, 90 and 120
+      # seconds between them. A build's own failure is never tried again, since a build is not run
+      # by this step. The Gradle project cannot be asked for its dependencies at this point: the
+      # include files that name them are written by the Rust build, inside the step below.
+      - name: Fetch the Gradle distribution
+        timeout-minutes: 12
+        working-directory: apps/companion/src-tauri/gen/android
+        run: |
+          attempt=1
+          until sh gradlew --version; do
+            if [ "$attempt" -ge 5 ]; then
+              echo "::error::the Gradle distribution could not be fetched in $attempt tries"
+              exit 1
+            fi
+            echo "the fetch failed (try $attempt of 5): trying again in $((attempt * 30)) seconds"
+            sleep "$((attempt * 30))"
+            attempt=$((attempt + 1))
+          done
+          echo "the Gradle distribution was fetched at try $attempt of 5"
+
+      # Gradle tries a dependency fetch again when a server refuses it with "too many requests", a
+      # server error or a timeout, and for no other failure: a compile error or a failed check is
+      # never tried again. Its own limits are three tries with 1 and 2 seconds between them, so a
+      # refusal that outlasts those three seconds of waiting (the time of the requests counts as
+      # well) fails the build. These two settings give six tries with 4, 8, 16, 32 and 64 seconds
+      # between them: the waits add up to 124 seconds for each fetch, with the time of the requests
+      # on top. A refusal that stops within about two minutes for each fetch is survived; a nested
+      # lookup (a module whose parent file is refused as well) can wait about twice that. A longer
+      # refusal is not survived: a refused module file ends the build with the refusal in its
+      # output, which the build steps below try once more, but a refused jar does not disable the
+      # repository, so a long refusal of jars can end at the limit of the step that builds, with no
+      # refusal line.
+      #
+      # The resolver (`ErrorHandlingModuleComponentRepository`) takes the settings as system
+      # properties with `Integer.getInteger`, so the properties file needs the `systemProp.` prefix,
+      # and a name without it is a project property that Gradle never reads. They are Gradle's
+      # internal names, not a documented interface, and a wrapper version that drops or renames them
+      # would leave the defaults in force without a word. So the step fails when the wrapper names
+      # another distribution than the version whose source the names were read from (`gradle_version`
+      # below); whoever changes the wrapper's version reads the resolver's source for the new version,
+      # confirms that both names are still the ones it reads, and then changes `gradle_version`. The
+      # step also runs an empty build, a process of its own and not the builds' daemon, with an init
+      # script that prints what that process holds and its own version, and fails when the values
+      # are not what was written or when the Gradle that runs is not `gradle_version` exactly: the
+      # wrapper's properties file can hold two addresses, of which the shell reads the first and the
+      # wrapper the last. Each name is typed once, so the file and the check always name the same
+      # setting, and the check cannot find a misspelt name; it shows that the values reach Gradle's
+      # process, and only the source read shows that Gradle reads the names. The settings are
+      # written to the user's Gradle home, which a developer's machine does not share.
+      - name: Let Gradle wait longer between its fetch tries
+        timeout-minutes: 5
+        run: |
+          android=apps/companion/src-tauri/gen/android
+          gradle_version=8.14.3
+          distribution="$(grep '^distributionUrl=' "$android/gradle/wrapper/gradle-wrapper.properties" || true)"
+          case "$distribution" in
+            *"/gradle-$gradle_version-"*) echo "the wrapper names Gradle $gradle_version, the version whose resolver source the settings were read from" ;;
+            *)
+              echo "::error::the wrapper names '$distribution', not Gradle $gradle_version: read the resolver's source for the new version, confirm both setting names, then change gradle_version in this step"
+              exit 1
+              ;;
+          esac
+          tries_name=org.gradle.internal.repository.max.tentatives
+          wait_name=org.gradle.internal.repository.initial.backoff
+          tries=6
+          first_wait=4000
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home"
+          {
+            echo "systemProp.$tries_name=$tries"
+            echo "systemProp.$wait_name=$first_wait"
+          } >> "$gradle_home/gradle.properties"
+          probe="$RUNNER_TEMP/gradle-probe"
+          mkdir -p "$probe"
+          echo "rootProject.name = 'probe'" > "$probe/settings.gradle"
+          cat > "$probe/print-fetch-settings.init.gradle" <<EOF
+          println "gradle took: tries=" + System.getProperty("$tries_name") + " first wait=" + System.getProperty("$wait_name") + " ms"
+          println "gradle runs: version=" + gradle.gradleVersion
+          EOF
+          sh "$android/gradlew" -p "$probe" --no-daemon --console=plain \
+            -I "$probe/print-fetch-settings.init.gradle" help > "$RUNNER_TEMP/gradle-probe.log" 2>&1 || {
+            cat "$RUNNER_TEMP/gradle-probe.log"
+            exit 1
+          }
+          grep -E '^gradle (took|runs):' "$RUNNER_TEMP/gradle-probe.log"
+          if ! grep -qxF "gradle took: tries=$tries first wait=$first_wait ms" "$RUNNER_TEMP/gradle-probe.log"; then
+            echo "::error::Gradle did not take the fetch settings that this step wrote"
+            exit 1
+          fi
+          if ! grep -qxF "gradle runs: version=$gradle_version" "$RUNNER_TEMP/gradle-probe.log"; then
+            echo "::error::the Gradle that runs is not version $gradle_version, whose resolver source the settings were read from: read the resolver's source for the version that runs, confirm both setting names, then change gradle_version in this step"
+            exit 1
+          fi
+
+      # The package is built the way a person builds it, and the script reads it back: the classes
+      # the system resolves by name, among them the Tauri plugin, and the application identifier in
+      # the manifest, the code and the libraries.
+      #
+      # A build that fails with the package repository's refusal in its own output waits ten minutes
+      # and runs once more, since runs of this job met that refusal again eight to nine minutes
+      # after the first, past what Gradle's own tries wait for. The refusal is the build tool's own
+      # line for a refused fetch, as the saved logs show it: a line that ends in the status text and
+      # stands as `> Could not GET '<address>'. Received status code 429 from server: Too Many
+      # Requests`. The same words in another form, such as a file's name in a compiler message, start
+      # nothing. That narrows the match; it cannot tell a build that prints the whole line on
+      # purpose. The status of the build and the status of the copying program are read apart, at
+      # once after the pipeline: a failed copy fails the step with a line that says so and never
+      # starts a second build, and the second run is decided by the build's status and the saved
+      # text alone. A second failure fails the step. A build that fails for any other reason fails
+      # the step at once: a missing module, a wrong address, a compile error and a failed check are
+      # never tried again.
+      #
+      # The second run starts ten minutes after the first failure; Gradle's own waits (about two
+      # minutes for each refused fetch, about twice that for a nested lookup) and the time of the
+      # requests come after that, and compiling can come before its first fetch. The ten minutes
+      # leave margin past the last of the saved refusals; they are no deadline by which every refusal
+      # has stopped. The step's limit is 31 minutes: twice the longest build seen (13.0 minutes, so
+      # 26) and five more for the ten-minute wait. The wait and the second run are inside it, so a
+      # second run fits only when the first one failed within 31 - 10 - 13.0 = 8.0 minutes; after a
+      # later failure the limit ends the second run if it does not finish, and the step fails at its
+      # limit. The times seen come from builds with Gradle's own three tries, so with the settings
+      # above a failure comes about two minutes later (about four for a nested lookup). A refused jar
+      # does not disable the repository, so a long refusal of jars can end at the limit with no
+      # refusal line, and then there is no second run.
+      #
+      # The wait is the literal 600 below and no value from the environment: an earlier step runs
+      # files of the checkout and can write the job's environment. A local run of this text puts a
+      # stand-in `sleep` first on the path to shorten and count the wait.
+      - name: Build the debug application
+        timeout-minutes: 31
+        run: |
+          set -euo pipefail
+          build() { pnpm -C apps/companion android --debug --apk --target aarch64 x86_64; }
+          log="$RUNNER_TEMP/debug-build.log"
+          refusal="^[[:space:]]*> Could not GET 'https?://[^' ]+'[.] Received status code 429 from server: Too Many Requests[[:space:]]*\$"
+          set +e
+          build 2>&1 | tee "$log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          build_status="${statuses[0]}"
+          copy_status="${statuses[1]}"
+          if [ "$copy_status" -ne 0 ]; then
+            echo "the copy of the build's output failed (status $copy_status, the build's status $build_status): the step fails, and no second build runs"
+            exit 1
+          fi
+          if [ "$build_status" -eq 0 ]; then
+            exit 0
+          fi
+          if ! grep -qE -- "$refusal" "$log"; then
+            echo "the build failed, and not with the package repository's refusal: not trying again"
+            exit "$build_status"
+          fi
+          echo "the build failed with the package repository's refusal: waiting 600 seconds, then running it once more"
+          sleep 600
+          echo "the second run of the build"
+          build
+
+      # GitHub's documented way to give a hosted Linux runner's user the virtual machine device.
+      - name: Let the emulator use the runner's virtual machine device
+        timeout-minutes: 5
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # One step, so that the emulator lives as long as what runs on it: the native library's cases
+      # on the x86-64 architecture the emulator runs, then the application started and looked at.
+      # Both run whatever the other did, and the log of the device is kept either way.
+      - name: Run the native library and start the application on the emulator
+        timeout-minutes: 73
+        run: |
+          set -uo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          mkdir -p "$kr_artifacts/android-app"
+          avd=kalareach-ci
+          # The device is made where the emulator looks for it: the tools take their own place for
+          # it from the SDK's settings unless it is named.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name "$avd" \
+            --package "system-images;android-36;google_apis_playstore_ps16k;x86_64" --device pixel
+          # The application and the libraries it unpacks are more than the default data partition.
+          config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
+          if [ ! -f "$config" ]; then
+            echo "::error::the virtual device has no configuration file at $config"
+            exit 1
+          fi
+          sed -i '/^disk\.dataPartition\.size=/d' "$config"
+          echo "disk.dataPartition.size=8192M" >> "$config"
+          # The device profile's memory is less than this system image runs in (the emulator raises
+          # it to 2560 MB by itself), and Google Play's own processes fill what is left. A device
+          # short of memory has its low-memory killer end the application's web view, which ends
+          # the application, or the application itself, so the launch check failed on those runs.
+          # The hosted runner has 16 GB, which the next line prints.
+          free -m
+          "$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
+            -memory 4096 -gpu swiftshader_indirect -accel on > "$kr_artifacts/android-app/emulator.log" 2>&1 &
+          emulator=$!
+          trap 'kill "$emulator" 2> /dev/null || true' EXIT
+          serial="emulator-5554"
+          started=$SECONDS
+          until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; do
+            if ! kill -0 "$emulator" 2> /dev/null; then
+              echo "::error::the emulator ended before it finished starting"
+              tail -n 40 "$kr_artifacts/android-app/emulator.log"
+              exit 1
+            fi
+            if [ $((SECONDS - started)) -gt 600 ]; then
+              echo "::error::the emulator did not finish starting"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "the emulator finished starting after $((SECONDS - started)) seconds"
+          failed=0
+          bash scripts/native-library-tests.sh android --serial "$serial" || failed=1
+          bash scripts/android-app-launch.sh \
+            apps/companion/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk \
+            "$kr_artifacts/android-app/launch.png" --serial "$serial" || failed=1
+          adb -s "$serial" logcat -d -b all > "$kr_artifacts/android-app/logcat.txt" || true
+          exit "$failed"
+
+      # The application a store ships is the minified release, and a debug build is not minified, so
+      # nothing above shows what the minifier does to it. A minified build removes or renames a class
+      # that only native code reaches, such as the ones the media library's start-up asks for by name,
+      # and the application then dies the first time a call opens. So the release variant is built as
+      # the store builds it, for both architectures, as a package and as a bundle, and the script
+      # reads both back: every class the native libraries name must be defined in the dex under its
+      # own name, and every native method the dex declares must be bound by a library. The packages
+      # are unsigned and nothing is installed from them. The build only needs Firebase's
+      # configuration to exist, so it is given a file that holds no project of the repository's own.
+      # It runs whatever the emulator step did, so that each answer is read on its own.
+      #
+      # The build is tried once more after the package repository's refusal, as the debug build is
+      # (see that step, which says what the refusal is, how the two statuses are read and why the
+      # wait is a literal): a failure with the build tool's own line for a refused fetch, `> Could
+      # not GET '<address>'. Received status code 429 from server: Too Many Requests`, in the
+      # build's output waits ten minutes and runs the build again, any other failure fails the step
+      # at once, and a second failure fails it too. The second run starts ten minutes after the first
+      # failure; Gradle's own waits and the time of the requests come after that. The step's limit is
+      # 52 minutes: twice the longest build seen (23.2 minutes, so 47) and five more for the
+      # ten-minute wait. The wait and the second run are inside it, so a second run fits only when
+      # the first one failed within 52 - 10 - 23.2 = 18.8 minutes; after a later failure the limit
+      # ends the second run if it does not finish, and the step fails at its limit. A refused jar
+      # does not disable the repository, so a long refusal of jars can end at the limit with no
+      # refusal line, and then there is no second run.
+      - name: Build the minified application and read its libraries back
+        if: ${{ !cancelled() }}
+        timeout-minutes: 52
+        env:
+          KR_GOOGLE_SERVICES_JSON: ${{ runner.temp }}/google-services.json
+        run: |
+          set -euo pipefail
+          printf '%s\n' '{"project_info":{"project_number":"000000000000","project_id":"throwaway-minified-build"},"client":[{"client_info":{"mobilesdk_app_id":"1:000000000000:android:0000000000000000","android_client_info":{"package_name":"to.kala.reach"}},"api_key":[{"current_key":"throwaway-not-a-key"}]}]}' > "$KR_GOOGLE_SERVICES_JSON"
+          build() { pnpm -C apps/companion android --apk --aab --target aarch64 x86_64; }
+          log="$RUNNER_TEMP/minified-build.log"
+          refusal="^[[:space:]]*> Could not GET 'https?://[^' ]+'[.] Received status code 429 from server: Too Many Requests[[:space:]]*\$"
+          set +e
+          build 2>&1 | tee "$log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          build_status="${statuses[0]}"
+          copy_status="${statuses[1]}"
+          if [ "$copy_status" -ne 0 ]; then
+            echo "the copy of the build's output failed (status $copy_status, the build's status $build_status): the step fails, and no second build runs"
+            exit 1
+          fi
+          if [ "$build_status" -eq 0 ]; then
+            exit 0
+          fi
+          if ! grep -qE -- "$refusal" "$log"; then
+            echo "the build failed, and not with the package repository's refusal: not trying again"
+            exit "$build_status"
+          fi
+          echo "the build failed with the package repository's refusal: waiting 600 seconds, then running it once more"
+          sleep 600
+          echo "the second run of the build"
+          build
+
+      # The unit tests of the phone's Kotlin: the cases of the `krnative` module, which run on the
+      # Java virtual machine and need no device, among them the ones that read a pairing code from an
+      # image. They run on the JDK the builds above use, in the same Gradle project and with the
+      # fetch settings written above; the script prints the Gradle and the Java version it ran on.
+      # A refused fetch is tried again by those settings only: this step has no second run of its
+      # own. The JUnit files are written under the evidence directory, which the upload below keeps.
+      # It runs whatever the builds did, so that each answer is read on its own.
+      - name: Run the application's Kotlin unit tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          . scripts/lib/artifacts-dir.sh
+          kr_artifacts_dir
+          bash scripts/android-unit-tests.sh --results="$kr_artifacts/android-app/unit-tests"
+
+      # What a cache of this job would hold, which the job saves none of: the target directory, the
+      # registries and the package store as the disk report lists them, and Gradle's home.
+      - name: What the build left on the disk
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          bash scripts/disk-report.sh report "what the build left"
+          du -sh "$HOME/.gradle" || true
+
+      # The screenshot of the started application, and the logs of the device.
+      - name: Keep the Android evidence
+        id: keep-the-android-evidence
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-evidence-android
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: error
+
+      # The first try failed: wait, then try once more. A second failure fails the job.
+      - name: Keep the Android evidence, pause before the second try
+        if: ${{ !cancelled() && steps.keep-the-android-evidence.outcome == 'failure' }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          echo "::warning title=Evidence not kept::The first try failed. Trying once more in 60 seconds."
+          sleep 60
+
+      - name: Keep the Android evidence, second try
+        if: ${{ !cancelled() && steps.keep-the-android-evidence.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-evidence-android
+          path: ${{ env.KR_TEST_ARTIFACTS_DIR }}
+          if-no-files-found: error
