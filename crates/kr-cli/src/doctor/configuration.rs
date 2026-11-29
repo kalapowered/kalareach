@@ -592,7 +592,9 @@ mod tests {
             &[ROUTE_CHECK_ID, NETWORK_CHECK],
             &[ROUTE_CHECK_ID, PROXY_CHECK_ID, NETWORK_CHECK],
         ] {
-            let note = warning(ids, usable).expect("a closed route is said");
+            let said = warning(ids, usable);
+            assert!(said.is_some(), "a closed route is said: {ids:?}");
+            let note = said.expect("the note");
             assert!(
                 note.contains("route to its services is closed")
                     && note.contains("configuration-route"),
