@@ -3631,6 +3631,87 @@ mod tests {
         }
     }
 
+    /// The host judge's verdict on `report`, read as a native-failure run on Android that was run
+    /// with `flags`: its exit status and what it printed.
+    fn host_judged(report: &serde_json::Value, flags: &[&str]) -> (Option<i32>, String) {
+        let directory = tempfile::tempdir().expect("a directory");
+        let file = directory.path().join("report.json");
+        write_private(&file, &report.to_string());
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../scripts/lib/voice-call-host-judge.py"),
+            )
+            .arg(&file)
+            .args(["native-failure", "android"])
+            .args(flags)
+            .output()
+            .expect("python3 runs the host judge");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), said)
+    }
+
+    /// Red 33: a run that was guarded passes the host judge only on a report that holds the guard's
+    /// verdict, and that verdict is `ok`. A report with no guard object, or a null one, is no
+    /// evidence that the guard stood in front of the service, so the judge refuses it on the guard's
+    /// own check; a plain run's report passes without one, and a report that holds the guard's
+    /// verdict is judged on it whether or not the run was said to be guarded.
+    #[test]
+    fn a_guarded_run_without_the_guards_verdict_in_its_report_fails_the_host_judge() {
+        let report = serde_json::json!({
+            "creations": 1,
+            "host_closes": 1,
+            "control_tokens": ["Bearer t"],
+            "control_commands": ["instructions", "close"],
+            "token": "t",
+        });
+        let with = |guard: serde_json::Value| {
+            let mut report = report.clone();
+            report["guard"] = guard;
+            report
+        };
+        let check = "the guarded call was held and settled as the quote said";
+        let ok = serde_json::json!({"verdict": "ok", "requested": [60], "blocked": []});
+        let bad = serde_json::json!({
+            "verdict": "the guard stopped a start: a stand-in reason",
+            "requested": [],
+            "blocked": ["a stand-in reason"],
+        });
+
+        let (status, said) = host_judged(&with(ok.clone()), &["--guarded"]);
+        assert_eq!(status, Some(0), "{said}");
+        assert!(said.contains(&format!("{check} ok=1")), "{said}");
+
+        for (what, guarded) in [
+            ("no guard object", report.clone()),
+            ("a null guard", with(serde_json::Value::Null)),
+            (
+                "a guard that is not an object",
+                with(serde_json::json!("ok")),
+            ),
+            ("a verdict that is not ok", with(bad.clone())),
+        ] {
+            let (status, said) = host_judged(&guarded, &["--guarded"]);
+            assert_eq!(status, Some(2), "{what}: {said}");
+            assert!(said.contains(&format!("{check} ok=0")), "{what}: {said}");
+        }
+
+        let (status, said) = host_judged(&report, &[]);
+        assert_eq!(status, Some(0), "a plain run needs no guard: {said}");
+        assert!(!said.contains(check), "{said}");
+        let (status, said) = host_judged(&with(ok), &[]);
+        assert_eq!(status, Some(0), "{said}");
+        assert!(said.contains(&format!("{check} ok=1")), "{said}");
+        let (status, said) = host_judged(&with(bad), &[]);
+        assert_eq!(status, Some(2), "{said}");
+        assert!(said.contains(&format!("{check} ok=0")), "{said}");
+    }
+
     /// Red 24: an origin that is not on this machine fails the leg at the named local control, before
     /// the host starts: the call this case makes carries an offer that no connection stands behind.
     /// `voice.example` is a reserved name that cannot resolve, so no run of this red, mutated or not,

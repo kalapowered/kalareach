@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decides a voice call device run from the report the machine side wrote.
 
-    voice-call-host-judge.py <report.json> <mode> <platform> [<leg>] [--send-unmeasured]
+    voice-call-host-judge.py <report.json> <mode> <platform> [<leg>] [--send-unmeasured] [--guarded]
 
 `mode` is `native-failure` (the answer leads nowhere and native code ends the call), `lock-screen` (the
 answer is the phone's own peer and the person ends the call from its notification on the lock screen;
@@ -13,7 +13,9 @@ answer is the phone's own peer, the call carries audio and then the voice servic
 played, and what the voice service carried to the model is read against what that leg expects).
 `platform` is `ios` or `android`. `--send-unmeasured` says the phone's own result could not measure
 the audio it sent, as a simulator with no microphone cannot, so a peer that heard nothing is no
-evidence against the call.
+evidence against the call. `--guarded` (the `native-failure` mode only) says the run put the live case's
+guard in front of the host's voice service, so the report must hold the guard's verdict: a report
+with no guard object is no evidence of a guarded run and fails.
 
 It prints one line per check, `== [voice-call-device] host check=<name> ok=<0, 1 or 2> detail=<text>`,
 and exits 0 when every check passed, 4 when every check that measured passed and some could not
@@ -61,7 +63,7 @@ def as_designed(each):
     )
 
 
-def checks_for(report, mode, platform, send_unmeasured):
+def checks_for(report, mode, platform, send_unmeasured, guarded=False):
     expected = "Bearer " + report["token"]
     checks = [
         ("the service created one call", int(report["creations"] == 1), report["creations"]),
@@ -72,12 +74,15 @@ def checks_for(report, mode, platform, send_unmeasured):
             len(report["control_tokens"]),
         ),
     ]
-    if report.get("guard") is not None:
+    guard = report.get("guard")
+    if guard is not None or guarded:
         # The live case's own assertions of the call, run on what the guard saw and the stand-in's ledger.
+        # A guarded run whose report holds no guard object was not observed by the guard, whatever else
+        # the report shows.
         checks.append((
             "the guarded call was held and settled as the quote said",
-            int(report["guard"].get("verdict") == "ok"),
-            report["guard"].get("verdict"),
+            int(isinstance(guard, dict) and guard.get("verdict") == "ok"),
+            guard.get("verdict") if isinstance(guard, dict) else "the report holds no guard object",
         ))
     if mode in ("native-failure", "lock-screen", "capture-silenced"):
         checks += [
@@ -228,7 +233,7 @@ def delegating_checks(report, leg, platform):
 def main():
     arguments = [argument for argument in sys.argv[1:] if not argument.startswith("--")]
     flags = [argument for argument in sys.argv[1:] if argument.startswith("--")]
-    if len(arguments) not in (3, 4) or any(flag != "--send-unmeasured" for flag in flags):
+    if len(arguments) not in (3, 4) or any(flag not in ("--send-unmeasured", "--guarded") for flag in flags):
         print(__doc__, file=sys.stderr)
         return 2
     path, mode, platform = arguments[:3]
@@ -239,12 +244,15 @@ def main():
     if (mode == "delegating") != (leg is not None) or (leg is not None and leg not in LEGS):
         print(__doc__, file=sys.stderr)
         return 2
+    if "--guarded" in flags and mode != "native-failure":
+        print(__doc__, file=sys.stderr)
+        return 2
     report = json.load(open(path, encoding="utf-8"))
     status = 0
     if mode == "delegating":
         found = delegating_checks(report, leg, platform)
     else:
-        found = checks_for(report, mode, platform, "--send-unmeasured" in flags)
+        found = checks_for(report, mode, platform, "--send-unmeasured" in flags, "--guarded" in flags)
     for name, verdict, detail in found:
         print("== [voice-call-device] host check=%s ok=%d detail=%s" % (name, verdict, detail))
         if verdict == 0:

@@ -132,6 +132,41 @@ judge_report rate-against-pause ios 2
 judge_report never-offered-unheard ios 4 --send-unmeasured
 judge_report unanswered android 2
 
+# The machine side's report of a native-failure run. A run that was guarded passes only on a report that
+# holds the guard's verdict, and it is `ok`: a report with no guard object, or a null one, is no evidence
+# that the guard stood in front of the service. A plain run's report needs none.
+native="r['host_closes'] = 1; r['control_commands'] = ['instructions', 'close']"
+guard_ok="r['guard'] = {'verdict': 'ok', 'requested': [60], 'blocked': []}"
+report native-plain "$native"
+report native-guard-ok "$native; $guard_ok"
+report native-guard-null "$native; r['guard'] = None"
+report native-guard-text "$native; r['guard'] = 'ok'"
+report native-guard-bad "$native; r['guard'] = {'verdict': 'the guard stopped a start: a reason', 'requested': [], 'blocked': ['a reason']}"
+judge_native() { # <report name> <expected status> <the guard check's line, or none> [flags]
+    local status=0 name=$1 want=$2 line=$3 said
+    shift 3
+    said=$(python3 "$here/voice-call-host-judge.py" "$dir/$name.json" native-failure android "$@" 2>&1) || status=$?
+    if [ "$status" != "$want" ]; then
+        echo "FAILED: the native-failure report $name ${*:-} judged $status, expected $want"
+        failed=1
+    fi
+    case "$line" in
+        none) ! grep -q -F "the guarded call was held" <<<"$said" || { echo "FAILED: the report $name was judged on a guard it does not hold"; failed=1; } ;;
+        *) grep -q -F "$line" <<<"$said" || { echo "FAILED: the report $name ${*:-} did not say: $line"; failed=1; } ;;
+    esac
+}
+guard_check="the guarded call was held and settled as the quote said"
+judge_native native-plain 0 none
+judge_native native-plain 2 "$guard_check ok=0" --guarded
+judge_native native-guard-ok 0 "$guard_check ok=1"
+judge_native native-guard-ok 0 "$guard_check ok=1" --guarded
+judge_native native-guard-null 2 "$guard_check ok=0" --guarded
+judge_native native-guard-text 2 "$guard_check ok=0" --guarded
+judge_native native-guard-bad 2 "$guard_check ok=0"
+judge_native native-guard-bad 2 "$guard_check ok=0" --guarded
+# Only a native-failure run is guarded.
+judge_report good android 2 --guarded
+
 # The machine side's report of a spoken-requests run: a good report of each leg passes, and a report
 # with the wrong attach words, a wrong kind told of a delegation, a tainted call the model was not told
 # of (or told of when the call was never tainted), or a delegation the leg did not make is refused.

@@ -110,7 +110,8 @@
 # guard that stops any start whose seconds, rate version, price, hold or reasoning budget are not the
 # run's, and the phone asks for the 60 seconds the run allows. The stand-in keeps a ledger, and once
 # the phone has ended the call the host judges the hold, the rate version and the settled balance of
-# that call with the live case's own assertions, as a check of the report.
+# that call with the live case's own assertions, as a check of the report, which must hold the
+# guard's verdict: a guarded run whose report holds none fails.
 #
 # The emulator's audio: the outage and delegating modes start it with `-audio none` unless
 # `KR_EMULATOR_AUDIO_ARGS` says otherwise (it may be set to an empty string); a run may also pass
@@ -760,6 +761,9 @@ judge_host() {
     if grep -q '^check=audio leaves the call for the peer ok=2 ' "$artefacts/$result_name" 2>/dev/null; then
         flags=(--send-unmeasured)
     fi
+    # A guarded run is judged on the guard's verdict: a report that holds none is a run the guard did
+    # not stand in front of.
+    [ -z "$guard_call" ] || flags+=(--guarded)
     python3 "$here/scripts/lib/voice-call-host-judge.py" "$artefacts/host-report.json" "$mode" "$platform" \
         ${leg:+"$leg"} ${flags[@]+"${flags[@]}"} | tee -a "$log"
     local rc=${PIPESTATUS[0]}
