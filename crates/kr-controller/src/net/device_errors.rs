@@ -24,7 +24,8 @@
 //!
 //! The same rule reaches an error wherever it is, because the text of an error that has already
 //! been made (a worker's, one a store kept, one a catalogue receipt holds) cannot be made again:
-//! an error in a response, a receipt, or anywhere inside a result or an announcement. The places
+//! an error in a response, a receipt, or anywhere inside a result or an announcement, under a code
+//! this build defines or under a code word it does not (a record a later build wrote). The places
 //! where this host's failures are written as plain text and not as an error are held to the same
 //! rule: a closure's list of what it left behind, and the members of the records in
 //! [`FAILURE_TEXTS`]. The places that hold a place on this host and no failure ([`HOST_PATHS`])
@@ -524,12 +525,25 @@ pub(crate) fn error_for_a_device(error: &ProtocolError) -> Cow<'_, ProtocolError
 /// What a device is told in place of `message`, the text of an error of `code`, or `None` when it
 /// is told the message itself.
 fn message_for_a_device(code: ErrorCode, message: &str) -> Option<String> {
+    told_of_an_error(message, || sentence_for(code, WHY_NOT_SHOWN))
+}
+
+/// As [`message_for_a_device`], for an error under a code no build here defines, as a later build
+/// writes one: it is held to the rule as a defined code is, and where nothing of its message can be
+/// kept it is given the sentence of a code that has none of its own.
+fn message_under_an_unknown_code(message: &str) -> Option<String> {
+    told_of_an_error(message, || sentence_for_an_unknown_code(WHY_NOT_SHOWN))
+}
+
+/// What a device is told in place of the `message` of an error, where `fixed` is what stands where
+/// nothing of the message can be kept.
+fn told_of_an_error(message: &str, fixed: impl Fn() -> String) -> Option<String> {
     // The refusal of a rich mutation says why they wait in the words of that reason, which are
     // told as the reason is.
     if let Some(reason) = message.strip_prefix(RICH_MUTATIONS_SUSPENDED) {
         return refusal_while_mutations_wait(reason);
     }
-    told_in_place(message, || sentence_for(code, WHY_NOT_SHOWN))
+    told_in_place(message, fixed)
 }
 
 /// What a device is told in place of `text`, or `None` when it is told the text itself. `fixed` is
@@ -833,11 +847,21 @@ fn sentence_for(code: ErrorCode, why: &str) -> String {
     if code == ErrorCode::OutcomeUnknown {
         return format!("the host cannot say whether this request was carried out; {why}");
     }
-    format!(
-        "the host could not complete this request ({}); {why}",
-        what_failed(code)
-    )
+    failed_sentence(what_failed(code), why)
 }
+
+/// The sentence a code that no build here defines gets: the one of a code with no words of its own.
+fn sentence_for_an_unknown_code(why: &str) -> String {
+    failed_sentence(WHAT_FAILED_OTHERWISE, why)
+}
+
+/// What is told of a request that failed, where `what` says what went wrong.
+fn failed_sentence(what: &str, why: &str) -> String {
+    format!("the host could not complete this request ({what}); {why}")
+}
+
+/// What a code with no words of its own says went wrong.
+const WHAT_FAILED_OTHERWISE: &str = "the request failed on the host";
 
 /// What a code says went wrong, in words that name nothing.
 const fn what_failed(code: ErrorCode) -> &'static str {
@@ -857,7 +881,7 @@ const fn what_failed(code: ErrorCode) -> &'static str {
         ErrorCode::RendezvousConfigError => "its rendezvous setting is wrong",
         ErrorCode::ClockUntrusted => "its clock is not trusted yet",
         ErrorCode::InvalidArgument => "the request was refused",
-        _ => "the request failed on the host",
+        _ => WHAT_FAILED_OTHERWISE,
     }
 }
 
@@ -876,8 +900,11 @@ fn shown_value(value: &CanonicalValue) -> Option<CanonicalValue> {
     match value {
         CanonicalValue::Map(map) => {
             if let Some((code, message)) = as_an_error(map) {
-                return message_for_a_device(code, message)
-                    .map(|shown| with_text(map, "message", shown));
+                let told = match code {
+                    Some(code) => message_for_a_device(code, message),
+                    None => message_under_an_unknown_code(message),
+                };
+                return told.map(|shown| with_text(map, "message", shown));
             }
             let shown: Vec<Option<CanonicalValue>> = map
                 .entries()
@@ -1144,8 +1171,9 @@ fn failure_field(map: &CanonicalMap, key: &str) -> Option<&'static FailureText> 
 }
 
 /// The code and the message of `map`, when it is exactly the shape of a protocol error: the three
-/// members every error has, the two it may have, nothing else, and a code this build defines.
-fn as_an_error(map: &CanonicalMap) -> Option<(ErrorCode, &str)> {
+/// members every error has, the two it may have, nothing else, and a code word as the wire spells
+/// one. The code is `None` for a word that no build here defines, as a later build writes one.
+fn as_an_error(map: &CanonicalMap) -> Option<(Option<ErrorCode>, &str)> {
     let text = |key: &str| match map.get(key) {
         Some(CanonicalValue::Text(text)) => Some(text.as_str()),
         _ => None,
@@ -1159,7 +1187,17 @@ fn as_an_error(map: &CanonicalMap) -> Option<(ErrorCode, &str)> {
     }) {
         return None;
     }
-    Some((ErrorCode::from_wire(code)?, message))
+    is_a_code_word(code).then_some((ErrorCode::from_wire(code), message))
+}
+
+/// Whether `word` is spelled as the wire spells an error code: capitals, digits and underscores,
+/// from a capital, and at most 64 bytes.
+fn is_a_code_word(word: &str) -> bool {
+    word.len() <= 64
+        && word.starts_with(|first: char| first.is_ascii_uppercase())
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 /// `map` with the text under `key` replaced by `text`.
