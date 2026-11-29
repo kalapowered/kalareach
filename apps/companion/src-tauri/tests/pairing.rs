@@ -28,12 +28,13 @@ use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::FailureKind;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
+use kr_client::pairing::paired::{PairedHosts, Resumable};
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore};
 use kr_protocol::confirmation::ConfirmationSubject;
 use kr_protocol::error::ErrorCode;
-use kr_protocol::ids::EnvironmentId;
+use kr_protocol::ids::{EnvironmentId, InvitationId};
 use kr_protocol::invitation::PairingApproval;
 use kr_protocol::invitation::{
     InviteEntry, InviteGrantKind, InviteMode, InviteModeKind, PairInviteParams, PairInviteResult,
@@ -44,7 +45,7 @@ use kr_protocol::pairing::{
     CodeQrPayload, KeyPurpose, Locator, ProposedGrant, QrPayload, RendezvousOrigin, ShortCode,
 };
 use kr_protocol::rights::ActionRight;
-use kr_protocol::scalars::{Nullable, to_base64url};
+use kr_protocol::scalars::{Nullable, Uuid, to_base64url};
 use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
 use support::{
@@ -1989,6 +1990,8 @@ fn start_words(device: &Arc<Device>, code: &str) -> [String; 3] {
 /// process.
 struct Real {
     device: Arc<Device>,
+    /// The device's keys, so that a launch after it is the same device.
+    secrets: Arc<MemoryStore>,
     code: String,
     invited: PairInviteResult,
     environment: EnvironmentId,
@@ -2011,9 +2014,10 @@ async fn real_attempt(data: &std::path::Path) -> Real {
         panic!("a code invitation");
     };
     let code = code.as_str().to_owned();
+    let secrets = Arc::new(MemoryStore::new());
     let device = device(
         data,
-        Arc::new(MemoryStore::new()),
+        secrets.clone(),
         Arc::new(host.room.clone()),
         &Arc::new(Capture::default()),
     );
@@ -2048,6 +2052,7 @@ async fn real_attempt(data: &std::path::Path) -> Real {
     );
     Real {
         device,
+        secrets,
         code,
         invited,
         environment: host.environment_id,
@@ -2093,6 +2098,260 @@ async fn records_locked(device: &Arc<Device>) -> (kr_client::pairing::paired::He
         "the lock holder reaches its hold"
     );
     (held, locker)
+}
+
+/// The next launch of this computer: a second device on the same data folder with the first one's
+/// keys, whose dials a control counts. It starts as a launch starts a device.
+fn relaunched(data: &std::path::Path, real: &Real) -> (Arc<Device>, Arc<support::LinkControl>) {
+    let control = support::LinkControl::new();
+    let mut parts = support::parts(real.secrets.clone(), Arc::new(CountingRoom::default()));
+    support::govern(&mut parts, &control);
+    let device = support::device_on(data, parts, &Arc::new(Capture::default()));
+    (device, control)
+}
+
+/// Waits until the device has dialled a host, within the watchdog.
+async fn dials(control: &support::LinkControl) {
+    tokio::time::timeout(WATCHDOG, async {
+        while control.dialled() + control.asked() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the device dials its host");
+}
+
+/// Asserts what a launch that ends a marked stop leaves: the screen at its start, the marked file
+/// gone, and no dial to any host.
+fn assert_ended_without_connecting(
+    second: &Device,
+    first: &Device,
+    control: &support::LinkControl,
+) {
+    let state = second.view().state;
+    assert!(
+        matches!(state, AttemptState::Idle),
+        "the launch took nothing up: {state:?}"
+    );
+    assert!(
+        matches!(first.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the launch removed the marked file"
+    );
+    assert_eq!(
+        control.dialled() + control.asked(),
+        0,
+        "the launch connected to nothing"
+    );
+}
+
+/// A stop's mark holds after the application restarts while the aborted task still waits: the
+/// next launch ends the stop by clearing the marked file, shows nothing, connects to nothing, and
+/// the task's late answer, once it goes on, records no pairing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_after_the_stops_mark_ends_the_stop_and_connects_to_nothing() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (real, held) = stored_attempt(data.path()).await;
+    let device = &real.device;
+
+    let mut stop = waiting(device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        !stop.is_finished(),
+        "the stop waits for the task it aborted"
+    );
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Stopped
+        ),
+        "the stop marked the attempt before it waited for the task"
+    );
+
+    let (second, control) = relaunched(data.path(), &real);
+    tokio::time::sleep(SETTLE).await;
+    assert_ended_without_connecting(&second, device, &control);
+
+    held.release();
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    assert!(
+        device.pairing().hosts.list().expect("readable").is_empty(),
+        "the late answer of the stopped attempt recorded no pairing"
+    );
+}
+
+/// The control of the case above: with no stop, a launch takes the unmarked attempt up and dials
+/// its host, which is what the counter shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_with_no_stop_takes_the_unmarked_attempt_up_and_dials_its_host() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+
+    let (second, control) = relaunched(data.path(), &real);
+    let state = reached(&second, |state| !matches!(state, AttemptState::Idle)).await;
+    assert!(
+        !matches!(state, AttemptState::Idle | AttemptState::Ended { .. }),
+        "the launch took the attempt up: {state:?}"
+    );
+    dials(&control).await;
+    stopped(&second)
+        .await
+        .expect("the stop ends the resumed attempt");
+    stopped(&real.device)
+        .await
+        .expect("the stop ends the first attempt");
+}
+
+/// A stop whose clear the store refused leaves the file marked, so the next launch ends it and
+/// does not take the attempt up again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_after_a_refused_clear_ends_the_marked_stop() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+
+    let fault = device.pairing().hosts.fail_attempt_removal();
+    let refusal = stopped(device)
+        .await
+        .expect_err("a stop that could not clear the file says so");
+    assert!(
+        refusal.message.contains("a test made this removal fail"),
+        "{}",
+        refusal.message
+    );
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Stopped
+        ),
+        "the file that stayed is marked"
+    );
+
+    let (second, control) = relaunched(data.path(), &real);
+    tokio::time::sleep(SETTLE).await;
+    assert_ended_without_connecting(&second, device, &control);
+    drop(fault);
+}
+
+/// The same after a clear that panicked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_after_a_clear_that_panicked_ends_the_marked_stop() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    let device = &real.device;
+
+    let fault = device.pairing().hosts.panic_attempt_removal();
+    stopped(device)
+        .await
+        .expect_err("a stop whose clear panicked says so");
+    drop(fault);
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Stopped
+        ),
+        "the file that stayed is marked"
+    );
+
+    let (second, control) = relaunched(data.path(), &real);
+    tokio::time::sleep(SETTLE).await;
+    assert_ended_without_connecting(&second, device, &control);
+}
+
+/// A late answer of a stopped attempt records nothing: its first write meets the mark, the owner
+/// clears the file, and the screen is back at its start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_answer_of_a_stopped_attempt_records_no_pairing() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (real, held) = stored_attempt(data.path()).await;
+    let device = &real.device;
+
+    let mut stop = waiting(device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Stopped
+        ),
+        "the stop marked the attempt"
+    );
+
+    held.release();
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    assert!(
+        device.pairing().hosts.list().expect("readable").is_empty(),
+        "the late answer recorded no pairing"
+    );
+    assert!(matches!(device.pairing().hosts.waiting_attempt(), Ok(None)));
+    assert!(matches!(device.view().state, AttemptState::Idle));
+}
+
+/// A marked file that stands in the folder before the device is made, as one that a process end
+/// between the mark and the clear leaves, is ended at the launch, and a start is admitted after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_finds_a_marked_file_and_ends_it_without_connecting() {
+    let data = tempfile::tempdir().expect("a directory");
+    let real = real_attempt(data.path()).await;
+    real.device
+        .pairing()
+        .hosts
+        .mark_stopped()
+        .expect("the attempt is marked");
+    assert!(matches!(
+        real.device.pairing().hosts.resumable_attempt(),
+        Resumable::Stopped
+    ));
+
+    let (second, control) = relaunched(data.path(), &real);
+    released(&second).await;
+    tokio::time::sleep(SETTLE).await;
+    assert_ended_without_connecting(&second, &real.device, &control);
+    stopped(&real.device)
+        .await
+        .expect("the stop ends the first attempt");
+}
+
+/// The owner's final clear is the clear of the attempt that the mark named: a newer attempt that
+/// another instance stored in its place, between the mark and the clear, keeps its file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owners_clear_leaves_a_newer_attempts_file() {
+    let _holding = holding().await;
+    workers();
+    let data = tempfile::tempdir().expect("a directory");
+    let (real, held) = stored_attempt(data.path()).await;
+    let device = &real.device;
+
+    let mut stop = waiting(device);
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Stopped
+        ),
+        "the stop marked the attempt"
+    );
+    let Ok(Some(stopped_attempt)) = device.pairing().hosts.waiting_attempt() else {
+        panic!("the marked attempt reads");
+    };
+    let mut newer = stopped_attempt.clone();
+    newer.invitation_id = InvitationId::new(Uuid::from_bytes([9; 16]));
+    PairedHosts::open(device.pairing().hosts.directory())
+        .expect("another instance")
+        .keep_attempt(&newer)
+        .expect("a newer attempt of the same host takes the file");
+
+    held.release();
+    assert_eq!(ended(&mut stop).await, Ok(()));
+    assert!(
+        matches!(
+            device.pairing().hosts.waiting_attempt(),
+            Ok(Some(each)) if each.invitation_id == newer.invitation_id
+        ),
+        "the owner's clear left the newer attempt's file"
+    );
 }
 
 /// A stop waits for the task that it aborted, and an attempt started in that time is the new
@@ -2553,6 +2812,14 @@ async fn a_stop_whose_clear_is_refused_answers_with_the_stores_words() {
     drop(fault);
     released(device).await;
     settled(device, &real.code).await;
+    becomes_awaiting(device).await;
+    assert!(
+        matches!(
+            device.pairing().hosts.resumable_attempt(),
+            Resumable::Attempt(_)
+        ),
+        "the retry of the same invitation wrote a file with no mark over the stopped one"
+    );
     stopped(device)
         .await
         .expect("the stop that follows ends the new attempt");

@@ -1,0 +1,376 @@
+//! A stopped attempt is marked in its file, and every later write of that attempt, and every
+//! launch, meets the mark: the first write records nothing, an update refuses, the attempt's own
+//! clear still removes the file, and a new attempt writes a file with no mark.
+//!
+//! The writer lock belongs to one `PairedHosts` instance, so a second instance on the same folder
+//! sees the mark when its own operation starts later; it is not excluded from an operation that is
+//! under way. Two instances' concurrent read-modify-write is not made atomic here.
+//!
+//! | Row | What proves it |
+//! | --- | --- |
+//! | KR-REQ-13.12 | every test here |
+
+use kr_client::pairing::failure::{FailureKind, PairingFailure};
+use kr_client::pairing::paired::{
+    AttemptMode, FirstWrite, PairedHost, PairedHosts, PendingAttempt, Resumable,
+};
+use kr_crypto::keys::DeviceKeys;
+use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
+use kr_protocol::ids::{DeviceId, DeviceKeyRevision, GrantId, InvitationId};
+use kr_protocol::pairing::{NetworkConfig, ProposedGrant};
+use kr_protocol::rights::ActionRight;
+use kr_protocol::scalars::{CanonicalSet, Nullable, Uuid};
+
+fn grant() -> ProposedGrant {
+    ProposedGrant {
+        parent_grant_id: Nullable::null(),
+        environment_selector: EnvironmentSelector::Any,
+        session_selector: SessionSelector::Any,
+        actions: [ActionRight::SessionView]
+            .into_iter()
+            .collect::<CanonicalSet<_>>(),
+        history: HistoryScope {
+            lower_bound_ms: Nullable::null(),
+            include_live_screen: true,
+            named_questions: CanonicalSet::new(),
+            named_approvals: CanonicalSet::new(),
+        },
+        expiry: GrantExpiry::Never,
+        organisation: Nullable::null(),
+    }
+}
+
+/// The host numbered `byte`, whose pairing gave this device the identity numbered `byte + 1`.
+fn host(byte: u8) -> PairedHost {
+    let keys = DeviceKeys::generate().expect("keys").public_keys();
+    PairedHost {
+        host_device_id: DeviceId::new(Uuid::from_bytes([byte; 16])),
+        host_key_revision: DeviceKeyRevision::new(1),
+        host_endpoint_id: keys.transport,
+        host_keys: keys,
+        network_config: NetworkConfig::empty(),
+        device_id: DeviceId::new(Uuid::from_bytes([byte + 1; 16])),
+        grant_id: GrantId::new(Uuid::from_bytes([byte + 2; 16])),
+        proposed_grant: grant(),
+        name: Some("a host".to_owned()),
+        paired_at_ms: 1_764_000_000_000,
+        device_key_revision: DeviceKeyRevision::new(1),
+    }
+}
+
+/// A waiting attempt in `mode` with `host` for the invitation numbered `invitation`.
+fn waiting(host: &PairedHost, invitation: u8, mode: AttemptMode) -> PendingAttempt {
+    PendingAttempt {
+        mode,
+        invitation_id: InvitationId::new(Uuid::from_bytes([invitation; 16])),
+        host_device_id: host.host_device_id,
+        host_key_revision: host.host_key_revision,
+        host_keys: host.host_keys,
+        host_endpoint_id: host.host_endpoint_id,
+        network_config: NetworkConfig::empty(),
+        proposed_grant: grant(),
+        verification_value: "f3c146fd".to_owned(),
+        value_confirmed: false,
+        expires_at_ms: None,
+        recover_until_ms: 1,
+        tries_left: None,
+    }
+}
+
+fn store() -> (tempfile::TempDir, PairedHosts) {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let records = PairedHosts::open(directory.path().join("pairing")).expect("a store");
+    (directory, records)
+}
+
+fn attempt_file(records: &PairedHosts) -> std::path::PathBuf {
+    records.directory().join("attempt.json")
+}
+
+fn listed(records: &PairedHosts) -> Vec<DeviceId> {
+    records
+        .list()
+        .expect("readable")
+        .into_iter()
+        .map(|held| held.host_device_id)
+        .collect()
+}
+
+/// How an act was answered: the failure's kind and its words, or that it was accepted.
+fn answered(outcome: Result<(), PairingFailure>) -> String {
+    match outcome {
+        Ok(()) => "accepted".to_owned(),
+        Err(failure) => format!("{:?}: {failure:?}", failure.kind),
+    }
+}
+
+/// How the first write of an attempt was answered: what it did, or the failure's kind and its words.
+fn first_answered(outcome: Result<FirstWrite, PairingFailure>) -> String {
+    match outcome {
+        Ok(done) => format!("{done:?}"),
+        Err(failure) => format!("{:?}: {failure:?}", failure.kind),
+    }
+}
+
+fn bytes(records: &PairedHosts) -> Vec<u8> {
+    std::fs::read(attempt_file(records)).expect("the attempt file")
+}
+
+/// What a launch finds, as one word.
+fn standing(records: &PairedHosts) -> &'static str {
+    match records.resumable_attempt() {
+        Resumable::Nothing => "nothing",
+        Resumable::Attempt(_) => "attempt",
+        Resumable::Stopped => "stopped",
+    }
+}
+
+/// Whether `answer` is the refusal of a write of a stopped attempt: the kind that says the pairing
+/// did not finish, and the word that says it was stopped.
+fn is_stopped_refusal(answer: &str) -> bool {
+    answer.starts_with(&format!("{:?}", FailureKind::DidNotFinish)) && answer.contains("stopped")
+}
+
+fn marked(records: &PairedHosts, attempt: &PendingAttempt) {
+    records.keep_attempt(attempt).expect("the attempt is kept");
+    assert_eq!(
+        records.mark_stopped().ok(),
+        Some(Some(attempt.key())),
+        "the mark names the attempt it was made on"
+    );
+}
+
+/// KR-REQ-13.12: the mark keeps the attempt whole, names it, and is what a launch finds.
+#[test]
+fn kr_req_13_12_a_mark_keeps_the_attempt_whole_and_is_what_a_launch_finds() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    records.keep_attempt(&attempt).expect("kept");
+    assert_eq!(standing(&records), "attempt", "unmarked, it is taken up");
+
+    assert_eq!(records.mark_stopped().ok(), Some(Some(attempt.key())));
+    assert_eq!(standing(&records), "stopped");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(Some(each)) if each == attempt),
+        "the attempt reads as it did"
+    );
+    let again = bytes(&records);
+    assert_eq!(
+        records.mark_stopped().ok(),
+        Some(Some(attempt.key())),
+        "a second mark says the same"
+    );
+    assert_eq!(bytes(&records), again, "and changes nothing");
+}
+
+/// KR-REQ-13.12: the mark of no attempt, or of one that cannot be read, writes nothing.
+#[test]
+fn kr_req_13_12_a_mark_of_an_absent_or_unreadable_file_writes_nothing() {
+    let (_directory, records) = store();
+    assert_eq!(records.mark_stopped().ok(), Some(None));
+    assert!(!attempt_file(&records).exists(), "no file was made");
+    assert_eq!(standing(&records), "nothing");
+
+    kr_ipc::paths::write_owner_only_file(&attempt_file(&records), b"not json").expect("written");
+    assert_eq!(records.mark_stopped().ok(), Some(None));
+    assert_eq!(bytes(&records), b"not json", "the file is as it was");
+    assert_eq!(standing(&records), "nothing", "it is no attempt to take up");
+}
+
+/// KR-REQ-13.12: the first write of a stopped attempt records nothing and is refused as the update
+/// of one is.
+#[test]
+fn kr_req_13_12_the_first_write_of_a_stopped_attempt_records_nothing_and_is_refused() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    marked(&records, &attempt);
+    let before = bytes(&records);
+
+    let answer = first_answered(records.record_first(host(1), attempt.key()));
+    assert!(is_stopped_refusal(&answer), "{answer}");
+    assert!(listed(&records).is_empty(), "no host was recorded");
+    assert_eq!(bytes(&records), before, "the file is still marked");
+}
+
+/// KR-REQ-13.12: the update of a stopped attempt refuses and leaves the file as it was.
+#[test]
+fn kr_req_13_12_the_update_of_a_stopped_attempt_refuses_and_leaves_the_file() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    marked(&records, &attempt);
+    let before = bytes(&records);
+
+    let mut advanced = attempt.clone();
+    advanced.value_confirmed = true;
+    let answer = answered(records.update_attempt(&advanced));
+    assert!(is_stopped_refusal(&answer), "{answer}");
+    assert_eq!(bytes(&records), before);
+}
+
+/// KR-REQ-13.12: the attempt's own clear removes a marked file of its key, a removal that is lost
+/// brings the file back marked, and another attempt's marked file stays.
+#[test]
+fn kr_req_13_12_a_clear_removes_a_marked_file_of_its_key_and_leaves_another_attempts() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    marked(&records, &attempt);
+    let marked_bytes = bytes(&records);
+
+    records
+        .clear_attempt_of(&waiting(&host(1), 2, AttemptMode::Code).key())
+        .expect("a clear of another key does nothing");
+    assert_eq!(
+        bytes(&records),
+        marked_bytes,
+        "another attempt's file stays"
+    );
+
+    records.clear_attempt_of(&attempt.key()).expect("cleared");
+    assert!(!attempt_file(&records).exists(), "the file and its mark go");
+
+    // A removal that was lost: the file is back, and it is still the stopped attempt's.
+    kr_ipc::paths::write_owner_only_file(&attempt_file(&records), &marked_bytes).expect("back");
+    assert_eq!(standing(&records), "stopped");
+}
+
+/// KR-REQ-13.12: a second instance on the same folder obeys a mark made through the first when its
+/// own operation starts, and finishes the stop by clearing the file.
+#[test]
+fn kr_req_13_12_a_second_instance_on_the_folder_obeys_the_mark_and_clears_it() {
+    let (_directory, first) = store();
+    let second = PairedHosts::open(first.directory()).expect("a second instance");
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    marked(&first, &attempt);
+
+    assert_eq!(standing(&second), "stopped");
+    let record = first_answered(second.record_first(host(1), attempt.key()));
+    assert!(is_stopped_refusal(&record), "{record}");
+    let mut advanced = attempt.clone();
+    advanced.value_confirmed = true;
+    let update = answered(second.update_attempt(&advanced));
+    assert!(is_stopped_refusal(&update), "{update}");
+    second.clear_attempt_of(&attempt.key()).expect("cleared");
+    assert_eq!(
+        standing(&first),
+        "nothing",
+        "the first instance sees the clear"
+    );
+}
+
+/// What a build that does not know the mark reads an attempt file as.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OlderFile {
+    #[allow(dead_code)]
+    version: u32,
+    #[allow(dead_code)]
+    attempt: PendingAttempt,
+}
+
+/// KR-REQ-13.12: an unmarked file has no `stopped` member, so the bytes are the ones of before and
+/// an older build reads them; a marked file holds it, an older build refuses it, and any other
+/// unknown member is still refused.
+#[test]
+fn kr_req_13_12_only_a_mark_adds_a_member_and_an_older_reader_refuses_it() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    records.keep_attempt(&attempt).expect("kept");
+    let unmarked = bytes(&records);
+    assert!(
+        !String::from_utf8_lossy(&unmarked).contains("stopped"),
+        "an unmarked write holds no mark"
+    );
+    assert!(serde_json::from_slice::<OlderFile>(&unmarked).is_ok());
+
+    records.mark_stopped().expect("marked");
+    let stopped = bytes(&records);
+    assert!(
+        String::from_utf8_lossy(&stopped).contains("\"stopped\":true"),
+        "a marked write holds it"
+    );
+    assert!(
+        serde_json::from_slice::<OlderFile>(&stopped).is_err(),
+        "a build that does not know the member refuses the file"
+    );
+
+    // Any other member is still refused, whatever the mark.
+    let mut value: serde_json::Value = serde_json::from_slice(&unmarked).expect("json");
+    value["other"] = serde_json::Value::Bool(true);
+    kr_ipc::paths::write_owner_only_file(
+        &attempt_file(&records),
+        &serde_json::to_vec(&value).expect("bytes"),
+    )
+    .expect("written");
+    assert!(records.waiting_attempt().is_err());
+}
+
+/// KR-REQ-13.12: a marked file of the same invitation with another host is another attempt: the
+/// first write says a newer attempt stands, the update refuses as for another, and the clear
+/// leaves it.
+#[test]
+fn kr_req_13_12_a_marked_file_of_another_host_is_another_attempt_for_the_same_invitation() {
+    let (_directory, records) = store();
+    marked(&records, &waiting(&host(1), 1, AttemptMode::Code));
+    let before = bytes(&records);
+    let other = waiting(&host(2), 1, AttemptMode::Code);
+
+    assert_eq!(
+        first_answered(records.record_first(host(2), other.key())),
+        format!("{:?}", FirstWrite::NewerAttempt)
+    );
+    let answer = answered(records.update_attempt(&other));
+    assert!(answer.contains("another waiting attempt"), "{answer}");
+    records
+        .clear_attempt_of(&other.key())
+        .expect("nothing to do");
+    assert_eq!(bytes(&records), before, "the file is untouched");
+    assert!(listed(&records).is_empty());
+}
+
+/// KR-REQ-13.12: the mark is durable once its write, directory flush included, has succeeded. A
+/// flush that fails after the rename answers an error with the file already marked, and a retry
+/// flushes the folder again before it says the mark stands.
+#[test]
+fn kr_req_13_12_a_mark_whose_flush_failed_is_confirmed_only_by_a_retry_that_flushes() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    records.keep_attempt(&attempt).expect("kept");
+
+    let refused = kr_flush::testing::refuse_flushes_of(records.directory());
+    assert!(records.mark_stopped().is_err(), "the flush failed");
+    assert_eq!(standing(&records), "stopped", "the rename had been done");
+    assert!(
+        records.mark_stopped().is_err(),
+        "the retry asks for the flush again, and it still fails"
+    );
+    drop(refused);
+    assert_eq!(records.mark_stopped().ok(), Some(Some(attempt.key())));
+}
+
+/// KR-REQ-13.12: a mark that is refused before it writes leaves the attempt unmarked and whole.
+#[test]
+fn kr_req_13_12_a_refused_mark_leaves_the_attempt_unmarked() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    records.keep_attempt(&attempt).expect("kept");
+    let before = bytes(&records);
+
+    let fault = records.fail_attempt_mark();
+    assert!(records.mark_stopped().is_err());
+    drop(fault);
+    assert_eq!(bytes(&records), before);
+    assert_eq!(standing(&records), "attempt");
+}
+
+/// KR-REQ-13.12: a new attempt over a marked file, even of the same invitation, writes a file with
+/// no mark: no stop outlives its attempt.
+#[test]
+fn kr_req_13_12_a_new_attempt_over_a_marked_file_has_no_mark() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    marked(&records, &attempt);
+
+    records.keep_attempt(&attempt).expect("the retry is kept");
+    assert_eq!(standing(&records), "attempt");
+    assert!(!String::from_utf8_lossy(&bytes(&records)).contains("stopped"));
+}

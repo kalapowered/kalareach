@@ -266,9 +266,7 @@ pub fn device_in_boot(
     capture: &Arc<Capture>,
     clock: DeviceClock,
 ) -> Arc<Device> {
-    let held: Arc<OnceLock<Arc<Device>>> = Arc::new(OnceLock::new());
-    let (seen, kept) = (Arc::clone(capture), Arc::clone(&held));
-    let device = Device::with(
+    device_on(
         data,
         Parts {
             secrets,
@@ -279,12 +277,20 @@ pub fn device_in_boot(
             managed: None,
             leases: None,
         },
-        move || {
-            if let Some(device) = kept.get() {
-                seen.keep(&device.view());
-            }
-        },
+        capture,
     )
+}
+
+/// A device made of `parts`, whose every change the capture keeps. It is started as a launch of the
+/// application starts it, so it takes up, or ends, an attempt that a run before it left.
+pub fn device_on(data: &std::path::Path, parts: Parts, capture: &Arc<Capture>) -> Arc<Device> {
+    let held: Arc<OnceLock<Arc<Device>>> = Arc::new(OnceLock::new());
+    let (seen, kept) = (Arc::clone(capture), Arc::clone(&held));
+    let device = Device::with(data, parts, move || {
+        if let Some(device) = kept.get() {
+            seen.keep(&device.view());
+        }
+    })
     .expect("the device opens");
     let _ = held.set(Arc::clone(&device));
     device.start();
@@ -1475,6 +1481,8 @@ pub async fn phone_paired_with(host: &Host, owner: &DeviceKeys, rights: &[Action
 /// them fail as a host that cannot be reached does, or makes the host refuse them at admission.
 #[derive(Default)]
 pub struct LinkControl {
+    /// How many times the device dialled a host, paired or not.
+    dials: std::sync::atomic::AtomicUsize,
     /// How many connections to a paired host were asked for.
     asked: std::sync::atomic::AtomicUsize,
     /// When each of them was asked for.
@@ -1748,6 +1756,12 @@ impl LinkControl {
     /// How many connections were closed by their owner.
     pub fn closed(&self) -> usize {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many times the device dialled a host, paired or not: an attempt that is taken up again
+    /// dials its host before anything else.
+    pub fn dialled(&self) -> usize {
+        self.dials.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// How many connections have been asked for, held ones included.
@@ -3081,6 +3095,9 @@ impl kr_client::pairing::link::HostLink for ControlledLink {
         'a,
         Result<iroh::endpoint::Connection, kr_client::pairing::link::LinkError>,
     > {
+        self.control
+            .dials
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.own.dial(network, endpoint)
     }
 

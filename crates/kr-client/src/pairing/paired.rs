@@ -303,6 +303,18 @@ enum AttemptStanding {
     Absent,
 }
 
+/// What a launch finds of the attempt that an earlier run left.
+pub enum Resumable {
+    /// No attempt is kept, or the one kept cannot be read.
+    Nothing,
+    /// An attempt that was waiting for its owner: this run takes it up.
+    Attempt(Box<PendingAttempt>),
+    /// An attempt whose stop was marked: it is ended, never taken up.
+    Stopped,
+}
+
+crate::debug_as_name!(Resumable);
+
 /// What the paired-host file holds, as one read finds it.
 pub enum Records {
     /// There is no file: this device has recorded no host.
@@ -688,6 +700,45 @@ impl PairedHosts {
             )));
         }
         Ok(Some(file.attempt))
+    }
+
+    /// What a launch finds of the attempt an earlier run left, from one read of the file. A file
+    /// that cannot be read is no attempt to take up, as before.
+    #[must_use]
+    pub fn resumable_attempt(&self) -> Resumable {
+        match self.waiting_attempt() {
+            Ok(Some(attempt)) => Resumable::Attempt(Box::new(attempt)),
+            Ok(None) | Err(_) => Resumable::Nothing,
+        }
+    }
+
+    /// Marks the kept attempt as stopped, and says which attempt it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FailureKind::StoreFailed`] when the mark is refused.
+    pub fn mark_stopped(&self) -> Result<Option<AttemptKey>, PairingFailure> {
+        #[cfg(any(test, feature = "testing"))]
+        seams::pass(&self.seams.before_stop_mark);
+        let marked = {
+            let _writing = self.lock();
+            self.mark_locked()
+        };
+        #[cfg(any(test, feature = "testing"))]
+        seams::pass(&self.seams.after_stop_mark);
+        marked
+    }
+
+    /// The mark, with the writer lock held.
+    fn mark_locked(&self) -> Result<Option<AttemptKey>, PairingFailure> {
+        #[cfg(any(test, feature = "testing"))]
+        if seams::is_on(&self.seams.attempt_mark_fault) {
+            return Err(store_failed(crate::shown!(
+                "{}: a test made this mark fail",
+                Shown::within(&self.directory, ATTEMPT_FILE)
+            )));
+        }
+        Ok(None)
     }
 
     /// Forgets the waiting attempt.
@@ -1077,6 +1128,12 @@ mod seams {
         pub(super) attempt_removal_fault: AtomicBool,
         /// In `remove_attempt_file`, which the attempt's own clears use, where it panics.
         pub(super) attempt_removal_panic: AtomicBool,
+        /// In `mark_stopped`, before the writer lock is taken.
+        pub(super) before_stop_mark: Mutex<Option<Gate>>,
+        /// In `mark_stopped`, once the mark is made and the writer lock is let go.
+        pub(super) after_stop_mark: Mutex<Option<Gate>>,
+        /// In the mark, where it fails before it writes anything.
+        pub(super) attempt_mark_fault: AtomicBool,
         /// In `write_hosts`, before the file is written.
         pub(super) hosts_write_fault: AtomicBool,
     }
@@ -1145,6 +1202,26 @@ impl PairedHosts {
     #[must_use]
     pub fn panic_attempt_removal(&self) -> Fault<'_> {
         seams::fault(&self.seams.attempt_removal_panic)
+    }
+
+    /// Holds the next [`Self::mark_stopped`] before it takes the writer lock, until the hold is
+    /// released.
+    #[must_use]
+    pub fn hold_before_stop_mark(&self) -> Held {
+        seams::arm(&self.seams.before_stop_mark)
+    }
+
+    /// Holds the next [`Self::mark_stopped`] once its mark is made and the writer lock is let go,
+    /// until the hold is released.
+    #[must_use]
+    pub fn hold_after_stop_mark(&self) -> Held {
+        seams::arm(&self.seams.after_stop_mark)
+    }
+
+    /// Makes the mark of a stop fail before it writes anything, until the fault is dropped.
+    #[must_use]
+    pub fn fail_attempt_mark(&self) -> Fault<'_> {
+        seams::fault(&self.seams.attempt_mark_fault)
     }
 
     /// Makes a write of the paired-host file fail before it writes anything, until the fault is
