@@ -3903,6 +3903,12 @@ impl Broker {
     /// the tables this host pinned for that package. Nothing about the protocol travels with the
     /// connection.
     ///
+    /// The product opens no connection through it. The program's own gateway socket opens with
+    /// `Broker::open_launched_connection`, which authenticates the launch by the exchange its
+    /// backend holds, and a bridge's channel opens with [`Broker::open_bridge_channel`]. This is
+    /// the opening that takes the credential and the process as a caller presents them, and this
+    /// host's own tests use it to connect a terminal without a real agent.
+    ///
     /// # Errors
     ///
     /// Returns [`BrokerError::Table`] when the pinned tables do not qualify against the installed
@@ -4007,11 +4013,17 @@ impl Broker {
 
     /// Opens a connection for a rich client or a component.
     ///
+    /// No shipped path opens a rich-client or component gateway connection. This opening exists so
+    /// that the refusal of the native forwarding path to those two origins is tested. It is visible
+    /// to this crate's own tests, and to the integration suites through the `testing` feature. No
+    /// shipped build compiles it.
+    ///
     /// # Errors
     ///
     /// Returns [`BrokerError::Table`] when the pinned tables do not qualify,
     /// [`BrokerError::PermissionDenied`] when no table is pinned for the package, and
     /// [`BrokerError::InvalidArgument`] when the caller asks for the native origin here.
+    #[cfg(any(test, feature = "testing"))]
     pub fn open_connection(
         &self,
         application_instance_id: ApplicationInstanceId,
