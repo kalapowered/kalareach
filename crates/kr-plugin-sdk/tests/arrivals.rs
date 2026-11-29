@@ -66,6 +66,11 @@ fn the_contract_lists_the_members_that_arrived_inside_a_level() {
                 "member": "launch_variables",
                 "sdk_version": "0.1.10",
             },
+            {
+                "definition": "ConnectorManifest",
+                "member": "acp",
+                "sdk_version": "0.1.11",
+            },
         ])
     );
 }
@@ -79,6 +84,22 @@ fn the_contract_lists_the_members_that_arrived_inside_a_level() {
 fn the_launch_arrived_at_the_sdk_version_and_the_contract_states_it() {
     assert_eq!(kr_plugin_sdk::acp_launch::ARRIVAL, SDK_VERSION);
     assert_eq!(package_contract()["acp_launch"]["sdk_version"], SDK_VERSION);
+}
+
+/// The `acp` member of a connector table arrives with the launch it belongs to: a package that has
+/// an ACP launch and a table with the member states one `sdk_range`, and the table lists the member
+/// at the version the launch arrived at.
+#[test]
+fn the_acp_member_arrived_with_the_launch() {
+    assert_eq!(
+        kr_plugin_sdk::acp::ARRIVAL,
+        kr_plugin_sdk::acp_launch::ARRIVAL
+    );
+    let listed = ARRIVALS
+        .iter()
+        .find(|arrival| arrival.definition == "ConnectorManifest" && arrival.member == "acp")
+        .expect("ConnectorManifest.acp is in the arrival table");
+    assert_eq!(listed.sdk_version, kr_plugin_sdk::acp::ARRIVAL);
 }
 
 /// The member arrives at an SDK version above the one before it in the table, and not above the

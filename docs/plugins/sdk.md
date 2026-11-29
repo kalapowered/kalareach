@@ -40,6 +40,14 @@ package check refuses a table that carries it under a range that admits an earli
 a prerelease part. The plugin reference's [Command integration](README.md#command-integration)
 section holds the rules.
 
+The `acp` member of a connector table is in version 0.1.11. It pins what the host's ACP client reads about
+the package's agent: the protocol version the agent is qualified for, its dialect, the tool kinds a
+person may allow once and the prompt prefixes that are refused. A table without it means what it meant
+before: the host starts no agent of the package in ACP mode from it. A table that states it needs an
+`sdk_range` written in release versions only that admits no SDK version before 0.1.11, such as
+`">=0.1.11, <0.2.0"`; the package check refuses a table that carries it under a range that admits an
+earlier version or has a prerelease part.
+
 The `acp_launch` member of a package's `plugin.json` is in version 0.1.11. It states how the
 package's agent starts in ACP mode: the command, the platforms, the variables the host copies from
 the person's shell and the variables it sets, with the publisher's own words. A manifest without it

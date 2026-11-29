@@ -95,6 +95,11 @@
       "definition": "ConnectorManifest",
       "member": "launch_variables",
       "sdk_version": "0.1.10"
+    },
+    {
+      "definition": "ConnectorManifest",
+      "member": "acp",
+      "sdk_version": "0.1.11"
     }
   ],
   "capabilities": [

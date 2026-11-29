@@ -81,6 +81,15 @@ pub const ARRIVALS: &[Arrival] = &[
         sdk_version: crate::launch_variables::ARRIVAL,
         carried_by: |table| table.get("launch_variables").is_some(),
     },
+    // A table that states `acp` is read by a host that predates the member as a table it cannot
+    // parse, and a package whose `sdk_range` admits such a host is refused for its range first. A
+    // table without it starts no agent in ACP mode, as before.
+    Arrival {
+        definition: "ConnectorManifest",
+        member: "acp",
+        sdk_version: crate::acp::ARRIVAL,
+        carried_by: |table| table.get("acp").is_some(),
+    },
 ];
 
 /// The table as the package contract carries it.

@@ -25,6 +25,21 @@
       ],
       "type": "object"
     },
+    "AcpDialect": {
+      "description": "How an agent behaves where the protocol leaves it open.",
+      "oneOf": [
+        {
+          "const": "gemini",
+          "description": "Gemini CLI: a cancel is meaningful only while a prompt runs, a prompt sent while another\nruns is refused, and the window after a cancel closes with the reply to the cancelled\nprompt.",
+          "type": "string"
+        },
+        {
+          "const": "qoder",
+          "description": "Qoder CLI: a cancel always reaches the agent, because the agent may run a turn of its own,\nand the window after a cancel closes at the next prompt the client sends, after thirty\nseconds, or when the agent ends.",
+          "type": "string"
+        }
+      ]
+    },
     "AcpLaunch": {
       "additionalProperties": false,
       "description": "What a package declares about starting its agent in ACP mode.",
@@ -75,6 +90,83 @@
         "grant_statement"
       ],
       "type": "object"
+    },
+    "AcpMember": {
+      "additionalProperties": false,
+      "description": "What a table pins about one agent that speaks ACP.",
+      "properties": {
+        "allowed_kinds": {
+          "description": "The kinds of tool call a person may allow once. A request of any other kind can only be\ndeclined.",
+          "items": {
+            "$ref": "#/$defs/AcpToolKind"
+          },
+          "type": "array"
+        },
+        "dialect": {
+          "$ref": "#/$defs/AcpDialect",
+          "description": "How the agent behaves where the protocol leaves it open."
+        },
+        "protocol_version": {
+          "description": "The protocol version the agent is qualified for. The host's client speaks\n[`PROTOCOL_VERSION`] only.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text_prefixes": {
+          "description": "The characters a prompt may not start with, after the white space and invisible\ncharacters at its start are removed. `/` and `$` are always listed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "dialect",
+        "allowed_kinds",
+        "text_prefixes"
+      ],
+      "type": "object"
+    },
+    "AcpToolKind": {
+      "description": "A kind of tool call that a person may allow once. The protocol has three more (`think`,\n`switch_mode` and `other`), which can only be declined.",
+      "oneOf": [
+        {
+          "const": "read",
+          "description": "The call reads a file.",
+          "type": "string"
+        },
+        {
+          "const": "search",
+          "description": "The call searches.",
+          "type": "string"
+        },
+        {
+          "const": "edit",
+          "description": "The call changes a file.",
+          "type": "string"
+        },
+        {
+          "const": "delete",
+          "description": "The call deletes a file.",
+          "type": "string"
+        },
+        {
+          "const": "move",
+          "description": "The call moves a file.",
+          "type": "string"
+        },
+        {
+          "const": "execute",
+          "description": "The call runs a command.",
+          "type": "string"
+        },
+        {
+          "const": "fetch",
+          "description": "The call fetches from the network.",
+          "type": "string"
+        }
+      ]
     },
     "ActionArgument": {
       "additionalProperties": false,
@@ -1066,6 +1158,17 @@
       "additionalProperties": false,
       "description": "The connector manifest.",
       "properties": {
+        "acp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcpMember"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the table pins about the package's agent when the host starts it in ACP mode: the\nprotocol version it is qualified for, its dialect, the tool kinds a person may allow once\nand the prompt prefixes that are refused.\n\nA table that does not state it leaves the member out, and the host starts no agent of the\npackage in ACP mode from it. A package that states it declares an `sdk_range` written in\nrelease versions only that admits no SDK version before the one the contract's `arrivals`\ntable lists for this member."
+        },
         "decision_destination": {
           "anyOf": [
             {
