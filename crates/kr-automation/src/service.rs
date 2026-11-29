@@ -45,7 +45,6 @@ use kr_protocol::automation::{
     WorkflowPauseResult, WorkflowReadParams, WorkflowReadResult, WorkflowRearmParams,
     WorkflowRearmResult, WorkflowRunParams, WorkflowRunResult,
 };
-use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{CausalRootId, EnvironmentId, GrantId, PluginId, WorkflowId, WorkflowRunId};
 use kr_protocol::method::Method;
 use kr_protocol::rights::ActionRight;
@@ -1488,12 +1487,20 @@ fn recorded<T: serde::de::DeserializeOwned>(record: ActionRecord) -> Result<T> {
                 detail: format!("the recorded result is not the method's: {error}"),
             })
         }
-        ActionRecord::Refused { code, detail } => match ErrorCode::from_wire(&code) {
-            Some(code) => Err(AutomationError::Recorded { code, detail }),
-            None => Err(AutomationError::RecordUnreadable {
-                detail: format!("the recorded refusal is under {code}, a code this build lacks"),
-            }),
-        },
+        ActionRecord::Refused { code, detail } => {
+            let reading = kr_protocol::error::CodeReading::of_text(&code);
+            let Some(kr_protocol::error::CodeReading::Known(code)) = reading else {
+                return Err(AutomationError::RecordUnreadable {
+                    detail: reading.map_or_else(
+                        || "the recorded refusal is under text that is not a code".to_owned(),
+                        |reading| {
+                            reading.naming("the recorded refusal is under a code this build lacks")
+                        },
+                    ),
+                });
+            };
+            Err(AutomationError::Recorded { code, detail })
+        }
         ActionRecord::Started { run_id } => Err(AutomationError::RecordUnreadable {
             detail: format!(
                 "this action started run {run_id}, which is not what the method it names does"
