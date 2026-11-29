@@ -67,9 +67,7 @@ fn reading_through(entry: ReleaseStore, through: u32) -> ReleaseStore {
 /// digest of what it is today. Each store declares its own at its next raise, and deletes its lines.
 #[must_use]
 pub fn known() -> Vec<Known> {
-    use kr_protocol::{
-        account, attention, automation, changeset, error, identity, sharing, skill, transfer,
-    };
+    use kr_protocol::{account, attention, changeset, error, identity, sharing, skill, transfer};
 
     let source = |store, name, file, pinned| Known {
         store,
@@ -128,12 +126,6 @@ pub fn known() -> Vec<Known> {
             "agent-tools",
             "ChangeOperation",
             "985268b0d22fb13c1fc2ad1decd42d7fed267550734783dc22a1018fc236166a",
-        ),
-        // The workflow journal.
-        known_protocol::<automation::WorkflowRunStatus>(
-            "workflows",
-            "WorkflowRunStatus",
-            "7840b23fa2bfbd1d3167e89020a9502fda0b13ce1ffd075765332b0ba5886756",
         ),
         // What the policy mirror keeps of the policy inside it.
         known_protocol::<account::PolicyAuthorityLink>(
@@ -294,33 +286,6 @@ pub fn known() -> Vec<Known> {
             "DraftDiscardResult",
             "da7f26b9971c4e3450b20922b3573827c5bffd47956665dd06ab3d9ddb647e78",
         ),
-        // The code a refused workflow action keeps in `action_records.error_code`, read back as the
-        // code it names.
-        known_protocol::<error::ErrorCode>(
-            "workflows",
-            "ErrorCode",
-            "1adf42bfb02be22cdba273eadccfff60f55bf8bac135c476a56678a211e3f353",
-        ),
-        // The parameters of the nodes a stored workflow holds, which admission decodes at each
-        // admission. The store declares the rest of them.
-        known_protocol::<changeset::ChangesetMaterializeParams>(
-            "workflows",
-            "ChangesetMaterializeParams",
-            "415bb9a78b87717defa5d777ecec5da28cf9caae0710cb702a26394e96c458d9",
-        ),
-        // The apply node's parameters are the type a stored apply node is decoded as, which is
-        // the store's own frozen shape and not the method's. This line and its pair in
-        // `kept_without_a_holder` go with that type when the store keeps the method's.
-        known_protocol::<kr_automation::definition::StoredApplyParams>(
-            "workflows",
-            "StoredApplyParams",
-            "797959de9f2a9930651527808996128047e5f9ee0989a258675d6cab0af57430",
-        ),
-        known_protocol::<changeset::ChangesetCaptureParams>(
-            "workflows",
-            "ChangesetCaptureParams",
-            "80ebb6910f711df25f77d570e901bc698b58a6a0ca21cbe8fcd96006f4e929d5",
-        ),
         // The environment's presence record.
         known_protocol::<identity::EnvironmentPresence>(
             "environments",
@@ -358,12 +323,6 @@ pub fn kept_without_a_holder() -> Vec<(&'static str, &'static str)> {
         ("changesets", "DiffApplyResult"),
         ("changesets", "ErrorCode"),
         ("transfers", "DraftDiscardResult"),
-        ("workflows", "ErrorCode"),
-        // The parameters of a stored workflow's node, which admission decodes at each admission.
-        ("workflows", "ChangesetMaterializeParams"),
-        // Goes with the apply node's line in `known`.
-        ("workflows", "StoredApplyParams"),
-        ("workflows", "ChangesetCaptureParams"),
     ]
 }
 
@@ -984,6 +943,15 @@ pub fn table() -> Vec<Store> {
                 protocol::<automation::RequestReviewParams>("RequestReviewParams"),
                 protocol::<automation::AttentionNoticeParams>("AttentionNoticeParams"),
                 protocol::<session::SessionCreateParams>("SessionCreateParams"),
+                // The status a run is stored with, the code a refused action is stored with, and
+                // the parameters of the nodes a stored definition holds, which admission decodes
+                // again at each run.
+                protocol::<automation::WorkflowRunStatus>("WorkflowRunStatus"),
+                protocol::<error::ErrorCode>("ErrorCode"),
+                protocol::<changeset::ChangesetMaterializeParams>("ChangesetMaterializeParams"),
+                protocol::<changeset::ChangesetCaptureParams>("ChangesetCaptureParams"),
+                // The apply node's parameters as the store froze them, which are not the method's.
+                protocol::<kr_automation::definition::StoredApplyParams>("StoredApplyParams"),
                 Kept::Source(
                     "crates/kr-automation/src/store.rs",
                     &["StoredEvent", "JournalEventKind", "EventChain"],

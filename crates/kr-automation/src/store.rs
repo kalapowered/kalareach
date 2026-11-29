@@ -60,8 +60,16 @@ pub const WORKFLOW_DB_NAME: &str = "workflows.db";
 /// per-grant rates count, a run that waits for a slot as pending, the ceilings a chain inherited,
 /// the descendants an exhausted chain refused, which an authorised rearm continues it from, and
 /// the depth each generation of a chain began at. Version 7 stores no environment variable in a
-/// create node: a definition that carried any came forward from version 6 without them.
-pub const WORKFLOW_SCHEMA_VERSION: u32 = 7;
+/// create node: a definition that carried any came forward from version 6 without them. Version 8
+/// says the journal has been through the hold on stored `apply_diff` nodes: every revision that
+/// carried one, enabled, was paused when the journal was first opened by a release that carries
+/// the kind out. A journal is raised to it only when it holds such a node or is given one, so a
+/// host that never used the kind stays at the base and can go back to the release before.
+pub const WORKFLOW_SCHEMA_VERSION: u32 = 8;
+
+/// The version a new journal is made at, and the highest a journal can be at without the hold on
+/// its stored `apply_diff` nodes having been made.
+pub const WORKFLOW_BASE_SCHEMA_VERSION: u32 = 7;
 
 /// The version whose journals [`WorkflowStore::open`] brings forward to this build's.
 const SCHEMA_WITH_VARIABLES: u32 = 6;
@@ -853,7 +861,93 @@ impl<'c> Journal<'c> {
                 }
                 other => AutomationError::DatabaseError(other),
             })?;
+        self.raise_for_apply_node(definition, installed_at_ms)?;
         Ok(())
+    }
+
+    /// The schema version the journal records.
+    fn version(&self) -> Result<u32> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
+    /// Records that the hold on stored apply nodes has been made.
+    fn raise(&self) -> Result<()> {
+        Ok(self
+            .conn
+            .pragma_update(None, "user_version", WORKFLOW_SCHEMA_VERSION)?)
+    }
+
+    /// Pauses every enabled, unpaused revision that carries an apply node, whichever workflow it
+    /// belongs to, and says whether any revision carries one.
+    ///
+    /// Every revision of a workflow is judged, not only the newest: a derived trigger matches any
+    /// enabled, unpaused revision. A disabled revision is left as it is, since its first enable is
+    /// the owner's act, and so is one already paused. A revision whose stored definition cannot be
+    /// read is not judged: nothing can dispatch it either.
+    fn hold_apply_revisions(&self, now_ms: u64) -> Result<bool> {
+        let mut carried = false;
+        let mut to_pause = Vec::new();
+        {
+            let mut statement = self.conn.prepare(
+                "SELECT workflow_id, revision, enabled, paused, definition_json
+                 FROM workflow_definitions",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (workflow, revision, enabled, paused, text) = row?;
+                let Ok(definition) = serde_json::from_str::<WorkflowDefinition>(&text) else {
+                    continue;
+                };
+                if !crate::definition::carries_an_apply_node(&definition) {
+                    continue;
+                }
+                carried = true;
+                if enabled != 0 && paused == 0 {
+                    to_pause.push((
+                        WorkflowId::new(parse_stored_uuid(&workflow)?),
+                        u64::try_from(revision).unwrap_or_default(),
+                    ));
+                }
+            }
+        }
+        for (workflow_id, revision) in to_pause {
+            self.pause_workflow_on_breach(
+                workflow_id,
+                revision,
+                &format!(
+                    "workflow revision {revision} holds an apply_diff node stored before this \
+                     host carried that kind out; the owner at this host enables the revision to \
+                     let the node apply"
+                ),
+                now_ms,
+            )?;
+        }
+        Ok(carried)
+    }
+
+    /// After a definition has been stored: a journal still below this build's version that is
+    /// given an apply node is raised, with the hold made on the other revisions first, in the
+    /// transaction that stored it. The hold has nothing left to do after an open that made it, and
+    /// this is the second place a journal is raised, so no revision can be enabled in a journal
+    /// that says the hold was made and did not make it.
+    fn raise_for_apply_node(&self, definition: &WorkflowDefinition, now_ms: u64) -> Result<()> {
+        if !crate::definition::carries_an_apply_node(definition)
+            || self.version()? >= WORKFLOW_SCHEMA_VERSION
+        {
+            return Ok(());
+        }
+        self.hold_apply_revisions(now_ms)?;
+        self.raise()
     }
 
     /// Sets the enabled state of an installed definition revision.
@@ -2333,7 +2427,9 @@ impl WorkflowStore {
                 self.path.display()
             )));
         }
-        tx.pragma_update(None, "user_version", WORKFLOW_SCHEMA_VERSION)
+        // The base, not the highest: a journal brought forward from version 6 has not been
+        // through the hold on its stored apply nodes, and the open that follows makes it.
+        tx.pragma_update(None, "user_version", WORKFLOW_BASE_SCHEMA_VERSION)
             .map_err(|error| self.not_brought_forward(error))?;
         tx.commit()
             .map_err(|error| self.not_brought_forward(error))?;
@@ -2455,10 +2551,10 @@ impl WorkflowStore {
             |row| row.get(0),
         )?;
 
-        if !empty && found != WORKFLOW_SCHEMA_VERSION {
+        if !empty && !(WORKFLOW_BASE_SCHEMA_VERSION..=WORKFLOW_SCHEMA_VERSION).contains(&found) {
             return Err(AutomationError::InvalidArgument(format!(
                 "the workflow journal at {} was written to schema version {found}, and this build \
-                 reads version {WORKFLOW_SCHEMA_VERSION}",
+                 reads versions {WORKFLOW_BASE_SCHEMA_VERSION} to {WORKFLOW_SCHEMA_VERSION}",
                 self.path.display()
             )));
         }
@@ -2611,7 +2707,11 @@ impl WorkflowStore {
             );
             ",
         )?;
-        tx.pragma_update(None, "user_version", WORKFLOW_SCHEMA_VERSION)?;
+        // Written only for a journal made here. One that was found keeps the version it has: the
+        // hold on its stored apply nodes raises it, in the transaction that makes the hold.
+        if empty {
+            tx.pragma_update(None, "user_version", WORKFLOW_BASE_SCHEMA_VERSION)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -2711,7 +2811,35 @@ impl WorkflowStore {
         definition: &WorkflowDefinition,
         installed_at_ms: u64,
     ) -> Result<()> {
-        self.read(|journal| journal.save_definition(definition, None, installed_at_ms))
+        // One transaction, so the revision, the hold on the others and the version that says the
+        // hold was made are written together or not at all.
+        self.write(|journal| journal.save_definition(definition, None, installed_at_ms))
+    }
+
+    /// Holds the apply nodes an earlier release stored, once, when this release first opens the
+    /// journal.
+    ///
+    /// A journal below this build's version whose revisions include one that carries an
+    /// `apply_diff` node has each enabled, unpaused such revision paused, with a reason in words,
+    /// and is raised to this build's version, all in one transaction. A journal none of whose
+    /// revisions carries one is not written, so a host that never stored the kind can go back to
+    /// the release before. The owner's enable of a held revision is the act that lets its node
+    /// apply. Called before the daemon recovers the runs a stopped daemon left, so no dispatch
+    /// meets a node this has not judged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the rows cannot be read or written.
+    pub fn hold_stored_apply_nodes(&self, now_ms: u64) -> Result<()> {
+        self.write(|journal| {
+            if journal.version()? >= WORKFLOW_SCHEMA_VERSION {
+                return Ok(());
+            }
+            if journal.hold_apply_revisions(now_ms)? {
+                journal.raise()?;
+            }
+            Ok(())
+        })
     }
 
     /// Loads an exact revision of a workflow definition with its operational state.
@@ -4105,7 +4233,7 @@ mod tests {
         let finished = WorkflowStore::open(directory.path()).expect("the next open finishes it");
         assert!(!holds(&on_disk(directory.path()), PLANTED));
         drop(finished);
-        assert_eq!(version_of(directory.path()), WORKFLOW_SCHEMA_VERSION);
+        assert_eq!(version_of(directory.path()), WORKFLOW_BASE_SCHEMA_VERSION);
     }
 
     /// A log another connection keeps from being taken in still holds the old copies, so the open
@@ -4138,7 +4266,7 @@ mod tests {
         let store = WorkflowStore::open(directory.path()).expect("the next open finishes it");
         assert!(!holds(&on_disk(directory.path()), PLANTED));
         drop(store);
-        assert_eq!(version_of(directory.path()), WORKFLOW_SCHEMA_VERSION);
+        assert_eq!(version_of(directory.path()), WORKFLOW_BASE_SCHEMA_VERSION);
     }
 
     /// A stored definition that cannot be read cannot be shown to hold no variables: the open
@@ -4266,7 +4394,7 @@ mod tests {
         drop(WorkflowStore::open(directory.path()).expect("comes forward"));
         let connection = Connection::open(directory.path().join(WORKFLOW_DB_NAME)).expect("opens");
         assert_eq!(dump(&connection), before);
-        assert_eq!(version_of(directory.path()), WORKFLOW_SCHEMA_VERSION);
+        assert_eq!(version_of(directory.path()), WORKFLOW_BASE_SCHEMA_VERSION);
     }
 
     /// A writer that is not this process's, writing a definition that carries a variable while
@@ -4302,7 +4430,7 @@ mod tests {
         let finished = WorkflowStore::open(directory.path()).expect("the next open finishes it");
         assert!(!holds(&on_disk(directory.path()), PLANTED));
         drop(finished);
-        assert_eq!(version_of(directory.path()), WORKFLOW_SCHEMA_VERSION);
+        assert_eq!(version_of(directory.path()), WORKFLOW_BASE_SCHEMA_VERSION);
     }
 
     /// The journal stores no definition that carries a variable, whoever writes it: the check at
@@ -4481,5 +4609,63 @@ mod a_previous_holder_that_is_letting_go {
                 .and_then(|connection| connection.pragma_update(None, "journal_mode", "WAL"));
             opened
         });
+    }
+
+    /// KR-REQ-18.04: an install that raises the journal and holds the revisions already in it does
+    /// both in the install's own transaction. When the hold fails, the new revision is not stored,
+    /// the version does not move, and no revision is paused.
+    #[test]
+    fn an_install_that_fails_in_its_pass_leaves_neither_the_revision_nor_the_version() {
+        let directory = tempfile::tempdir().expect("a directory");
+        drop(WorkflowStore::open(directory.path()).expect("a journal"));
+        let connection = Connection::open(directory.path().join(WORKFLOW_DB_NAME)).expect("opens");
+        // An enabled revision that carries an apply node, stored before the hold was made.
+        plant(&connection, &an_apply_definition(1));
+        connection
+            .execute("UPDATE workflow_definitions SET enabled = 1", [])
+            .expect("enabled");
+        // The pass records a fact for each revision it pauses, and no fact can be recorded.
+        connection
+            .execute_batch(
+                "CREATE TRIGGER no_event BEFORE INSERT ON outbox_events
+                 BEGIN SELECT RAISE(ABORT, 'no event can be recorded'); END;",
+            )
+            .expect("the trigger");
+        drop(connection);
+
+        let store = WorkflowStore::open(directory.path()).expect("a journal at the base");
+        store
+            .save_definition(&an_apply_definition(2), 2_000)
+            .expect_err("the hold fails, so the install does");
+
+        assert!(
+            store
+                .get_definition(test_wf_id(2), 1)
+                .expect("reads")
+                .is_none(),
+            "the new revision is not stored"
+        );
+        assert_eq!(version_of(directory.path()), WORKFLOW_BASE_SCHEMA_VERSION);
+        assert!(
+            !store.is_paused(test_wf_id(1), 1).expect("reads"),
+            "the revision that was there is not paused"
+        );
+    }
+
+    /// A definition of one node that applies a diff.
+    fn an_apply_definition(workflow: u8) -> WorkflowDefinition {
+        create_workflow_definition(
+            test_wf_id(workflow),
+            1,
+            "applies-a-diff",
+            test_grant_id(workflow),
+            vec![kr_protocol::automation::WorkflowNode {
+                node_id: "apply".to_owned(),
+                action_kind: WorkflowActionKind::ApplyDiff,
+                action_params: "{}".to_owned(),
+                declared_environment: Nullable::null(),
+            }],
+            vec![],
+        )
     }
 }

@@ -282,10 +282,11 @@ impl AutomationService {
     ///
     /// Returns the journal's refusal when it cannot be opened.
     pub fn open(state_dir: impl AsRef<Path>, host: Host) -> Result<Self> {
-        Ok(Self::on_store(
-            Arc::new(WorkflowStore::open(state_dir)?),
-            host,
-        ))
+        let store = WorkflowStore::open(state_dir)?;
+        // Before anything is dispatched or recovered: a stored apply node is held until the owner
+        // enables its revision.
+        store.hold_stored_apply_nodes(host.clock.now_ms())?;
+        Ok(Self::on_store(Arc::new(store), host))
     }
 
     /// Creates an automation service whose journal lives only in memory, for `host`.

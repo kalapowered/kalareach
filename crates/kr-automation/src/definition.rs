@@ -482,6 +482,16 @@ fn session_request_refusal(node_id: &str, params: &SessionCreateParams) -> Resul
     Ok(())
 }
 
+/// Whether a definition has a node that applies a diff, judged by the node's kind and not by
+/// whether its parameters decode.
+#[must_use]
+pub fn carries_an_apply_node(definition: &WorkflowDefinition) -> bool {
+    definition
+        .nodes
+        .iter()
+        .any(|node| node.action_kind == WorkflowActionKind::ApplyDiff)
+}
+
 /// The parameters of an `apply_diff` node as the workflows store keeps them.
 ///
 /// An apply of a versioned reference names the object the reference moves to, and a stored node
