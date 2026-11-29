@@ -208,7 +208,7 @@ pub struct VoiceSessionRequest {
 /// ([`VoiceRefusalReason::InvalidRequest`]), which is the answer that says it cannot keep the
 /// figures. A caller must not send that request again without them: the call would then run under
 /// figures nobody accepted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AcceptedRate {
     /// Minor units per second, as the quote stated them.
     pub minor_units_per_second: u64,
