@@ -845,8 +845,8 @@ mod tests {
         );
     }
 
-    /// The starter's integrity label is put on an object that has a lower one, which is what keeps
-    /// such an object from being refused when the starter may change its label.
+    /// KR-REQ-03.24: the starter's integrity label is put on an object that has a lower one, which
+    /// is what keeps such an object from being refused when the starter may change its label.
     #[test]
     fn the_starters_label_is_put_on_an_object_that_has_a_lower_one() {
         let access = own_access_list();
