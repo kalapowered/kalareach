@@ -4585,9 +4585,12 @@ mod tests {
             "an installation with no environment of its own"
         );
         for chosen in [None, Some(ControllerStartup::Service)] {
-            let said = login_start_refusal(own, Some(own), chosen)
-                .expect("a document that does not choose the standalone start")
-                .to_string();
+            let refusal = login_start_refusal(own, Some(own), chosen);
+            assert!(
+                refusal.is_some(),
+                "a document that does not choose the standalone start"
+            );
+            let said = refusal.map(|words| words.to_string()).unwrap_or_default();
             assert!(said.contains(task::SETUP_ACTION), "{said}");
         }
     }

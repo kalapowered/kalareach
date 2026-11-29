@@ -1057,7 +1057,9 @@ fn a_record_at_version_2_reads_as_version_1_and_status_leaves_the_file_as_it_is(
     let (tree, _) = Tree::published();
     assert_eq!(tree.record().expect("a record").version, 1);
     let held = leave_at_version_two(&tree);
-    let record = tree.record().expect("a record at version 2 is read");
+    let read = record::read(&tree.state(), tree.kind, LABEL, &Shown::said("the record"));
+    assert!(read.is_ok(), "a record at version 2 is read");
+    let record = read.ok().flatten().expect("the record is there");
     assert_eq!(record.version, 1, "it is read as this build's version");
     assert_eq!(record.contents, OLD);
     assert!(record.pending.is_none());
