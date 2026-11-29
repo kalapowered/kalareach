@@ -2887,7 +2887,7 @@ async fn a_start_is_admitted_while_the_owners_last_notice_is_held() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_whose_clear_is_refused_answers_with_the_stores_words() {
     let data = tempfile::tempdir().expect("a directory");
-    let real = real_attempt(data.path()).await;
+    let mut real = real_attempt(data.path()).await;
     let device = &real.device;
 
     let fault = device.pairing().hosts.fail_attempt_removal();
@@ -2906,14 +2906,25 @@ async fn a_stop_whose_clear_is_refused_answers_with_the_stores_words() {
     );
     drop(fault);
     released(device).await;
-    settled(device, &real.code).await;
+    // The host used the first invitation's code up, so the retry comes with a new invitation: it
+    // writes its own file over the stopped one.
+    let again = invite_code(
+        real.environment,
+        &mut real.client,
+        &Signer::OwnerDevice(&real.keys),
+    )
+    .await;
+    let InviteEntry::Code { code, .. } = &again.entry else {
+        panic!("a code invitation");
+    };
+    settled(device, code.as_str()).await;
     becomes_awaiting(device).await;
     assert!(
         matches!(
             device.pairing().hosts.resumable_attempt(),
             Resumable::Attempt(_)
         ),
-        "the retry of the same invitation wrote a file with no mark over the stopped one"
+        "the retry wrote a file with no mark over the stopped one"
     );
     stopped(device)
         .await
