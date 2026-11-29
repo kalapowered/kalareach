@@ -45,10 +45,6 @@ fn turn(steps: &[Value]) -> Value {
     json!({ "turns": [steps], "cancel": "wait" })
 }
 
-fn both_shapes() -> [Shape; 2] {
-    [Shape::Qoder, Shape::Gemini]
-}
-
 fn member(shape: Shape) -> AcpMember {
     AcpMember {
         protocol_version: 1,
@@ -221,270 +217,282 @@ fn shown_and_skipped(events: &[Event]) -> usize {
         .sum()
 }
 
-#[tokio::test]
-async fn each_shape_opens_a_session_and_an_agent_version_other_than_the_binding_ends_the_agent() {
-    for shape in both_shapes() {
-        let mut agent = Stood::start(shape, &json!({}), shape.version());
-        let Some(Event::Ready {
-            agent_name,
-            agent_version,
-        }) = agent.event().await
-        else {
-            panic!("{shape:?}: the session opens");
-        };
-        assert_eq!(agent_name.as_deref(), Some(shape.name()));
-        assert_eq!(agent_version.as_deref(), Some(shape.version()));
-        let record = agent.finish().await;
-        let methods: Vec<_> = received(&record, "request")
-            .iter()
-            .map(|line| line["method"].as_str().unwrap_or_default().to_owned())
-            .collect();
-        assert_eq!(methods, ["initialize", "session/new"], "{shape:?}");
+async fn each_shape_opens_a_session_and_an_agent_version_other_than_the_binding_ends_the_agent(
+    shape: Shape,
+) {
+    let mut agent = Stood::start(shape, &json!({}), shape.version());
+    let Some(Event::Ready {
+        agent_name,
+        agent_version,
+    }) = agent.event().await
+    else {
+        panic!("{shape:?}: the session opens");
+    };
+    assert_eq!(agent_name.as_deref(), Some(shape.name()));
+    assert_eq!(agent_version.as_deref(), Some(shape.version()));
+    let record = agent.finish().await;
+    let methods: Vec<_> = received(&record, "request")
+        .iter()
+        .map(|line| line["method"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(methods, ["initialize", "session/new"], "{shape:?}");
 
-        let script = json!({ "version": "9.9.9" });
-        let mut agent = Stood::start(shape, &script, shape.version());
-        assert!(
-            agent.ended().await.contains("version other than"),
-            "{shape:?}"
-        );
-        let record = agent.finish().await;
-        assert_eq!(
-            received(&record, "request").len(),
-            1,
-            "{shape:?}: no session is asked for of an agent that reports another version"
-        );
-    }
+    let script = json!({ "version": "9.9.9" });
+    let mut agent = Stood::start(shape, &script, shape.version());
+    assert!(
+        agent.ended().await.contains("version other than"),
+        "{shape:?}"
+    );
+    let record = agent.finish().await;
+    assert_eq!(
+        received(&record, "request").len(),
+        1,
+        "{shape:?}: no session is asked for of an agent that reports another version"
+    );
 }
 
-#[tokio::test]
-async fn an_approval_over_a_megabyte_is_answered_cancelled_and_the_turn_is_cancelled() {
-    for shape in both_shapes() {
-        let script = turn(&[
-            oversize("approval", "0"),
-            json!({ "say": "after" }),
-            json!({ "end": "end_turn" }),
-        ]);
-        let mut agent = Stood::open(shape, &script).await;
-        agent.prompt("go").await;
-        let events = agent.events_to_the_reply().await;
-        assert!(
-            matches!(events.first(), Some(Event::Notice(_))),
-            "{shape:?}: the person is told, {events:?}"
-        );
-        assert_eq!(said(&events), ["after"], "{shape:?}: the turn goes on");
-        let record = agent.finish().await;
-        let lines: Vec<_> = record
-            .iter()
-            .filter(|line| line["received"] == "response" || line["received"] == "notification")
-            .collect();
-        assert_eq!(lines.len(), 2, "{shape:?}: {lines:?}");
-        assert_eq!(lines[0]["id"], 0);
-        assert_eq!(lines[0]["outcome"], "cancelled", "{shape:?}");
-        assert_eq!(lines[1]["method"], "session/cancel", "{shape:?}");
-    }
+async fn an_approval_over_a_megabyte_is_answered_cancelled_and_the_turn_is_cancelled(shape: Shape) {
+    let script = turn(&[
+        oversize("approval", "0"),
+        json!({ "say": "after" }),
+        json!({ "end": "end_turn" }),
+    ]);
+    let mut agent = Stood::open(shape, &script).await;
+    agent.prompt("go").await;
+    let events = agent.events_to_the_reply().await;
+    assert!(
+        matches!(events.first(), Some(Event::Notice(_))),
+        "{shape:?}: the person is told, {events:?}"
+    );
+    assert_eq!(said(&events), ["after"], "{shape:?}: the turn goes on");
+    let record = agent.finish().await;
+    let lines: Vec<_> = record
+        .iter()
+        .filter(|line| line["received"] == "response" || line["received"] == "notification")
+        .collect();
+    assert_eq!(lines.len(), 2, "{shape:?}: {lines:?}");
+    assert_eq!(lines[0]["id"], 0);
+    assert_eq!(lines[0]["outcome"], "cancelled", "{shape:?}");
+    assert_eq!(lines[1]["method"], "session/cancel", "{shape:?}");
 }
 
-#[tokio::test]
-async fn a_repeated_id_0_or_an_id_with_a_leading_zero_ends_the_agent() {
-    for shape in both_shapes() {
-        let repeated = turn(&[oversize("approval", "0"), oversize("approval", "0")]);
-        let mut agent = Stood::open(shape, &repeated).await;
-        agent.prompt("go").await;
-        assert_eq!(
-            agent.ended().await,
-            ENDED_OVERSIZE,
-            "{shape:?}: a repeated 0"
-        );
-        let record = agent.finish().await;
-        assert_eq!(
-            received(&record, "response").len(),
-            1,
-            "{shape:?}: only the first 0 is answered"
-        );
+async fn a_repeated_id_0_or_an_id_with_a_leading_zero_ends_the_agent(shape: Shape) {
+    let repeated = turn(&[oversize("approval", "0"), oversize("approval", "0")]);
+    let mut agent = Stood::open(shape, &repeated).await;
+    agent.prompt("go").await;
+    assert_eq!(
+        agent.ended().await,
+        ENDED_OVERSIZE,
+        "{shape:?}: a repeated 0"
+    );
+    let record = agent.finish().await;
+    assert_eq!(
+        received(&record, "response").len(),
+        1,
+        "{shape:?}: only the first 0 is answered"
+    );
 
-        let leading_zero = turn(&[oversize("approval", "07")]);
-        let mut agent = Stood::open(shape, &leading_zero).await;
-        agent.prompt("go").await;
-        assert_eq!(agent.ended().await, ENDED_OVERSIZE, "{shape:?}: 07");
-        let record = agent.finish().await;
-        assert!(
-            received(&record, "response").is_empty(),
-            "{shape:?}: 07 selects no request to answer"
-        );
-    }
+    let leading_zero = turn(&[oversize("approval", "07")]);
+    let mut agent = Stood::open(shape, &leading_zero).await;
+    agent.prompt("go").await;
+    assert_eq!(agent.ended().await, ENDED_OVERSIZE, "{shape:?}: 07");
+    let record = agent.finish().await;
+    assert!(
+        received(&record, "response").is_empty(),
+        "{shape:?}: 07 selects no request to answer"
+    );
 }
 
-#[tokio::test]
-async fn an_oversized_update_is_skipped_and_the_next_update_still_arrives() {
-    for shape in both_shapes() {
-        let script = turn(&[
-            oversize("update", "0"),
-            json!({ "say": "after" }),
-            json!({ "end": "end_turn" }),
-        ]);
-        let mut agent = Stood::open(shape, &script).await;
-        agent.prompt("go").await;
-        let events = agent.events_to_the_reply().await;
-        assert!(
-            matches!(events.first(), Some(Event::Notice(_))),
-            "{shape:?}: the person is told, {events:?}"
-        );
-        assert_eq!(said(&events), ["after"], "{shape:?}");
-        let record = agent.finish().await;
-        assert!(
-            received(&record, "response").is_empty()
-                && received(&record, "notification").is_empty(),
-            "{shape:?}: a skipped update is answered with nothing and cancels nothing"
-        );
-    }
+async fn an_oversized_update_is_skipped_and_the_next_update_still_arrives(shape: Shape) {
+    let script = turn(&[
+        oversize("update", "0"),
+        json!({ "say": "after" }),
+        json!({ "end": "end_turn" }),
+    ]);
+    let mut agent = Stood::open(shape, &script).await;
+    agent.prompt("go").await;
+    let events = agent.events_to_the_reply().await;
+    assert!(
+        matches!(events.first(), Some(Event::Notice(_))),
+        "{shape:?}: the person is told, {events:?}"
+    );
+    assert_eq!(said(&events), ["after"], "{shape:?}");
+    let record = agent.finish().await;
+    assert!(
+        received(&record, "response").is_empty() && received(&record, "notification").is_empty(),
+        "{shape:?}: a skipped update is answered with nothing and cancels nothing"
+    );
 }
 
-#[tokio::test]
-async fn an_oversized_line_of_any_other_kind_ends_the_agent() {
-    for shape in both_shapes() {
-        let script = turn(&[oversize("other", "0")]);
-        let mut agent = Stood::open(shape, &script).await;
-        agent.prompt("go").await;
-        assert_eq!(agent.ended().await, ENDED_OVERSIZE, "{shape:?}");
-        let record = agent.finish().await;
-        assert!(
-            received(&record, "response").is_empty(),
-            "{shape:?}: a line that cannot be read is not answered"
-        );
-    }
+async fn an_oversized_line_of_any_other_kind_ends_the_agent(shape: Shape) {
+    let script = turn(&[oversize("other", "0")]);
+    let mut agent = Stood::open(shape, &script).await;
+    agent.prompt("go").await;
+    assert_eq!(agent.ended().await, ENDED_OVERSIZE, "{shape:?}");
+    let record = agent.finish().await;
+    assert!(
+        received(&record, "response").is_empty(),
+        "{shape:?}: a line that cannot be read is not answered"
+    );
 }
 
-#[tokio::test]
-async fn kr_req_12_27_a_file_or_terminal_request_is_answered_method_not_found_and_reaches_no_consumer()
- {
-    for shape in both_shapes() {
-        let script = turn(&[
-            json!({ "request": "fs/read_text_file" }),
-            json!({ "request": "fs/write_text_file" }),
-            json!({ "request": "terminal/create" }),
-            json!({ "request": "x/unknown" }),
-            json!({ "say": "after" }),
-            json!({ "end": "end_turn" }),
-        ]);
-        let mut agent = Stood::open(shape, &script).await;
-        agent.prompt("go").await;
-        let events = agent.events_to_the_reply().await;
-        assert!(
-            events.iter().all(|event| matches!(
-                event,
-                Event::Notice(_) | Event::NoticesSkipped(_) | Event::PromptReply { .. }
-            ) || matches!(event, Event::Update(update)
+async fn kr_req_12_27_a_file_or_terminal_request_is_answered_method_not_found_and_reaches_no_consumer(
+    shape: Shape,
+) {
+    let script = turn(&[
+        json!({ "request": "fs/read_text_file" }),
+        json!({ "request": "fs/write_text_file" }),
+        json!({ "request": "terminal/create" }),
+        json!({ "request": "x/unknown" }),
+        json!({ "say": "after" }),
+        json!({ "end": "end_turn" }),
+    ]);
+    let mut agent = Stood::open(shape, &script).await;
+    agent.prompt("go").await;
+    let events = agent.events_to_the_reply().await;
+    assert!(
+        events.iter().all(|event| matches!(
+            event,
+            Event::Notice(_) | Event::NoticesSkipped(_) | Event::PromptReply { .. }
+        ) || matches!(event, Event::Update(update)
                 if update["sessionUpdate"] == "agent_message_chunk")),
-            "{shape:?}: a request for an operation reaches no consumer, {events:?}"
-        );
-        assert_eq!(said(&events), ["after"], "{shape:?}: the turn goes on");
-        assert_eq!(shown_and_skipped(&events), 4, "{shape:?}: each is noticed");
-        let record = agent.finish().await;
-        let answers = received(&record, "response");
-        assert_eq!(answers.len(), 4, "{shape:?}");
-        for (number, answer) in answers.iter().enumerate() {
-            assert_eq!(answer["id"], number, "{shape:?}");
-            assert_eq!(answer["error"], -32601, "{shape:?}: {answer}");
-        }
+        "{shape:?}: a request for an operation reaches no consumer, {events:?}"
+    );
+    assert_eq!(said(&events), ["after"], "{shape:?}: the turn goes on");
+    assert_eq!(shown_and_skipped(&events), 4, "{shape:?}: each is noticed");
+    let record = agent.finish().await;
+    let answers = received(&record, "response");
+    assert_eq!(answers.len(), 4, "{shape:?}");
+    for (number, answer) in answers.iter().enumerate() {
+        assert_eq!(answer["id"], number, "{shape:?}");
+        assert_eq!(answer["error"], -32601, "{shape:?}: {answer}");
     }
 }
 
-#[tokio::test]
-async fn a_line_that_is_not_json_and_a_message_for_another_session_are_not_taken() {
+async fn a_line_that_is_not_json_and_a_message_for_another_session_are_not_taken(shape: Shape) {
     let other_update = json!({ "jsonrpc": "2.0", "method": "session/update", "params": {
         "sessionId": "another", "update": {
             "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "stray" } } } });
     let other_request = json!({ "jsonrpc": "2.0", "id": 0, "method": "session/request_permission",
         "params": { "sessionId": "another", "toolCall": { "toolCallId": "c1", "kind": "read" },
             "options": [{ "optionId": "proceed_once", "name": "Allow", "kind": "allow_once" }] } });
-    for shape in both_shapes() {
-        let script = turn(&[
-            json!({ "raw": "this is not json" }),
-            json!({ "raw": other_update.to_string() }),
-            json!({ "raw": other_request.to_string() }),
-            json!({ "say": "after" }),
-            json!({ "end": "end_turn" }),
-        ]);
-        let mut agent = Stood::open(shape, &script).await;
-        agent.prompt("go").await;
-        let events = agent.events_to_the_reply().await;
+    let script = turn(&[
+        json!({ "raw": "this is not json" }),
+        json!({ "raw": other_update.to_string() }),
+        json!({ "raw": other_request.to_string() }),
+        json!({ "say": "after" }),
+        json!({ "end": "end_turn" }),
+    ]);
+    let mut agent = Stood::open(shape, &script).await;
+    agent.prompt("go").await;
+    let events = agent.events_to_the_reply().await;
+    assert_eq!(
+        said(&events),
+        ["after"],
+        "{shape:?}: no stray text, {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, Event::Approval { .. })),
+        "{shape:?}: no approval of another session is shown"
+    );
+    assert_eq!(shown_and_skipped(&events), 3, "{shape:?}: each is noticed");
+    let record = agent.finish().await;
+    let answers = received(&record, "response");
+    assert_eq!(answers.len(), 1, "{shape:?}: only the request is answered");
+    assert_eq!(answers[0]["error"], -32602, "{shape:?}");
+}
+
+async fn a_text_that_starts_a_command_of_the_agent_never_reaches_it(shape: Shape) {
+    let mut agent = Stood::open(shape, &json!({})).await;
+    for text in ["/extensions install x", "  \u{feff}$ls"] {
         assert_eq!(
-            said(&events),
-            ["after"],
-            "{shape:?}: no stray text, {events:?}"
+            agent.link.core().submit(text),
+            Err(Refusal::Text(TextRefusal::AgentCommand)),
+            "{shape:?}: submit {text:?}"
         );
-        assert!(
-            events
-                .iter()
-                .all(|event| !matches!(event, Event::Approval { .. })),
-            "{shape:?}: no approval of another session is shown"
+        assert_eq!(
+            agent.link.core().queue(text),
+            Err(Refusal::Text(TextRefusal::AgentCommand)),
+            "{shape:?}: queue {text:?}"
         );
-        assert_eq!(shown_and_skipped(&events), 3, "{shape:?}: each is noticed");
-        let record = agent.finish().await;
-        let answers = received(&record, "response");
-        assert_eq!(answers.len(), 1, "{shape:?}: only the request is answered");
-        assert_eq!(answers[0]["error"], -32602, "{shape:?}");
     }
+    agent.prompt("hello").await;
+    agent.events_to_the_reply().await;
+    let record = agent.finish().await;
+    let prompts = received(&record, "request")
+        .into_iter()
+        .filter(|line| line["method"] == "session/prompt")
+        .collect::<Vec<_>>();
+    assert_eq!(prompts.len(), 1, "{shape:?}: only the clean text is sent");
+    assert_eq!(prompts[0]["prompt"][0]["text"], "hello", "{shape:?}");
 }
 
-#[tokio::test]
-async fn a_text_that_starts_a_command_of_the_agent_never_reaches_it() {
-    for shape in both_shapes() {
-        let mut agent = Stood::open(shape, &json!({})).await;
-        for text in ["/extensions install x", "  \u{feff}$ls"] {
-            assert_eq!(
-                agent.link.core().submit(text),
-                Err(Refusal::Text(TextRefusal::AgentCommand)),
-                "{shape:?}: submit {text:?}"
-            );
-            assert_eq!(
-                agent.link.core().queue(text),
-                Err(Refusal::Text(TextRefusal::AgentCommand)),
-                "{shape:?}: queue {text:?}"
-            );
+async fn an_approval_the_person_accepts_is_answered_with_the_option_that_allows_it_once(
+    shape: Shape,
+) {
+    let script = turn(&[
+        json!({ "call": { "id": "c1", "kind": "execute" } }),
+        json!({ "ask": "c1" }),
+        json!({ "when": { "outcome": "allowed", "then": [{ "say": "ran" }] } }),
+        json!({ "end": "end_turn" }),
+    ]);
+    let mut agent = Stood::open(shape, &script).await;
+    agent.prompt("go").await;
+    let (id, request) = loop {
+        match agent.event().await {
+            Some(Event::Approval { id, request }) => break (id, request),
+            Some(_) => {}
+            None => panic!("{shape:?}: the agent ended before it asked"),
         }
-        agent.prompt("hello").await;
-        agent.events_to_the_reply().await;
-        let record = agent.finish().await;
-        let prompts = received(&record, "request")
-            .into_iter()
-            .filter(|line| line["method"] == "session/prompt")
-            .collect::<Vec<_>>();
-        assert_eq!(prompts.len(), 1, "{shape:?}: only the clean text is sent");
-        assert_eq!(prompts[0]["prompt"][0]["text"], "hello", "{shape:?}");
-    }
+    };
+    agent
+        .link
+        .core()
+        .decide(id, &request, Decision::Accept)
+        .expect("an accept of an execute request");
+    agent.link.flush().await.expect("the answer is written");
+    let events = agent.events_to_the_reply().await;
+    assert_eq!(said(&events), ["ran"], "{shape:?}: the call was allowed");
+    let record = agent.finish().await;
+    let answers = received(&record, "response");
+    assert_eq!(answers.len(), 1, "{shape:?}");
+    assert_eq!(answers[0]["outcome"], "selected", "{shape:?}");
+    assert_eq!(answers[0]["option"], "proceed_once", "{shape:?}");
 }
 
-#[tokio::test]
-async fn an_approval_the_person_accepts_is_answered_with_the_option_that_allows_it_once() {
-    for shape in both_shapes() {
-        let script = turn(&[
-            json!({ "call": { "id": "c1", "kind": "execute" } }),
-            json!({ "ask": "c1" }),
-            json!({ "when": { "outcome": "allowed", "then": [{ "say": "ran" }] } }),
-            json!({ "end": "end_turn" }),
-        ]);
-        let mut agent = Stood::open(shape, &script).await;
-        agent.prompt("go").await;
-        let (id, request) = loop {
-            match agent.event().await {
-                Some(Event::Approval { id, request }) => break (id, request),
-                Some(_) => {}
-                None => panic!("{shape:?}: the agent ended before it asked"),
-            }
-        };
-        agent
-            .link
-            .core()
-            .decide(id, &request, Decision::Accept)
-            .expect("an accept of an execute request");
-        agent.link.flush().await.expect("the answer is written");
-        let events = agent.events_to_the_reply().await;
-        assert_eq!(said(&events), ["ran"], "{shape:?}: the call was allowed");
-        let record = agent.finish().await;
-        let answers = received(&record, "response");
-        assert_eq!(answers.len(), 1, "{shape:?}");
-        assert_eq!(answers[0]["outcome"], "selected", "{shape:?}");
-        assert_eq!(answers[0]["option"], "proceed_once", "{shape:?}");
-    }
+/// Runs each case for the Qoder-shaped and for the Gemini-shaped agent as two tests, so that a
+/// failure in one shape never hides the other.
+macro_rules! each_shape {
+    ($($case:ident),+ $(,)?) => {
+        mod qoder {
+            $(
+                #[tokio::test]
+                async fn $case() {
+                    super::$case(super::Shape::Qoder).await;
+                }
+            )+
+        }
+        mod gemini {
+            $(
+                #[tokio::test]
+                async fn $case() {
+                    super::$case(super::Shape::Gemini).await;
+                }
+            )+
+        }
+    };
 }
+
+each_shape!(
+    each_shape_opens_a_session_and_an_agent_version_other_than_the_binding_ends_the_agent,
+    an_approval_over_a_megabyte_is_answered_cancelled_and_the_turn_is_cancelled,
+    a_repeated_id_0_or_an_id_with_a_leading_zero_ends_the_agent,
+    an_oversized_update_is_skipped_and_the_next_update_still_arrives,
+    an_oversized_line_of_any_other_kind_ends_the_agent,
+    kr_req_12_27_a_file_or_terminal_request_is_answered_method_not_found_and_reaches_no_consumer,
+    a_line_that_is_not_json_and_a_message_for_another_session_are_not_taken,
+    a_text_that_starts_a_command_of_the_agent_never_reaches_it,
+    an_approval_the_person_accepts_is_answered_with_the_option_that_allows_it_once,
+);
