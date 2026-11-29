@@ -485,9 +485,9 @@ fn session_request_refusal(node_id: &str, params: &SessionCreateParams) -> Resul
 /// The parameters of an `apply_diff` node as the workflows store keeps them.
 ///
 /// An apply of a versioned reference names the object the reference moves to, and a stored node
-/// cannot: an apply node is never dispatched, and the node is read again at every admission, by
-/// this host and by an earlier release after a rollback, in the shape that release decodes. The
-/// store therefore keeps this type and not the method's own. A node that names an object to move
+/// cannot: the node is read again at every admission, by this host and by an earlier release after
+/// a rollback, in the shape that release decodes, and a node of this release applies to a proposal
+/// only, which moves no reference. The store therefore keeps this type and not the method's own. A node that names an object to move
 /// to is refused when it is installed, and every node an earlier release stored is read as it was.
 ///
 /// Delete this type and [`StoredReference`] and decode the method's own parameters once a
@@ -540,8 +540,8 @@ pub struct StoredReference {
 /// affected path through the transfer name rule and writes only paths the request describes. The
 /// limitations and the name rule are the method's own, called rather than restated; the reference
 /// rule is private to the method and restated here. What the method asks of the object a
-/// versioned reference moves to is not asked: a stored node carries none, and an apply node is
-/// never dispatched.
+/// versioned reference moves to is not asked: a stored node carries none, and a node that names a
+/// reference or any destination but a proposal is refused when it is dispatched.
 fn apply_request_refusal(node_id: &str, params: &StoredApplyParams) -> Result<()> {
     let refused = |why: &str| {
         Err(AutomationError::InvalidArgument(format!(

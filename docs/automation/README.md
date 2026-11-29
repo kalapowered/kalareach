@@ -291,7 +291,16 @@ records the run that asked for it, whatever the document said, so evidence a lat
 bound to the execution that made it. The node's receipt carries the captured version, or the
 version and the materialisation that holds it.
 
-`request_review`, `attention_notice` and `apply_diff` are refused by name when a node of that kind
+An `apply_diff` node applies the version it names to a proposal. Its parameters are `diff.apply`'s
+own, without the object a reference would move to. The apply records the destination as it stands
+and the proposal that results as two new versions in the change-set store, both naming the run, and
+it writes no working tree. A node fails with the reason, before anything is read, when it names any
+other destination, asks for a preflight only, or names a reference. It fails, writing nothing, when
+the destination no longer holds what the node expects. It reads unknown when the host cannot say
+what the apply came to. A node that succeeds starts the workflows that trigger on `diff.applied`.
+On Windows the kind is refused by name, as the command kinds are.
+
+`request_review` and `attention_notice` are refused by name when a node of that kind
 is dispatched. A refusal is not an uncertain outcome: nothing was dispatched and nothing was made on
 the way to refusing it. Since no work is done, the node is failed, and any node depending on it will
 see a failure rather than a result nobody produced. On a platform without a POSIX shell, a

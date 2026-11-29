@@ -467,6 +467,7 @@ impl ChangeSetModule {
                             claim: Some(&deferred),
                             admitted: &admitted,
                             caller,
+                            run: None,
                         },
                     )?),
                     _ => Err(ProtocolError::new(
@@ -940,17 +941,22 @@ fn answer_from_retained(
 }
 
 /// What an apply runs under besides its parameters.
-struct ApplyBy<'a> {
+///
+/// Built where the apply is ordered, field by field: a field left out of an order is a bound left
+/// off it, so there is no constructor with defaults.
+pub(crate) struct ApplyBy<'a> {
     /// What takes the durable claim, after the preflight and before anything is written.
-    claim: Option<&'a dyn kr_changeset::apply::ActionClaim>,
+    pub(crate) claim: Option<&'a dyn kr_changeset::apply::ActionClaim>,
     /// The authority the apply arrived under.
-    admitted: &'a dyn kr_changeset::store::StillAdmitted,
+    pub(crate) admitted: &'a dyn kr_changeset::store::StillAdmitted,
     /// Who the apply is performed for.
-    caller: Caller,
+    pub(crate) caller: Caller,
+    /// The workflow run an apply belongs to, which the versions it records name.
+    pub(crate) run: Option<kr_protocol::ids::WorkflowRunId>,
 }
 
 /// Applies or reverts one version at one destination.
-fn run_apply(
+pub(crate) fn run_apply(
     service: &ChangeSetService,
     actor_id: &ActorId,
     action_id: ActionId,
@@ -976,7 +982,7 @@ fn run_apply(
             actor_id: actor_id.clone(),
             method: if revert { "diff.revert" } else { "diff.apply" }.to_owned(),
             session_id: Nullable(None),
-            workflow_run_id: Nullable(None),
+            workflow_run_id: Nullable(by.run),
             derived_from: Nullable(None),
             derivation: String::new(),
             note: String::new(),

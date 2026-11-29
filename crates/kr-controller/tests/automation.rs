@@ -3727,6 +3727,565 @@ async fn a_grant_withdrawn_while_the_change_set_write_waits_writes_nothing() {
     host.clients.abort();
 }
 
+/// What the workspace's file held when a workflow captured it.
+const TREE_AT_THE_CAPTURE: &[u8] = b"changed after the commit\n";
+
+/// What the same file holds after another writer has been at it.
+const TREE_AFTER_ANOTHER_WRITER: &[u8] = b"the agent has moved on\n";
+
+/// Captures the workspace once, through a workflow of its own, and returns the version it made.
+async fn a_captured_version(
+    control: &mut LocalClient,
+    host: &Host,
+    workspace: WorkspaceId,
+    number: u8,
+) -> kr_protocol::changeset::VersionRef {
+    host.issue(grant_id(number), &[ActionRight::ChangesetCreate]);
+    let document = definition(
+        workflow_id(number),
+        grant_id(number),
+        "captures a version to apply",
+        capture_node(workspace),
+    );
+    install(control, host, &document).await;
+    enable(control, host, &document).await;
+    let run: WorkflowRunResult = typed(
+        &start(control, host, &document, "evt-capture")
+            .await
+            .expect("the capture run succeeds"),
+    );
+    assert_eq!(run.status, WorkflowRunStatus::Completed, "{run:?}");
+    match run_receipts(control, &document, run.run_id)
+        .await
+        .node_receipts[0]
+        .output
+        .0
+        .as_ref()
+        .expect("the receipt carries the version")
+    {
+        kr_protocol::automation::NodeOutput::CaptureChangeset { version } => *version,
+        other => panic!("a capture produces a captured version, not {other:?}"),
+    }
+}
+
+/// The run and receipts `workflow.read` answers for one run of a revision.
+async fn run_receipts(
+    control: &mut LocalClient,
+    document: &WorkflowDefinition,
+    run_id: kr_protocol::ids::WorkflowRunId,
+) -> WorkflowReadResult {
+    typed(
+        &control
+            .request(
+                Method::WorkflowRead,
+                &WorkflowReadParams {
+                    workflow_id: Nullable::some(document.workflow_id),
+                    revision: Nullable::some(document.revision),
+                    run_id: Nullable::some(run_id),
+                    causal_root_id: Nullable::null(),
+                },
+            )
+            .await
+            .expect("the call reaches the daemon")
+            .expect("workflow.read succeeds"),
+    )
+}
+
+/// The parameters of an apply node as a stored node carries them: the version, to a proposal,
+/// expecting the working tree's file to hold `holds`.
+fn apply_params(
+    workspace_id: WorkspaceId,
+    version: kr_protocol::changeset::VersionRef,
+    holds: &[u8],
+) -> serde_json::Value {
+    serde_json::to_value(kr_protocol::changeset::DiffApplyParams {
+        change_set_id: version.change_set_id,
+        version: version.version,
+        destination: kr_protocol::changeset::DestinationClass::Proposal,
+        workspace_id: Nullable::some(workspace_id),
+        expected_reference: Nullable::null(),
+        affected: vec![kr_protocol::changeset::AffectedVersion {
+            path: "README.md".to_owned(),
+            expected_worktree_digest: Nullable::some(kr_changeset::objects::digest_of(holds)),
+            expected_index_object_id: Nullable::null(),
+            expected_index_mode: Nullable::null(),
+            check_index: false,
+        }],
+        paths: vec!["README.md".to_owned()],
+        preflight_only: false,
+        acknowledged_limitations: Vec::new(),
+    })
+    .expect("the node's typed parameters")
+}
+
+/// Installs and enables a one-node apply workflow under a grant of its own that holds only the
+/// right to apply a diff, scoped to `scope` when one is named.
+async fn an_apply_workflow(
+    control: &mut LocalClient,
+    host: &Host,
+    number: u8,
+    scope: Option<WorkspaceId>,
+    params: &serde_json::Value,
+) -> WorkflowDefinition {
+    host.issue(grant_id(number), &[ActionRight::FilesApplyDiff]);
+    let mut document = definition(
+        workflow_id(number),
+        grant_id(number),
+        "applies a version",
+        WorkflowNode {
+            node_id: "apply".to_owned(),
+            action_kind: WorkflowActionKind::ApplyDiff,
+            action_params: params.to_string(),
+            declared_environment: Nullable::null(),
+        },
+    );
+    if let Some(workspace_id) = scope {
+        document.resource_scope = WorkflowResourceScope {
+            workspace_id: Nullable::some(workspace_id),
+            ..WorkflowResourceScope::default()
+        };
+    }
+    install(control, host, &document).await;
+    enable(control, host, &document).await;
+    document
+}
+
+/// Why the journal says a run's node failed.
+fn why_the_node_failed(host: &Host, run_id: kr_protocol::ids::WorkflowRunId) -> String {
+    journal_reader(host)
+        .query_row(
+            "SELECT error_json FROM node_receipts WHERE run_id = ?1",
+            [run_id.to_string()],
+            |row| row.get(0),
+        )
+        .expect("the failed node's reason")
+}
+
+/// The proposal version a run's receipt names, read from the change-set store.
+async fn the_proposal_a_receipt_names(
+    control: &mut LocalClient,
+    receipt: &kr_protocol::automation::NodeReceiptSummary,
+) -> kr_protocol::changeset::ChangeSetVersionRecord {
+    let Some(kr_protocol::automation::NodeOutput::ApplyDiff {
+        proposal_version, ..
+    }) = receipt.output.0.as_ref()
+    else {
+        panic!("an applied node's receipt names what it applied: {receipt:?}");
+    };
+    let proposal = proposal_version.0.expect("a proposal names its version");
+    let read: ChangesetReadResult = typed(
+        &control
+            .request(
+                Method::ChangesetRead,
+                &ChangesetReadParams {
+                    change_set_id: proposal.change_set_id,
+                    version: Nullable::some(proposal.version),
+                },
+            )
+            .await
+            .expect("the call reaches the daemon")
+            .expect("changeset.read succeeds"),
+    );
+    read.version
+}
+
+/// KR-REQ-18.04: an `apply_diff` node applies the version it names to a proposal and records the
+/// run that asked for it. The proposal is a new version in the change-set store whose provenance
+/// names the run, and no working tree is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apply_diff_node_applies_a_version_as_a_proposal_and_records_the_run() {
+    let host = host().await;
+    let environment = host._temp.environment();
+    let mut control = client(&host).await;
+    let workspace = adopted_workspace(&mut control, host.environment_id, host.work()).await;
+    let version = a_captured_version(&mut control, &host, workspace, 50).await;
+    let captured = versions_in(&environment);
+
+    let document = an_apply_workflow(
+        &mut control,
+        &host,
+        51,
+        None,
+        &apply_params(workspace, version, TREE_AT_THE_CAPTURE),
+    )
+    .await;
+    let run: WorkflowRunResult = typed(
+        &start(&mut control, &host, &document, "evt-apply")
+            .await
+            .expect("the apply run is admitted"),
+    );
+    assert_eq!(run.status, WorkflowRunStatus::Completed, "{run:?}");
+
+    let read = run_receipts(&mut control, &document, run.run_id).await;
+    let receipt = &read.node_receipts[0];
+    assert_eq!(receipt.status, NodeStatus::Success, "{receipt:?}");
+    let Some(kr_protocol::automation::NodeOutput::ApplyDiff {
+        applied_version,
+        destination,
+        outcome,
+        proposal_version,
+    }) = receipt.output.0.as_ref()
+    else {
+        panic!("the receipt carries what the apply produced: {receipt:?}");
+    };
+    assert_eq!(*applied_version, version);
+    assert_eq!(
+        *destination,
+        kr_protocol::changeset::DestinationClass::Proposal
+    );
+    assert_eq!(
+        *outcome,
+        Nullable::some(kr_protocol::changeset::ApplyOutcomeClass::Applied)
+    );
+    assert!(proposal_version.0.is_some(), "a proposal names its version");
+
+    // The proposal exists and names the run that asked for it, whatever the document said.
+    let proposal = the_proposal_a_receipt_names(&mut control, receipt).await;
+    assert_eq!(
+        proposal.provenance.workflow_run_id.0,
+        Some(run.run_id),
+        "the proposal records the run that applied it"
+    );
+    assert_eq!(proposal.provenance.method, "diff.apply");
+    assert_eq!(
+        versions_in(&environment),
+        captured + 2,
+        "an apply to a proposal records the destination as it was and the proposal"
+    );
+    assert_eq!(
+        std::fs::read(host.work().join("source/README.md")).expect("the tree is there"),
+        TREE_AT_THE_CAPTURE,
+        "a proposal writes to no working tree"
+    );
+
+    host.clients.abort();
+}
+
+/// KR-REQ-18.04 and KR-REQ-19.04: a grant withdrawn after an apply has passed every check the node
+/// makes and before the change-set store's transaction stops the write. The grant is asked again
+/// inside the store's own transaction, under the daemon's hold, so the apply writes nothing once
+/// the grant is gone, and the node pauses on the refusal rather than failing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_withdrawn_while_an_apply_waits_writes_nothing() {
+    let host = host().await;
+    let environment = host._temp.environment();
+    let mut control = client(&host).await;
+    let workspace = adopted_workspace(&mut control, host.environment_id, host.work()).await;
+    let version = a_captured_version(&mut control, &host, workspace, 52).await;
+    let captured = versions_in(&environment);
+    let document = an_apply_workflow(
+        &mut control,
+        &host,
+        53,
+        None,
+        &apply_params(workspace, version, TREE_AT_THE_CAPTURE),
+    )
+    .await;
+
+    let (arrived, go) = host
+        .controller
+        .automation()
+        .pause_the_apply_after_its_admission();
+    let mut running = {
+        let host_environment = host.environment_id;
+        let endpoint = host.endpoint.clone();
+        let document = document.clone();
+        tokio::spawn(async move {
+            let mut control = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
+                .await
+                .expect("connects to the control endpoint");
+            control
+                .mutate(
+                    Method::WorkflowRun,
+                    ActionId::new(kr_ipc::new_uuid()),
+                    ActionTarget::environment(host_environment),
+                    &WorkflowRunParams {
+                        workflow_id: document.workflow_id,
+                        revision: document.revision,
+                        event_id: "evt-while-busy".to_owned(),
+                        event_type: "manual".to_owned(),
+                        event_payload: Nullable::null(),
+                    },
+                )
+                .await
+                .expect("the call reaches the daemon")
+        })
+    };
+    let stopped = tokio::task::spawn_blocking(move || arrived.recv_timeout(LIVENESS));
+    tokio::select! {
+        reached = stopped => {
+            reached
+                .expect("the wait for the apply ends")
+                .expect("the apply reached the place it is stopped at within the liveness bound");
+        }
+        answered = &mut running => {
+            panic!("the run was answered before its apply was stopped: {answered:?}");
+        }
+    }
+
+    host.controller
+        .sharing()
+        .grants()
+        .revoke(grant_id(53), kr_ipc::now_ms().get(), || Ok(()))
+        .expect("the grant is withdrawn");
+    go.send(()).expect("the apply goes on");
+
+    let refused = running
+        .await
+        .expect("the run answers")
+        .expect_err("the withdrawn grant stops the write");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(refused.message.contains("revoked"), "{refused:?}");
+    assert_eq!(
+        versions_in(&environment),
+        captured,
+        "nothing was recorded by the apply"
+    );
+    let read: WorkflowReadResult = typed(
+        &control
+            .request(
+                Method::WorkflowRead,
+                &WorkflowReadParams {
+                    workflow_id: Nullable::some(document.workflow_id),
+                    revision: Nullable::some(document.revision),
+                    run_id: Nullable::null(),
+                    causal_root_id: Nullable::null(),
+                },
+            )
+            .await
+            .expect("the call reaches the daemon")
+            .expect("workflow.read succeeds"),
+    );
+    assert_eq!(read.runs.len(), 1);
+    assert_eq!(read.runs[0].status, WorkflowRunStatus::Paused);
+
+    host.clients.abort();
+}
+
+/// The references a repository holds, as Git lists them.
+fn references_of(repository: &Path) -> Vec<u8> {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["for-each-ref", "--format=%(refname) %(objectname)"])
+        .output()
+        .expect("git lists the references")
+        .stdout
+}
+
+/// KR-REQ-18.04: an `apply_diff` node whose destination is not a plain proposal is refused, with
+/// the reason, before anything is read. Each row is a node a stored definition can hold; each
+/// fails the node and leaves the working tree, the repository's references and the change-set
+/// versions as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apply_diff_node_that_is_not_a_plain_proposal_is_refused_with_its_reason() {
+    use kr_protocol::changeset::DestinationClass;
+
+    let host = host().await;
+    let environment = host._temp.environment();
+    let mut control = client(&host).await;
+    let workspace = adopted_workspace(&mut control, host.environment_id, host.work()).await;
+    let version = a_captured_version(&mut control, &host, workspace, 54).await;
+    // The tree moves on after the capture, so applying the version in place would change its bytes.
+    let tree = host.work().join("source");
+    std::fs::write(tree.join("README.md"), TREE_AFTER_ANOTHER_WRITER).expect("the tree changes");
+    let captured = versions_in(&environment);
+    let references = references_of(&tree);
+
+    let mut shared = apply_params(workspace, version, TREE_AFTER_ANOTHER_WRITER);
+    shared["destination"] = serde_json::json!("shared_existing");
+    shared["acknowledged_limitations"] = serde_json::to_value(kr_changeset::apply::limitations(
+        DestinationClass::SharedExisting,
+    ))
+    .expect("the limitations");
+    let mut shared_preflight = shared.clone();
+    shared_preflight["preflight_only"] = serde_json::json!(true);
+    let mut reference = apply_params(workspace, version, TREE_AFTER_ANOTHER_WRITER);
+    reference["destination"] = serde_json::json!("versioned_reference");
+    reference["expected_reference"] =
+        serde_json::json!({ "name": "refs/heads/main", "expected_old_value": null });
+    let mut reference_preflight = reference.clone();
+    reference_preflight["preflight_only"] = serde_json::json!(true);
+    let missing = kr_protocol::changeset::VersionRef {
+        change_set_id: kr_protocol::ids::ChangeSetId::new(Uuid::from_bytes([0x5e; 16])),
+        version: kr_protocol::ids::ChangeSetVersion::new(1),
+    };
+    let mut shared_of_nothing = apply_params(workspace, missing, TREE_AFTER_ANOTHER_WRITER);
+    shared_of_nothing["destination"] = shared["destination"].clone();
+    shared_of_nothing["acknowledged_limitations"] = shared["acknowledged_limitations"].clone();
+    let mut reference_of_nothing = reference.clone();
+    reference_of_nothing["change_set_id"] = serde_json::json!(missing.change_set_id);
+    let mut proposal_naming_a_reference =
+        apply_params(workspace, version, TREE_AFTER_ANOTHER_WRITER);
+    proposal_naming_a_reference["expected_reference"] = reference["expected_reference"].clone();
+    let mut proposal_preflight = apply_params(workspace, version, TREE_AFTER_ANOTHER_WRITER);
+    proposal_preflight["preflight_only"] = serde_json::json!(true);
+
+    // Each row: the node, and the words the failure must hold.
+    let rows: [(&str, &serde_json::Value, &[&str]); 8] = [
+        (
+            "a: a direct apply to the shared tree",
+            &shared,
+            &["shared_existing", "proposal"],
+        ),
+        (
+            "b: a versioned reference",
+            &reference,
+            &["versioned_reference", "proposal"],
+        ),
+        (
+            "c: a versioned reference, preflight only",
+            &reference_preflight,
+            &["versioned_reference", "proposal"],
+        ),
+        (
+            "d: a direct apply of a version that does not exist",
+            &shared_of_nothing,
+            &["shared_existing", "proposal"],
+        ),
+        (
+            "d: a versioned reference of a version that does not exist",
+            &reference_of_nothing,
+            &["versioned_reference", "proposal"],
+        ),
+        (
+            "e: a proposal that names a reference",
+            &proposal_naming_a_reference,
+            &["reference", "proposal"],
+        ),
+        (
+            "f: a proposal, preflight only",
+            &proposal_preflight,
+            &["preflight", "proposal"],
+        ),
+        (
+            "g: a direct apply, preflight only",
+            &shared_preflight,
+            &["shared_existing", "proposal"],
+        ),
+    ];
+    for (position, (row, params, words)) in rows.iter().enumerate() {
+        let number = 55 + u8::try_from(position).expect("a few rows");
+        let document = an_apply_workflow(&mut control, &host, number, None, params).await;
+        let run: WorkflowRunResult = typed(
+            &start(&mut control, &host, &document, "evt-refused")
+                .await
+                .unwrap_or_else(|refusal| panic!("row {row}: the run is admitted: {refusal:?}")),
+        );
+        assert_eq!(run.status, WorkflowRunStatus::Failed, "row {row}: {run:?}");
+        let read = run_receipts(&mut control, &document, run.run_id).await;
+        assert_eq!(
+            read.node_receipts[0].status,
+            NodeStatus::Failed,
+            "row {row}: {read:?}"
+        );
+        let why = why_the_node_failed(&host, run.run_id);
+        for word in *words {
+            assert!(why.contains(word), "row {row} names {word}: {why}");
+        }
+        assert_eq!(
+            std::fs::read(tree.join("README.md")).expect("the tree is there"),
+            TREE_AFTER_ANOTHER_WRITER,
+            "row {row}: the working tree is as it was"
+        );
+        assert_eq!(
+            references_of(&tree),
+            references,
+            "row {row}: the references"
+        );
+        assert_eq!(
+            versions_in(&environment),
+            captured,
+            "row {row}: the versions"
+        );
+    }
+
+    host.clients.abort();
+}
+
+/// KR-REQ-18.04 and KR-REQ-19.04: an apply of a version captured from another workspace than the
+/// workflow's scope names is refused, and nothing is recorded: a version identifier is not a way
+/// to read another workspace's work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apply_of_a_version_from_another_workspace_is_refused() {
+    let host = host().await;
+    let environment = host._temp.environment();
+    let mut control = client(&host).await;
+    let workspace = adopted_workspace(&mut control, host.environment_id, host.work()).await;
+    let version = a_captured_version(&mut control, &host, workspace, 63).await;
+    let captured = versions_in(&environment);
+    let elsewhere_directory = tempfile::tempdir().expect("a directory for the other workspace");
+    let elsewhere = adopted_workspace(
+        &mut control,
+        host.environment_id,
+        elsewhere_directory.path(),
+    )
+    .await;
+
+    let document = an_apply_workflow(
+        &mut control,
+        &host,
+        64,
+        Some(elsewhere),
+        &apply_params(elsewhere, version, TREE_AT_THE_CAPTURE),
+    )
+    .await;
+    let refused = failure(start(&mut control, &host, &document, "evt-elsewhere").await);
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(
+        refused.message.contains(&workspace.to_string())
+            && refused.message.contains(&elsewhere.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(
+        versions_in(&environment),
+        captured,
+        "nothing was recorded for another workspace's version"
+    );
+
+    host.clients.abort();
+}
+
+/// KR-REQ-18.04: an apply whose expectation of the destination no longer holds fails the node with
+/// the change-set service's words, and writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_expectation_fails_the_node_and_writes_nothing() {
+    let host = host().await;
+    let environment = host._temp.environment();
+    let mut control = client(&host).await;
+    let workspace = adopted_workspace(&mut control, host.environment_id, host.work()).await;
+    let version = a_captured_version(&mut control, &host, workspace, 65).await;
+    let captured = versions_in(&environment);
+
+    // The node expects what the tree held at the capture, and another writer has changed it since.
+    std::fs::write(
+        host.work().join("source/README.md"),
+        TREE_AFTER_ANOTHER_WRITER,
+    )
+    .expect("the tree changes");
+    let document = an_apply_workflow(
+        &mut control,
+        &host,
+        66,
+        None,
+        &apply_params(workspace, version, TREE_AT_THE_CAPTURE),
+    )
+    .await;
+    let run: WorkflowRunResult = typed(
+        &start(&mut control, &host, &document, "evt-stale")
+            .await
+            .expect("the apply run is admitted"),
+    );
+    assert_eq!(run.status, WorkflowRunStatus::Failed, "{run:?}");
+    let read = run_receipts(&mut control, &document, run.run_id).await;
+    assert_eq!(read.node_receipts[0].status, NodeStatus::Failed);
+    let why = why_the_node_failed(&host, run.run_id);
+    assert!(why.contains("README.md"), "the words name the path: {why}");
+    assert_eq!(versions_in(&environment), captured, "nothing was recorded");
+
+    host.clients.abort();
+}
+
 /// A device other than this host, which a grant issued to it reaches the host over the network.
 fn another_device() -> kr_protocol::ids::DeviceId {
     kr_protocol::ids::DeviceId::new(Uuid::from_bytes([0x7d; 16]))

@@ -342,7 +342,7 @@ impl AuthoritySource for HostGrants {
 
 /// The actions this host carries out for a workflow node.
 ///
-/// The two change-set kinds reach the environment's change-set service, and the version each one
+/// The change-set kinds reach the environment's change-set service, and the version each one
 /// produces records the run that asked for it, so the evidence a later node reads is bound to the
 /// execution that made it rather than to a claim about it. The node's grant is held in force
 /// around every transaction that commits the effect (`HeldGrant`), the way a caller's admission is
@@ -380,6 +380,10 @@ pub struct HostActions {
     /// transaction asks again. Compiled away in every shipped build.
     #[cfg(any(test, feature = "testing"))]
     after_the_capture_is_admitted: Arc<crate::attention::Pause>,
+    /// The same stop for a diff apply, once it has passed every check the node makes and before it
+    /// asks the change-set service for anything.
+    #[cfg(any(test, feature = "testing"))]
+    after_the_apply_is_admitted: Arc<crate::attention::Pause>,
 }
 
 /// The node dispatches this daemon is running, each with the state its cancellation sets.
@@ -544,8 +548,8 @@ impl ActionRunner for HostActions {
     /// the request, so no program starts, and a session whose claim came before it stays. Nothing
     /// is claimed about what a command did before it stopped.
     ///
-    /// Neither change-set kind can be stopped once it has begun: the change-set service offers no
-    /// point inside a capture or a materialisation to stop at. A dispatch that has ended is no
+    /// No change-set kind can be stopped once it has begun: the change-set service offers no
+    /// point inside a capture, a materialisation or an apply to stop at. A dispatch that has ended is no
     /// longer among the running ones and cannot be stopped either. An action that outlives its
     /// wait and cannot be stopped is left unknown, and its dependants pause for review.
     fn cancel(&self, dispatch: &Dispatch<'_>) -> kr_automation::Cancellation {
@@ -581,6 +585,9 @@ impl ActionRunner for HostActions {
         let run_id = dispatch.run_id;
         #[cfg(any(test, feature = "testing"))]
         let after_the_capture_is_admitted = Arc::clone(&self.after_the_capture_is_admitted);
+        #[cfg(any(test, feature = "testing"))]
+        let after_the_apply_is_admitted = Arc::clone(&self.after_the_apply_is_admitted);
+        let action_id = dispatch.action_id;
         // A node that makes a session takes its place among the running ones now, before the
         // engine has polled it, so a cancellation that arrives first still finds it. The place is
         // given up when the node's task ends, or here if nothing ever polls the future.
@@ -625,7 +632,10 @@ impl ActionRunner for HostActions {
                         version_in_scope(
                             &changesets,
                             &held.definition,
-                            &asked,
+                            kr_protocol::changeset::VersionRef {
+                                change_set_id: asked.change_set_id,
+                                version: asked.version,
+                            },
                             held.environment_id,
                         )?;
                         materialise_version(&changesets, &asked, &held)
@@ -634,6 +644,38 @@ impl ActionRunner for HostActions {
                 }
                 (WorkflowActionKind::CreateSession, Some(entry)) => {
                     create_session_node(node_context, Arc::new(held), entry).await
+                }
+                // A diff apply to a proposal reads the destination and records versions, and has no
+                // case on Windows yet, so there the kind falls through to the refusal below, as
+                // the command kinds do. An apply node installs on every platform, and the hold on
+                // stored apply nodes is taken on every platform: whoever lifts this guard must
+                // raise the workflows store again in the same change and hold the apply nodes
+                // enabled on Windows by then, or a node enabled there now would apply with no hold.
+                (WorkflowActionKind::ApplyDiff, _) if !cfg!(windows) => {
+                    let asked: kr_automation::definition::StoredApplyParams =
+                        serde_json::from_str(&held.node.action_params)?;
+                    blocking(move || {
+                        held.still_authorised()?;
+                        // Every refusal that needs no read comes first, so a node refused for its
+                        // destination, its preflight or its reference touches nothing.
+                        if let Some(error) = apply_refusal(&held.node.node_id, &asked) {
+                            return Ok(ActionOutcome::Failed { error });
+                        }
+                        let version = kr_protocol::changeset::VersionRef {
+                            change_set_id: asked.change_set_id,
+                            version: asked.version,
+                        };
+                        version_in_scope(
+                            &changesets,
+                            &held.definition,
+                            version,
+                            held.environment_id,
+                        )?;
+                        #[cfg(any(test, feature = "testing"))]
+                        after_the_apply_is_admitted.wait();
+                        apply_version(&changesets, &asked, run_id, action_id, &held)
+                    })
+                    .await
                 }
                 // A command runs through a POSIX shell as the root of a session, which this
                 // platform has not.
@@ -1666,17 +1708,7 @@ async fn run_tests(
         let checked = blocking(
             move || -> kr_automation::Result<std::result::Result<Outputs, String>> {
                 held.still_authorised()?;
-                version_in_scope(
-                    &changesets,
-                    &held.definition,
-                    &ChangesetMaterializeParams {
-                        change_set_id: version.change_set_id,
-                        version: version.version,
-                        purpose: kr_protocol::changeset::MaterialisationPurpose::Test,
-                        label: String::new(),
-                    },
-                    held.environment_id,
-                )?;
+                version_in_scope(&changesets, &held.definition, version, held.environment_id)?;
                 let manifest = changesets
                     .manifest(version.change_set_id, version.version)
                     .map_err(|error| {
@@ -2445,15 +2477,15 @@ impl HostActions {
     }
 }
 
-/// Refuses a materialisation of a version the workflow's scope does not reach.
+/// Refuses a materialisation or an apply of a version the workflow's scope does not reach.
 ///
-/// A materialisation names a version, and the version names the environment and the workspace it
+/// A materialisation or an apply names a version, and the version names the environment and the workspace it
 /// was captured from. A definition scoped to one workspace may not read another's work through a
 /// version identifier, and a version from another environment is not this host's to write out.
 fn version_in_scope(
     changesets: &ChangeSetService,
     definition: &WorkflowDefinition,
-    asked: &ChangesetMaterializeParams,
+    asked: kr_protocol::changeset::VersionRef,
     environment_id: EnvironmentId,
 ) -> kr_automation::Result<()> {
     // A version that cannot be read cannot be checked, and a version that does not exist yet can
@@ -2501,6 +2533,159 @@ fn version_in_scope(
             asked.change_set_id, asked.version, definition.workflow_id
         )),
     })
+}
+
+/// The reason an `apply_diff` node is refused before anything is read, in words, or nothing.
+///
+/// A node applies a version to a proposal and to nothing else. The other destinations write a
+/// person's working tree or move a reference, and a proposal is the one class that cannot lose
+/// anybody's work. The checks run in this order and each names what it found: the destination
+/// first, since no other word of the node matters for a destination that is refused; then a
+/// preflight alone, which finishes without applying anything and would read as an applied node;
+/// then a reference, which a stored node names without the object it would move to.
+fn apply_refusal(
+    node_id: &str,
+    asked: &kr_automation::definition::StoredApplyParams,
+) -> Option<String> {
+    use kr_protocol::changeset::DestinationClass;
+
+    if asked.destination != DestinationClass::Proposal {
+        return Some(format!(
+            "apply_diff node {node_id} names the destination {}, and this host applies a node of \
+             that kind to a proposal only: the other destinations write a working tree or move a \
+             reference and can lose work. Nothing was read or written",
+            asked.destination.as_str()
+        ));
+    }
+    if asked.preflight_only {
+        return Some(format!(
+            "apply_diff node {node_id} asks for a preflight only, and this host does not carry \
+             that out: a node applies a proposal or does not run, and a preflight that applied \
+             nothing would read as an applied node. Nothing was read or written"
+        ));
+    }
+    if asked.expected_reference.0.is_some() {
+        return Some(format!(
+            "apply_diff node {node_id} names a reference it expects, and a node that applies to a \
+             proposal names none: the reference would move to an object this node does not \
+             carry. Nothing was read or written"
+        ));
+    }
+    None
+}
+
+/// Applies the version an `apply_diff` node names as a proposal, recorded as this run's work.
+fn apply_version(
+    changesets: &ChangeSetService,
+    asked: &kr_automation::definition::StoredApplyParams,
+    run_id: kr_protocol::ids::WorkflowRunId,
+    action_id: kr_protocol::ids::ActionId,
+    held: &HeldGrant,
+) -> kr_automation::Result<ActionOutcome> {
+    // The node's own parameters, with the reference left out: a node that names one is refused
+    // before it gets here, so nothing is dropped.
+    let params = kr_protocol::changeset::DiffApplyParams {
+        change_set_id: asked.change_set_id,
+        version: asked.version,
+        destination: asked.destination,
+        workspace_id: asked.workspace_id,
+        expected_reference: Nullable::null(),
+        affected: asked.affected.clone(),
+        paths: asked.paths.clone(),
+        preflight_only: asked.preflight_only,
+        acknowledged_limitations: asked.acknowledged_limitations.clone(),
+    };
+    let actor = ActorId::new("automation")
+        .unwrap_or_else(|_| ActorId::new("kr").expect("a static actor identifier"));
+    let result = crate::changeset::run_apply(
+        changesets,
+        &actor,
+        action_id,
+        &params,
+        false,
+        crate::changeset::ApplyBy {
+            // The engine's own claim on the node's dispatch is the one arbiter of whether it runs.
+            claim: None,
+            admitted: held,
+            // The change-set service bounds a caller twice, and a workflow passes neither bound:
+            // a write to a shared working tree is refused to a bounded caller, and every read of
+            // the destination is limited to the location the owner authorised the device for.
+            // Both are skipped here, as they are for a capture node, and the node is held to the
+            // workflow's own scope and grant instead. The first is safe only because a node
+            // applies to a proposal alone, which writes no working tree. The second means a
+            // workflow acting under a device's grant reads the destination with the owner's reach,
+            // ignored files included. A later destination class, or a caller bound that matters
+            // to a proposal, has to look at both again.
+            caller: None,
+            run: Some(run_id),
+        },
+    );
+    apply_outcome(held, result)
+}
+
+/// What an apply came to, as the engine's outcome of the node.
+///
+/// Every class is named and none is left to a wildcard, so a destination class that is admitted
+/// later has to decide each one. A proposal reaches `Applied`, a conflict the preflight found
+/// (which is an error and not a class) and the refusals of the change-set service. The other arms
+/// are not reachable for a proposal: an unresolved operation arises only in a revert, which this
+/// node is never; an interrupted or half-written apply needs a working tree written to; and an
+/// absent class needs a preflight, which is refused before this point. They fail closed, and a
+/// class that writes has to read `ConflictAfterPartialWrites` as unknown, not failed: its paths
+/// were partly written.
+fn apply_outcome(
+    held: &HeldGrant,
+    result: kr_changeset::Result<kr_protocol::changeset::DiffApplyResult>,
+) -> kr_automation::Result<ActionOutcome> {
+    use kr_protocol::changeset::ApplyOutcomeClass;
+
+    match result {
+        Ok(applied) => {
+            let detail = |what: &str| {
+                let version = applied
+                    .proposal_version
+                    .0
+                    .map_or_else(String::new, |recorded| {
+                        format!(
+                            " The proposal it recorded is change set {} version {}.",
+                            recorded.change_set_id, recorded.version
+                        )
+                    });
+                kr_project::git::redact(&format!("{what}: {}.{version}", applied.detail))
+            };
+            let outcome = applied.outcome.0;
+            Ok(match outcome {
+                Some(ApplyOutcomeClass::Applied) => ActionOutcome::Success {
+                    output: NodeOutput::ApplyDiff {
+                        applied_version: applied.applied_version,
+                        destination: applied.destination,
+                        outcome: applied.outcome,
+                        proposal_version: applied.proposal_version,
+                    },
+                },
+                Some(
+                    ApplyOutcomeClass::PreflightConflict
+                    | ApplyOutcomeClass::ConflictAfterPartialWrites,
+                ) => ActionOutcome::Failed {
+                    error: detail("the apply found the destination changed"),
+                },
+                Some(ApplyOutcomeClass::InterruptedApply | ApplyOutcomeClass::UncertainOutcome) => {
+                    ActionOutcome::Unknown {
+                        detail: detail("this host cannot say what the apply came to"),
+                    }
+                }
+                None => ActionOutcome::Unknown {
+                    detail: detail("the apply reported no outcome"),
+                },
+            })
+        }
+        Err(kr_changeset::ChangeSetError::OutcomeUnknown { detail }) => {
+            Ok(ActionOutcome::Unknown {
+                detail: kr_project::git::redact(&detail.to_string()),
+            })
+        }
+        Err(error) => held.refusal_of(error),
+    }
 }
 
 /// Captures one version of a workspace, recorded as this run's work, under the node's held grant.
@@ -2887,6 +3072,8 @@ impl AutomationModule {
             sweeps: PassCount::default(),
             #[cfg(any(test, feature = "testing"))]
             after_the_capture_is_admitted: Arc::default(),
+            #[cfg(any(test, feature = "testing"))]
+            after_the_apply_is_admitted: Arc::default(),
         });
         let host = Host {
             environment_id,
@@ -3027,6 +3214,20 @@ impl AutomationModule {
         std::sync::mpsc::SyncSender<()>,
     ) {
         self.actions.after_the_capture_is_admitted.arm()
+    }
+
+    /// Arms the pause the next diff apply of a workflow stops at once it has passed every check
+    /// the node makes, and before it asks the change-set service for anything. Returns the end
+    /// that says the apply has arrived, and the end that lets it go. The pause fires once.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn pause_the_apply_after_its_admission(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
+        self.actions.after_the_apply_is_admitted.arm()
     }
 
     /// Returns the service itself.
