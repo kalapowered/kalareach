@@ -927,7 +927,7 @@ function IdentityStep({
               {identity.helper.note}
             </p>
           ) : null}
-          {identity.helper.status === 'named' ? (
+          {filed && identity.helper.status === 'named' ? (
             <p className="faint small" data-testid="setup-ceiling-helper">
               {identity.helper.unverified}
             </p>

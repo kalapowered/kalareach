@@ -199,6 +199,8 @@ describe('the host\'s worker beside the identity of the application', () => {
     const note = within(card).getByTestId('setup-helper-note')
     expect(note.textContent).toMatch(/no signing tool/)
     expect(note.textContent).not.toMatch(/own signature/)
+    // The explanation of a signature check is not shown beside a note that says none was made.
+    expect(within(card).queryByTestId('setup-ceiling-helper')).toBeNull()
   })
 
   it('reads no worker of a host paired from somewhere else, and says where it is', async () => {
