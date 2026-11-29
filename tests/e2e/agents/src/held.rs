@@ -3004,6 +3004,18 @@ impl Identities {
         u64::try_from(self.0.difference(&baseline.0).count()).unwrap_or(u64::MAX)
     }
 
+    /// The identities that are UUIDs and are not among those of `baseline`, in order: the turns of
+    /// a record that name themselves by a UUID and are new since the baseline. A turn named by
+    /// another form, or by no name, is left out.
+    #[must_use]
+    pub fn uuids_not_in(&self, baseline: &Self) -> Vec<String> {
+        self.0
+            .difference(&baseline.0)
+            .filter(|identity| is_uuid(identity))
+            .cloned()
+            .collect()
+    }
+
     /// How many identities there are.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -7969,6 +7981,30 @@ mod tests {
                  shared file, so the end read would read a guarded file"
                     .to_owned()
             )
+        );
+    }
+
+    /// The UUIDs of a record that are new since a baseline are the ones a case compares with the
+    /// turn the host started: a UUID the baseline held, a name that is not a UUID and a turn with
+    /// no name are left out, and Debug names none of them.
+    #[test]
+    fn the_uuids_new_since_a_baseline_are_the_named_ones_alone() {
+        const OLD: &str = "0b7e55aa-6c41-4f08-9e12-7d3a8c6f1b24";
+        const NEW: &str = "9c2d41b0-5f3e-4a6b-8d7c-1e0f2a3b4c5d";
+        let of = |names: &[&str]| Identities(names.iter().map(|name| (*name).to_owned()).collect());
+        let baseline = of(&[OLD]);
+        let found = of(&[
+            OLD,
+            NEW,
+            "sessions/a.jsonl\0turn-9",
+            "sessions/a.jsonl\0unnamed\0ab\x001",
+        ]);
+        assert_eq!(found.uuids_not_in(&baseline), [NEW]);
+        assert_eq!(found.not_in(&baseline), 3, "the count takes every new turn");
+        assert!(baseline.uuids_not_in(&found).is_empty());
+        assert!(
+            !format!("{found:?}").contains(NEW),
+            "Debug names no identity"
         );
     }
 }

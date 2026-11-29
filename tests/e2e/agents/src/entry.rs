@@ -162,12 +162,12 @@ pub const HARNESS_VALUES: [(&str, &str, &str, &str); 6] = [
 
 /// The fields each case reads, by the case's name: the parts of the qualification, and the cases of
 /// the gateway (`gateway-3` is the thread case, which only Codex's entry fills). `account.draft` is
-/// read by every case that starts the agent with the person's login: parts 1, 2a, 3, 4, 6b, 7 and
-/// 7f, and the gateway cases `gateway-1` to `gateway-5`. The probe-only run of 6b starts no agent
-/// and does not read it. `account.turn_line` is read by every real case with a login, whose turns
-/// are counted by it. A real case with no login, of an entry with no `turn_line`, counts the files
-/// of the agent's record folder instead (`held::audit_end`).
-const NEEDS: [(&str, &[&str]); 14] = [
+/// read by every case that starts the agent with the person's login: parts 1, 2a, 3, 4, 6b, 7, 7f
+/// and 14.35g, and the gateway cases `gateway-1` to `gateway-5`. The probe-only run of 6b starts no
+/// agent and does not read it. `account.turn_line` is read by every real case with a login, whose
+/// turns are counted by it. A real case with no login, of an entry with no `turn_line`, counts the
+/// files of the agent's record folder instead (`held::audit_end`).
+const NEEDS: [(&str, &[&str]); 15] = [
     ("1", &["account.image_line", "account.draft"]),
     ("2a", &["account.draft"]),
     ("3", &["account.draft"]),
@@ -193,6 +193,7 @@ const NEEDS: [(&str, &[&str]); 14] = [
     ("gateway-4", &["account.draft"]),
     ("gateway-5", &["account.draft"]),
     ("14.03a", &["composer"]),
+    ("14.35g", &["account.turn_line", "account.draft"]),
 ];
 
 /// The fields the probe-only run does not read: it produces `newer.isolated`, and it starts no
@@ -567,6 +568,7 @@ mod tests {
             ("gateway-3", "account", ProductGap),
             ("gateway-4", "account", ProductGap),
             ("gateway-5", "account", ProductGap),
+            ("14.35g", "account", ProductGap),
         ];
         let upgrade = [
             ("6a", "newer.isolated", EntryField),
@@ -583,7 +585,10 @@ mod tests {
         );
         assert_eq!(
             found("kalareach/claude-code"),
-            with_upgrade(&[("4", "account.turn_line", EntryField)])
+            with_upgrade(&[
+                ("4", "account.turn_line", EntryField),
+                ("14.35g", "account.turn_line", EntryField),
+            ])
         );
         assert_eq!(
             found("kalareach/gemini-cli"),
@@ -595,6 +600,7 @@ mod tests {
                 ("7f", "account.prompt_line", HarnessGap),
                 ("8a", "transcript", HarnessGap),
                 ("4", "account.turn_line", HarnessGap),
+                ("14.35g", "account.turn_line", HarnessGap),
                 ("7", "account.resume_refused", EntryField),
                 ("7f", "account.resume_refused", EntryField),
                 ("7f", "account.fork", EntryField),
@@ -622,6 +628,7 @@ mod tests {
                 ("gateway-3", "account.draft", EntryField),
                 ("gateway-4", "account.draft", EntryField),
                 ("gateway-5", "account.draft", EntryField),
+                ("14.35g", "account.draft", EntryField),
             ])
         );
         assert_eq!(
@@ -642,6 +649,7 @@ mod tests {
                 ("gateway-3", "account.draft", EntryField),
                 ("gateway-4", "account.draft", EntryField),
                 ("gateway-5", "account.draft", EntryField),
+                ("14.35g", "account.draft", EntryField),
             ])
         );
         let mut qoder = accountless.to_vec();

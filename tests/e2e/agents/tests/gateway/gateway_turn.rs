@@ -32,6 +32,7 @@ use kr_protocol::attention::{ReviewAcknowledgeParams, ReviewAcknowledgeResult, R
 
 use super::package::{installed_digest, installed_directory};
 use super::staged_b::HELD_TURN;
+use super::staged_c::{Turns, turns_as_planned};
 use super::turn_end::page_within;
 
 /// The route as the case's own record names it.
@@ -98,7 +99,84 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                     // The stand-in names its one turn itself.
                     ("thread-1".to_owned(), started, vec!["turn-1".to_owned()], 0)
                 }
-                Route::Real(_) => panic!("part 14.35g has no arm on a real route in this build"),
+                Route::Real(real) => {
+                    let idle = session.binding_until(
+                        instance,
+                        "the stream names a thread and no turn",
+                        |binding| {
+                            binding.thread_id.0.is_some()
+                                && binding.turn_id.0.is_none()
+                                && unsuspended(binding)
+                        },
+                    );
+                    let thread = thread_of(&idle).expect("the idle binding names a thread");
+                    // The agent's record before the charge: what it gains is the turn the device's
+                    // prompt starts.
+                    let record_now = || {
+                        turns_recorded(
+                            &real.account,
+                            ctx.run.root(),
+                            ctx.run.pin(),
+                            &real.record_location(&ctx.run),
+                        )
+                        .unwrap_or_else(|why| panic!("the agent's record is not whole: {why}"))
+                    };
+                    let baseline = record_now();
+                    let marked = mark();
+                    let root = ctx.run.root().display().to_string();
+                    let (question, sum) = session.person.asks(&[&marked, &root]);
+                    let mut turns = Turns::new(ctx, real, "14.35g");
+                    real.charge(&ctx.run, "14.35g", "a prompt from a device");
+                    turns.charged += 1;
+                    turns.submitted += 1;
+                    let before = session.person.window.screen();
+                    let answer = ctx
+                        .prompts(
+                            remote,
+                            session_id,
+                            instance,
+                            &idle,
+                            &format!("({marked}) {question}"),
+                        )
+                        .unwrap_or_else(|why| {
+                            panic!(
+                                "the device's prompt is carried: {why:?}\n{}",
+                                session.diagnosis()
+                            )
+                        });
+                    assert!(answer.turn_id.0.is_some(), "the host started a turn");
+                    let started = text_of(&answer.turn_id).expect("the host's answer names a turn");
+                    let _ = session.person.sees_the_sum(
+                        &sum,
+                        &before,
+                        "the terminal shows the turn the host started",
+                    );
+                    let _ = session.binding_settled_until(
+                        instance,
+                        "the host's turn ends on the thread it ran on",
+                        Some(&thread),
+                        |binding| binding.turn_id.0.is_none(),
+                    );
+                    turns_as_planned(turns.charged, turns.submitted, 1)
+                        .unwrap_or_else(|why| panic!("the part's turns: {why}"));
+                    // The record is written by the agent, which may be a moment behind the host.
+                    let waited = Instant::now();
+                    let (after, new) = loop {
+                        let after = record_now();
+                        let new = new_turns(&baseline, &after);
+                        if new >= 1 || waited.elapsed() >= LIVENESS {
+                            break (after, new);
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    };
+                    let record = after.identities.uuids_not_in(&baseline.identities);
+                    assert_eq!(
+                        new,
+                        u64::try_from(record.len()).unwrap_or(u64::MAX),
+                        "every turn the agent's record gained names itself by a UUID"
+                    );
+                    (thread, started, record, turns.charged)
+                }
             };
             // What the terminal does on a thread of its own for the conversation's title has ended
             // before the page is read, so that a review of its turn would be on the page.
@@ -161,6 +239,7 @@ fn gateway_a_turn_that_ends_in_the_bundled_codex_is_one_review_one_item_and_one_
                     "manifest_digest": bundle.manifest_digest(),
                     "same_bytes": same.is_ok(),
                 },
+                "record": { "new_turns": record.len() },
                 "started_is_the_record_turn": record == [started.clone()],
                 "started_is_the_review_turn": review_is_the_start,
                 "reviews": page.reviews.len(),
