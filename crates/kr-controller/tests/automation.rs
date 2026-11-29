@@ -10991,3 +10991,243 @@ async fn a_paired_device_cannot_resume_a_paused_apply_workflow_and_the_owner_can
         "the owner's enable resumed the revision"
     );
 }
+
+/// A daemon started again on the tree of `host`, once `between` has had the first daemon's
+/// journal to itself.
+///
+/// The first daemon's client service, the connections it was serving and its dispatcher are all
+/// gone before `between` runs, so nothing of it reads or writes the journal while a case rewrites
+/// it; the new daemon then opens the journal as `between` left it. The case closes its own
+/// connections to the first daemon before it calls this.
+async fn restarted_over_its_journal(
+    host: Host,
+    between: impl FnOnce(&kr_ipc::paths::EnvironmentPaths),
+) -> Host {
+    let Host {
+        controller,
+        clients,
+        work,
+        _temp,
+        environment_id,
+        ..
+    } = host;
+    let dispatcher = Arc::downgrade(controller.automation().service());
+    clients.abort();
+    let _ = clients.await;
+    drop(controller);
+    until(
+        "the first daemon's dispatcher to let go of the service",
+        || dispatcher.strong_count() == 0,
+    )
+    .await;
+    let environment = _temp.environment();
+    between(&environment);
+    let started = StartedEnvironment::within(_temp.root());
+    let controller = start_daemon(&environment, environment_id, Clocks::system(), &started)
+        .await
+        .unwrap_or_else(|error| panic!("the second daemon starts: {error}"));
+    let endpoint = environment.controller_endpoint().expect("an endpoint");
+    let listener = Listener::bind(&endpoint).expect("binds the endpoint");
+    let clients = tokio::spawn(Arc::clone(&controller).serve_clients(listener));
+    Host {
+        _temp,
+        controller,
+        environment_id,
+        endpoint,
+        clients,
+        _rendezvous: None,
+        work,
+    }
+}
+
+/// The status the journal holds for one run.
+fn run_status(host: &Host, run_id: kr_protocol::ids::WorkflowRunId) -> String {
+    journal_reader(host)
+        .query_row(
+            "SELECT status FROM workflow_runs WHERE run_id = ?1",
+            [run_id.to_string()],
+            |row| row.get(0),
+        )
+        .expect("the run is in the journal")
+}
+
+/// The status the journal holds for the one node of one run.
+fn run_node_status(host: &Host, run_id: kr_protocol::ids::WorkflowRunId) -> String {
+    journal_reader(host)
+        .query_row(
+            "SELECT status FROM node_receipts WHERE run_id = ?1",
+            [run_id.to_string()],
+            |row| row.get(0),
+        )
+        .expect("the run's node is in the journal")
+}
+
+/// The proposal versions the environment's change-set store holds: the versions an apply derived
+/// from the one it applied.
+fn proposals_in(environment: &kr_ipc::paths::EnvironmentPaths) -> i64 {
+    let store = rusqlite::Connection::open(
+        environment
+            .state_dir()
+            .join(kr_changeset::store::CHANGESETS_DIRECTORY)
+            .join(kr_changeset::store::STORE_FILE_NAME),
+    )
+    .expect("opens the change-set store");
+    store
+        .query_row(
+            "SELECT COUNT(*) FROM versions WHERE derived_from IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("counts the proposals")
+}
+
+/// KR-REQ-18.04: a workflow revision with an apply node that a daemon from before this host
+/// carried the kind out left enabled applies nothing until the owner enables it. The journal is at
+/// the version before the hold, with the revision enabled, a run waiting for a place and a run
+/// left running whose apply node was never dispatched. The new daemon pauses the revision when it
+/// opens the journal; the run it finds running ends paused with no proposal written, and the run
+/// waiting for a place keeps waiting. Once the owner enables the revision the waiting run starts
+/// and writes exactly one proposal, which names that run, and the run that ended paused stays
+/// paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_apply_node_applies_only_after_the_owner_enables_it() {
+    let host = host().await;
+    let mut control = client(&host).await;
+    let workspace = adopted_workspace(&mut control, host.environment_id, host.work()).await;
+    let version = a_captured_version(&mut control, &host, workspace, 90).await;
+    let document = an_apply_workflow(
+        &mut control,
+        &host,
+        91,
+        None,
+        &apply_params(workspace, version, TREE_AT_THE_CAPTURE),
+    )
+    .await;
+    drop(control);
+    let environment = host._temp.environment();
+    let versions = versions_in(&environment);
+    assert_eq!(
+        proposals_in(&environment),
+        0,
+        "nothing has been applied yet"
+    );
+    let left_running = kr_protocol::ids::WorkflowRunId::new(Uuid::from_bytes([0x92; 16]));
+    let waiting = kr_protocol::ids::WorkflowRunId::new(Uuid::from_bytes([0x93; 16]));
+
+    // The journal as the daemon before the hold left it: at the base version, the revision
+    // enabled, one run waiting for a place and one run running with its apply node still pending.
+    let host = restarted_over_its_journal(host, |environment| {
+        let journal =
+            kr_automation::WorkflowStore::open(environment.state_dir()).expect("the journal opens");
+        for (run_id, event_id) in [(left_running, "evt-left-running"), (waiting, "evt-waiting")] {
+            journal
+                .commit_trigger_and_run(
+                    run_id,
+                    &document,
+                    event_id,
+                    &kr_automation::CausalContext::new_root(),
+                    kr_ipc::now_ms().get(),
+                )
+                .expect("the run is recorded");
+        }
+        drop(journal);
+        let raw = rusqlite::Connection::open(
+            environment
+                .state_dir()
+                .join(kr_automation::store::WORKFLOW_DB_NAME),
+        )
+        .expect("opens the journal");
+        raw.execute(
+            "UPDATE workflow_runs SET status = ?1, deadline_ms = 0 WHERE run_id = ?2",
+            rusqlite::params![WorkflowRunStatus::Pending.as_str(), waiting.to_string()],
+        )
+        .expect("the run waits for a place");
+        raw.execute_batch(&format!(
+            "PRAGMA user_version = {};",
+            kr_automation::store::WORKFLOW_BASE_SCHEMA_VERSION
+        ))
+        .expect("the journal stands at the base version");
+    })
+    .await;
+    let mut control = client(&host).await;
+
+    // The daemon has recovered the run it found running and has made a pass over the runs waiting
+    // for a place.
+    until("the dispatcher's first pass", || {
+        host.controller.automation().dispatch_passes() >= 1
+    })
+    .await;
+    until("the run left running to be taken up", || {
+        run_status(&host, left_running) != WorkflowRunStatus::Running.as_str()
+    })
+    .await;
+    let listed: WorkflowReadResult = typed(
+        &control
+            .request(Method::WorkflowRead, &WorkflowReadParams::default())
+            .await
+            .expect("the call reaches the daemon")
+            .expect("workflow.read succeeds"),
+    );
+    let summary = listed
+        .definitions
+        .iter()
+        .find(|summary| summary.workflow_id == document.workflow_id)
+        .expect("the apply revision is listed");
+    assert!(
+        summary.enabled && summary.paused,
+        "the stored apply revision is paused at the first open: {summary:?}"
+    );
+    assert_eq!(
+        run_status(&host, left_running),
+        WorkflowRunStatus::Paused.as_str(),
+        "the run left running ends paused"
+    );
+    assert_eq!(
+        run_node_status(&host, left_running),
+        NodeStatus::Paused.as_str(),
+        "its apply node is not dispatched"
+    );
+    assert_eq!(
+        run_status(&host, waiting),
+        WorkflowRunStatus::Pending.as_str(),
+        "the run waiting for a place keeps waiting while the revision is paused"
+    );
+    assert_eq!(
+        proposals_in(&environment),
+        0,
+        "no proposal is written before the owner enables the revision"
+    );
+    assert_eq!(versions_in(&environment), versions, "no version is written");
+
+    // The owner enables the revision: the waiting run starts and applies once.
+    enable(&mut control, &host, &document).await;
+    until("the waiting run to start and settle", || {
+        run_status(&host, waiting) == WorkflowRunStatus::Completed.as_str()
+    })
+    .await;
+    assert_eq!(
+        proposals_in(&environment),
+        1,
+        "the waiting run wrote one proposal"
+    );
+    let read = run_receipts(&mut control, &document, waiting).await;
+    let receipt = &read.node_receipts[0];
+    assert_eq!(receipt.status, NodeStatus::Success, "{receipt:?}");
+    let proposal = the_proposal_a_receipt_names(&mut control, receipt).await;
+    assert_eq!(
+        proposal.provenance.workflow_run_id.0,
+        Some(waiting),
+        "the proposal names the run that was waiting"
+    );
+    assert_eq!(
+        run_status(&host, left_running),
+        WorkflowRunStatus::Paused.as_str(),
+        "the run that ended paused stays paused"
+    );
+    assert_eq!(
+        proposals_in(&environment),
+        1,
+        "enabling the revision does not apply the paused run's node"
+    );
+    host.clients.abort();
+}
