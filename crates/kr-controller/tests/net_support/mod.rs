@@ -1398,6 +1398,11 @@ impl Host {
         kr_transfer::StagingArea::store_path(&self.temp.environment())
     }
 
+    /// The daemon's state directory, for a suite that reads a store the daemon keeps there.
+    pub fn state_dir(&self) -> PathBuf {
+        self.temp.environment().state_dir().to_path_buf()
+    }
+
     /// The daemon's attention store, for a suite that puts a fault in it.
     pub fn attention_database(&self) -> PathBuf {
         self.temp
