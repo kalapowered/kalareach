@@ -1452,7 +1452,7 @@ methods! {
     selectors: [Environment, Session],
     history: GrantLowerBound, capability: NO_CAPABILITY, freshness: CurrentAuthority,
     confirmation: None, idempotency: READ,
-    doc: "List the images a session's prompts carried, newest first, one page at a time. An image is an attachment that a recorded prompt carried to the session, with its host-made thumbnail and the moment of the first such prompt. Each page is decided again for the named session under the acting grant, whose history bound withholds an image from before it; the originals are not served.";
+    doc: "List the images a session's prompts carried, newest first, one page at a time. An image is an attachment that a recorded prompt carried to the session, with its host-made thumbnail and the moment of the first prompt marker the host stored for it. Each page is decided again for the named session under the acting grant, whose history bound withholds an image from before it; the originals are not served.";
 
     // ----- Project repositories -------------------------------------------------------------
     ProjectList = "project.list", ProjectRepositories,

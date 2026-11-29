@@ -31549,8 +31549,8 @@ export interface SessionImagesParams {
  *
  * The list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position
  * after which the next page begins. A page holds as many images as the encoded result allows
- * within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and
- * carries no cursor when nothing follows it.
+ * within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success and
+ * carries no cursor.
  */
 export interface SessionImagesResult {
   /**

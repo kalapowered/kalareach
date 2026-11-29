@@ -24231,7 +24231,7 @@
         },
         {
           "const": "session.images",
-          "description": "List the images a session's prompts carried, newest first, one page at a time. An image is an attachment that a recorded prompt carried to the session, with its host-made thumbnail and the moment of the first such prompt. Each page is decided again for the named session under the acting grant, whose history bound withholds an image from before it; the originals are not served.",
+          "description": "List the images a session's prompts carried, newest first, one page at a time. An image is an attachment that a recorded prompt carried to the session, with its host-made thumbnail and the moment of the first prompt marker the host stored for it. Each page is decided again for the named session under the acting grant, whose history bound withholds an image from before it; the originals are not served.",
           "type": "string"
         },
         {
@@ -39088,7 +39088,7 @@
         },
         "sent_at_ms": {
           "$ref": "#/$defs/TimestampMs",
-          "description": "The moment of the first prompt this host recorded as carrying the file to the session."
+          "description": "The moment of the first prompt marker this host stored for the file in this session. A prompt\nthat left no marker, because it was recorded before this host kept markers or because its\nmarker could not be written, does not count, so a later prompt that carried the file can\ngive the moment."
         }
       },
       "required": [
@@ -39144,7 +39144,7 @@
       "type": "object"
     },
     "SessionImagesResult": {
-      "description": "The result of `session.images`: one page of the session's images, newest first.\n\nThe list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position\nafter which the next page begins. A page holds as many images as the encoded result allows\nwithin [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and\ncarries no cursor when nothing follows it.",
+      "description": "The result of `session.images`: one page of the session's images, newest first.\n\nThe list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position\nafter which the next page begins. A page holds as many images as the encoded result allows\nwithin [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success and\ncarries no cursor.",
       "properties": {
         "images": {
           "description": "The images of this page.",

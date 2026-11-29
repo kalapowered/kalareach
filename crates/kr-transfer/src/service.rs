@@ -2917,7 +2917,7 @@ impl TransferService {
 
     /// Lists one page of the images session `session_id` was sent, newest first: the files of
     /// `environment_id` that a recorded prompt carried to it, each with its thumbnail and the moment
-    /// of the first such prompt.
+    /// of the first prompt marker stored for it.
     ///
     /// `carried` is what the door decided the read is held to, `after` is the position the page
     /// before this one ended at, and the page is filled while its whole encoding stays within

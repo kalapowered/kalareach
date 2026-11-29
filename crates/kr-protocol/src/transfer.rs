@@ -1080,7 +1080,10 @@ pub struct SessionImagesCursor {
 pub struct SessionImage {
     /// The attachment, with the preview a client draws it from.
     pub handle: AttachmentHandle,
-    /// The moment of the first prompt this host recorded as carrying the file to the session.
+    /// The moment of the first prompt marker this host stored for the file in this session. A prompt
+    /// that left no marker, because it was recorded before this host kept markers or because its
+    /// marker could not be written, does not count, so a later prompt that carried the file can
+    /// give the moment.
     pub sent_at_ms: TimestampMs,
 }
 
@@ -1088,8 +1091,8 @@ pub struct SessionImage {
 ///
 /// The list is ordered by `(sent_at_ms, transfer_id)` descending, and a cursor names the position
 /// after which the next page begins. A page holds as many images as the encoded result allows
-/// within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success, and
-/// carries no cursor when nothing follows it.
+/// within [`MAX_TRANSFER_RESULT_BYTES`]; no count is promised. An empty page is a success and
+/// carries no cursor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(extend("x-kalareach-read-only-metadata" = true))]
 pub struct SessionImagesResult {
