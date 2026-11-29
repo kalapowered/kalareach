@@ -1,4 +1,5 @@
-//! Writing the record of what a session owns, off the session's lock.
+//! Writing the record of what a session owns, off the session's lock; the wait of the request that
+//! makes room for a program is the one exception.
 //!
 //! The record changes as the session runs, on the cadence [`crate::lifecycle`] describes, and the
 //! session is locked while it is observed. A write waits for the disk, and the lock is the one
@@ -14,7 +15,9 @@
 //!
 //! A record can be handed over with a request to be told whether it was written
 //! ([`OwnedWriter::submit_acknowledged`]): a caller that must not go on until the record is on
-//! disk waits for the answer outside the session's lock.
+//! disk waits for the answer, and a caller that starts a server does so outside the session's
+//! lock. The request that makes room for a program waits inside it, for a bound: the program is
+//! made under the same lock, so no closure comes between the write and the start.
 //!
 //! The thread ends when the writer is dropped.
 

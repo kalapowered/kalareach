@@ -1604,7 +1604,8 @@ impl Session {
     /// for, beside the session's summary, so a worker that dies a moment later leaves the root
     /// shell named. It holds only the root: the shell has already started, and what it starts is
     /// recorded by the observations that follow. Every later record goes through the thread, so
-    /// nothing waits for the disk while the session is locked.
+    /// nothing waits for the disk while the session is locked, except the request that makes room
+    /// for a program, which waits for its record for a bound ([`Self::begin_external`]).
     ///
     /// A first write that fails is reported like any other journal failure and does not stop the
     /// thread from being used: it sends the record again at every observation, so the record is
