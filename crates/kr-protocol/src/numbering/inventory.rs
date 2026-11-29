@@ -1854,6 +1854,19 @@ pub const TABLE: &[Group] = &[
         fields: &["VoiceCredentialForgetCallsResult.calls_forgotten"],
         types: &["integer"],
     },
+    Group {
+        class: Class::Kept {
+            reason: "the flags byte and the signature counter that a security key reports in its authenticator data: the key writes both and signs them with the transcript, and the device passes them on inside an owner confirmation proof or a presence signer's enrolment assertion, so the counter is the key's own signature count, no session date reaches it, and the flags are a bit set (bit 0 user presence, bit 2 user verification) that counts nothing; the host only checks them (the flags are held to presence alone or with verification, the counter is bound into the signed bytes and never ordered) and a refusal of either is answered without the number; every holder of the proof and the assertion in the schema is a request or a parameter type, so no answer carries them back",
+            readers: "the host, in the verification of a proof and of an enrolment, and the security key that wrote them",
+            unread_holders: &[],
+        },
+        owner: None,
+        fields: &[
+            "SecurityKeyAuthenticator.counter",
+            "SecurityKeyAuthenticator.flags",
+        ],
+        types: &["integer"],
+    },
 ];
 
 /// Returns the group that holds `field`, when one does.
