@@ -2,6 +2,7 @@
   "released": ["accounts", "cbor", "crypto", "metrics", "pairing", "protocol", "push", "relay", "service"],
   "not_released": {
     "bridges": "Hook, tool-server and extension files in the formats of Claude Code and Gemini CLI, which the product writes into the agent's configuration, and the launch flags that the product starts Qoder CLI with; the agent defines each format, not the protocol.",
+    "capability-record": "Goldens of the catalogue, broker, desktop and plugin SDK capability records, each as JSON and as canonical CBOR, and of what each producer writes: the broker's records for a gateway connection and a channel, the catalogue's and the plugin SDK's records, and the desktop reports with their export in the support bundle. The tests of the protocol, controller and worker crates compare the code's output with them and no test of this package reads them, so they pin this repository's writers and are not vectors for another implementation.",
     "configuration": "Cases for the configuration reader; a stored file's format, not a message between services.",
     "contact": "The digest of each file that the contact skill's installation writes, checked by the controller; a list of digests, not a message between services.",
     "faults": "Damaged journals, receipts and traces, and terminal restore corpora, that the fault tests replay; the formats belong to the fault harness, not the protocol.",
