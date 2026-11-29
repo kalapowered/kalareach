@@ -2737,3 +2737,96 @@ fn the_scans_own_cases_pass() {
         String::from_utf8_lossy(&done.stderr)
     );
 }
+
+// ---- The virtual device of the run that sends through a real provider ----------------------------
+
+const PUSH_AVD: &str = "KalaReach_API_36_Play_Push";
+
+/// What `function` of the AVD library answers for an emulator that lists `listed`, with
+/// `KR_ANDROID_AVD` as `named` says: its status, what it printed, and what the emulator was asked.
+fn avd_function(
+    function: &str,
+    listed: &[&str],
+    named: Option<&str>,
+) -> (Option<i32>, String, Vec<String>) {
+    let directory = TempDir::new().expect("a directory");
+    let record = directory.path().join("calls.log");
+    fs::write(&record, "").expect("a record");
+    let emulator = directory.path().join("emulator");
+    fs::write(
+        &emulator,
+        format!(
+            "#!/bin/sh\necho \"emulator $*\" >>\"{}\"\n[ \"$1\" = -list-avds ] && printf '%s\\n' {}\nexit 0\n",
+            record.display(),
+            listed.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(" ")
+        ),
+    )
+    .expect("an emulator");
+    fs::set_permissions(&emulator, fs::Permissions::from_mode(0o755)).expect("runs");
+    let mut command = Command::new("/bin/bash");
+    command
+        .args([
+            "-c",
+            &format!(". scripts/lib/android-avd.sh; {function} \"$1\""),
+            "avd",
+        ])
+        .arg(&emulator)
+        .current_dir(repository())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin");
+    if let Some(name) = named {
+        command.env("KR_ANDROID_AVD", name);
+    }
+    let done = command.output().expect("bash runs");
+    let mut text = String::from_utf8_lossy(&done.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&done.stderr));
+    let calls = fs::read_to_string(&record)
+        .expect("the record")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (done.status.code(), text, calls)
+}
+
+#[test]
+fn the_real_provider_run_takes_only_its_own_device_and_the_shared_one_stays_the_other_scripts() {
+    let listed = [OTHERS[0], KALAREACH, PUSH_AVD, OTHERS[1]];
+    let (status, text, _) = avd_function("kr_android_push_avd", &listed, None);
+    assert_eq!((status, text.trim()), (Some(0), PUSH_AVD));
+    let (status, text, _) = avd_function("kr_android_avd", &listed, None);
+    assert_eq!((status, text.trim()), (Some(0), KALAREACH));
+}
+
+#[test]
+fn the_real_provider_run_names_its_device_and_starts_nothing_when_it_is_not_listed() {
+    let (status, text, calls) = avd_function("kr_android_push_avd", &[KALAREACH, OTHERS[0]], None);
+    assert_eq!(status, Some(3), "{text}");
+    assert!(text.contains(PUSH_AVD), "it names its device: {text}");
+    assert!(
+        calls.iter().all(|call| call == "emulator -list-avds"),
+        "it only asked for the list: {calls:?}"
+    );
+}
+
+#[test]
+fn the_real_provider_run_refuses_the_shared_device_and_every_other_by_environment() {
+    for other in [KALAREACH, OTHERS[0]] {
+        let (status, text, calls) =
+            avd_function("kr_android_push_avd", &[KALAREACH, PUSH_AVD], Some(other));
+        assert_eq!(status, Some(3), "{other}: {text}");
+        assert!(text.contains(other), "it names {other}: {text}");
+        assert!(
+            calls.is_empty(),
+            "it asked nothing of the emulator: {calls:?}"
+        );
+    }
+    let (status, text, _) = avd_function(
+        "kr_android_push_avd",
+        &[KALAREACH, PUSH_AVD],
+        Some(PUSH_AVD),
+    );
+    assert_eq!((status, text.trim()), (Some(0), PUSH_AVD));
+    // The shared device's function still refuses the push device by environment.
+    let (status, _, _) = avd_function("kr_android_avd", &[KALAREACH, PUSH_AVD], Some(PUSH_AVD));
+    assert_eq!(status, Some(3));
+}

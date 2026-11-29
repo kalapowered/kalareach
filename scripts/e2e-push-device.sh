@@ -960,7 +960,9 @@ run_android() {
     local adb="${KR_ADB:-$sdk/platform-tools/adb}" serial_port=5596
     local serial="emulator-$serial_port"
     [ -x "$adb" ] || { say "no adb at $adb"; return 3; }
-    if ! avd="$(kr_android_avd "$sdk/emulator/emulator")"; then
+    local pick=kr_android_avd
+    [ "$mode" != real ] || pick=kr_android_push_avd
+    if ! avd="$("$pick" "$sdk/emulator/emulator")"; then
         say "$avd"
         return 3
     fi

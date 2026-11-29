@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Android virtual device that KalaReach's device scripts start.
 #
-# Source this file and call `kr_android_avd <the emulator program>`. The device is KalaReach's own,
+# Source this file and call `kr_android_avd <the emulator program>`. (The one run that sends through a
+# real provider calls `kr_android_push_avd` instead, for a device of its own: see below.) The device is KalaReach's own,
 # KalaReach_API_36_Play: API 36 with Google Play, 16 KB pages and a 16 GB data partition, and it is
 # the only one. KR_ANDROID_AVD may repeat its name; naming another is refused. Every other virtual
 # device on a machine belongs to other work, so no script takes the first one listed, a default that
@@ -18,8 +19,20 @@
 # one it started, before it installs into the device, changes a setting of it or stops it: a device
 # that took the serial between the script's check that it was free and the boot is someone else's.
 
+# Succeeds when the emulator lists the device `name`. The list is read whole and then searched: a pipe
+# into a search that stops at the first match would end the emulator's output early, which a script
+# that sets pipefail takes for a failure.
+kr_android_lists() { # <the emulator program> <name>
+    local listed line
+    listed="$("$1" -list-avds 2>/dev/null)" || true
+    while IFS= read -r line; do
+        [ "${line%$'\r'}" = "$2" ] && return 0
+    done <<<"$listed"
+    return 1
+}
+
 kr_android_avd() {
-    local emulator=$1 avd=KalaReach_API_36_Play listed line
+    local emulator=$1 avd=KalaReach_API_36_Play
     if [ -n "${KR_ANDROID_AVD:-}" ] && [ "$KR_ANDROID_AVD" != "$avd" ]; then
         printf 'KR_ANDROID_AVD names %s, which is not KalaReach'\''s virtual device: only %s is started, and no other virtual device is started, installed into or changed\n' "$KR_ANDROID_AVD" "$avd"
         return 3
@@ -28,16 +41,35 @@ kr_android_avd() {
         printf 'there is no Android emulator at %s\n' "$emulator"
         return 3
     fi
-    # Read whole and then searched: a pipe into a search that stops at the first match would end
-    # the emulator's output early, which a script that sets pipefail takes for a failure.
-    listed="$("$emulator" -list-avds 2>/dev/null)" || true
-    while IFS= read -r line; do
-        if [ "${line%$'\r'}" = "$avd" ]; then
-            printf '%s\n' "$avd"
-            return 0
-        fi
-    done <<<"$listed"
+    if kr_android_lists "$emulator" "$avd"; then
+        printf '%s\n' "$avd"
+        return 0
+    fi
     printf 'the Android virtual device %s is not available here (the emulator lists the ones under ANDROID_AVD_HOME): create it with avdmanager (API 36 with Google Play, 16 KB pages, a 16 GB data partition); no other virtual device is started\n' "$avd"
+    return 3
+}
+
+# The virtual device of the run that sends through a real provider, which only that run asks for: a
+# copy of the device above made for it alone, KalaReach_API_36_Play_Push, so that the run's
+# registrations and its account's data never touch the shared device and the run never wipes it. It is
+# made from the shared device's system image and deleted when the run ends. KR_ANDROID_AVD may repeat
+# its name; naming the shared device or any other is refused, and nothing here falls back to one. The
+# answers are those of `kr_android_avd`.
+kr_android_push_avd() {
+    local emulator=$1 avd=KalaReach_API_36_Play_Push
+    if [ -n "${KR_ANDROID_AVD:-}" ] && [ "$KR_ANDROID_AVD" != "$avd" ]; then
+        printf 'KR_ANDROID_AVD names %s, which is not the virtual device of the real-provider run: only %s is started there, and no other virtual device, the shared one included, is started, installed into or changed\n' "$KR_ANDROID_AVD" "$avd"
+        return 3
+    fi
+    if [ ! -x "$emulator" ]; then
+        printf 'there is no Android emulator at %s\n' "$emulator"
+        return 3
+    fi
+    if kr_android_lists "$emulator" "$avd"; then
+        printf '%s\n' "$avd"
+        return 0
+    fi
+    printf 'the Android virtual device %s is not available here: make it with avdmanager from the system image of the shared device, for this run alone; no other virtual device is started\n' "$avd"
     return 3
 }
 

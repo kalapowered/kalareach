@@ -587,7 +587,9 @@ Screenshots go to `/tmp`; everything else goes to
 the directory `KR_TEST_ARTIFACTS_DIR` names. `KR_IOS_DEVICE` chooses the simulator.
 
 Every script that starts an Android emulator takes the virtual device from `scripts/lib/android-avd.sh`:
-`KalaReach_API_36_Play` (API 36 with Google Play, 16 KB pages and a 16 GB data partition) and no other. A
+`KalaReach_API_36_Play` (API 36 with Google Play, 16 KB pages and a 16 GB data partition) and no other,
+except the one run that sends through a real provider, which takes a copy made for it alone,
+`KalaReach_API_36_Play_Push` (`kr_android_push_avd`), and never the shared one. A
 `KR_ANDROID_AVD` that names another device is refused, and a script does not fall back to another device.
 When the emulator does not list the device, the script says so by name, starts nothing and reports the
 platform as not available, and `scripts/e2e-mobile.sh` uses an emulator that is already running only when it
