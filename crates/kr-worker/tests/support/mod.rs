@@ -89,8 +89,26 @@ const PASSED: [&str; 17] = [
     "NUMBER_OF_PROCESSORS",
 ];
 
-/// How long a gate waits for the host's answer before the run goes on without it.
+/// How long a gate waits for the host's answer; a gate that is not answered in this time fails
+/// the case.
 const GATE_BOUND: Duration = Duration::from_secs(90);
+
+/// How often a gate looks for the host's answer.
+const GATE_POLL: Duration = Duration::from_millis(250);
+
+/// Waits up to `bound` for `path` to exist, looking every `poll`. Returns how long the wait took
+/// when the file is there, and the time spent when it is not.
+pub fn wait_for_file(path: &Path, bound: Duration, poll: Duration) -> Result<Duration, Duration> {
+    let started = Instant::now();
+    while !path.exists() && started.elapsed() < bound {
+        std::thread::sleep(poll);
+    }
+    if path.exists() {
+        Ok(started.elapsed())
+    } else {
+        Err(started.elapsed())
+    }
+}
 
 /// The lines a run keeps, each also printed as it is made.
 #[derive(Debug)]
@@ -863,7 +881,8 @@ impl Isolation {
     ///
     /// # Panics
     ///
-    /// Panics when the host's answer is there before the gate was reached.
+    /// Panics when the host's answer is there before the gate was reached, and when it is not
+    /// there within the bound: a run whose host lists were taken at an unknown time fails.
     pub fn gate(&self, name: &str) {
         let Some(folder) = std::env::var_os("KR_CODEX_GATES") else {
             self.evidence.note(format!("gate {name}: not requested"));
@@ -881,19 +900,19 @@ impl Isolation {
         ));
         self.evidence
             .note(format!("gate {name} waits for {}", go.display()));
-        let started = Instant::now();
-        while !go.exists() && started.elapsed() < GATE_BOUND {
-            std::thread::sleep(Duration::from_millis(250));
+        match wait_for_file(&go, GATE_BOUND, GATE_POLL) {
+            Ok(took) => self
+                .evidence
+                .note(format!("gate {name} answered after {took:?}")),
+            Err(took) => {
+                self.evidence
+                    .note(format!("gate {name} was not answered after {took:?}"));
+                panic!(
+                    "STOP: the host did not answer gate {name} within {GATE_BOUND:?}, so its list \
+                     of the run folder is not tied to this point of the run"
+                );
+            }
         }
-        self.evidence.note(format!(
-            "gate {name} {} after {:?}",
-            if go.exists() {
-                "answered"
-            } else {
-                "was not answered"
-            },
-            started.elapsed()
-        ));
     }
 
     /// Ends the run: the recorder is closed and what it saw is noted, the last gate is passed,

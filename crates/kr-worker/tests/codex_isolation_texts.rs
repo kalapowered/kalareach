@@ -331,3 +331,32 @@ fn the_gate_folder_is_protected_only_when_this_account_cannot_write_in_it() {
     }
     support::gates_protected(&folder.path().join("absent")).expect_err("no such folder");
 }
+
+#[test]
+fn a_gate_that_is_not_answered_within_its_bound_is_an_error() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let go = folder.path().join("gate-before-sandbox.go");
+    let spent = support::wait_for_file(&go, Duration::from_millis(300), Duration::from_millis(20))
+        .expect_err("no answer came, so the wait is an error and not a go-ahead");
+    assert!(spent >= Duration::from_millis(300), "{spent:?}");
+}
+
+#[test]
+fn a_gate_answered_in_time_reports_how_long_it_waited() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let go = folder.path().join("gate-before-removal.go");
+    let late = go.clone();
+    let answer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        std::fs::write(late, "answered").expect("the answer is written");
+    });
+    let took = support::wait_for_file(&go, Duration::from_secs(20), Duration::from_millis(20))
+        .expect("the answer came in time");
+    answer.join().expect("the writer ended");
+    assert!(
+        took >= Duration::from_millis(100) && took < Duration::from_secs(20),
+        "{took:?}"
+    );
+    support::wait_for_file(&go, Duration::from_millis(1), Duration::from_millis(1))
+        .expect("an answer that is already there is seen at once");
+}
