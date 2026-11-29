@@ -2940,6 +2940,30 @@ mod shutdown_tests {
         }
     }
 
+    /// An entry whose process was collected while the entry was read has ended, and the kernel says
+    /// so with `ESRCH`: the entry is passed over. The table here holds a link to the entry of a
+    /// child of the case's own, opened before the child was collected.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_entry_whose_process_was_collected_during_the_read_is_passed_over() {
+        use std::os::fd::AsRawFd as _;
+        let mut child = Command::new("/bin/true").spawn().expect("a child");
+        let entry = std::fs::File::open(format!("/proc/{}/stat", child.id())).expect("its entry");
+        child.wait().expect("the child is collected");
+        let table = tempfile::tempdir().expect("a table");
+        std::fs::create_dir(table.path().join("51")).expect("an entry");
+        std::os::unix::fs::symlink(
+            format!("/proc/self/fd/{}", entry.as_raw_fd()),
+            table.path().join("51").join("stat"),
+        )
+        .expect("a link to the entry that was opened");
+        assert_eq!(
+            members_of_group(table.path(), 700),
+            Ok(vec![]),
+            "an entry that ended during the read is passed over, not reported"
+        );
+    }
+
     /// A process standing for a worker, in a process group of its own: a shell whose command line
     /// is a worker's, waiting in its own `read` on a pipe the case holds open, so that no other
     /// process runs beneath it. When this is dropped the shell is ended by its identity, which the
