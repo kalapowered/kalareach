@@ -284,6 +284,22 @@ impl FeedUnread {
         }
     }
 
+    /// What a confirmation that these revocations leave refused waits for, in the words of the
+    /// refusal: no scan of this run reads a feed, so it waits for the start after the cause is put
+    /// right.
+    const fn what_a_confirmation_waits_for(&self) -> &'static str {
+        match self {
+            Self::ClosedRoute(_) => {
+                "this host has started again with its route open and a scan of that run has read \
+                 the feed"
+            }
+            Self::NotKnown => {
+                "this host has started again over a configuration document it can use and a scan \
+                 of that run has read the feed"
+            }
+        }
+    }
+
     /// Appends the clause of the check that says a confirmation is refused for it.
     fn the_check_says(
         &self,
@@ -475,9 +491,10 @@ fn the_refusal_while_the_wait_is_owed(
                     ));
                 } else {
                     said.push_str(&format!(
-                        "; {}, so a confirmation is still refused once these are revoked, until a \
-                         scan of this run has read the feed: {}",
+                        "; {}, so a confirmation is still refused once these are revoked, until \
+                         {}: {}",
                         cause.why_none_was_read(),
+                        cause.what_a_confirmation_waits_for(),
                         cause.the_way_out()
                     ));
                 }

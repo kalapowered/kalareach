@@ -1643,6 +1643,16 @@ async fn a_confirmation_is_refused_until_a_pass_of_this_run_has_read_the_feed() 
         "the device is named first and the feed clause after it: {refused:?}"
     );
     assert!(
+        refused.message.contains(
+            "until this host has started again with its route open and a scan of that run has \
+             read the feed"
+        ) && !refused
+            .message
+            .contains("until a scan of this run has read the feed"),
+        "the refusal says that no scan of this run reads the feed, and what the host waits for: \
+         {refused:?}"
+    );
+    assert!(
         matches!(rig.the_record(), Found::Record(_)),
         "the record stands"
     );
@@ -1664,6 +1674,32 @@ async fn a_confirmation_is_refused_until_a_pass_of_this_run_has_read_the_feed() 
         remedy.contains("Follow the remedy of the configuration-proxy check")
             && !remedy.contains("Then run `kr host policy --confirm` at this machine"),
         "the feed's remedy outranks the targets': {remedy}"
+    );
+
+    // KR-REQ-10.02: a start over a document the host cannot use reads no feed either, and the
+    // refusal says what it waits for in the document's terms, not the closed route's.
+    let rig = rig
+        .restarted(false, net_support::write_unusable_document)
+        .await;
+    assert!(
+        rig.host.controller().startup().unusable.is_some(),
+        "the document cannot be used"
+    );
+    let refused = rig
+        .the_owner_tries_to_confirm()
+        .await
+        .expect_err("an unusable document refuses the confirmation while the device is live");
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(
+        refused.message.contains(&owed)
+            && refused.message.contains(
+                "until this host has started again over a configuration document it can use and \
+                 a scan of that run has read the feed"
+            )
+            && !refused
+                .message
+                .contains("until a scan of this run has read the feed"),
+        "the refusal names the device and what the host waits for: {refused:?}"
     );
     let rig = rig
         .restarted(false, |tree| {
