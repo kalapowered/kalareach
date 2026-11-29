@@ -874,6 +874,54 @@ test.describe('keyboard focus below the sticky top bar', () => {
     )
   })
 
+  // The same pane with the text field across its lower edge: the edge cuts the field's lower padding
+  // and its ring but not its caret line, and WebKit, which brings a text field into view by its
+  // caret, leaves it cut. The pane lies clear of the foot, so the pane's edge alone is in question.
+  test('brings a text field that the conversation pane cuts at its lower edge whole into the pane when the keyboard reaches it, 480 wide', async ({
+    page,
+    browserName
+  }) => {
+    await openView(page, VIEWS[8], 480, WINDOW_HEIGHT, LARGEST)
+    await page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="conversation-scroll"]')
+      if (!pane) throw new Error('the page has no conversation pane')
+      const field = document.createElement('input')
+      field.type = 'text'
+      field.setAttribute('data-testid', 'pane-field')
+      field.setAttribute('aria-label', 'a field in the pane')
+      pane.prepend(field)
+      // The field's box ends 3 px below what the pane shows of itself, at the pane's start.
+      pane.scrollTop = 0
+      const shown = pane.getBoundingClientRect().top + pane.clientTop + pane.clientHeight
+      field.style.marginTop = `${String(shown + 3 - field.getBoundingClientRect().bottom)}px`
+      pane.scrollTop = 0
+    })
+    await placeBelowBar(page, '[data-testid="conversation-scroll"]', 40)
+    await focusBefore(page, '[data-testid="pane-field"]')
+    const cut = await page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="conversation-scroll"]')
+      const field = document.querySelector('[data-testid="pane-field"]')?.getBoundingClientRect()
+      if (!pane || !field) throw new Error('the page has no conversation pane or field')
+      const shown = pane.getBoundingClientRect().top + pane.clientTop + pane.clientHeight
+      return { below: field.bottom - shown, foot: window.innerHeight - shown, height: field.height }
+    })
+    expect(cut.below, "the pane's edge cuts the field's lower edge before the key").toBeGreaterThan(1)
+    expect(cut.below, "the pane's edge leaves the field's caret line before the key").toBeLessThan(cut.height / 3)
+    expect(cut.foot, 'the pane lies clear of the window foot before the key').toBeGreaterThan(40)
+    await page.keyboard.press(`${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Tab`)
+    await expect(page.getByTestId('pane-field')).toBeFocused()
+    await restingScroll(page)
+    const stop = await focusedStop(page)
+    if (stop === null) throw new Error('focus was lost from the page')
+    const sizes = `ring box ${stop.top.toFixed(1)} to ${stop.bottom.toFixed(1)}, the bar's lower edge ${stop.lineTop.toFixed(1)}, the pane shows ${stop.clipTop.toFixed(1)} to ${stop.clipBottom.toFixed(1)}`
+    expect(stop.top, `the field's ring starts below the top bar and inside the pane (${sizes})`).toBeGreaterThanOrEqual(
+      Math.max(stop.lineTop, stop.clipTop) - 0.5
+    )
+    expect(stop.bottom, `the field's ring ends above the window's foot and inside the pane (${sizes})`).toBeLessThanOrEqual(
+      Math.min(stop.innerHeight, stop.clipBottom) + 0.5
+    )
+  })
+
   // The margins apply in the wide form too, and so does WebKit's way of placing a text field by its
   // caret. The bar scrolls away with the page there and lies over nothing, so the foot is what is in
   // question: a field half past it, reached by the keyboard, is brought in whole with its ring.

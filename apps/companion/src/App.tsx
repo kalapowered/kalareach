@@ -127,13 +127,36 @@ function useRoomUnderTopBar(bar: RefObject<HTMLElement | null>, narrow: boolean)
 }
 
 /**
+ * Whether a text field lies where its scroll margins keep clear: inside the window with the room its
+ * margins hold above it (the bar's and the ring) and below it (the ring), and inside what each pane
+ * that scrolls inside the page and holds it shows of itself, with the room below it round it. A pane
+ * cuts what lies in it at its own edge whatever the window shows, and the room above a field in a pane
+ * is the page's, the bar's height among it, which a pane clear of the bar has no need of, so only the
+ * ring counts there.
+ */
+function liesInItsRoom(field: HTMLElement): boolean {
+  const style = getComputedStyle(field)
+  const box = field.getBoundingClientRect()
+  const ring = Number.parseFloat(style.scrollMarginBottom)
+  if (box.top < Number.parseFloat(style.scrollMarginTop) || box.bottom > window.innerHeight - ring) return false
+  for (let up = field.parentElement; up !== null && up !== document.body; up = up.parentElement) {
+    const overflow = getComputedStyle(up).overflowY
+    if (overflow !== 'auto' && overflow !== 'scroll') continue
+    const top = up.getBoundingClientRect().top + up.clientTop
+    if (box.top - ring < top || box.bottom + ring > top + up.clientHeight) return false
+  }
+  return true
+}
+
+/**
  * Brings a text field that the keyboard reached to where its scroll margins say, in the narrow form
  * and the wide one alike.
  *
  * WebKit brings a text field it focuses into view by the field's caret and not by its box, so it
- * knows nothing of the field's scroll margin and can leave the field under the bar or past the foot of
- * the window. A frame later a field that the keyboard reached is brought where its margin says, and
- * only if it lies outside what its margin keeps clear: one that is in view stays where it is. A field that
+ * knows nothing of the field's scroll margin and can leave the field under the bar, past the foot of
+ * the window or across the edge of a pane. A frame later a field that the keyboard reached is brought
+ * where its margins say, and only if it lies outside what they keep clear (`liesInItsRoom`): one
+ * clear of the window's and every pane's edges stays where it is, whatever pane holds it. A field that
  * a pointer pressed is where the person pressed it, which includes the terminal's own field, that a
  * click focuses with a request not to scroll; and the focus that comes back to a field with its window
  * was not asked for. Neither moves.
@@ -158,12 +181,7 @@ function useTextFieldInRoom(bar: RefObject<HTMLElement | null>): void {
       cancelAnimationFrame(waiting)
       waiting = requestAnimationFrame(() => {
         if (document.activeElement !== field) return
-        const style = getComputedStyle(field)
-        const box = field.getBoundingClientRect()
-        const clear =
-          box.top >= Number.parseFloat(style.scrollMarginTop) &&
-          box.bottom <= window.innerHeight - Number.parseFloat(style.scrollMarginBottom)
-        if (!clear) field.scrollIntoView({ block: 'nearest' })
+        if (!liesInItsRoom(field)) field.scrollIntoView({ block: 'nearest' })
       })
     }
     window.addEventListener('focus', windowRegained)
