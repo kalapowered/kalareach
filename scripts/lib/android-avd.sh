@@ -4,7 +4,8 @@
 # Source this file and call `kr_android_avd <the emulator program>`. (The one run that sends through a
 # real provider calls `kr_android_push_avd` instead, for a device of its own: see below.) The device is KalaReach's own,
 # KalaReach_API_36_Play: API 36 with Google Play, 16 KB pages and a 16 GB data partition, and it is
-# the only one. KR_ANDROID_AVD may repeat its name; naming another is refused. Every other virtual
+# the only one that these scripts start, the real-provider run apart. KR_ANDROID_AVD may repeat its
+# name; naming another is refused. Every other virtual
 # device on a machine belongs to other work, so no script takes the first one listed, a default that
 # is someone else's or a name from the environment, and none starts, installs into, wipes or changes
 # one.
@@ -52,7 +53,8 @@ kr_android_avd() {
 # The virtual device of the run that sends through a real provider, which only that run asks for: a
 # copy of the device above made for it alone, KalaReach_API_36_Play_Push, so that the run's
 # registrations and its account's data never touch the shared device and the run never wipes it. It is
-# made from the shared device's system image and deleted when the run ends. KR_ANDROID_AVD may repeat
+# made from the shared device's system image, and whoever runs the leg deletes it once the leg is
+# over: the script ends the emulator it starts and does not delete the device. KR_ANDROID_AVD may repeat
 # its name; naming the shared device or any other is refused, and nothing here falls back to one. The
 # answers are those of `kr_android_avd`.
 kr_android_push_avd() {
