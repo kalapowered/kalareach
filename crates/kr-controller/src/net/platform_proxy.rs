@@ -13,6 +13,13 @@ use std::fmt;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
+mod windows_settings;
+
+#[cfg(windows)]
+pub use windows::{Hive, Locations, Place, Registry};
+pub use windows_settings::{Setting, WindowsSettings};
 
 use kr_protocol::hostinfo::configuration::NetworkSelection;
 use kr_transport::config::{ProxyUrl, ProxyUrlError};
@@ -22,6 +29,10 @@ use kr_transport::config::{ProxyUrl, ProxyUrlError};
 pub enum Source {
     /// The network settings of a Mac.
     MacOs,
+    /// The Internet settings of the Windows user the daemon runs as.
+    WindowsUser,
+    /// The Internet settings of a Windows machine, where its policy makes them per machine.
+    WindowsMachine,
     /// A platform that has no reader here.
     Platform,
 }
@@ -32,7 +43,19 @@ impl Source {
     pub const fn label(self) -> &'static str {
         match self {
             Self::MacOs => "this Mac's network settings",
+            Self::WindowsUser => "this user's Windows proxy settings",
+            Self::WindowsMachine => "this machine's Windows proxy settings",
             Self::Platform => "this platform's proxy settings",
+        }
+    }
+
+    /// The same words, opening a sentence.
+    const fn opening(self) -> &'static str {
+        match self {
+            Self::MacOs => "This Mac's network settings",
+            Self::WindowsUser => "This user's Windows proxy settings",
+            Self::WindowsMachine => "This machine's Windows proxy settings",
+            Self::Platform => "This platform's proxy settings",
         }
     }
 }
@@ -49,6 +72,8 @@ pub enum Raw {
     Unreadable(Source),
     /// A Mac's proxy dictionary.
     MacOs(MacOsSettings),
+    /// A Windows user's Internet settings, or the machine's.
+    Windows(WindowsSettings),
 }
 
 /// The keys of a Mac's proxy dictionary that this host reads. Each is absent when the dictionary
@@ -169,7 +194,8 @@ fn platform_read_within(
 }
 
 /// The settings of the machine this daemon runs on, read from the platform's own store: a Mac's
-/// network settings. A platform with no reader here reads as [`Raw::NoReader`].
+/// network settings, or the Windows registry's Internet settings. A platform with no reader here
+/// reads as [`Raw::NoReader`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct System;
 
@@ -179,7 +205,11 @@ impl PlatformSettings for System {
         {
             Reading::Read(macos::read())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            Reading::Read(windows::read(&Locations::of_this_machine()))
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Reading::Read(Raw::NoReader)
         }
@@ -201,6 +231,9 @@ pub enum Reason {
     NoReader,
     /// The store could not be read.
     Unreadable,
+    /// The settings disagree with each other: a proxy server or a script is switched on in one
+    /// place and off in another, or its address differs between two places (Windows).
+    Conflict,
     /// The start did not read the platform although the key asks for it. It is met only while the
     /// doctor compares a document with the start's, where the key, the document's proxy or the
     /// document's usability already differs, and no sentence of its own carries it: it reads as a
@@ -250,6 +283,12 @@ impl Closed {
                 " carries a user name or a password in its address, which this host does not \
                  take from an address",
             ),
+            Reason::Conflict => (
+                "",
+                from,
+                " disagree: a proxy server or a script is set and switched on in one place and \
+                 off in another, or its address differs between two places",
+            ),
             Reason::NoReader => (
                 "this host reads no proxy setting on this platform, though \
                  network.platform_proxy is true",
@@ -274,6 +313,7 @@ impl Closed {
             Reason::Pac => "A proxy auto-configuration script is set in ",
             Reason::Socks => "Only a SOCKS proxy is set in ",
             Reason::Address | Reason::Credentials => "The proxy set in ",
+            Reason::Conflict => "",
             Reason::NoReader => {
                 "This host reads no proxy setting on this platform, though \
                  network.platform_proxy is true"
@@ -288,6 +328,12 @@ impl Closed {
     #[must_use]
     pub fn for_a_command(&self) -> kr_protocol::hostinfo::export::Sentence {
         let (_, from, after) = self.words();
+        // A reason that opens with the name of the source says it with a capital.
+        let from = if self.reason == Reason::Conflict {
+            self.from.opening()
+        } else {
+            from
+        };
         kr_protocol::hostinfo::export::Sentence::new()
             .stated(self.opening())
             .stated(from)
@@ -370,6 +416,10 @@ impl Closed {
             Reason::Pac | Reason::Socks | Reason::Address | Reason::NoReader | Reason::Unread => {
                 "Name the proxy in network.proxy_url or set network.platform_proxy to false, then \
                  run `kr host stop`; the daemon uses the new setting from its next start."
+            }
+            Reason::Conflict => {
+                "Set the proxy again in Windows Settings (Network and internet, Proxy), then run \
+                 `kr host stop`; the daemon uses the new setting from its next start."
             }
             Reason::Credentials => {
                 "Name the proxy without its login in network.proxy_url, store the login with `kr \
@@ -456,6 +506,7 @@ pub fn interpret(raw: &Raw) -> Followed {
             from: *from,
         }),
         Raw::MacOs(settings) => interpret_macos(settings),
+        Raw::Windows(settings) => windows_settings::interpret(settings),
     }
 }
 
