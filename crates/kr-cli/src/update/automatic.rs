@@ -279,3 +279,41 @@ fn append(store: &Store, line: &str) -> std::io::Result<()> {
     }
     file.write_all(line.as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// KR-REQ-26.09: a run that fails ends as it failed: its line says `failed`, and the command
+    /// ends with the error it met, whose exit and words are its own. A usage error exits 2, a host
+    /// that is unavailable exits 3, and so does a local failure of the IPC.
+    #[test]
+    fn a_run_that_fails_ends_with_the_exit_and_the_words_of_its_error() {
+        let current = ReleaseName::new("0.1.0+aaaaaaaaaaaa").expect("a release");
+        let failures = [
+            (
+                CliError::Usage(Shown::said("this host has no update channel")),
+                2,
+            ),
+            (
+                CliError::HostUnavailable(Shown::said("the store holds no record of releases")),
+                3,
+            ),
+            (
+                CliError::Ipc(kr_ipc::IpcError::Socket {
+                    operation: "connecting to the control daemon",
+                    source: std::io::Error::other("it is not there"),
+                }),
+                3,
+            ),
+        ];
+        for (error, exit) in failures {
+            let said = error.said().to_string();
+            let (outcome, result) = ended(Err(error), &current);
+            assert_eq!(outcome, "failed", "{said}");
+            let kept = result.err().expect("a failure stays a failure");
+            assert_eq!(kept.exit_code(), exit, "{said}");
+            assert_eq!(kept.said().to_string(), said);
+        }
+    }
+}
