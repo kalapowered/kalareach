@@ -651,7 +651,7 @@ impl ActionRunner for HostActions {
                 // stored apply nodes is taken on every platform: whoever lifts this guard must
                 // raise the workflows store again in the same change and hold the apply nodes
                 // enabled on Windows by then, or a node enabled there now would apply with no hold.
-                (WorkflowActionKind::ApplyDiff, _) if !cfg!(windows) => {
+                (WorkflowActionKind::ApplyDiff, _) => {
                     let asked: kr_automation::definition::StoredApplyParams =
                         serde_json::from_str(&held.node.action_params)?;
                     blocking(move || {
