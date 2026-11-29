@@ -1598,6 +1598,13 @@ j_cases() {
     : >"$stop3"
     # J1: a job of this shell ends and bash reaps it; a process that is no job of this shell then holds its process
     # number, and the signal sent to the ended job reaches nothing.
+    # The kernel hands out the numbers below 300 only once; the job gets one above, so that its number can come round.
+    python3 -I -c 'import os
+for _ in range(400):
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)'
     sleep 0.2 &
     jpid=$!
     i=0
@@ -1605,7 +1612,7 @@ j_cases() {
         sleep 0.1
         i=$((i + 1))
     done
-    python3 -I "$cdir/rec/reuse.py" "$jpid" "$cdir/rec/reuse.out" 120 python3 -I "$cdir/rec/canary.py" "$mark" "$stop" >/dev/null 2>&1 </dev/null
+    python3 -I "$cdir/rec/reuse.py" "$jpid" "$cdir/rec/reuse.out" 300 python3 -I "$cdir/rec/canary.py" "$mark" "$stop" >/dev/null 2>&1 </dev/null
     how="$(cat "$cdir/rec/reuse.out" 2>/dev/null)"
     if [ "${how%% *}" = ok ] && wait_for 10 "$mark.ready" && ps -ww -o command= -p "$jpid" 2>/dev/null | grep -q -F canary.py; then
         kill_job TERM "$jpid"
