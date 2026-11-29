@@ -70,14 +70,18 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Link<R, W> {
     /// Reads until something happens. Returns none after the event that ends the agent.
     ///
     /// Cancel safe: a caller drops the wait to serve a timer or a person's action, and the next
-    /// call loses no byte of the agent's output and no frame of the client's.
+    /// call loses no byte of the agent's output and no frame of the client's. Once the core has
+    /// ended, no frame is written and the events it holds are given at once, so an agent that does
+    /// not read its input cannot hold back the event that ends it.
     ///
     /// # Errors
     ///
     /// Returns the error of a read or a write.
     pub async fn next_event(&mut self) -> std::io::Result<Option<Event>> {
         loop {
-            self.flush().await?;
+            if !self.core.is_ended() {
+                self.flush().await?;
+            }
             if let Some(event) = self.core.next_event() {
                 self.done |= matches!(event, Event::Ended(_));
                 return Ok(Some(event));

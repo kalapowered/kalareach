@@ -245,3 +245,25 @@ async fn the_handshake_deadline_runs_through_the_link_while_the_agent_is_silent(
         "{event:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_handshake_deadline_ends_the_agent_while_the_agent_takes_no_byte_of_input() {
+    let mut pipes = pipes(0);
+    assert!(
+        waits(pipes.link.next_event()).await.is_none(),
+        "the first frame waits for the agent to read it"
+    );
+    assert!(pipes.gate.written().is_empty());
+    pipes.clock.advance(HANDSHAKE_DEADLINE);
+    pipes.link.expire();
+    let event = waits(pipes.link.next_event()).await;
+    assert!(
+        matches!(&event, Some(Ok(Some(Event::Ended(why)))) if why.contains("sign-in")),
+        "the end is given with no write: {event:?}"
+    );
+    let after = waits(pipes.link.next_event()).await;
+    assert!(
+        matches!(after, Some(Ok(None))),
+        "and nothing follows it: {after:?}"
+    );
+}
