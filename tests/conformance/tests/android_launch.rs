@@ -739,6 +739,35 @@ fn a_failed_read_of_the_whole_log_is_not_a_look_even_when_the_oldest_line_is_rea
     assert_eq!(run.count("installed-at"), 0, "{}", run.output);
 }
 
+/// The note of a wait that failed says how many calls to the device failed after the last look that
+/// was read whole, so that a reader sees how old the note is. The first look finds a kill four
+/// seconds old; every call after it fails.
+#[test]
+fn the_note_of_a_wait_that_failed_counts_the_calls_that_failed_after_the_last_full_look() {
+    let run = launch_with_deadline(
+        "7072",
+        "application-killed.log",
+        "never",
+        &[
+            ("log", KILL_AT_15_49_55),
+            ("log-fails-after-the-first-look", ""),
+            ("device-time", "15:50:00"),
+        ],
+        60,
+        true,
+    );
+    assert_eq!(run.status, Some(1), "{}", run.output);
+    let failed = run.count("calls-look") - 1;
+    assert!(failed > 1, "{}", run.output);
+    assert!(
+        run.output.contains(&format!(
+            "(floor 1536 MiB); calls to the device that failed since then: {failed}\n"
+        )),
+        "the note of the failed wait does not count the {failed} calls that failed after the first look\n{}",
+        run.output
+    );
+}
+
 /// The age of a line of the log is read with its date, and not round a clock of twelve hours: a
 /// device up since the morning, whose log still begins with a line of 06:00:00, is looked at at
 /// 18:00:01. Its log has been observed for twelve hours without a kill, so it is quiet at the first
