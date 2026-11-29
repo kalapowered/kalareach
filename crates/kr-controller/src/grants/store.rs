@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use kr_protocol::error::ErrorCode;
+use kr_protocol::error::{CodeReading, ErrorCode};
 use kr_protocol::grant::{Grant, GrantExpiry};
 use kr_protocol::ids::InvitationId;
 use kr_protocol::ids::{ActionId, ActorId, DeviceId, GrantId, SessionId};
@@ -3908,12 +3908,15 @@ fn read_claim(
         // A refusal kept under a code this build cannot read is the record of an action that was
         // claimed, so what it did is not known. It is not a refusal of the request now asked, which
         // a caller takes for the host's word that nothing was done.
-        let code = ErrorCode::from_wire(&code).ok_or_else(|| ControllerError::Uncertain {
-            detail: "this host's record of what this action did is a refusal under a code this \
-                     build cannot read, so what the action did is not known; asking again under \
-                     the same action meets the same record"
-                .to_owned(),
-        })?;
+        let reading = CodeReading::of_text(&code);
+        let Some(CodeReading::Known(code)) = reading else {
+            let sentence = "this host's record of what this action did is a refusal under a code \
+                            this build cannot read, so what the action did is not known; asking \
+                            again under the same action meets the same record";
+            return Err(ControllerError::Uncertain {
+                detail: reading.map_or_else(|| sentence.to_owned(), |code| code.naming(sentence)),
+            });
+        };
         return Ok(Some(ActionRecord::Refused {
             code,
             detail: refusal_detail.unwrap_or_default(),
