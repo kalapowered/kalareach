@@ -62,7 +62,7 @@ esac
 fn pnpm() -> String {
     format!(
         r#"#!/bin/sh
-echo "pnpm $*" >> "$STAND_IN_STATE/calls"
+echo "pnpm $* harness=${{KR_COMPANION_HARNESS:-}} prebuilt=${{KR_E2E_PREBUILT:-}}" >> "$STAND_IN_STATE/calls"
 case "$*" in
   *vitest*) step=companion ;;
   *e2e*) step=companion_e2e ;;
@@ -354,5 +354,174 @@ fn the_other_steps_neither_build_nor_run_the_reconnect_case() {
         !case.calls().contains("network_reconnect_time"),
         "{}",
         case.calls()
+    );
+}
+
+// B1: the companion's responsiveness on both engines is a step of its own.
+
+/// The line the spec prints for an engine, as a reporter may print it: indented, with colour.
+fn engine_line(engine: &str, verdict: &str) -> String {
+    format!(
+        "  \u{1b}[32mKR-PERF-008 key to the second frame after it ({engine}): median 14.0 ms = 0.9 frame periods of 16.7 ms with 8 nodes a frame streaming over 4000, p95 15.0 ms, 1.10x the same keys with a short history and no stream ({verdict}); linux, x86_64, a processor, 8 logical processors, 16384 MiB\u{1b}[0m\n"
+    )
+}
+
+fn e2e(case: &Case, text: &str) -> Run {
+    case.give("out-companion_e2e", text);
+    case.run(&["--only", "companion_e2e"])
+}
+
+#[test]
+fn both_engines_met_is_a_figure_with_no_problem() {
+    let case = Case::new();
+    let run = e2e(
+        &case,
+        &(engine_line("chromium", "met") + &engine_line("webkit", "met")),
+    );
+    assert_eq!(run.status, Some(0), "{}", run.printed);
+    assert!(
+        run.record
+            .contains("## KR-PERF-008 the companion's responsiveness"),
+        "{}",
+        run.record
+    );
+    assert!(
+        run.record.contains("(chromium): median") && run.record.contains("(webkit): median"),
+        "{}",
+        run.record
+    );
+    assert!(!run.record.contains('\u{1b}'), "colour stays in the record");
+    assert!(
+        run.record.contains("step companion_e2e  exit 0"),
+        "{}",
+        run.record
+    );
+    assert!(
+        run.record
+            .contains("outcome           every step that measured it met its target"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn an_engine_with_no_line_has_no_figure() {
+    let case = Case::new();
+    let run = e2e(&case, &engine_line("chromium", "met"));
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.record
+            .contains("KR-PERF-008 recorded no figure for webkit"),
+        "{}",
+        run.record
+    );
+    assert!(
+        !run.record.contains("recorded no figure for chromium"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn a_line_with_no_recognised_verdict_is_named() {
+    let case = Case::new();
+    let run = e2e(
+        &case,
+        &(engine_line("chromium", "maybe") + &engine_line("webkit", "met")),
+    );
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.record
+            .contains("KR-PERF-008 gave no recognised verdict for chromium"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn a_line_with_both_verdicts_or_a_duplicate_line_is_no_recognised_verdict() {
+    let case = Case::new();
+    let both = engine_line("chromium", "met").replace("(met);", "(met); (missed);");
+    let run = e2e(&case, &(both + &engine_line("webkit", "met")));
+    assert!(
+        run.record
+            .contains("gave no recognised verdict for chromium"),
+        "{}",
+        run.record
+    );
+    let case = Case::new();
+    let twice = engine_line("chromium", "met")
+        + &engine_line("chromium", "met")
+        + &engine_line("webkit", "met");
+    let run = e2e(&case, &twice);
+    assert!(
+        run.record
+            .contains("gave no recognised verdict for chromium"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn a_missed_line_is_a_missed_target_though_the_spec_exits_zero() {
+    let case = Case::new();
+    let run = e2e(
+        &case,
+        &(engine_line("chromium", "met") + &engine_line("webkit", "missed")),
+    );
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.record.contains("step companion_e2e  exit 0"),
+        "{}",
+        run.record
+    );
+    assert!(run.record.contains("KR-PERF-008's record says the target was missed: KR-PERF-008 key to the second frame after it (webkit)"), "{}", run.record);
+}
+
+#[test]
+fn no_line_at_all_is_no_figure_and_names_no_engine() {
+    let case = Case::new();
+    let run = e2e(&case, "Running 2 tests\n  2 passed\n");
+    assert_eq!(run.status, Some(1), "{}", run.printed);
+    assert!(
+        run.record.contains("KR-PERF-008 recorded no figure"),
+        "{}",
+        run.record
+    );
+    assert!(
+        !run.record.contains("recorded no figure for"),
+        "{}",
+        run.record
+    );
+}
+
+#[test]
+fn the_bundles_are_built_before_the_step_and_the_step_reads_them_as_built() {
+    let case = Case::new();
+    e2e(
+        &case,
+        &(engine_line("chromium", "met") + &engine_line("webkit", "met")),
+    );
+    let calls = case.calls();
+    assert!(calls.contains("exec vite build harness=1"), "{calls}");
+    assert!(calls.contains("exec vite build harness=0"), "{calls}");
+    assert!(
+        calls.contains("e2e e2e/performance.spec.ts harness= prebuilt=1"),
+        "{calls}"
+    );
+    let build = calls.find("vite build").expect("a build");
+    let step = calls.find("e2e/performance.spec.ts").expect("the step");
+    assert!(build < step, "the builds come before the step");
+}
+
+#[test]
+fn the_other_steps_neither_build_the_bundles_nor_run_the_spec() {
+    let case = Case::new();
+    case.give("out-companion", "KR-PERF-008 something (met)\n");
+    case.run(&["--only", "companion"]);
+    let calls = case.calls();
+    assert!(
+        !calls.contains("vite build") && !calls.contains("performance.spec.ts"),
+        "{calls}"
     );
 }

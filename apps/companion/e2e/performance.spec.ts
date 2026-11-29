@@ -23,9 +23,10 @@
  * median of the keys in frame periods of the page's own idle frames and against the same keys with
  * a short history and nothing streaming; each is printed with the engine, the host it was taken on
  * and a verdict against the reference bounds below, and attached to the run. The verdict is for a
- * person who runs this spec on a reference host to read, and no run of `scripts/bench-all.sh`
- * takes it: a display's frame period does not change with the processor, so the same bounds are
- * tighter on a slower machine.
+ * person who runs this spec on a reference host to read, and `scripts/bench-all.sh --only
+ * companion_e2e` reads it as that step's figure and counts a missed verdict as a missed target: a
+ * display's frame period does not change with the processor, so the same bounds are tighter on a
+ * slower machine, and a figure from a host that is not a reference host is a reading and no verdict.
  */
 
 import { arch, cpus, platform, release, totalmem } from 'node:os'

@@ -13,6 +13,8 @@
 #   reconnect     kr-client's half of a reconnect             KR-PERF-006
 #   reconnect_real a reconnect to a real daemon on loopback    KR-PERF-006
 #   companion     the companion's semantic display            KR-PERF-008
+#   companion_e2e the companion's responsiveness while       KR-PERF-008
+#                 output streams, on Chromium and WebKit
 #   stress        section 27's 50-session stress run          KR-PERF-001, KR-PERF-003 and
 #                 (tests/perf)                                KR-PERF-007 under the stress
 #   descriptions  scripts/bench-descriptions.sh               KR-PERF-009, where the host can hold
@@ -72,7 +74,7 @@ usage() {
   exit 2
 }
 
-all_steps="performance terminal transport reconnect reconnect_real companion stress descriptions"
+all_steps="performance terminal transport reconnect reconnect_real companion companion_e2e stress descriptions"
 reference=0
 only=""
 while [ "$#" -gt 0 ]; do
@@ -337,6 +339,13 @@ if selected reconnect_real; then
 fi
 if selected companion; then
   build pnpm install --frozen-lockfile
+fi
+if selected companion_e2e; then
+  # Both bundles are built here and not inside the step: the step reads them as built
+  # (KR_E2E_PREBUILT=1), so no figure is taken while a build runs.
+  build pnpm install --frozen-lockfile
+  build env KR_COMPANION_HARNESS=1 pnpm -C apps/companion exec vite build
+  build env KR_COMPANION_HARNESS=0 pnpm -C apps/companion exec vite build
 fi
 if selected stress; then
   build cargo test --locked --release --no-run -p kr-perf --test stress
@@ -744,6 +753,48 @@ if selected companion; then
     add_problem companion KR-PERF-008 "KR-PERF-008 recorded no figure"
   fi
 fi
+if selected companion_e2e; then
+  run_step companion_e2e "" env NO_COLOR=1 FORCE_COLOR=0 KR_E2E_PREBUILT=1 \
+    pnpm -C apps/companion e2e e2e/performance.spec.ts
+  # The spec prints one line for each engine, with its verdict, and fails on nothing it measures: a
+  # miss is a missed target only through this reading. Any colour the runner adds is taken off, and
+  # each line is found by its fixed text wherever the reporter puts it.
+  escape="$(printf '\033')"
+  if ! cleaned="$(awk -v e="$escape" '{ gsub(e "\\[[0-9;]*[A-Za-z]", ""); print }' "$evidence/companion_e2e.log")"; then
+    lost "$evidence/companion_e2e.log"
+    cleaned=""
+  fi
+  engine_lines=""
+  engine_problems=""
+  for engine in chromium webkit; do
+    found="$(printf '%s\n' "$cleaned" | grep -F -- "KR-PERF-008 key to the second frame after it ($engine):")"
+    case $? in 0 | 1) ;; *) lost "the lines of $evidence/companion_e2e.log" ;; esac
+    count="$(printf '%s' "$found" | awk 'NF { n++ } END { print n + 0 }')"
+    if [ "$count" -eq 0 ]; then
+      engine_problems="${engine_problems}KR-PERF-008 recorded no figure for $engine"$'\n'
+      continue
+    fi
+    line="${found#"${found%%[![:space:]]*}"}"
+    engine_lines="${engine_lines}${line%%$'\n'*}"$'\n'
+    case "$count:$line" in
+      1:*"(missed);"*"(met);"* | 1:*"(met);"*"(missed);"*) engine_problems="${engine_problems}KR-PERF-008 gave no recognised verdict for $engine"$'\n' ;;
+      1:*"(missed);"*) engine_problems="${engine_problems}KR-PERF-008's record says the target was missed: $line"$'\n' ;;
+      1:*"(met);"*) ;;
+      *) engine_problems="${engine_problems}KR-PERF-008 gave no recognised verdict for $engine"$'\n' ;;
+    esac
+  done
+  if [ -z "$engine_lines" ]; then
+    add_problem companion_e2e KR-PERF-008 "KR-PERF-008 recorded no figure"
+  else
+    split_lines "$engine_lines"
+    section "KR-PERF-008 the companion's responsiveness" ${found_lines[@]+"${found_lines[@]}"} \
+      "outcome           $(outcome_of companion_e2e)"
+    split_lines "$engine_problems"
+    for line in ${found_lines[@]+"${found_lines[@]}"}; do
+      add_problem companion_e2e KR-PERF-008 "$line"
+    done
+  fi
+fi
 if selected stress; then
   run_step stress \
     "KR-PERF-001:kr-perf-stress.md KR-PERF-003:kr-perf-stress.md KR-PERF-007:kr-perf-stress.md" \
@@ -801,6 +852,7 @@ identifiers_of() {
     reconnect) echo "KR-PERF-006" ;;
     reconnect_real) echo "KR-PERF-006" ;;
     companion) echo "KR-PERF-008" ;;
+    companion_e2e) echo "KR-PERF-008" ;;
     stress) echo "KR-PERF-001 KR-PERF-003 KR-PERF-007" ;;
     descriptions) echo "KR-PERF-009" ;;
   esac

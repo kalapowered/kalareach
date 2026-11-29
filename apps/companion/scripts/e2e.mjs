@@ -123,8 +123,12 @@ const serve = (script) =>
     })
   })
 
-run('vite', ['build'], { KR_COMPANION_HARNESS: '1' })
-run('vite', ['build'], { KR_COMPANION_HARNESS: '0' })
+// A caller that built both bundles beforehand (the benchmark builds them before it times the step) sets KR_E2E_PREBUILT=1: the
+// builds are skipped and the searches below still read what is there.
+if (process.env.KR_E2E_PREBUILT !== '1') {
+  run('vite', ['build'], { KR_COMPANION_HARNESS: '1' })
+  run('vite', ['build'], { KR_COMPANION_HARNESS: '0' })
+}
 // The harness's own strings are searched for in both bundles after they are built: the harness bundle must hold every one of them, or a
 // search of the production bundle for the one it lacks would find nothing whatever that bundle holds, and the bundle that ships must hold none.
 const lacking = lackingHarnessOnly(fileURLToPath(new URL('../dist-harness/', import.meta.url)))
