@@ -908,10 +908,11 @@ run_ios() {
 
 # The wait for the application's result on the emulator looks at it three ways: the lines it has
 # written, whether its process runs, and the system's record of why that process ended (the
-# `am_kill` line of the events log, which names the reason). They read the device and process of the
-# run that `android_run` has set.
-android_written() { "$app_adb" -s "$app_serial" shell run-as "$app_id" cat "kr-probe/$result_name" 2>/dev/null | tr -d '\r'; }
-android_runs() { [ -n "$("$app_adb" -s "$app_serial" shell pidof "$app_id" 2>/dev/null | tr -d '\r')" ]; }
+# `am_kill` line of the events log, which names the reason). They read the emulator's device and the
+# process of the run that `android_run` has set; each device call is held to 15 seconds in the
+# capture-silenced mode, so that a transport that stops answering does not hold the 420 second wait.
+android_written() { adbd 15 shell run-as "$app_id" cat "kr-probe/$result_name" 2>/dev/null | tr -d '\r'; }
+android_runs() { [ -n "$(adbd 15 shell pidof "$app_id" 2>/dev/null | tr -d '\r')" ]; }
 android_end_record() {
     adbd 15 logcat -b events -d 2>/dev/null | tr -d '\r' \
         | grep -F "am_kill" | grep -F ",$app_pid,$app_id," | tail -1 | cut -c1-300
@@ -923,14 +924,15 @@ android_cues() { # <the result text so far>
 }
 
 # One call on the emulator: a fresh install, the host and the stand-in, the request, the
-# application, and the verdicts.
-android_run() { # <adb> <serial> <package>
-    local adb="$1" serial="$2" apk="$3"
-    app_adb="$adb" app_serial="$serial" app_pid=""
-    "$adb" -s "$serial" uninstall "$app_id" >/dev/null 2>&1
-    "$adb" -s "$serial" install -r "$apk" >/dev/null || { say "the package did not install"; return 2; }
-    "$adb" -s "$serial" shell pm grant "$app_id" android.permission.RECORD_AUDIO
-    "$adb" -s "$serial" shell pm grant "$app_id" android.permission.POST_NOTIFICATIONS 2>/dev/null
+# application, and the verdicts. Every device call goes through `adbd`, which holds it to the seconds
+# it names in the capture-silenced mode.
+android_run() { # <package>
+    local apk="$1"
+    app_pid=""
+    adbd 60 uninstall "$app_id" >/dev/null 2>&1
+    adbd 300 install -r "$apk" >/dev/null || { say "the package did not install"; return 2; }
+    adbd 30 shell pm grant "$app_id" android.permission.RECORD_AUDIO
+    adbd 30 shell pm grant "$app_id" android.permission.POST_NOTIFICATIONS 2>/dev/null
 
     # The emulator reaches this machine's loopback interface as 10.0.2.2, so the invitation names
     # the host there; the voice service is on this machine's loopback TCP port, which the emulator
@@ -938,10 +940,10 @@ android_run() { # <adb> <serial> <package>
     start_harness 10.0.2.2 || return 2
     if [ "$kr_guarded" = 1 ]; then
         # Without a rebind, as the forward below: a port that something else reversed is not taken over.
-        "$adb" -s "$serial" reverse --no-rebind "tcp:$port" "tcp:$port" >/dev/null \
+        adbd 30 reverse --no-rebind "tcp:$port" "tcp:$port" >/dev/null \
             || { say "the voice service could not be forwarded to the emulator"; return 2; }
     else
-        "$adb" -s "$serial" reverse "tcp:$port" "tcp:$port" >/dev/null \
+        adbd 30 reverse "tcp:$port" "tcp:$port" >/dev/null \
             || { say "the voice service could not be forwarded to the emulator"; return 2; }
     fi
     service_forward="$port"
@@ -949,7 +951,7 @@ android_run() { # <adb> <serial> <package>
     # machine reaches it on the same port number.
     if with_peer; then
         # Without a rebind, so that a port someone else forwarded since it was chosen is not taken over.
-        "$adb" -s "$serial" forward --no-rebind "tcp:$peer_port" "tcp:$peer_port" >/dev/null \
+        adbd 30 forward --no-rebind "tcp:$peer_port" "tcp:$peer_port" >/dev/null \
             || { say "the application's peer could not be forwarded to this machine"; return 2; }
         peer_forward=1
     fi
@@ -958,24 +960,24 @@ android_run() { # <adb> <serial> <package>
     write_request "$request" || return 2
     # The application reads its data directory, which is the application's own directory on
     # Android (`activity.dataDir`), and `run-as` starts there.
-    "$adb" -s "$serial" shell run-as "$app_id" mkdir -p kr-probe
-    "$adb" -s "$serial" push "$request" "$remote" >/dev/null
-    "$adb" -s "$serial" shell run-as "$app_id" cp "$remote" kr-probe/request.json
-    "$adb" -s "$serial" shell rm -f "$remote"
+    adbd 30 shell run-as "$app_id" mkdir -p kr-probe
+    adbd 60 push "$request" "$remote" >/dev/null
+    adbd 30 shell run-as "$app_id" cp "$remote" kr-probe/request.json
+    adbd 30 shell rm -f "$remote"
     if with_peer; then
         local peer_remote="/data/local/tmp/kr-peer-$run.json" peer_local="$harness/peer.json"
         ( umask 077; printf '{"port":%s,"token":"%s"}\n' "$peer_port" "$peer_token" >"$peer_local" )
-        "$adb" -s "$serial" push "$peer_local" "$peer_remote" >/dev/null
-        "$adb" -s "$serial" shell run-as "$app_id" cp "$peer_remote" kr-probe/peer.json
-        "$adb" -s "$serial" shell rm -f "$peer_remote"
+        adbd 60 push "$peer_local" "$peer_remote" >/dev/null
+        adbd 30 shell run-as "$app_id" cp "$peer_remote" kr-probe/peer.json
+        adbd 30 shell rm -f "$peer_remote"
     fi
     say "starting the application, run $run"
-    "$adb" -s "$serial" shell am start -n "$app_id/.MainActivity" >/dev/null
+    adbd 30 shell am start -n "$app_id/.MainActivity" >/dev/null
     # The process is named while it runs: a log read by pid after the application has ended has
     # no pid to read.
     local tries=0
     while [ -z "$app_pid" ] && [ "$tries" -lt 20 ]; do
-        app_pid="$("$adb" -s "$serial" shell pidof "$app_id" 2>/dev/null | tr -d '\r')"
+        app_pid="$(adbd 15 shell pidof "$app_id" 2>/dev/null | tr -d '\r')"
         [ -n "$app_pid" ] || { sleep 1; tries=$((tries + 1)); }
     done
 
@@ -1002,7 +1004,7 @@ android_run() { # <adb> <serial> <package>
         adbd 60 logcat -d 2>/dev/null | tail -300 >"$artefacts/logcat.log"
     fi
     # The next run installs afresh: this application is stopped, by its own package name.
-    "$adb" -s "$serial" shell am force-stop "$app_id" >/dev/null 2>&1
+    adbd 30 shell am force-stop "$app_id" >/dev/null 2>&1
     local app_rc=0 host_rc=0
     judge "$artefacts/$result_name" || app_rc=$?
     judge_host || host_rc=$?
@@ -1185,7 +1187,6 @@ run_android() {
 
     if [ "$kr_guarded" = 1 ]; then
         android_own_start "$sdk" "$adb" "$avd" "$serial_port" || return $?
-        adb=$emulator_adb
     else
         android_plain_start || return $?
     fi
@@ -1194,13 +1195,13 @@ run_android() {
     # minute or so, and a loss the run did not make would be read as part of what it measures.
     # KR_EMULATOR_MOBILE_DATA=on leaves it as the emulator starts it.
     if [ "${KR_EMULATOR_MOBILE_DATA:-off}" != on ]; then
-        "$adb" -s "$serial" shell svc data disable >/dev/null 2>&1
+        adbd 30 shell svc data disable >/dev/null 2>&1
         say "mobile data is off on the emulator"
     fi
 
     local each
     for each in "${legs[@]}"; do
-        play_leg "$each" android_run "$adb" "$serial" "$apk"
+        play_leg "$each" android_run "$apk"
     done
     return "$worst"
 }

@@ -73,7 +73,7 @@ need_namespace() { # <case name>: 0 when the case may run
 # The stand-in for the real adb. Called with `-L` it is the server: it records its arguments, its
 # process number and its environment, then hands over to the stand-in's Python half. Any other call
 # is a client call: it records the arguments and the environment, and answers a device list from the
-# file `list` (status from `list-status`, a wait of 30 s when `hang` exists).
+# file `list` (status from `list-status`); a call that holds a line of the file `hang` waits 30 s first.
 cat >"$work/stub.sh" <<'STUB'
 #!/usr/bin/env bash
 d="$(cd "$(dirname "$0")" && pwd)"
@@ -87,9 +87,20 @@ fi
 printf '%s\n' "$*" >>"$d/calls"
 printf 'adb %s\n' "$*" >>"$d/order"
 record_env
+# A call whose words hold a line of the file `hang` waits 30 s as one process (the caller's bound ends it) and then
+# answers as it would have, so that a caller with no bound takes the answer.
+if [ -f "$d/hang" ] && printf '%s\n' "$*" | grep -q -F -f "$d/hang"; then
+    case "$*" in
+        *"devices -l") answer="$(cat "$d/list" 2>/dev/null)" ;;
+        *pidof*) answer=1234 ;;
+        *) answer="" ;;
+    esac
+    exec python3 -I -c 'import sys, time
+time.sleep(30)
+print(sys.argv[1])' "$answer"
+fi
 case "$*" in
     *"devices -l")
-        if [ -e "$d/hang" ]; then exec sleep 30; fi
         if [ -f "$d/list" ]; then cat "$d/list"; fi
         if [ -f "$d/list-status" ]; then exit "$(cat "$d/list-status")"; fi
         ;;
@@ -560,11 +571,18 @@ for marker in server-gone server-unconfirmed; do
     wrap --adopt
     same "W3 adopt: with $marker present the adoption is refused, sends nothing and writes nothing" "$status:$(calls):$(exists "$cdir/leg/adopted")" "95::0"
 done
-# A list that does not answer is ended at the client's own bound of 10 s.
-new_case wrap-fresh
-: >"$cdir/rec/hang"
-wrap --adopt
-same "W3 adopt: a list that does not answer is refused at its bound and writes nothing" "$status:$(exists "$cdir/leg/adopted")" "95:0"
+# A list that does not answer is ended at the client's own bound of 10 s. The bound sends a signal to the
+# process the client started, so the case runs only in the namespace. The stand-in answers the good
+# one-device list after its 30 s: a client with no bound would take that list, write its id and fail the case.
+if need_namespace "W3 adopt: a list that does not answer (the client's bound ends the process it started)"; then
+    new_case wrap-fresh
+    printf '%s\n%s\n' "$hdr" "$good_line" >"$cdir/rec/list"
+    printf 'devices -l\n' >"$cdir/rec/hang"
+    started=$SECONDS
+    wrap --adopt
+    took=$((SECONDS - started))
+    same "W3 adopt: a list that does not answer is refused at its bound of 10 s and writes nothing" "$status:$(exists "$cdir/leg/adopted"):$([ "$took" -ge 9 ] && [ "$took" -lt 25 ] && echo bounded || echo "took-$took")" "95:0:bounded"
+fi
 
 # ---- W4: the client's text ----
 same "W4 the client's first line holds -I" "$(head -1 "$wrap_prog" | grep -c -E '^#!/usr/bin/env -S python3 -I$')" "1"
@@ -617,6 +635,9 @@ same "L3 the guest's texts hold no nc, toybox, 5037 or host: in the three script
 same "L3 10.0.2.2 stands in the invitation and one comment, and in no other script" "$(grep -c -F '10.0.2.2' "$call_script"):$(grep -F '10.0.2.2' "$call_script" | grep -v '^[[:space:]]*#' | grep -c -F 'start_harness 10.0.2.2'):$(cat "$here/scripts/lib/voice-call-capture-silenced.sh" "$here/scripts/lib/voice-call-lock-screen.sh" | grep -c -F '10.0.2.2')" "2:1:0"
 same "L3 every logcat call of the script goes through adbd with a bound" "$(grep -c 'logcat -' "$call_script"):$(grep -c 'adbd [0-9][0-9]* logcat -' "$call_script")" "3:3"
 same "L3 the other modes' start function holds nothing of the own server" "$(cut_function "$call_script" android_plain_start | grep -c -E 'kr_guarded|leg_dir|hold_pid|-adb-path')" "0"
+same "L3 no device call of the run goes round adbd: android_run, the result readers and run_android hold none" "$({ for fn in android_run android_end_record run_android; do cut_function "$call_script" "$fn"; done; grep -E '^android_(written|runs)\(\) ' "$call_script"; } | grep -c -E '"\$[a-z_]*adb" -s')" "0"
+same "L3 every adbd call of the script names its bound in seconds" "$(grep -v '^[[:space:]]*#' "$call_script" | grep -c -E 'adbd [^0-9]')" "0"
+same "L3 the result readers and the run's calls are made through adbd (more than twenty calls)" "$({ cut_function "$call_script" android_run; cut_function "$call_script" run_android; grep -E '^android_(written|runs)\(\) ' "$call_script"; } | grep -c -E 'adbd [0-9]+ ' | awk '{ print ($1 > 20) ? 1 : 0 }')" "1"
 
 # L4: the real android_run, the client and a stand-in real adb that answers every verb. Every call of the
 # run reaches the real adb as the server's address, the adopted id and the verb, and none is refused.
@@ -657,7 +678,7 @@ l4_case() {
         judge_host() { return 0; }
         conclude() { return 0; }
         sleep() { :; }
-        android_run "$wrap_prog" emulator-5586 /tmp/app.apk
+        android_run /tmp/app.apk
     ) >"$cdir/rec/l4.out" 2>&1 </dev/null
 }
 l4_case
@@ -1376,10 +1397,46 @@ the holder was not started: no wait, the status stays 143|none|real|skip|143|2|1
 an emulator not confirmed and a holder that reports late: both ends run, status 2|record-term|words|late|0|2|2:0:1:0:0:0:0:closed,
 LIST
 }
-if need_namespace "H10, L1 and L2 (the call script's start and end)"; then
+# R1: a result read that blocks after the action. The stand-in real adb waits 30 s for a call whose words hold
+# `cat kr-probe/` (the lines the application wrote) or `pidof` (whether its process runs) and then answers as it
+# would have; the readers of the 420 s wait are the call script's own, cut from it, and each holds its call to
+# 15 s through `adbd`. A reader with no bound would take 30 s. The bound signals the process it started, so the
+# case runs only in the namespace.
+r1_bucket() { # <seconds>: `bounded` when the read ended at its bound of 15 s, else how long it took
+    if [ "$1" -ge 14 ] && [ "$1" -lt 25 ]; then echo bounded; else echo "took-$1"; fi
+}
+# shellcheck disable=SC2034,SC2100,SC2154  # the variables are read by the call script's functions, cut at run time
+r1_cases() {
+    local fn
+    new_case wrap
+    fn="$cdir/readers.sh"
+    printf 'cat kr-probe/\npidof\n' >"$cdir/rec/hang"
+    grep -E '^android_(written|runs)\(\) ' "$call_script" >"$fn"
+    cut_function "$call_script" adbd >>"$fn"
+    (
+        kr_guarded=1
+        app_id=to.kala.reach
+        result_name=result-r1.txt
+        emulator_adb="$wrap_prog"
+        emulator_serial=emulator-5586
+        export KR_LEG_DIR="$cdir/leg"
+        # shellcheck source=scripts/lib/android-avd.sh
+        . "$here/scripts/lib/android-avd.sh"
+        # shellcheck disable=SC1090
+        . "$fn"
+        ( s=$SECONDS; android_written >/dev/null 2>&1; echo $((SECONDS - s)) >"$cdir/rec/took-written" ) &
+        ( s=$SECONDS; android_runs >/dev/null 2>&1; echo $((SECONDS - s)) >"$cdir/rec/took-runs" ) &
+        wait
+    ) >"$cdir/rec/r1.out" 2>&1 </dev/null
+    same "R1 a read of the lines the application wrote that blocks after the action ends at its bound of 15 s" "$(r1_bucket "$(cat "$cdir/rec/took-written" 2>/dev/null || echo none)")" "bounded"
+    same "R1 a read of whether the application's process runs that blocks after the action ends at its bound of 15 s" "$(r1_bucket "$(cat "$cdir/rec/took-runs" 2>/dev/null || echo none)")" "bounded"
+}
+
+if need_namespace "H10, L1, L2 and R1 (the call script's start and end, the result reads)"; then
     ns_group H10 && h10_cases
     ns_group L1 && l1_cases
     ns_group L2 && l2_cases
+    ns_group R1 && r1_cases
 fi
 
 printf 'leg-adb-check: %s checks, %s failed, %s skipped\n' "$ran" "$failures" "$skipped"
