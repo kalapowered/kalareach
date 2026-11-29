@@ -1426,6 +1426,20 @@ impl Plan {
                 }
             }
         }
+        // A step that reads a lane takes the results of the lanes that name it. With no lane naming
+        // it, every class in its results would be a problem of the result at run time.
+        if let Some(definition) = self.steps.iter().find(|definition| {
+            definition.reading == ReadingKind::Lane
+                && !self
+                    .lanes
+                    .iter()
+                    .any(|lane| lane.step.as_deref() == Some(definition.id.as_str()))
+        }) {
+            return refuse(format!(
+                "the step `{}` reads a lane, and no lane of the plan has it as its `step`",
+                definition.id
+            ));
+        }
         for excluded in &self.excluded_packages {
             if blank(&excluded.reason) {
                 return refuse(format!(
