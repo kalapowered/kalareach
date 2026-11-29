@@ -66,7 +66,7 @@ pub const WORKFLOW_DB_NAME: &str = "workflows.db";
 /// the hold on stored `apply_diff` nodes: every revision that carried one, enabled, was paused when
 /// the journal was first opened by a release that carries the kind out. A journal is raised to it
 /// only when it holds such a node or is given one, so a host that never used the kind stays at the
-/// base and can go back to the release before.
+/// base.
 pub const WORKFLOW_SCHEMA_VERSION: u32 = 9;
 
 /// The version a new journal is made at, and the highest a journal can be at without the hold on
@@ -2836,8 +2836,8 @@ impl WorkflowStore {
     /// A journal below this build's version whose revisions include one that carries an
     /// `apply_diff` node has each enabled, unpaused such revision paused, with a reason in words,
     /// and is raised to this build's version, all in one transaction. A journal none of whose
-    /// revisions carries one is not written, so a host that never stored the kind can go back to
-    /// the release before. The owner's enable of a held revision is the act that lets its node
+    /// revisions carries one is not written, so a host that never stored the kind keeps the version
+    /// it has. The owner's enable of a held revision is the act that lets its node
     /// apply. Called before the daemon recovers the runs a stopped daemon left, so no dispatch
     /// meets a node this has not judged.
     ///
