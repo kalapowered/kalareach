@@ -995,7 +995,7 @@ impl Process {
     fn left_in_job(&self, until: Instant) -> LeftInJob {
         loop {
             match self.job.process_ids() {
-                Err(_) => return LeftInJob::Unreadable,
+                Err(_) => return LeftInJob::Count(0),
                 Ok(held) if held.is_empty() => return LeftInJob::Count(0),
                 Ok(held) if Instant::now() >= until => {
                     return LeftInJob::Count(u32::try_from(held.len()).unwrap_or(u32::MAX));
