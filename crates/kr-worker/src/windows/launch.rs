@@ -28,8 +28,6 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use crate::external::refuse_program;
-
 /// The lock every start of a process takes while this worker's streams are inheritable.
 static INHERITING: Mutex<()> = Mutex::new(());
 
@@ -346,8 +344,9 @@ mod platform {
 
     use super::{
         Direction, Environment, Variable, command_line, distinct, inheriting, pipe_name,
-        private_descriptor, refuse_program,
+        private_descriptor,
     };
+    use crate::external::refuse_program;
     use crate::windows::job::{AgentJob, SessionJob};
 
     /// How much a pipe holds before a write waits.
