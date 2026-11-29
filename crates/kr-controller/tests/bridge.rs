@@ -2086,7 +2086,7 @@ async fn helper_works_as(
 ///
 /// What this cannot show. The harness has one operating-system user, so two origins that differ
 /// only in the helper's user cannot be made to connect; the destination reads that user from the
-/// socket's peer, which no frame carries.
+/// socket's peer, and no frame carries a user to the destination.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_origins_that_differ_only_in_environment_are_one_actor_at_the_destination() {
     let daemon = FixtureDaemon::start();
@@ -2176,7 +2176,10 @@ async fn two_origins_that_differ_only_in_environment_are_one_actor_at_the_destin
 ///
 /// What this cannot show. A machine group is a record of the destination alone and no bridge frame
 /// carries one, so the case shows that nothing written for a bridged origin reaches it, not that two
-/// origins in different groups are told apart.
+/// origins in different groups are told apart. Nor does it show that a bridged connection is
+/// refused a machine step: the destination serves a machine step on a bridged connection as on any
+/// local connection and reads no origin for it, and the split step asks for the host-management
+/// right and no confirmation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bridged_origin_never_changes_the_destinations_machine_group() {
     let daemon = FixtureDaemon::start();
@@ -2311,8 +2314,9 @@ async fn hello_answered(
 /// KR-ACC-021: the origin a helper declares carries an environment, an ingress and a clipboard flag
 /// and nothing else, and a destination that is told more refuses the connection rather than reading
 /// what it knows and dropping the rest. So the helper's user, the logical machine and the desktop
-/// generation are not facts a bridge carries: each is refused where it is offered, each tested
-/// apart on an origin that is otherwise the valid one.
+/// generation are not facts a bridge carries to the destination (the acknowledgement carries the
+/// helper's user back to the invoker, and no frame carries a user to the destination): each is
+/// refused where it is offered, each tested apart on an origin that is otherwise the valid one.
 ///
 /// What this cannot show. The destination's own reading of the helper's user comes from the socket's
 /// peer, and the harness has one operating-system user, so two helpers of different users cannot be
@@ -2367,8 +2371,11 @@ async fn an_origin_that_carries_a_user_a_machine_or_a_desktop_generation_is_refu
 /// destination refuses them on the wire; this one holds that the refusal does not rest on that
 /// check alone.
 ///
-/// What this cannot show. The type is read here from its JSON form, which is the form its derive
-/// closes for every reader; what a destination does with a hello is the case above's.
+/// What this cannot show. The type is read here from its JSON form because that is the one form in
+/// which the attribute that closes the type alone decides: read from the wire's CBOR, a member the
+/// type does not declare is refused by the schema check over the frame and again by the round trip
+/// of the typed read, with the attribute or without it. What a destination does with a hello is the
+/// case above's.
 #[test]
 fn a_bridge_origin_read_as_a_type_refuses_a_user_a_machine_or_a_desktop_generation() {
     let valid = serde_json::to_value(declared_origin()).expect("an origin renders");
