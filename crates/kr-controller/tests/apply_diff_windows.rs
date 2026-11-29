@@ -191,7 +191,7 @@ async fn an_apply_node_is_refused_by_name_on_windows() {
         why.contains("apply_diff") && why.contains("no action of kind"),
         "the node failed because this host carries out no action of its kind: {why}"
     );
-    // Nothing was read or written in the change-set store.
+    // The change-set store holds no version.
     let versions: i64 = rusqlite::Connection::open(
         host.state_dir()
             .join(kr_changeset::store::CHANGESETS_DIRECTORY)
@@ -202,5 +202,7 @@ async fn an_apply_node_is_refused_by_name_on_windows() {
     .expect("counts the versions");
     assert_eq!(versions, 0, "no version was written");
 
+    // The journal is let go before the host stops, so its folder can be removed on Windows.
+    drop(journal);
     host.stop().await;
 }
