@@ -5,7 +5,8 @@
 //! a workflow or a causal chain paused by its own limits or, for a workflow, by a refusal of its
 //! definition at admission, a tenth tells the owner that the
 //! authority feed a host reads removed it, an eleventh is for an action whose upstream result
-//! is unknown, and a twelfth for action results the host cannot read. [`RULES`] is that
+//! is unknown, a twelfth for action results the host cannot read, and a thirteenth for a workflow's
+//! notice node that settled and asks to tell the person. [`RULES`] is that
 //! table, one entry per
 //! identifier, and [`rule`] is the only way to reach an entry, so a rule's policy cannot be decided
 //! twice in two places.
@@ -213,6 +214,20 @@ pub static RULES: &[Rule] = &[
         trusted: true,
         droppable: true,
     },
+    // A workflow's notice node settled and asked to tell the person. It is a record of something
+    // that happened, not a condition anyone is waiting on, so it is notable, does not climb, is
+    // announced once, and may be dropped to keep the inbox within its bound. The host observed the
+    // node settle, so it is trusted; the words of its summary are the workflow author's, and the
+    // delivery journal never carries them out of the inbox. No code of this release raises it.
+    Rule {
+        id: AttentionRule::AutomationNotice,
+        initial: AttentionLevel::Notable,
+        steps: &[],
+        repeat_ms: None,
+        dedup_window_ms: DEDUPLICATION_WINDOW_MS,
+        trusted: true,
+        droppable: true,
+    },
 ];
 
 /// Returns the rule with this identifier.
@@ -352,6 +367,35 @@ mod tests {
             )),
             "results that cannot be read start notable, climb no ladder, are announced once, are the \
              host's own record, and may be dropped to keep the inbox within its bound"
+        );
+    }
+
+    #[test]
+    fn a_workflows_notice_is_a_notable_trusted_record_the_bound_may_drop() {
+        let entry = RULES
+            .iter()
+            .find(|rule| rule.id.as_str() == "attention.automation_notice")
+            .copied();
+        assert_eq!(
+            entry.map(|rule| (
+                rule.initial,
+                rule.steps.len(),
+                rule.repeat_ms,
+                rule.dedup_window_ms,
+                rule.trusted,
+                rule.droppable
+            )),
+            Some((
+                AttentionLevel::Notable,
+                0,
+                None,
+                DEDUPLICATION_WINDOW_MS,
+                true,
+                true
+            )),
+            "a workflow's notice starts notable, climbs no ladder, is announced once, is the \
+             host's own observation that the node settled, and may be dropped to keep the inbox \
+             within its bound"
         );
     }
 

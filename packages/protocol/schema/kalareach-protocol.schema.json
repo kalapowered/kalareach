@@ -4447,6 +4447,11 @@
           "const": "attention.receipts_gap",
           "description": "The host cannot read some of a session's action results, so it cannot say whether any of them is unknown.",
           "type": "string"
+        },
+        {
+          "const": "attention.automation_notice",
+          "description": "A workflow's notice node settled and asks to tell the person. Trusted, because the host observed the node settle; the summary is words the workflow's author wrote.",
+          "type": "string"
         }
       ]
     },

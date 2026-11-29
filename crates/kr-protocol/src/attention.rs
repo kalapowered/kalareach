@@ -191,6 +191,8 @@ wire_enum! {
             "An action's upstream result is unknown, so the host cannot say whether it took effect.";
         ReceiptsGap => "attention.receipts_gap",
             "The host cannot read some of a session's action results, so it cannot say whether any of them is unknown.";
+        AutomationNotice => "attention.automation_notice",
+            "A workflow's notice node settled and asks to tell the person. Trusted, because the host observed the node settle; the summary is words the workflow's author wrote.";
     }
 }
 
@@ -1389,33 +1391,39 @@ mod tests {
         }
         // Section 25's eight, the one its automation paragraph and section 17's workflow limits
         // add, the one that tells the owner a host's authority feed was removed, the one a later
-        // release raises for an action whose upstream result is unknown, and the one it raises when
-        // it cannot read some of a session's action results.
-        assert_eq!(AttentionRule::ALL.len(), 12);
+        // release raises for an action whose upstream result is unknown, the one it raises when
+        // it cannot read some of a session's action results, and the one a workflow's notice node
+        // raises when it settles.
+        assert_eq!(AttentionRule::ALL.len(), 13);
     }
 
     #[test]
-    fn the_rules_for_an_unknown_upstream_result_and_for_results_not_read_are_the_last_words_of_the_set()
-     {
-        assert!(
-            AttentionRule::from_wire("attention.receipt_uncertain").is_some(),
-            "attention.receipt_uncertain is a rule word"
-        );
-        assert!(
-            AttentionRule::from_wire("attention.receipts_gap").is_some(),
-            "attention.receipts_gap is a rule word"
-        );
-        let last_two: Vec<&str> = AttentionRule::ALL
+    fn the_rules_a_later_release_raises_are_the_last_words_of_the_set_in_the_order_they_came() {
+        for word in [
+            "attention.receipt_uncertain",
+            "attention.receipts_gap",
+            "attention.automation_notice",
+        ] {
+            assert!(
+                AttentionRule::from_wire(word).is_some(),
+                "{word} is a rule word"
+            );
+        }
+        let last_three: Vec<&str> = AttentionRule::ALL
             .iter()
             .rev()
-            .take(2)
+            .take(3)
             .rev()
             .map(|rule| rule.as_str())
             .collect();
         assert_eq!(
-            last_two,
-            ["attention.receipt_uncertain", "attention.receipts_gap"],
-            "attention.receipt_uncertain and attention.receipts_gap come after the words an earlier release wrote, in that order"
+            last_three,
+            [
+                "attention.receipt_uncertain",
+                "attention.receipts_gap",
+                "attention.automation_notice"
+            ],
+            "the receipt words come after the words an earlier release wrote, and the automation notice after them, in that order"
         );
     }
 

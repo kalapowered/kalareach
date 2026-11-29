@@ -213,7 +213,8 @@ impl Notice {
     ///
     /// The summary is the announcement's own line when that line is the host's own words. It goes
     /// inside a push destination's seal, and into an external message only for the rule that
-    /// carries it. A line that is a session's text is left out: the attention store keeps
+    /// carries it. A workflow's notice has none: its line is words the workflow's author wrote, and
+    /// they are read in the inbox and nowhere else. A line that is a session's text is left out: the attention store keeps
     /// none of a session's text, only where to read it, so this journal never holds it either. No
     /// consumer sends a session's text yet; one would have to read it when it sends, through the
     /// control daemon's privacy fence (`delivery_texts` and `release_delivery` on the daemon's
@@ -227,9 +228,11 @@ impl Notice {
             alert: alert_for(announcement.rule),
             urgency: urgency_for(announcement.level),
             rule: announcement.rule.as_str().to_owned(),
-            summary: match &announcement.text {
-                Text::Host(words) => words.clone(),
-                Text::Record(_) => String::new(),
+            summary: match (&announcement.text, announcement.rule) {
+                // The words of a workflow's notice are its author's, so they stay in the inbox: the
+                // seal of a push preview would carry them to a device that has not asked for them.
+                (_, AttentionRule::AutomationNotice) | (Text::Record(_), _) => String::new(),
+                (Text::Host(words), _) => words.clone(),
             },
             session_id: session,
             environment_id: None,
@@ -355,7 +358,8 @@ pub const fn alert_for(rule: AttentionRule) -> PushAlert {
         | AttentionRule::AutomationPaused
         | AttentionRule::AuthorityFeedRemoved
         | AttentionRule::ReceiptUncertain
-        | AttentionRule::ReceiptsGap => PushAlert::SessionNeedsAttention,
+        | AttentionRule::ReceiptsGap
+        | AttentionRule::AutomationNotice => PushAlert::SessionNeedsAttention,
     }
 }
 
@@ -662,6 +666,7 @@ fn host_lines(rule: AttentionRule, notice: &Notice) -> Vec<ContentLine> {
         AttentionRule::AuthorityFeedRemoved => "This host's authority feed was removed.".to_owned(),
         AttentionRule::ReceiptUncertain => format!("An action's result is unknown{place}."),
         AttentionRule::ReceiptsGap => format!("Some action results cannot be read{place}."),
+        AttentionRule::AutomationNotice => "An automation notice was raised.".to_owned(),
     };
     let line = |text: String| ContentLine {
         session_id: notice.session_id,
@@ -3309,6 +3314,158 @@ mod tests {
         assert!(!body.contains("left out"), "{body}");
     }
 
+    /// A store at schema 14 that owes the announcement of a workflow's notice whose summary is
+    /// `words`, as the release that raises the rule leaves it when a host goes back to a release
+    /// that reads 14: the item belongs to no session, and its line is held as the host's words.
+    fn a_store_that_owes_a_workflow_notice(directory: &std::path::Path, words: &str) -> Attention {
+        let path = directory.join("attention.db");
+        let claimant = || {
+            Claimant::new(
+                ProcessStartIdentity::new(1, ProcessStartSource::LinuxProcStat, 1_001),
+                &unknown,
+            )
+        };
+        let mut attention = Attention::open(&path, reading(0, NOON), &claimant()).expect("a store");
+        raise_failure(&mut attention, 1, NOON + 1_000);
+        drop(attention);
+        rusqlite::Connection::open(&path)
+            .expect("the file opens")
+            .execute_batch(&format!(
+                "UPDATE attention_items SET
+                     rule = 'attention.automation_notice',
+                     key = 'attention.automation_notice|'
+                         || substr(key, length('attention.command_failed|') + 1),
+                     origin = 'environment', session_id = NULL,
+                     text_kind = 'host', text = '{words}',
+                     record_origin = NULL, record_source = NULL, record_sequence = NULL;
+                 UPDATE attention_schema SET version = 14;"
+            ))
+            .expect("the item of the rule a later release raises");
+        Attention::open(&path, reading(0, NOON + 2_000), &claimant()).expect("a store at 14 opens")
+    }
+
+    /// A workflow's notice that a store owes is told as the host's own sentence and nothing of the
+    /// words its author wrote: they are not in the notice the journal keeps, not inside the seal of
+    /// a push preview, not in the stored push request, and not in an external message. The alert is
+    /// the general one.
+    #[test]
+    fn a_workflow_notice_the_store_owes_is_told_without_the_words_its_author_wrote() {
+        const WORDS: &str = "the deploy key rotates at midnight";
+        let directory = tempfile::tempdir().expect("a directory");
+        let mut attention = a_store_that_owes_a_workflow_notice(directory.path(), WORDS);
+        assert_eq!(
+            attention
+                .engine()
+                .expect("the store is this owner's")
+                .items()
+                .map(|item| item.text.clone())
+                .collect::<Vec<_>>(),
+            [Text::Host(WORDS.to_owned())],
+            "the control: the store holds the author's words"
+        );
+        let mut producer = producer();
+        let (phone, device_preview, _) = push_destination_with_keys("phone", true, None);
+        let hook = webhook("hook");
+        for destination in [&phone, &hook] {
+            producer
+                .journal_mut()
+                .configure_destination(destination)
+                .expect("a destination");
+        }
+        let taken = take(&mut producer, &mut attention, &HostOnly, NORMAL);
+        assert_eq!(taken.taken, 1, "the announcement is taken");
+        let pending = producer.journal().pending_events(0, 10).expect("a read");
+        let production = kr_cbor::from_canonical_slice::<Production>(
+            &pending[0].notice,
+            &kr_cbor::Limits::DEFAULT,
+        )
+        .expect("the production inputs");
+        assert_eq!(production.notice.rule, "attention.automation_notice");
+        assert_eq!(production.notice.alert, PushAlert::SessionNeedsAttention);
+        assert_eq!(
+            production.notice.summary, "",
+            "the notice the journal keeps holds none of the words"
+        );
+        let finished = producer
+            .finish_pending(&[phone, hook], &HostOnly, 1_000)
+            .expect("production");
+        assert_eq!(finished.admitted, 2, "the phone and the webhook are told");
+        let told = |destination: &str| {
+            producer
+                .journal()
+                .deliveries()
+                .expect("a read")
+                .into_iter()
+                .find(|record| record.destination_id.as_str() == destination)
+                .and_then(|record| record.content)
+                .unwrap_or_else(|| panic!("a delivery for {destination}"))
+        };
+
+        let push = told("phone");
+        let request: PushDeliveryRequest = serde_json::from_slice(&push).expect("a request");
+        assert_eq!(request.hints.alert, PushAlert::SessionNeedsAttention);
+        let opened = preview::open_preview(
+            &device_preview,
+            producer.preview_public(),
+            request.preview.as_ref().expect("a preview"),
+            1_500,
+        )
+        .expect("the device opens its own preview");
+        assert_eq!(opened.rule, "attention.automation_notice");
+        assert_eq!(
+            opened.summary, "",
+            "the seal holds no summary, so the receiver shows the general alert"
+        );
+        assert!(
+            !String::from_utf8_lossy(&push).contains(WORDS),
+            "the stored push request does not hold them"
+        );
+
+        let message = String::from_utf8(told("hook")).expect("text");
+        assert!(
+            message.contains("An automation notice was raised."),
+            "the host's sentence: {message}"
+        );
+        assert!(!message.contains(WORDS), "and not the words: {message}");
+    }
+
+    /// A workflow's notice is withheld while privacy mode is on, as every rule but an approval and
+    /// a question is, and settled with nothing sent; the control, with privacy mode off, is told
+    /// to both destinations.
+    #[test]
+    fn a_workflow_notice_is_withheld_while_privacy_mode_is_on() {
+        for private in [true, false] {
+            let directory = tempfile::tempdir().expect("a directory");
+            let mut attention = a_store_that_owes_a_workflow_notice(directory.path(), "words");
+            let mut producer = producer();
+            let phones = two_phones(&mut producer);
+            let view = if private {
+                producer.journal_mut().fence(1).expect("a fence");
+                PrivacyView {
+                    generation: 1,
+                    private: true,
+                }
+            } else {
+                NORMAL
+            };
+            take(&mut producer, &mut attention, &HostOnly, view);
+            let produced = producer
+                .finish_pending(&phones, &HostOnly, 1_000)
+                .expect("production");
+            assert_eq!(
+                produced.admitted,
+                if private { 0 } else { 2 },
+                "privacy mode {}",
+                if private { "on" } else { "off" }
+            );
+            assert_eq!(
+                attention.awaiting_delivery().expect("a count"),
+                0,
+                "the announcement is settled either way"
+            );
+        }
+    }
+
     /// An adapter's failure is told as a failure that needs attention and nothing more: the words
     /// the host holds for it (the adapter and what it reported) are a summary that stays with the
     /// host, because only an automation pause carries its summary out.
@@ -4686,6 +4843,7 @@ mod tests {
             AttentionRule::ApplicationNotice,
             AttentionRule::ReceiptUncertain,
             AttentionRule::ReceiptsGap,
+            AttentionRule::AutomationNotice,
         ] {
             assert!(PushAlert::ALL.contains(&alert_for(rule)));
         }

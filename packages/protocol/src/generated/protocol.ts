@@ -7267,6 +7267,7 @@ export interface AttentionItem {
     | 'attention.authority_feed_removed'
     | 'attention.receipt_uncertain'
     | 'attention.receipts_gap'
+    | 'attention.automation_notice'
   /**
    * The session it belongs to, when it belongs to one.
    */
