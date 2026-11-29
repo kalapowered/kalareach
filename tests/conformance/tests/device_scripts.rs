@@ -161,6 +161,22 @@ struct Setup<'a> {
     package_stays: bool,
     /// The emulator does not end when it is asked to stop.
     emulator_stays: bool,
+    /// The device's package manager starts a list of packages and ends in error.
+    package_query_fails: bool,
+    /// The device's package manager answers a list of packages with nothing at all.
+    package_query_empty: bool,
+    /// The debug bridge does not list devices.
+    devices_fail: bool,
+    /// The emulator's process ends once its device has answered the script's check that it is
+    /// KalaReach's, and the serial stays listed, as it would if another emulator took it.
+    emulator_ends_after_check: bool,
+    /// The emulator's process does not end when its script does, as one that lost its parent does
+    /// not: it ends, and stops listing, only when it is signalled.
+    emulator_outlives_parent: bool,
+    /// The emulator's process ignores the signal that asks it to end, and ends with its script.
+    emulator_ignores_term: bool,
+    /// The host the script starts ignores the signal that asks it to end, and ends with its script.
+    host_ignores_term: bool,
 }
 
 impl Run {
@@ -499,6 +515,16 @@ fn run_with(
     if setup.emulator_stays {
         fs::write(root.join("emulator-stays"), "").expect("a flag");
     }
+    for (wanted, name) in [
+        (setup.package_query_fails, "package-query-fails"),
+        (setup.package_query_empty, "package-query-empty"),
+        (setup.devices_fail, "devices-fail"),
+        (setup.emulator_ends_after_check, "emulator-ends-after-check"),
+    ] {
+        if wanted {
+            fs::write(root.join(name), "").expect("a flag");
+        }
+    }
     if setup.readable_outputs {
         let folder = root.join("scratch/artefacts/pairing-device-android");
         fs::create_dir_all(&folder).expect("a directory");
@@ -546,10 +572,32 @@ fn run_with(
             if setup.boots_as.is_some() {
                 // It is listed by `adb devices` from the moment it is started, on the console port it
                 // was given.
+                // The process writes its number where the debug bridge's stand-in can read it.
+                let (gone, terminated) =
+                    (root.join("emulator-gone"), root.join("emulator-terminated"));
+                let waits = if setup.emulator_outlives_parent {
+                    format!(
+                        "trap ': >\"{terminated}\"; : >\"{stopped}\"; exit 0' TERM; n=0; while [ ! -e \"{stopped}\" ] && [ ! -e \"{gone}\" ] && [ \"$n\" -lt 200 ]; do sleep 0.2; n=$((n + 1)); done;",
+                        terminated = terminated.display(),
+                        stopped = stopped.display(),
+                        gone = gone.display()
+                    )
+                } else {
+                    format!(
+                        "{}while [ ! -e \"{stopped}\" ] && [ ! -e \"{gone}\" ] && kill -0 \"$PPID\" 2>/dev/null; do sleep 0.2; done;",
+                        if setup.emulator_ignores_term {
+                            "trap '' TERM; "
+                        } else {
+                            ""
+                        },
+                        stopped = stopped.display(),
+                        gone = gone.display()
+                    )
+                };
                 format!(
-                    "[ \"$1\" = -list-avds ] || {{ previous=; for each in \"$@\"; do [ \"$previous\" = -port ] && printf 'emulator-%s\\tdevice\\n' \"$each\" >\"{}\"; previous=$each; done; while [ ! -e \"{}\" ] && kill -0 \"$PPID\" 2>/dev/null; do sleep 0.2; done; }}\n",
+                    "[ \"$1\" = -list-avds ] || {{ echo $$ >\"{}\"; previous=; for each in \"$@\"; do [ \"$previous\" = -port ] && printf 'emulator-%s\\tdevice\\n' \"$each\" >\"{}\"; previous=$each; done; {waits} }}\n",
+                    root.join("emulator-pid").display(),
                     root.join("started.txt").display(),
-                    stopped.display()
                 )
             } else {
                 String::new()
@@ -565,11 +613,11 @@ fn run_with(
              *'emu kill'*) [ -f \"{emulator_stays}\" ] || : >\"{stopped}\" ;;\n\
              *install*) [ -f \"{installs_fail}\" ] && exit 1 ;;\n\
              *get-state*) echo device ;;\n\
-             *'pm path'*) [ -f \"{package_stays}\" ] && {{ echo package:/data/app/to.kala.reach/base.apk; exit 0; }}; exit 1 ;;\n\
-             *'emu avd name'*) [ -f \"{running_avd}\" ] && {{ cat \"{running_avd}\"; echo OK; }} ;;\n\
+             *'pm list packages'*) [ -f \"{query_empty}\" ] && exit 0; echo package:android; [ -f \"{query_fails}\" ] && exit 1; [ -f \"{package_stays}\" ] && echo package:to.kala.reach; exit 0 ;;\n\
+             *'emu avd name'*) [ -f \"{running_avd}\" ] && {{ cat \"{running_avd}\"; echo OK; }}; [ -f \"{ends_after_check}\" ] && {{ : >\"{gone}\"; n=0; while kill -0 \"$(cat \"{emulator_pid}\" 2>/dev/null)\" 2>/dev/null && [ \"$n\" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done; }}; exit 0 ;;\n\
              *getprop*sys.boot_completed*) [ -f \"{booted}\" ] || exit 0; serial=; previous=; for each in \"$@\"; do [ \"$previous\" = -s ] && serial=$each; previous=$each; done; up=; if [ -n \"$serial\" ]; then cut -f1 \"{running}\" 2>/dev/null | grep -qx \"$serial\" && up=1; [ -f \"{emulator_started}-${{serial#emulator-}}\" ] && up=1; else [ -f \"{running}\" ] && up=1; for each in \"{emulator_started}\"-*; do [ -e \"$each\" ] && up=1; done; fi; [ -n \"$up\" ] && {{ echo \"boot-answer $serial\" >>\"{record}\"; echo 1; }} ;;\n\
              *getprop*) echo stand-in ;;\n\
-             devices*) echo 'List of devices attached'; [ -f \"{running}\" ] && cat \"{running}\"; [ -f \"{started}\" ] && [ ! -f \"{stopped}\" ] && cat \"{started}\" ;;\n\
+             devices*) [ -f \"{devices_fail}\" ] && exit 1; echo 'List of devices attached'; [ -f \"{running}\" ] && cat \"{running}\"; [ -f \"{started}\" ] && [ ! -f \"{stopped}\" ] && cat \"{started}\" ;;\n\
              esac\nexit 0",
             running_avd = root.join("running-avd.txt").display(),
             booted = root.join("booted").display(),
@@ -580,6 +628,12 @@ fn run_with(
             installs_fail = root.join("installs-fail").display(),
             package_stays = root.join("package-stays").display(),
             emulator_stays = root.join("emulator-stays").display(),
+            query_fails = root.join("package-query-fails").display(),
+            query_empty = root.join("package-query-empty").display(),
+            devices_fail = root.join("devices-fail").display(),
+            ends_after_check = root.join("emulator-ends-after-check").display(),
+            gone = root.join("emulator-gone").display(),
+            emulator_pid = root.join("emulator-pid").display(),
             stopped = stopped.display(),
         ),
     );
@@ -597,7 +651,18 @@ fn run_with(
     // started it has gone, as the real one does; nothing is already serving; the image reader does
     // not compile, so no check of a picture can pass.
     stand_in(&tools, "pnpm", &record, "exit 0");
-    stand_in(&tools, "voice_device", &record, "exit 0");
+    // The host the push script starts is this program. One that ignores the signal that asks it to
+    // end says it is ready, and stays until its script has gone.
+    stand_in(
+        &tools,
+        "voice_device",
+        &record,
+        if setup.host_ignores_term {
+            "trap '' TERM; echo '{}' >\"$KR_HARNESS_DIR/ready.json\"; while kill -0 \"$PPID\" 2>/dev/null; do sleep 0.2; done; exit 0"
+        } else {
+            "exit 0"
+        },
+    );
     stand_in(
         &tools,
         "cargo",
@@ -2690,7 +2755,7 @@ fn only_an_application_this_run_installed_is_uninstalled_and_its_absence_is_read
         installed.calls
     );
     assert!(
-        adb_calls_containing(&installed, "pm path") >= 1,
+        adb_calls_containing(&installed, "pm list packages") >= 1,
         "{:?}",
         installed.calls
     );
@@ -2712,6 +2777,7 @@ fn only_an_application_this_run_installed_is_uninstalled_and_its_absence_is_read
 fn an_emulator_that_is_still_up_after_it_was_asked_to_stop_keeps_the_run_folder() {
     let run = push_run(Setup {
         emulator_stays: true,
+        emulator_ignores_term: true,
         driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
         ..Setup::default()
     });
@@ -2721,6 +2787,163 @@ fn an_emulator_that_is_still_up_after_it_was_asked_to_stop_keeps_the_run_folder(
         "{:?}\n{}",
         run.status,
         run.output
+    );
+}
+
+#[test]
+fn a_serial_that_is_still_listed_after_its_emulator_process_ended_keeps_the_run_folder() {
+    let run = push_run(Setup {
+        emulator_stays: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert!(
+        matches!(run.status, Some(code) if code != 0) && run.output.contains("is still listed"),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+}
+
+#[test]
+fn an_emulator_that_does_not_end_with_its_script_is_ended_by_the_number_the_script_started_it_with()
+{
+    let run = push_run(Setup {
+        emulator_stays: true,
+        emulator_outlives_parent: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert!(
+        run.directory.path().join("emulator-terminated").exists(),
+        "the script asked the process it started to end:\n{}",
+        run.output
+    );
+    assert!(
+        kept_run_folders(&run).is_empty(),
+        "{:?}\n{}",
+        kept_run_folders(&run),
+        run.output
+    );
+}
+
+#[test]
+fn an_emulator_whose_process_ended_and_whose_serial_another_device_took_is_not_touched() {
+    let run = push_run(Setup {
+        emulator_ends_after_check: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert!(
+        adb_calls_containing(&run, " install ") >= 1,
+        "the device was the run's own while its process ran: {:?}",
+        run.calls
+    );
+    let scan = run
+        .calls
+        .iter()
+        .position(|call| call.starts_with("python3 ") && call.contains("push-scan.py"))
+        .expect("the scan ran");
+    let after: Vec<&String> = run.calls[scan + 1..]
+        .iter()
+        .filter(|call| call.starts_with("adb "))
+        .collect();
+    assert!(
+        after.is_empty(),
+        "nothing is sent to the serial once the process that held it has ended: {after:?}\n{}",
+        run.output
+    );
+    assert!(
+        kept_run_folders(&run).is_empty(),
+        "{:?}\n{}",
+        kept_run_folders(&run),
+        run.output
+    );
+}
+
+#[test]
+fn a_device_that_does_not_answer_a_read_is_not_taken_to_be_clear_of_the_application_or_the_serial()
+{
+    let packages = push_run(Setup {
+        package_query_fails: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(kept_run_folders(&packages).len(), 1, "{}", packages.output);
+    assert!(
+        packages.output.contains("its absence could not be read"),
+        "{}",
+        packages.output
+    );
+    let empty = push_run(Setup {
+        package_query_empty: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(kept_run_folders(&empty).len(), 1, "{}", empty.output);
+    assert!(
+        empty.output.contains("its absence could not be read"),
+        "{}",
+        empty.output
+    );
+    let devices = push_run(Setup {
+        devices_fail: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(kept_run_folders(&devices).len(), 1, "{}", devices.output);
+    assert!(
+        devices.output.contains("could not be listed"),
+        "{}",
+        devices.output
+    );
+}
+
+#[test]
+fn a_host_that_does_not_end_when_asked_keeps_the_run_folder_and_the_script_says_so() {
+    let run = push_run(Setup {
+        host_ignores_term: true,
+        driver: Some((DRIVER_STARTS, DRIVER_STOPS)),
+        ..Setup::default()
+    });
+    assert_eq!(kept_run_folders(&run).len(), 1, "{}", run.output);
+    assert!(
+        matches!(run.status, Some(code) if code != 0)
+            && run.output.contains("a process of this run has not ended"),
+        "{:?}\n{}",
+        run.status,
+        run.output
+    );
+}
+
+#[test]
+fn what_the_gateways_stop_answered_is_said_in_plain_words_and_never_as_it_came() {
+    let word = format!("{}:{}", "a".repeat(20), "B".repeat(120));
+    let run = push_run(Setup {
+        driver: Some((
+            DRIVER_STARTS,
+            &format!(
+                r#"echo '{{"step":"stop","running":[{{"name":"push","group":4242,"why":"{word}"}}],"detail":"{word}"}}'; exit 1"#
+            ),
+        )),
+        ..Setup::default()
+    });
+    assert!(
+        run.output.contains("name=push group=4242 why=unreadable"),
+        "{}",
+        run.output
+    );
+    let log = fs::read_to_string(push_artefacts(&run).join("run.log")).expect("the run's log");
+    for (where_, text) in [("the terminal", &run.output), ("the run's log", &log)] {
+        assert!(
+            !text.contains(&"B".repeat(120)),
+            "no part of the answer is in {where_}"
+        );
+    }
+    assert!(
+        !push_artefacts(&run).join("gateway-stop.json").exists(),
+        "the answer holds a mark, so it is not copied"
     );
 }
 
