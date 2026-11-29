@@ -799,9 +799,10 @@ fn a_log_that_begins_twelve_hours_back_is_quiet_at_the_first_look() {
 }
 
 /// Runs the script on a device that logged a kill at 23:59:45.5 on `day` (`YYYY-MM-DD`) and is first
-/// looked at at 23:59:50: the device is quiet when twenty seconds have passed since the kill, after
-/// midnight, whatever the day after `day` is.
-fn assert_a_wait_through_midnight_ends_after_the_span(day: &str) {
+/// looked at at 23:59:50, and says how many seconds after the kill the application was installed: the
+/// device is quiet when twenty seconds have passed since the kill, after midnight, whatever the day
+/// after `day` is.
+fn seconds_from_a_kill_before_midnight_to_the_install(day: &str) -> (Launch, u32) {
     let kill = KILL_AT_15_49_55.replace("2026-11-28 15:49:55.100", &format!("{day} 23:59:45.500"));
     let clock = format!("{day} 23:59:50");
     let run = launch_with_deadline(
@@ -812,19 +813,9 @@ fn assert_a_wait_through_midnight_ends_after_the_span(day: &str) {
         120,
         true,
     );
-    assert_eq!(
-        run.status,
-        Some(0),
-        "the wait through the midnight after {day} did not end\n{}",
-        run.output
-    );
     let installed = run.count("installed-at");
     let since_the_kill = (installed + 86400 - seconds_at(23, 59, 45)) % 86400;
-    assert!(
-        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
-        "the application was installed at {installed} seconds after midnight, {since_the_kill} seconds after the kill at 23:59:45.5 on {day}\n{}",
-        run.output
-    );
+    (run, since_the_kill)
 }
 
 /// The wait runs through midnight and through the end of the year: the first look, at 23:59:50 on
@@ -832,7 +823,18 @@ fn assert_a_wait_through_midnight_ends_after_the_span(day: &str) {
 /// since it, in the new year.
 #[test]
 fn a_wait_that_runs_through_midnight_and_the_new_year_counts_the_span_across_it() {
-    assert_a_wait_through_midnight_ends_after_the_span("2026-12-31");
+    let (run, since_the_kill) = seconds_from_a_kill_before_midnight_to_the_install("2026-12-31");
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the wait through the midnight after 2026-12-31 did not end\n{}",
+        run.output
+    );
+    assert!(
+        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
+        "the application was installed {since_the_kill} seconds after the kill at 23:59:45.5 on 2026-12-31\n{}",
+        run.output
+    );
 }
 
 /// The same at the end of February of a year that has no leap day: 2027-02-28 is followed by
@@ -840,13 +842,35 @@ fn a_wait_that_runs_through_midnight_and_the_new_year_counts_the_span_across_it(
 /// and twenty-one seconds old.
 #[test]
 fn a_wait_that_runs_through_the_end_of_february_in_a_common_year_counts_no_leap_day() {
-    assert_a_wait_through_midnight_ends_after_the_span("2027-02-28");
+    let (run, since_the_kill) = seconds_from_a_kill_before_midnight_to_the_install("2027-02-28");
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the wait through the midnight after 2027-02-28 did not end\n{}",
+        run.output
+    );
+    assert!(
+        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
+        "the application was installed {since_the_kill} seconds after the kill at 23:59:45.5 on 2027-02-28\n{}",
+        run.output
+    );
 }
 
 /// The same in a leap year: 2028-02-28 is followed by 2028-02-29.
 #[test]
 fn a_wait_that_runs_through_the_end_of_february_in_a_leap_year_counts_its_leap_day() {
-    assert_a_wait_through_midnight_ends_after_the_span("2028-02-28");
+    let (run, since_the_kill) = seconds_from_a_kill_before_midnight_to_the_install("2028-02-28");
+    assert_eq!(
+        run.status,
+        Some(0),
+        "the wait through the midnight after 2028-02-28 did not end\n{}",
+        run.output
+    );
+    assert!(
+        (QUIET_SPAN..QUIET_SPAN + 5).contains(&since_the_kill),
+        "the application was installed {since_the_kill} seconds after the kill at 23:59:45.5 on 2028-02-28\n{}",
+        run.output
+    );
 }
 
 /// The look reads the device's clock before its log, so a line of the log can be stamped after the
