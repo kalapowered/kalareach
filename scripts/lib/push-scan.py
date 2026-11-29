@@ -10,6 +10,12 @@ folder where the inventory below names one, for the marks of a credential, and c
 not copied. Nothing printed names a value: a line holds a file's name relative to its folder and the
 kind of mark.
 
+What is copied is the bytes that were checked: a file is read once. A folder that cannot be read and
+a link where the inventory expects a folder or a file hold back what is under it. Nothing is written
+through a link at the destination, whether at the file or at a folder above it. A copy that an
+earlier run left for a file that is now held back is removed. The raw folder must be a folder, and
+neither it nor the state folder may be a link: the scan refuses to run.
+
 The marks are a private-key header, a Google access token's prefix, any 32-character run of the
 sender key's base64 body (also across the line ends a log writes the key with), the key's id, the
 service account's address, the phone's registration token, and the shape of a registration token
@@ -30,6 +36,7 @@ Exit status: 0 when every file was copied, 2 when any was kept or the scan could
 """
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -130,25 +137,63 @@ def is_plain(path):
     return os.path.isfile(path) and not os.path.islink(path)
 
 
-def walk(root):
-    """Every entry under `root`, as (relative name, path); links and folders are not followed."""
-    for here, folders, files in os.walk(root, followlinks=False):
+def walk(root, unreadable):
+    """Every entry under `root`, as (relative name, path); links and folders are not followed.
+
+    A folder that cannot be read is given to `unreadable` by its name relative to `root`.
+    """
+
+    def failed(error):
+        unreadable(os.path.relpath(error.filename, root) if error.filename else ".")
+
+    for here, folders, files in os.walk(root, followlinks=False, onerror=failed):
         for name in sorted(folders + files):
             path = os.path.join(here, name)
             if name in files or os.path.islink(path):
                 yield os.path.relpath(path, root), path
 
 
-def copy_clean(path, out, name):
+def linked_below(base, relative):
+    """Whether any part of `relative`, taken from `base` down, is a link."""
+    parts = os.path.normpath(relative).split(os.sep)
+    return any(os.path.islink(os.path.join(base, *parts[: at + 1])) for at in range(len(parts)))
+
+
+def copy_clean(data, out, name):
+    """Writes `data` to `name` under `out`. Gives None once written, else the kind of refusal.
+
+    Nothing is written through a link: not at the file, and not at a folder above it.
+    """
+    if linked_below(out, name):
+        return "destination-is-a-link"
     destination = os.path.join(out, name)
-    os.makedirs(os.path.dirname(destination), mode=0o700, exist_ok=True)
-    with open(path, "rb") as source, open(
-        destination, "wb", opener=lambda target, flags: os.open(target, flags, 0o600)
-    ) as sink:
-        sink.write(source.read())
+    try:
+        os.makedirs(os.path.dirname(destination), mode=0o700, exist_ok=True)
+        descriptor = os.open(
+            destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+        )
+    except OSError as error:
+        return "destination-is-a-link" if error.errno == errno.ELOOP else "unwritable"
+    with os.fdopen(descriptor, "wb") as sink:
+        sink.write(data)
+    return None
+
+
+def drop_earlier_copy(out, name):
+    """Removes the copy of `name` that an earlier run left in `out`, when it is a plain file."""
+    path = os.path.join(out, name)
+    if not linked_below(out, name) and os.path.isfile(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def scan(raw, out, state, sender, in_place, token, say):
+    if os.path.islink(raw) or (state and os.path.islink(state)):
+        raise ScanRefused("linked-root")
+    if not os.path.isdir(raw):
+        raise ScanRefused("raw-unreadable")
     exact, windows = sender_marks(sender) if sender else ({}, set())
     if token:
         exact["token"] = token
@@ -160,11 +205,12 @@ def scan(raw, out, state, sender, in_place, token, say):
         say(f"scan hit file={name} kind={kind}")
         kept.add(name)
 
-    for name, path in walk(raw):
+    for name, path in walk(raw, lambda name: refuse(name, "unreadable")):
         if is_plain(path):
             to_copy.append((path, name))
         else:
             refuse(name, "not-a-plain-file")
+            drop_earlier_copy(out, name)
     if state:
         for name, target in STATE_LOGS.items():
             if os.path.lexists(os.path.join(state, name)):
@@ -173,14 +219,21 @@ def scan(raw, out, state, sender, in_place, token, say):
                     to_copy.append((path, target))
                 else:
                     refuse(name, "not-a-plain-file")
+                    drop_earlier_copy(out, target)
         for folder in STATE_FOLDERS:
             count = 0
-            for name, path in walk(os.path.join(state, folder)):
-                count += 1
-                if is_plain(path):
-                    to_read.append((path, os.path.join(folder, name)))
-                else:
-                    refuse(os.path.join(folder, name), "not-a-plain-file")
+            root = os.path.join(state, folder)
+            if linked_below(state, folder):
+                refuse(folder, "linked-folder")
+            elif os.path.lexists(root):
+                for name, path in walk(
+                    root, lambda name: refuse(os.path.normpath(os.path.join(folder, name)), "unreadable")
+                ):
+                    count += 1
+                    if is_plain(path):
+                        to_read.append((path, os.path.join(folder, name)))
+                    else:
+                        refuse(os.path.join(folder, name), "not-a-plain-file")
             say(f"scan listed folder={folder} files={count}")
     for path in in_place:
         if os.path.lexists(path):
@@ -191,12 +244,19 @@ def scan(raw, out, state, sender, in_place, token, say):
         text = read_whole(path)
         if text is None:
             refuse(name, "unreadable")
+            drop_earlier_copy(out, name)
             continue
         kinds = kinds_in(text, exact, windows)
         for kind in kinds:
             refuse(name, kind)
-        if not kinds:
-            copy_clean(path, out, name)
+        if kinds:
+            drop_earlier_copy(out, name)
+            continue
+        # The bytes that were checked are the bytes that are written: the file is not read again.
+        refusal = copy_clean(text.encode("latin-1"), out, name)
+        if refusal:
+            refuse(name, refusal)
+        else:
             copied += 1
     for path, name in to_read:
         text = read_whole(path)

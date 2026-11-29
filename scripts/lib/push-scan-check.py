@@ -12,11 +12,13 @@ import base64
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -200,6 +202,108 @@ class PushScan(unittest.TestCase):
         code, said = c.scan("--in-place", str(log), "--sender", str(c.sender))
         self.assertEqual((code, c.copied()), (2, []))
         self.assertIn("scan hit file=run.log kind=key-id", said)
+
+    def test_the_bytes_that_were_checked_are_the_bytes_that_are_copied(self):
+        c = self.case()
+        grown = c.put(c.raw, "grows.log", "an ordinary line\n")
+        checked = push_scan.kinds_in
+
+        def check_then_grow(text, exact, windows):
+            found = checked(text, exact, windows)
+            if "ordinary" in text:
+                with open(grown, "a", encoding="latin-1") as handle:
+                    handle.write("mail " + EMAIL + "\n")
+            return found
+
+        with mock.patch.object(push_scan, "kinds_in", check_then_grow):
+            code, said = c.scan("--sender", str(c.sender))
+        self.assertEqual(code, 0, said)
+        self.assertEqual((c.out / "grows.log").read_bytes(), b"an ordinary line\n")
+
+    def test_a_folder_that_cannot_be_read_is_kept_back_and_an_absent_one_is_not(self):
+        c = self.case()
+        c.put(c.raw, "fine.log", "fine")
+        c.put(c.raw, "locked/inside.log", "fine")
+        c.put(c.state, "tmp/inside", "fine")
+        for folder in (c.raw / "locked", c.state / "tmp"):
+            os.chmod(folder, 0)
+            self.addCleanup(os.chmod, folder, 0o700)
+        code, said = c.scan()
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan hit file=locked kind=unreadable", said)
+        self.assertIn("scan hit file=tmp kind=unreadable", said)
+        self.assertIn("scan listed folder=registry files=0", said)
+        self.assertNotIn("file=registry", said)
+        self.assertEqual(c.copied(), ["fine.log"])
+        clean = self.case()
+        clean.put(clean.raw, "fine.log", "fine")
+        code, said = clean.scan()
+        self.assertEqual((code, clean.copied()), (0, ["fine.log"]), said)
+
+    def test_a_raw_root_that_is_missing_or_a_link_refuses_the_scan(self):
+        c = self.case()
+        shutil.rmtree(c.raw)
+        code, said = c.scan()
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan refused reason=raw-unreadable", said)
+        elsewhere = self.case()
+        elsewhere.put(elsewhere.raw, "inside.log", "fine")
+        linked = self.case()
+        shutil.rmtree(linked.raw)
+        os.symlink(elsewhere.raw, linked.raw)
+        code, said = linked.scan()
+        self.assertEqual((code, linked.copied()), (2, []), said)
+        self.assertIn("scan refused reason=linked-root", said)
+        self.assertNotIn("inside.log", said)
+
+    def test_a_linked_state_folder_is_not_followed(self):
+        c = self.case()
+        outside = self.case()
+        outside.put(outside.raw, "secret.log", "id " + KEY_ID)
+        outside.put(outside.raw, "tmp/x", "id " + KEY_ID)
+        os.symlink(outside.raw, c.state / "tmp")
+        os.symlink(outside.raw, c.state / "push")
+        c.put(c.raw, "fine.log", "fine")
+        code, said = c.scan("--sender", str(c.sender))
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan hit file=tmp kind=linked-folder", said)
+        self.assertIn("scan hit file=push/v3/observability kind=linked-folder", said)
+        self.assertNotIn("secret.log", said)
+        self.assertEqual((outside.raw / "secret.log").read_text(), "id " + KEY_ID)
+        linked_state = self.case()
+        os.rmdir(linked_state.state)
+        os.symlink(outside.raw, linked_state.state)
+        code, said = linked_state.scan()
+        self.assertEqual((code, linked_state.copied()), (2, []), said)
+        self.assertIn("scan refused reason=linked-root", said)
+
+    def test_a_link_at_a_destination_is_not_written_through(self):
+        c = self.case()
+        elsewhere = self.case()
+        victim = elsewhere.put(elsewhere.raw, "victim.txt", "keep")
+        c.put(c.raw, "recorded/inject-1.json", "{}")
+        c.put(c.raw, "a.log", "fine")
+        c.put(c.raw, "b.log", "fine")
+        c.out.mkdir()
+        os.symlink(elsewhere.raw, c.out / "recorded")
+        os.symlink(victim, c.out / "a.log")
+        code, said = c.scan()
+        self.assertEqual(code, 2, said)
+        self.assertIn("scan hit file=recorded/inject-1.json kind=destination-is-a-link", said)
+        self.assertIn("scan hit file=a.log kind=destination-is-a-link", said)
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertEqual(sorted(path.name for path in elsewhere.raw.iterdir()), ["victim.txt"])
+        self.assertEqual((c.out / "b.log").read_text(), "fine")
+
+    def test_a_file_that_is_held_back_leaves_no_earlier_copy(self):
+        c = self.case()
+        c.put(c.raw, "bad.log", "mail " + EMAIL)
+        c.put(c.raw, "good.log", "fine")
+        earlier = c.put(c.out, "bad.log", "from an earlier run")
+        code, said = c.scan("--sender", str(c.sender))
+        self.assertEqual(code, 2, said)
+        self.assertFalse(earlier.exists(), said)
+        self.assertEqual(c.copied(), ["good.log"])
 
     def test_copies_are_private(self):
         c = self.case()
