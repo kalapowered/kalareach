@@ -221,7 +221,7 @@ fn open_gate(ctx: &Context, name: &str) {
 /// Reads the page until `holds`, within the liveness bound, and returns the last page read: the case
 /// judges it and says what it held. The wait never fails on its own account, so that the case's own
 /// assertion is the one that fails where the host showed nothing.
-fn page_within(
+pub(super) fn page_within(
     ctx: &Context,
     remote: &Remote,
     session_id: SessionId,

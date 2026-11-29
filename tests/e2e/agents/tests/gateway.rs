@@ -202,6 +202,11 @@ mod turn_end;
 #[path = "gateway/claude_first_start.rs"]
 mod claude_first_start;
 
+/// Part 14.35g: the end of a turn that the bundled Codex ran behind the gateway is one review, one
+/// item and one change, read from a paired device.
+#[path = "gateway/gateway_turn.rs"]
+mod gateway_turn;
+
 /// The variable naming the build list entry of a real agent; without it the agent is the stand-in.
 const BUILD_VARIABLE: &str = "KR_AGENTS_GATEWAY_BUILD";
 
@@ -10699,9 +10704,10 @@ fn a_configuration_names_a_provider_by_its_name_its_table_or_an_address() {
 }
 
 /// The Codex subject asks for the four capabilities the stand-in route's installation was
-/// confirmed with before, at the version of the package kept in this crate.
+/// confirmed with before, at the version of the package the repository bundles.
 #[test]
 fn the_codex_subject_asks_for_the_capabilities_the_stand_in_installation_was_confirmed_with() {
+    use kr_e2e_agents::bundle::Bundled;
     let subject = Subject::codex();
     let mut before = vec![
         PluginCapability::CommandIntegrationLaunch,
@@ -10714,15 +10720,9 @@ fn the_codex_subject_asks_for_the_capabilities_the_stand_in_installation_was_con
         beyond_the_ceiling(subject.requested_capabilities().iter().copied()),
         before
     );
-    assert_eq!(subject.package_version(), "0.3.0");
-    assert_eq!(
-        subject.package(),
-        Some(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("codex-package")
-                .as_path()
-        )
-    );
+    let bundle = Bundled::codex();
+    assert_eq!(subject.package_version(), bundle.version());
+    assert_eq!(subject.package(), Some(bundle.directory()));
 }
 
 /// A generation gives the manifest its index names for a package, from the place the generation

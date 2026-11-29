@@ -34,7 +34,7 @@ const COLOUR_PNG: &[u8] = &[
 
 /// The variants of the stand-in that part 1 and part 4 run: the terminal's own turn waits for its
 /// approval to be answered, and goes on reading.
-const HELD_TURN: &str = "answer-when-released,keep-reading,stay";
+pub(super) const HELD_TURN: &str = "answer-when-released,keep-reading,stay";
 
 /// The variants of the stand-in that part 3 runs: the approval of the terminal's turn is left to
 /// whoever answers it first.

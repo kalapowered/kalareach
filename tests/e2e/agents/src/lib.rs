@@ -20,6 +20,7 @@
 //! | `forged_titles_transcripts_identifiers_and_hook_input_...` | 8a | forged titles, transcript paths, session identifiers and hook input leave the host's state unchanged |
 //! | `a_path_typed_at_the_agent_is_terminal_input_...` | 14.03a | a path typed at the agent's prompt is terminal input that reaches its composer |
 //! | `a_turn_that_ends_in_a_typed_claude_code_is_one_review_...` | 14.35a | the end of an agent's turn, reported by its own hook, is one review, one inbox item and one change since the visit, read from a paired device |
+//! | `a_turn_that_ends_in_the_bundled_codex_is_one_review_...` | 14.35g | the end of a turn that the bundled Codex ran behind the gateway is one review of the turn the host started and the agent's record names, one inbox item and one change since the visit, read from a paired device |
 //!
 //! # The host and the agent
 //!

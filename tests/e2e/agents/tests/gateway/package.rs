@@ -218,11 +218,23 @@ fn installation_of(subject: &Subject, environment: &EnvironmentPaths) -> (Catalo
 ///
 /// Panics where the environment's catalogue does not open or holds no installation of the
 /// subject's package.
-fn installed_directory(subject: &Subject, environment: &EnvironmentPaths) -> PathBuf {
+pub(super) fn installed_directory(subject: &Subject, environment: &EnvironmentPaths) -> PathBuf {
     let (catalogue, installation) = installation_of(subject, environment);
     catalogue
         .store_of(&installation)
         .package_dir(installation.package_digest)
+}
+
+/// The digest of the manifest of the package the host installed for `subject` in `environment`,
+/// which is the digest the installation names.
+///
+/// # Panics
+///
+/// Panics where the environment's catalogue does not open or holds no installation of the
+/// subject's package.
+pub(super) fn installed_digest(subject: &Subject, environment: &EnvironmentPaths) -> String {
+    let (_, installation) = installation_of(subject, environment);
+    installation.package_digest.to_string()
 }
 
 /// What a synthetic release declares, for the cases that write a package from one.

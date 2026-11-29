@@ -348,6 +348,7 @@ impl Subject {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundle::Bundled;
     use crate::committed::build_of;
 
     const CODEX: &str = "kalareach/codex";
@@ -363,11 +364,11 @@ mod tests {
         Backend,
     }
 
-    /// The manifest of the in-tree Codex package, named `name` and declaring `integration`.
+    /// The manifest of the bundled Codex package, named `name` and declaring `integration`.
     fn manifest(name: &str, integration: Integration) -> PluginManifest {
         let mut json: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("codex-package/plugin.json"))
-                .expect("the in-tree manifest"),
+            &std::fs::read(Bundled::codex().directory().join("plugin.json"))
+                .expect("the bundled manifest"),
         )
         .expect("a manifest");
         json["plugin_name"] = serde_json::json!(name);
@@ -395,7 +396,10 @@ mod tests {
         let stand_in = Subject::codex();
         let entry = Subject::from_build(&build_of(CODEX), &manifest("codex", Integration::Backend))
             .expect("the Codex entry's subject");
+        let bundle = Bundled::codex();
         for subject in [&stand_in, &entry] {
+            assert_eq!(subject.package_version(), bundle.version());
+            assert_eq!(subject.package(), Some(bundle.directory()));
             assert_eq!(subject.plugin().to_string(), CODEX);
             assert_eq!(subject.command(), "codex");
             assert_eq!(subject.launch(), Launch::Native);
@@ -406,10 +410,10 @@ mod tests {
     }
 
     /// A subject made from a release names that release as the package to write, and the Codex
-    /// package this crate keeps is not a release.
+    /// package the repository bundles is not a release.
     #[test]
-    fn a_subject_made_from_a_release_names_it_and_the_kept_codex_package_is_not_one() {
-        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("codex-package");
+    fn a_subject_made_from_a_release_names_it_and_the_bundled_codex_package_is_not_one() {
+        let kept = Bundled::codex().directory().to_path_buf();
         let codex = Subject::codex();
         assert_eq!(codex.selected_release(), None);
         assert_eq!(codex.package(), Some(kept.as_path()));
@@ -432,7 +436,7 @@ mod tests {
             matches!(&missing, Err(why) if why.contains("/no/such/release")),
             "a release that is not there: {missing:?}"
         );
-        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("codex-package");
+        let kept = Bundled::codex().directory().to_path_buf();
         let other = Subject::from_release(&build_of("kalareach/claude-code"), &kept);
         assert!(
             matches!(&other, Err(why) if why.contains("kalareach/claude-code") && why.contains(CODEX)),
