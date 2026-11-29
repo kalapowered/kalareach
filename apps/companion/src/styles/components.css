@@ -192,18 +192,27 @@ main {
 
 /*
  * What takes focus in a view keeps room above itself for the shell's sticky top bar and for the ring
- * that the page draws round it, so that an engine that scrolls a control into view leaves it whole
- * below the bar. At 720 points and below the bar lies over the page, and App.tsx measures it and
- * publishes its height as `--workspace-bar-room` on the workspace; in the wide form the bar scrolls
- * away with the page, nothing is published, and the room is the ring alone. The ring is a 2px line
- * 4px outside the control (`base.css`); a browser case reads its real reach.
+ * that the page draws round it, and room below itself for the ring, so that an engine that scrolls a
+ * control into view leaves it whole below the bar and above the window's foot. At 720 points and
+ * below the bar lies over the page, and App.tsx measures it and publishes its height as
+ * `--workspace-bar-room` on the workspace; in the wide form the bar scrolls away with the page,
+ * nothing is published, and the room above is the ring alone. The ring is a 2px line 4px outside the
+ * control (`base.css`); a browser case reads its real reach.
  *
  * The room is a scroll margin on what focus reaches, in `main` only, and not scroll padding on the
  * page: padding would apply to the bar's own controls as well, which are always in view, and a focus
  * on one of them would scroll the page. One margin is one value per element, so a view that needs
  * more says so in a rule of its own, as the setup page does for the bottom, and the room is never
- * added twice. A sheet lies over the page and the bar and scrolls inside itself, so what is in one
- * keeps no room.
+ * added twice to one element. A sheet lies over the page and the bar and scrolls inside itself, so
+ * what is in one keeps no room.
+ *
+ * An engine applies an element's margin again in each pane that scrolls inside the page and holds
+ * it, as the conversation does, so the room above is not only the room under the bar. Where such a
+ * pane lies under the bar, that keeps a control in it below the bar. Where the pane lies clear of the
+ * bar, a control in the pane's top band (the bar's height and the ring: 71px at 480 points wide and
+ * the default text size, 147px at the largest) is moved down out of the band when focus reaches it,
+ * so the pane stops following its end one band earlier. That is the cost of one margin that serves
+ * the page and the pane; a case reads that a control in a pane is whole in both.
  */
 main {
   --focus-ring: 6px;
@@ -212,7 +221,7 @@ main {
 
 main,
 main * {
-  scroll-margin-top: var(--focus-top-room);
+  scroll-margin-block: var(--focus-top-room) var(--focus-ring);
 }
 
 main .sheet,

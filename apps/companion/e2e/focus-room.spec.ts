@@ -149,6 +149,11 @@ interface Stop {
   top: number
   bottom: number
   lineTop: number
+  /** The visible box of the panes that scroll inside the page and hold the control (the window's own edges when none do). */
+  clipTop: number
+  clipBottom: number
+  /** The control is a pane that scrolls itself, which an engine places by its own rule (see `expectFocusWhole`). */
+  scrolls: boolean
   scrollY: number
   innerHeight: number
 }
@@ -156,7 +161,10 @@ interface Stop {
 /**
  * Where the focused control lies, with the ring that the page draws round it, and the line it must
  * stay below: the top bar's lower edge where that bar is sticky (it lies over the page), the window's
- * top where it scrolls away with the page.
+ * top where it scrolls away with the page. A pane that scrolls inside the page cuts what lies in it at
+ * its own edges, so the visible box of each such pane the control lies in is read too. A frame that
+ * clips and does not scroll, like the table of sessions, is not a pane: it keeps its first and last
+ * row's ring inside its own edge, which is not what these cases read.
  */
 function focusedStop(page: Page): Promise<Stop | null> {
   return page.evaluate(() => {
@@ -169,6 +177,15 @@ function focusedStop(page: Page): Promise<Stop | null> {
     const box = active.getBoundingClientRect()
     const style = getComputedStyle(active)
     const ring = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth)
+    let clipTop = -Infinity
+    let clipBottom = Infinity
+    const scrolls = (each: Element): boolean => ['auto', 'scroll'].includes(getComputedStyle(each).overflowY)
+    for (let up = active.parentElement; up !== null && up !== document.body; up = up.parentElement) {
+      if (!scrolls(up)) continue
+      const pane = up.getBoundingClientRect()
+      clipTop = Math.max(clipTop, pane.top + up.clientTop)
+      clipBottom = Math.min(clipBottom, pane.top + up.clientTop + up.clientHeight)
+    }
     const text = (active.getAttribute('aria-label') ?? active.getAttribute('data-testid') ?? active.textContent ?? '')
       .trim()
       .slice(0, 40)
@@ -180,6 +197,9 @@ function focusedStop(page: Page): Promise<Stop | null> {
       top: box.top - ring,
       bottom: box.bottom + ring,
       lineTop,
+      clipTop,
+      clipBottom,
+      scrolls: scrolls(active),
       scrollY: window.scrollY,
       innerHeight: window.innerHeight
     }
@@ -247,10 +267,13 @@ async function walkFocus(page: Page, back: boolean, option: boolean): Promise<St
 
 /**
  * Every control that takes focus in the open view is shown whole: its box with its ring lies below
- * the top bar's lower edge (the window's top where the bar scrolls away), and the control itself
- * ends above the window's foot. The room at the foot for the ring is not part of this: the page
- * keeps room under the top bar only. A control taller than the room between the bar and the foot
- * cannot be shown whole by any scroll, and keeps its top below the line.
+ * the top bar's lower edge (the window's top where the bar scrolls away), above the window's foot,
+ * and inside the visible box of every pane that scrolls inside the page and holds it. A control
+ * taller than the room between the bar and the foot cannot be shown whole by any scroll, and is a
+ * fault here at the foot; no fixture of a view has one. A pane that takes focus itself (the kept
+ * draft's text) is brought to the foot by Chromium's focus up to a pixel and a half short of where
+ * `scrollIntoView` puts the same box (measured: the box ends 795.5 against 794.5), so at the foot
+ * such a pane is allowed 2 px and no other control is allowed more than 0.5.
  */
 async function expectFocusWhole(page: Page, browserName: string, topBarLies: boolean): Promise<void> {
   const option = browserName === 'webkit' && platform() === 'darwin'
@@ -275,11 +298,15 @@ async function expectFocusWhole(page: Page, browserName: string, topBarLies: boo
       if (stop.top < stop.lineTop - 0.5) {
         found.push(`${where}: its ring starts ${(stop.lineTop - stop.top).toFixed(1)} px above the top bar's lower edge (${sizes})`)
       }
-      // Chromium leaves the kept draft's text box 1.5 px short of the window's foot with the room and
-      // without it, and the ring at the foot is not part of this room: a control more than 2 px
-      // below the window is the fault read here.
-      if (stop.bottom - stop.ring > stop.innerHeight + 2) {
-        found.push(`${where}: it ends ${(stop.bottom - stop.ring - stop.innerHeight).toFixed(1)} px below the window (${sizes})`)
+      const atTheFoot = stop.scrolls ? 2 : 0.5
+      if (stop.bottom > stop.innerHeight + atTheFoot) {
+        found.push(`${where}: its ring ends ${(stop.bottom - stop.innerHeight).toFixed(1)} px below the window's foot (${sizes})`)
+      }
+      if (stop.top < stop.clipTop - 0.5) {
+        found.push(`${where}: its ring starts ${(stop.clipTop - stop.top).toFixed(1)} px above the visible box of the pane it lies in (${sizes}, the pane from ${stop.clipTop.toFixed(1)})`)
+      }
+      if (stop.bottom > stop.clipBottom + 0.5) {
+        found.push(`${where}: its ring ends ${(stop.bottom - stop.clipBottom).toFixed(1)} px below the visible box of the pane it lies in (${sizes}, the pane to ${stop.clipBottom.toFixed(1)})`)
       }
     }
   }
