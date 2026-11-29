@@ -3659,6 +3659,17 @@ jobs:
         timeout-minutes: 30
         run: cargo test --locked -p kr-worker --test desktop_hosted -- --nocapture --ignored --exact a_desktop_bound_workers_checks_leave_the_other_application_the_terminal_and_the_files_as_they_were
 
+      # The permissions script ends its daemon through its own job table, by the job's text, and that
+      # rests on how the shell macOS ships (/bin/bash 3.2.57) keeps and signals its jobs. This step
+      # shows it on stand-in jobs the check starts itself, on this runner's own shell. It signals
+      # only those stand-ins and the helper's own records of them.
+      - name: The shell this system ships ends a job through its own table and nothing else
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        run: |
+          /bin/bash --version | head -n 1
+          /bin/bash scripts/lib/owned-processes-check.sh
+
       # The backend, its boundary, and the shared client's upload sequence. Its `host_events` check
       # opens a real window, and on this runner's Linux leg that takes a display: the check starts
       # an `Xvfb` of its own, which the image carries. A runner without one would let the check

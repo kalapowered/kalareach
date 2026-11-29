@@ -228,8 +228,9 @@ for entry in document.get("sessions", []):
   while [ -n "$(jobs_left)" ] && [ "$(date +%s)" -lt "$deadline" ]; do
     sleep 1
   done
-  # Each by its record, and only while its number still names the process this run started.
-  end_owned_processes
+  # The daemon is a background job of this shell: it is ended through the shell's own job table, by
+  # the job's text (the start below), and only while the table lists it as running.
+  end_own_job '%?/bin/kr-controller'
   sleep 1
   local survivors keep=0
   survivors="$(pgrep -u "$uid" -f "$run_root" 2>/dev/null | grep -v "^$$\$" || true)"
@@ -300,7 +301,8 @@ echo "starting the control daemon"
     --secret-store file \
     --worker "$run_root/bin/kr-worker"
 ) >"$run_root/evidence/controller.log" 2>&1 &
-remember_process "$!" "$run_root/bin/kr-controller"
+# The cleanup ends this job by the text of the command above, `%?/bin/kr-controller`: keep the two
+# in step.
 daemon_started_at="$(date +%s)"
 daemon_deadline=$((daemon_started_at + 180))
 while [ "$(date +%s)" -lt "$daemon_deadline" ]; do
