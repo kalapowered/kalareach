@@ -824,11 +824,16 @@ DAEMON_STUB
 #
 # node_run_scripts <folder with node_modules/playwright>: a real Playwright must not be reachable
 # through the account's search path, or a stand-in that failed to be written would let a real browser
-# open here. The search path is cleared; the package that resolves must be the one inside the folder.
+# open here. The search path is cleared, and no script is started unless the package that resolves is
+# the one inside the folder: otherwise the helper says so and fails, and a real Playwright, which the
+# folders above the case's folder or a global folder could hold, is never loaded.
 node_run_scripts() {
     local f name found=0 out resolved
     resolved=$(NODE_PATH='' DP_PW=$1 dp_run 30 "$REAL_NODE" -e "process.stdout.write(require.resolve('playwright', { paths: [process.env.DP_PW] }))" 2>&1)
-    check "the package that resolves is the stand-in inside the case folder" has "$(realpath_of "$1")/node_modules/playwright/" "$resolved"
+    case "$resolved" in
+        "$(realpath_of "$1")/node_modules/playwright/"*) echo "ok $CASE: the package that resolves is the stand-in inside the case folder" ;;
+        *) echo "REFUSED $CASE: playwright resolves to '$resolved', not to the stand-in inside $1: no script was started"; return 1 ;;
+    esac
     for f in "$DP_DIR"/*.js "$DP_DIR"/*.cjs "$DP_DIR"/*.mjs; do
         [ -e "$f" ] || continue
         name=${f##*/}
@@ -855,7 +860,7 @@ require('fs').appendFileSync(process.env.DP_STUB_LOG, 'playwright loaded\n');
 const refuse = { launchPersistentContext: async () => { throw new Error('no browser in this check'); }, executablePath: () => '' };
 module.exports = { chromium: refuse, firefox: refuse };
 PLAYWRIGHT_STUB
-    node_run_scripts "$C/pw"
+    node_run_scripts "$C/pw" || echo "ASSERT FAILED $CASE: the stand-in resolved, so the scripts were started"
 }
 
 # The stand-in is missing and a package of the same name sits in a folder above it, as a real
