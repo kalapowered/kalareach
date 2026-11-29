@@ -615,7 +615,7 @@ fn a_log_that_reaches_back_less_than_the_span_is_observed_until_it_covers_the_sp
         run.output
     );
     assert!(
-        run.output.contains("waiting for the device to be quiet: the log of the device has been observed for 10 s (from 15:49:50), and the device needs 20 s of it without a low-memory kill"),
+        run.output.contains("waiting for the device to be quiet: the log of the device has been observed for 10 s (from 15:49:50 UTC), and the device needs 20 s of it without a low-memory kill"),
         "{}",
         run.output
     );
@@ -650,7 +650,7 @@ fn a_kill_that_left_the_log_during_the_install_keeps_the_start_waiting() {
         run.output
     );
     assert!(
-        run.output.contains("waiting for the device to be quiet: the log of the device has been observed for 2 s (from 15:50:08), and the device needs 20 s of it without a low-memory kill"),
+        run.output.contains("waiting for the device to be quiet: the log of the device has been observed for 2 s (from 15:50:08 UTC), and the device needs 20 s of it without a low-memory kill"),
         "{}",
         run.output
     );
@@ -889,8 +889,9 @@ fn a_kill_that_left_the_log_across_the_new_year_keeps_the_start_waiting() {
 }
 
 /// The first look says what the log of the device begins with, as the device prints it, so that a run
-/// shows the format of the lines the script reads. The log's one line is the boot's, stamped
-/// 06:00:00 on 2026-11-28, which is 1795845600 seconds after 1970.
+/// shows the format of the lines the script reads: the seconds since 1970 in a field of nineteen
+/// characters. The log's one line is the boot's, stamped 06:00:00 on 2026-11-28, which is 1795845600
+/// seconds after 1970.
 #[test]
 fn the_first_look_shows_the_first_line_of_the_log_as_the_device_prints_it() {
     let run = launch_with_deadline(
@@ -903,7 +904,7 @@ fn the_first_look_shows_the_first_line_of_the_log_as_the_device_prints_it() {
     );
     assert_eq!(run.status, Some(0), "{}", run.output);
     assert!(
-        run.output.contains("the log of the device begins: 1795845600.000   500   500 I boot_progress_ams_ready: 40000"),
+        run.output.contains("the log of the device begins:          1795845600.000   500   500 I boot_progress_ams_ready: 40000"),
         "{}",
         run.output
     );

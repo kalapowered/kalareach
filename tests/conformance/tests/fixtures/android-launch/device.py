@@ -48,7 +48,7 @@ The device's state is a directory, named by the environment variable KR_FAKE_DEV
              when present, every look at the device after the first prints the device's clock and
              then never returns (for five minutes, which no run waits for)
   log-fails-after-the-first-look
-             when present, the read of the whole log (`logcat -d -b all`) fails in every look after
+             when present, the read of the whole log (`logcat -v epoch -d -b all`) fails in every look after
              the first: it prints nothing and ends with status 1
   rolling-log
              a number: the log holds one line, stamped that many seconds before the device's clock
@@ -139,18 +139,14 @@ def clock_text(moment):
 
 
 def in_epoch(line):
-    """A line of the log as `logcat -v epoch` prints it: the stamp is the seconds since 1970, a point
-    and the milliseconds."""
+    """A line of the log as `logcat -v epoch` prints it (API 36 does): the seconds since 1970 in a field of
+    nineteen characters, a point, the milliseconds and the rest of the line."""
     found = re.match(r"(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})", line)
     if not found:
         return line
     year, month, day, hours, minutes, seconds, millis = (int(part) for part in found.groups())
     since = calendar.timegm((year, month, day, hours, minutes, seconds))
-    return "%d.%03d%s" % (since, millis, line[found.end() :])
-
-
-def without_year(line):
-    return re.sub(r"^\d{4}-", "", line)
+    return "%19d.%03d%s" % (since, millis, line[found.end() :])
 
 
 def note_time(name):
@@ -190,28 +186,23 @@ def look(words, out):
         if joint == "&&" and status != 0:
             continue
         status = 0
-        if command in ("date +%s", "date '+%m-%d %T'"):
-            if command == "date +%s":
-                out.write(("%d\n" % calendar.timegm(moment.timetuple())).encode())
-            else:
-                out.write((without_year(clock_text(moment)) + "\n").encode())
+        if command == "date +%s":
+            out.write(("%d\n" % calendar.timegm(moment.timetuple())).encode())
             if os.path.exists(state_file("hangs-after-the-first-look")) and looks > 1:
                 out.flush()
                 time.sleep(300)
         elif command == "cat /proc/meminfo":
             out.write(read("meminfo", MEMINFO).encode())
-        elif command in ("logcat -d -b all", "logcat -v epoch -d -b all"):
-            shown = in_epoch if "epoch" in command else without_year
+        elif command == "logcat -v epoch -d -b all":
             if os.path.exists(state_file("log-fails-after-the-first-look")) and looks > 1:
                 status = 1
             else:
-                out.write("".join(shown(line) + "\n" for line in log.splitlines()).encode())
-        elif command in ("logcat -d -b main -m 1", "logcat -v epoch -d -b main -m 1"):
-            shown = in_epoch if "epoch" in command else without_year
+                out.write("".join(in_epoch(line) + "\n" for line in log.splitlines()).encode())
+        elif command == "logcat -v epoch -d -b main -m 1":
             out.write(b"--------- beginning of main\n")
             lines = log.splitlines()
             if lines:
-                out.write((shown(lines[0]) + "\n").encode())
+                out.write((in_epoch(lines[0]) + "\n").encode())
         elif command.startswith("echo "):
             out.write((command[len("echo ") :] + "\n").encode())
         else:
