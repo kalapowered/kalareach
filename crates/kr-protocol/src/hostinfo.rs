@@ -2905,10 +2905,10 @@ pub mod configuration {
     /// here and a `voice.broker_origin` is refused, so one host has one voice provider and no
     /// choice that could fall back in either direction.
     ///
-    /// The section arrived with level 8. A release that reads level 7 does not know it: it applies
+    /// The section arrived with level 9. A release that reads level 8 does not know it: it applies
     /// the rest of the document, counts the section among the members it ignores, and does not
     /// edit the document. A document that names both a provider here and a broker origin is
-    /// refused by a release at level 8 and read by an older release with the section ignored, so
+    /// refused by a release at level 9 and read by an older release with the section ignored, so
     /// that older release builds the broker the document also names.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields, default)]
