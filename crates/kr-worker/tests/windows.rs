@@ -2104,6 +2104,159 @@ async fn a_headless_worker_refuses_a_program_outside_its_job(temp: &kr_ipc::test
     );
 }
 
+/// What the helper below is told: the path of the file in which the case leaves the worker's
+/// endpoint and identifiers. The helper is run only by the case that sets it.
+const JOB_CHILD_READY: &str = "KR_JOB_CHILD_READY";
+
+/// The side of the next case that runs inside the session: this test program, started by the
+/// session's root shell, so a member of the session's job. It waits for the case to say where the
+/// worker is, asks the worker for a program outside the job as the owner would, and writes the
+/// refusal's code to a file beside that one.
+#[test]
+fn the_job_child_asks_the_worker_for_a_program_outside_the_job() {
+    let Some(ready) = std::env::var_os(JOB_CHILD_READY).map(std::path::PathBuf::from) else {
+        return;
+    };
+    let begun = Instant::now();
+    let said = loop {
+        if let Ok(said) = std::fs::read_to_string(&ready) {
+            break said;
+        }
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the case never said where the worker is"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let fields: Vec<&str> = said.trim().split('|').collect();
+    let [endpoint, environment_id, session_id] = fields[..] else {
+        panic!("three fields were expected: {said:?}");
+    };
+    let endpoint = kr_ipc::paths::Endpoint::from_path(endpoint).expect("an endpoint");
+    let environment_id: kr_protocol::ids::EnvironmentId = environment_id.parse().expect("an id");
+    let session_id: kr_protocol::ids::SessionId = session_id.parse().expect("an id");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let code = runtime.block_on(async {
+        let mut client = kr_ipc::client::LocalClient::connect(
+            &endpoint,
+            kr_protocol::local::LocalClientKind::Cli,
+            build(),
+        )
+        .await
+        .expect("the session's own process reaches the worker on its pipe");
+        let outcome = client
+            .mutate(
+                kr_protocol::method::Method::SessionExternalStart,
+                kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+                kr_protocol::envelope::ActionTarget {
+                    environment_id,
+                    session_id: kr_protocol::scalars::Nullable::some(session_id),
+                    session_epoch: kr_protocol::scalars::Nullable::some(
+                        kr_protocol::ids::SessionEpoch::V1,
+                    ),
+                    application_instance_id: kr_protocol::scalars::Nullable::null(),
+                    agent_binding_revision: kr_protocol::scalars::Nullable::null(),
+                },
+                &kr_protocol::session_external::SessionExternalStartParams {
+                    session_id,
+                    // A program that ends by itself, in case the request is wrongly let through.
+                    program: system_program("ping.exe").to_string_lossy().into_owned(),
+                    arguments: vec!["-n".to_owned(), "1".to_owned(), "127.0.0.1".to_owned()],
+                },
+            )
+            .await
+            .expect("the call reaches the worker");
+        match outcome {
+            Ok(_) => "STARTED".to_owned(),
+            Err(error) => format!("{:?}", error.code),
+        }
+    });
+    // The case reads this file when it exists, so it is written whole and then given its name.
+    let answer = ready.with_extension("answer");
+    let partial = ready.with_extension("partial");
+    std::fs::write(&partial, code).expect("writes the answer");
+    std::fs::rename(&partial, &answer).expect("names the answer");
+}
+
+/// KR-REQ-07.63, the refusal at the real boundary: the session's own root shell runs a process, a
+/// member of the session's job, and when that process asks the worker for a program outside the
+/// job the worker finds it inside the session and refuses it as `PERMISSION_DENIED`, before the
+/// request is read; no line says a program was started. The request is the one the owner makes in
+/// the case that starts a program for the owner outside the session.
+#[test]
+fn a_process_the_session_started_is_refused_a_program_outside_its_job() {
+    on_a_tree(|temp| Box::pin(a_job_child_asks_for_a_program_outside_the_job(temp)));
+}
+
+async fn a_job_child_asks_for_a_program_outside_the_job(temp: &kr_ipc::testing::TempHost) {
+    let ready = temp.root().join("job-child-ready.txt");
+    let answer = ready.with_extension("answer");
+    let me = std::env::current_exe().expect("this program");
+    // The root shell starts this test program as the helper, which is the session's process. A
+    // single quote in a path is doubled, which is how PowerShell reads one inside a string.
+    let quoted = |path: &std::path::Path| path.to_string_lossy().replace('\'', "''");
+    let command = format!(
+        "$env:{JOB_CHILD_READY} = '{}'; & '{}' --exact \
+         the_job_child_asks_the_worker_for_a_program_outside_the_job --nocapture \
+         --test-threads=1; Start-Sleep -Seconds 300",
+        quoted(&ready),
+        quoted(&me),
+    );
+    let hosted = worker_of(
+        temp,
+        1,
+        &command,
+        kr_protocol::identity::WorkerProfile::DesktopBound,
+    )
+    .await;
+    let saying = ready.with_extension("saying");
+    std::fs::write(
+        &saying,
+        format!(
+            "{}|{}|{}",
+            hosted.endpoint.as_text(),
+            hosted.environment_id,
+            hosted.session_id
+        ),
+    )
+    .expect("says where the worker is");
+    std::fs::rename(&saying, &ready).expect("names what it said");
+
+    let begun = Instant::now();
+    let code = loop {
+        if let Ok(code) = std::fs::read_to_string(&answer) {
+            break code;
+        }
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the process the session started never wrote the worker's answer"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        code,
+        format!("{:?}", kr_protocol::error::ErrorCode::PermissionDenied),
+        "a process inside the session is refused a program outside its job"
+    );
+    let record = hosted
+        .service
+        .runtime()
+        .session()
+        .journal()
+        .expect("a journal")
+        .read_owned(hosted.session_id)
+        .expect("reads the record");
+    assert!(
+        record.is_none_or(|record| !record
+            .limits
+            .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())),
+        "nothing recorded that a program was started"
+    );
+}
+
 /// What the probe's panic carries, so that a case that fails for another reason is not taken for it.
 const PROBE_FAILURE: &str = "an assertion that fails before the case's last line";
 
