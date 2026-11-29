@@ -668,6 +668,49 @@ same "L4 no call was refused" "$(lines_of "$cdir/leg/refused.log")" "0"
 same "L4 the voice service's reverse carries --no-rebind, and so does the peer's forward" "$(printf '%s\n' "$l4_calls" | grep -c -E ' reverse --no-rebind tcp:5600 tcp:5600$'):$(printf '%s\n' "$l4_calls" | grep -c -E ' forward --no-rebind tcp:5601 tcp:5601$')" "1:1"
 same "L4 the logcat call of the run's end was made" "$(printf '%s\n' "$l4_calls" | grep -c ' logcat -d --pid=1234$')" "1"
 
+# ---- S: the comparison of an instance's start, read from this machine's own `ps` ----
+# They start nothing and signal nothing: the process is this shell, and `ps` for the end's check is a function that
+# adds the words of a read-only instance to this shell's real line. The start is taken as the leg takes it
+# (`ps -ww -o lstart=`), whatever width this machine's `ps` pads it to (macOS pads it to 28 characters).
+s_start="$(LC_ALL=C ps -ww -o lstart= -p "$$")"
+s_other="Thu Jan  1 00:00:00 1970"
+s_proof() { # <start>: the status of the proof's test (1) for this shell's own process
+    (
+        # shellcheck source=scripts/lib/android-avd.sh
+        . "$here/scripts/lib/android-avd.sh"
+        kr_android_proof 1 "$$" "$1" 5598 x 0 0 0 >/dev/null
+    )
+    echo $?
+}
+cut_function "$call_script" own_emulator_confirmed >"$work/confirmed.sh"
+# shellcheck disable=SC2034,SC2154  # the variables are read by the call script's function, cut at run time
+s_confirmed() { # <start> <console port in the words>: the status of the end's check for this shell's own process
+    local s_port="$2"
+    (
+        emulator_pid="$$" emulator_start="$1" emulator_port=5598
+        # shellcheck disable=SC1090
+        . "$work/confirmed.sh"
+        ps() {
+            local line
+            line="$(command ps "$@")" || return $?
+            case "$*" in
+                *"lstart=,command= -p "*) printf '%s -port %s -read-only\n' "$line" "$s_port" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        }
+        own_emulator_confirmed
+    )
+    echo $?
+}
+check "S1 the start was read from this machine's ps and is not empty" "$([ -n "$s_start" ] && echo 1 || echo 0)" "no start"
+same "S1 the proof's test (1) holds for the start that ps prints for this process" "$(s_proof "$s_start")" "0"
+same "S2 the proof's test (1) fails for another start" "$(s_proof "$s_other")" "3"
+same "S3 the proof's test (1) fails for an empty start" "$(s_proof "")" "3"
+same "S4 the end's check holds for this process, its start and its words" "$(s_confirmed "$s_start" 5598)" "0"
+same "S5 the end's check fails for another start" "$(s_confirmed "$s_other" 5598)" "1"
+same "S6 the end's check fails for an empty start" "$(s_confirmed "" 5598)" "1"
+same "S7 the end's check fails for another console port in the words" "$(s_confirmed "$s_start" 9)" "1"
+
 # ---- H: the launcher ----
 # H7: the launcher's text.
 same "H7 the launcher's first line holds -I" "$(head -1 "$hold_prog" | grep -c -E '^#!/usr/bin/env -S python3 -I$')" "1"
@@ -997,7 +1040,8 @@ h10_cases() {
 # `ps` and `lsof` as functions that answer for the processes of the case. One case is one run of the start in a
 # subshell of its own; it ends the processes it started by their numbers when the start has returned.
 # The case's fault, if any: <l1_fail> names the proof test whose answer is spoiled (1 2 3 5 5n 6 6w 7), <l1_when>
-# `after` spoils it only once the id is adopted.
+# `after` spoils it only once the id is adopted. <l1_pad> 1 pads each start that `ps` prints to 28 characters, as
+# macOS does (procps prints 24).
 l1_reset() {
     l1_fail=""
     l1_when=always
@@ -1005,6 +1049,7 @@ l1_reset() {
     l1_extra=""
     l1_busy=""
     l1_audio=default
+    l1_pad=0
 }
 l1_spoils() { # <test>: 0 when this call is one that the case spoils
     [ "$l1_fail" = "$1" ] || return 1
@@ -1017,6 +1062,12 @@ l1_ps() {
         *"lstart=,command= -p "* | *"-o command= -p "*) printf 'proof ps\n' >>"$cdir/rec/order" ;;
     esac
     line="$(command ps "$@")" || return $?
+    if [ "$l1_pad" = 1 ]; then
+        case "$*" in
+            *"lstart=,command= -p "*) line="${line:0:24}    ${line:24}" ;;
+            *"lstart= -p "*) line="$line    " ;;
+        esac
+    fi
     if [ "$last" = "$emulator_pid" ]; then
         case "$*" in
             *"lstart=,command= -p "*) if l1_spoils 1; then line="Thu Jan  1 00:00:00 1970${line:24}"; fi ;;
@@ -1157,6 +1208,11 @@ l1_cases() {
     same "L1 the run's own port is not the caller's 5037" "$([ "$(cat "$leg/port" 2>/dev/null)" != 5037 ] && echo 1 || echo 0)" "1"
     same "L1 descriptor 8 does not reach the emulator" "$(cat "$cdir/rec/emu-fd8" 2>/dev/null)" "closed"
 
+    l1_reset
+    l1_pad=1
+    l1_run
+    same "L1 a start whose ps pads each start to 28 characters, as macOS does, returns 0 with the instance checked and the holder started" "$(l1_res rc):$(l1_res checked):$(l1_res hold)" "0:1:1"
+
     for t in 1 2 3 5 5n 6 6w 7; do
         l1_reset
         l1_fail=$t
@@ -1201,7 +1257,8 @@ l1_cases() {
 # subshell, entered with the status 0 or 143. The stand-in emulator logs each TERM it gets (its mode names what
 # it does with one); `ps` answers with the process's real line, spoiled as the case says; `sleep` is the real
 # one, and first records whether descriptor 8 is still open. The case's inputs: <l2_emu> the stand-in's mode or
-# `none`, <l2_psmode> real, start, words, port or first-only, <l2_hold> skip (the holder was not started), neither,
+# `none`, <l2_psmode> real, start, words, port, first-only, pad (`ps` pads each start to 28 characters, as macOS does)
+# or empty (the logged start is empty), <l2_hold> skip (the holder was not started), neither,
 # gone, unconfirmed or late (the word comes after 2 s), <l2_entry>, <l2_wait> the seconds the end waits for the emulator.
 l2_ps() {
     local line count
@@ -1210,6 +1267,7 @@ l2_ps() {
         *"lstart=,command= -p "*)
             case "$l2_psmode" in
                 start) line="Thu Jan  1 00:00:00 1970${line:24}" ;;
+                pad) line="${line:0:24}    ${line:24}" ;;
                 words) line="${line// -read-only/}" ;;
                 port) line="${line// -port $emulator_port / -port 9 }" ;;
                 first-only)
@@ -1256,6 +1314,8 @@ l2_run() {
             emulator_pid=$!
             wait_for 5 "$cdir/rec/emu-argv"
             emulator_start="$(command ps -ww -o lstart= -p "$emulator_pid")"
+            if [ "$l2_psmode" = pad ]; then emulator_start="$emulator_start    "; fi
+            if [ "$l2_psmode" = empty ]; then emulator_start=""; fi
         fi
         if [ "$l2_hold" != skip ]; then
             hold_started=1
@@ -1303,6 +1363,8 @@ an emulator that shows other words gets no TERM|record-term|words|skip|0|2|2:0:1
 an emulator that shows another console port gets no TERM|record-term|port|skip|0|2|2:0:1:0:0:0:0:-
 a confirmed emulator that ends inside the wait gets one TERM and the status stays 0|record-term|real|skip|0|5|0:1:0:0:0:0:0:-
 a confirmed emulator that ends inside the wait gets one TERM and the status stays 143|record-term|real|skip|143|5|143:1:0:0:0:0:0:-
+a start that ps pads to 28 characters is confirmed: one TERM and the status stays 0|record-term|pad|skip|0|5|0:1:0:0:0:0:0:-
+an emulator with an empty logged start gets no TERM, and the end is not confirmed|record-term|empty|skip|0|2|2:0:1:0:0:0:0:-
 an emulator that never ends gets two TERMs, and the end is not confirmed, status 2|ignore-term|real|skip|0|2|2:2:1:0:0:0:0:-
 a second TERM waits for a second confirmation|ignore-term|first-only|skip|0|2|2:1:1:0:0:0:0:-
 no emulator and a holder that reports its end at once: no wait, the status stays|none|real|gone|0|2|0:0:0:0:0:0:0:-

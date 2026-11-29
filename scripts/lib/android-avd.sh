@@ -84,8 +84,10 @@ kr_android_appop_word() { # <operation>
 #
 #   kr_android_proof <tests> <emulator pid> <start> <port> <avd> <server pid> <server port> <holder pid>
 #
-# <tests> is a list of the numbers 1 2 3 5 6 7: (1) the pid's start is the one logged at the start (the
-# first 24 characters of `ps -o lstart=`); (2) its words hold `-port <port>` and `-read-only`; (3) it is the
+# <tests> is a list of the numbers 1 2 3 5 6 7: (1) the pid's line of `ps -o lstart=,command=` begins with
+# the start logged at the start of the run (what `ps -o lstart=` printed then, 24 characters on Linux and
+# padded to 28 on macOS, both read under `LC_ALL=C`); an empty logged start is refused, since it would begin
+# every line; (2) its words hold `-port <port>` and `-read-only`; (3) it is the
 # only process that listens on <port> and on <port>+1; (5) every file it holds under the virtual device's
 # own folder is held for reading only, and at least one is held; (6) the processes that listen on
 # <server port> are the holder and the server, and the server's words hold `-L acceptfd:` and `server
@@ -93,12 +95,16 @@ kr_android_appop_word() { # <operation>
 # at one end and the server at the other, as two mirrored records of those two processes and no third.
 kr_android_proof() { # <tests> <pid> <start> <port> <avd> <server pid> <server port> <holder pid>
     local tests="$1" pid="$2" start="$3" port="$4" avd="$5" server="$6" server_port="$7" holder="$8"
-    local test line words listening home dir
+    local test line words listening home dir found
     for test in $tests; do
         case "$test" in
             1)
-                line="$(ps -ww -o lstart=,command= -p "$pid" 2>/dev/null)"
-                if [ -z "$line" ] || [ "${line:0:24}" != "$start" ]; then
+                line="$(LC_ALL=C ps -ww -o lstart=,command= -p "$pid" 2>/dev/null)"
+                found=0
+                if [ -n "$start" ] && [ -n "$line" ]; then
+                    case "$line" in "$start"*) found=1 ;; esac
+                fi
+                if [ "$found" != 1 ]; then
                     printf 'test (1): process %s does not show the start %s\n' "$pid" "$start"
                     return 3
                 fi

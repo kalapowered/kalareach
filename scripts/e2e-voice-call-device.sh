@@ -304,9 +304,10 @@ end_run() {
 # words hold its console port and the read-only switch. Nothing is signalled on any other showing.
 own_emulator_confirmed() {
     local line words
-    line="$(ps -ww -o lstart=,command= -p "$emulator_pid" 2>/dev/null)"
-    { [ -n "$line" ] && [ "${line:0:24}" = "$emulator_start" ]; } || return 1
-    words=" ${line:24} "
+    [ -n "$emulator_start" ] || return 1
+    line="$(LC_ALL=C ps -ww -o lstart=,command= -p "$emulator_pid" 2>/dev/null)"
+    case "$line" in "$emulator_start"*) ;; *) return 1 ;; esac
+    words=" ${line#"$emulator_start"} "
     case "$words" in *" -port $emulator_port "*) ;; *) return 1 ;; esac
     case "$words" in *" -read-only "*) ;; *) return 1 ;; esac
 }
@@ -1120,7 +1121,7 @@ s.bind(("127.0.0.1", int(sys.argv[1])))' "$busy" 2>/dev/null; then
     emulator_serial=$serial
     emulator_adb=$wrap
     emulator_port=$serial_port
-    emulator_start="$(ps -ww -o lstart= -p "$emulator_pid" 2>/dev/null)"
+    emulator_start="$(LC_ALL=C ps -ww -o lstart= -p "$emulator_pid" 2>/dev/null)"
     [ -n "$emulator_start" ] || { say "the emulator did not start"; return 3; }
     say "started emulator pid $emulator_pid start $emulator_start serial $serial read-only"
     # The server lists the emulator as its one device.
