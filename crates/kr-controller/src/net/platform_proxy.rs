@@ -497,9 +497,10 @@ mod tests {
         explicit_off.platform_proxy = Nullable::some(false);
         assert_eq!(route_of(&explicit_off, &reading), Followed::NotFollowed);
 
-        assert_eq!(
-            closed_for(route_of(&following(), &Reading::NotRead)),
-            Reason::Unread
+        let unread = route_of(&following(), &Reading::NotRead);
+        assert!(
+            matches!(&unread, Followed::Closed(closed) if closed.reason == Reason::Unread),
+            "the key true with nothing read closes the route: {unread:?}"
         );
         assert!(matches!(
             route_of(&following(), &reading),
