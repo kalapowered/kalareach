@@ -9,8 +9,8 @@
 //! could not do what it set out to, exits 1, except that a failure with an exit of its own keeps
 //! it: 2 for a usage error and 3 for a local failure. The update a person runs keeps every exit it
 //! had.
-//! Each run appends one line to [`LOG_FILE`], which nothing reads back: the document, the store and
-//! the record decide what an update does.
+//! Each run appends one line to `automatic-update.log` in the store, which nothing reads back: the
+//! document, the store and the record decide what an update does.
 
 use std::io::Write as _;
 
